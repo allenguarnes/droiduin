@@ -8,7 +8,8 @@
             <action android:name="android.intent.action.SEND" />
         </intent>
     </queries>
-    <application android:name=".App" android:label="Components">
+    <application android:name=".App" android:label="Components"
+        android:appCategory="productivity" android:isGame="true">
         <property android:name="com.example.split" android:value="true" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

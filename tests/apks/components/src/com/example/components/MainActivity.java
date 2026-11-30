@@ -372,7 +372,14 @@ public class MainActivity extends Activity {
                 + " searchable=" + app.getSystemService(android.app.SearchManager.class)
                         .getSearchableInfo(getComponentName())
                 // FINGERPRINT_SERVICE, which the build's SDK no longer exposes.
-                + " fingerprint=" + app.getSystemService("fingerprint"));
+                + " fingerprint=" + app.getSystemService("fingerprint")
+                // appCategory sets the category; isGame only the deprecated flag (AOSP), so
+                // the game manager sees no game.
+                + " category=" + getApplicationInfo().category + " isGame="
+                + ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_IS_GAME)
+                        != 0)
+                + " gameMode=" + app.getSystemService(android.app.GameManager.class)
+                        .getGameMode());
     }
 
     /** The inert launcher service: only this app, one profile, no shortcuts. */
@@ -555,6 +562,14 @@ public class MainActivity extends Activity {
         Log.d(TAG, "sticky first=" + first.getAction());
     }
 
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        Log.d(TAG, "screen capture consent request=" + request + " result=" + result
+                + " projection=" + ((android.media.projection.MediaProjectionManager)
+                        getSystemService(MEDIA_PROJECTION_SERVICE)).getMediaProjection(result, data));
+        next();
+    }
+
     private void step(int step) {
         switch (step) {
             case 0:
@@ -694,6 +709,12 @@ public class MainActivity extends Activity {
                 b[0].connect();
                 break;
             }
+            case 10:
+                // Screen capture is unsupported: its consent answers as declined.
+                startActivityForResult(
+                        ((android.media.projection.MediaProjectionManager) getSystemService(
+                                MEDIA_PROJECTION_SERVICE)).createScreenCaptureIntent(), 10);
+                break;
             default:
                 Log.d(TAG, "done");
                 finish();

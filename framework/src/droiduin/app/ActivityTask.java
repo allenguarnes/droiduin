@@ -589,15 +589,18 @@ public final class ActivityTask {
                 AccountChooser.start(intent, caller, requestCode);
                 return;
             }
-            // VpnService.prepare's confirmation: Droiduin's dialog, outside the app.
-            if (!blocked && n == 1 && android.net.VpnService.isConfirmation(intent)) {
+            // Consent asked outside the app: VpnService.prepare's confirmation (Droiduin's
+            // dialog), and screen capture's, declined at once (no capture here).
+            final boolean vpn = android.net.VpnService.isConfirmation(intent);
+            if (!blocked && n == 1 && (vpn || android.media.projection.MediaProjectionManager
+                    .isConsent(intent))) {
                 Thread t = new Thread(() -> {
-                    boolean agreed = android.net.VpnService.confirm();
+                    boolean agreed = vpn && android.net.VpnService.confirm();
                     if (requestCode >= 0 && caller != null) {
                         postResult(caller, requestCode,
                                 agreed ? Activity.RESULT_OK : Activity.RESULT_CANCELED, null);
                     }
-                }, "VpnConsent");
+                }, "Consent");
                 t.setDaemon(true);
                 t.start();
                 return;

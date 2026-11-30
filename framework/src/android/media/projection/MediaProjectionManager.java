@@ -27,8 +27,9 @@ import android.content.Intent;
  * Manages the retrieval of certain types of {@link MediaProjection} tokens.
  *
  * <p>The consent intent names AOSP's SystemUI permission activity
- * ({@code config_mediaProjectionPermissionDialogComponent}). No consent here ever hands out a
- * projection token, so {@link #getMediaProjection} has none to return.
+ * ({@code config_mediaProjectionPermissionDialogComponent}). Screen capture is unsupported: the
+ * activity task answers that consent as declined ({@code RESULT_CANCELED}), so no projection
+ * token is handed out and {@link #getMediaProjection} has none to return.
  */
 public final class MediaProjectionManager {
     private static final String EXTRA_MEDIA_PROJECTION_CONFIG =
@@ -46,6 +47,12 @@ public final class MediaProjectionManager {
     @droiduin.Internal
     public static MediaProjectionManager get() {
         return INSTANCE;
+    }
+
+    /** Whether {@code intent} is {@link #createScreenCaptureIntent}'s consent. */
+    @droiduin.Internal
+    public static boolean isConsent(Intent intent) {
+        return PERMISSION_DIALOG.equals(intent.getComponent());
     }
 
     /**
