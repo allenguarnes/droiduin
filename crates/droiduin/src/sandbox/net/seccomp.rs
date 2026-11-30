@@ -357,6 +357,79 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
     p.finish()
 }
 
+/// The syscalls the DNS socket helper ([`super::inside`]) makes: receiving a request and
+/// answering it with an IPv4/IPv6 socket (`socket()` of those families only), allocating,
+/// writing a log line, and exiting.
+const HELPER_SYSCALLS: [libc::c_long; 19] = [
+    libc::SYS_recvmsg,
+    libc::SYS_recvfrom,
+    libc::SYS_sendmsg,
+    libc::SYS_sendto,
+    libc::SYS_close,
+    libc::SYS_write,
+    libc::SYS_brk,
+    libc::SYS_mmap,
+    libc::SYS_munmap,
+    libc::SYS_mremap,
+    libc::SYS_madvise,
+    libc::SYS_futex,
+    libc::SYS_getrandom,
+    libc::SYS_rt_sigreturn,
+    libc::SYS_rt_sigprocmask,
+    libc::SYS_sigaltstack,
+    libc::SYS_exit,
+    libc::SYS_exit_group,
+    libc::SYS_getpid,
+];
+
+/// Confines the DNS socket helper (no-new-privileges set) to [`HELPER_SYSCALLS`] and IPv4/IPv6
+/// `socket()`; anything else fails with `EPERM`.
+pub(super) fn install_helper() -> io::Result<()> {
+    let mut program = helper_filter(ARCH.unwrap_or(0));
+    let prog = libc::sock_fprog {
+        len: program.len() as u16,
+        filter: program.as_mut_ptr(),
+    };
+    // SAFETY: seccomp(2) with a program that outlives the call.
+    let r = unsafe { libc::syscall(libc::SYS_seccomp, libc::SECCOMP_SET_MODE_FILTER, 0, &prog) };
+    match r {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn helper_filter(arch: u32) -> Vec<libc::sock_filter> {
+    use To::{L, Next};
+    let (eq, set) = (libc::BPF_JEQ, libc::BPF_JSET);
+    let mut p = Program {
+        code: Vec::with_capacity(48),
+        jumps: Vec::new(),
+        labels: Vec::new(),
+    };
+    p.load(4);
+    p.jump(eq, arch, Next, L("deny"));
+    p.load(0);
+    p.jump(set, X32, L("deny"), Next);
+    p.jump(eq, libc::SYS_socket as u32, L("socket"), Next);
+    for (i, nr) in HELPER_SYSCALLS.into_iter().enumerate() {
+        let no = if i == HELPER_SYSCALLS.len() - 1 {
+            L("deny")
+        } else {
+            Next
+        };
+        p.jump(eq, nr as u32, L("allow"), no);
+    }
+    p.label("socket");
+    p.load(16);
+    p.jump(eq, libc::AF_INET as u32, L("allow"), Next);
+    p.jump(eq, libc::AF_INET6 as u32, L("allow"), L("deny"));
+    p.label("allow");
+    p.ret(libc::SECCOMP_RET_ALLOW);
+    p.label("deny");
+    p.ret(libc::SECCOMP_RET_ERRNO | libc::EPERM as u32);
+    p.finish()
+}
+
 /// The broker's sockets in the app's namespace, which answer interface ioctls.
 pub(super) struct Sockets {
     pub inet: OwnedFd,
@@ -964,6 +1037,30 @@ mod tests {
             errno(libc::ENOSYS)
         );
         assert_eq!(run(&p, 0x4000_0003, 359, [2, 0, 0, 0]), errno(libc::ENOSYS));
+    }
+
+    #[test]
+    fn helper_filter_decisions() {
+        let p = helper_filter(ARCH_X86_64);
+        let allow = libc::SECCOMP_RET_ALLOW;
+        let eperm = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        let call = |nr: libc::c_long, a0: u64| run(&p, ARCH_X86_64, nr as u32, [a0, 0, 0, 0]);
+        assert_eq!(call(libc::SYS_socket, libc::AF_INET as u64), allow);
+        assert_eq!(call(libc::SYS_socket, libc::AF_INET6 as u64), allow);
+        assert_eq!(call(libc::SYS_socket, libc::AF_UNIX as u64), eperm);
+        assert_eq!(call(libc::SYS_recvmsg, 3), allow);
+        for nr in [
+            libc::SYS_openat,
+            libc::SYS_execve,
+            libc::SYS_connect,
+            libc::SYS_ptrace,
+            libc::SYS_kill,
+            libc::SYS_clone,
+            libc::SYS_ioctl,
+        ] {
+            assert_eq!(call(nr, 0), eperm, "{nr}");
+        }
+        assert_eq!(run(&p, 0x4000_0003, 102, [0; 4]), eperm);
     }
 
     #[test]
