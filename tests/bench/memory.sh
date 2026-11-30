@@ -6,8 +6,10 @@
 # differs by up to ~100 MB), then measures settled launches: headless (-Ddroiduin.headless=1 with a snapshot
 # that never settles, so the window keeps drawing) or --live (a headless cage through
 # tools/wl-inject, 540x960, real rendering; --gpu runs cage on the GPU, where droiduin picks
-# Vulkan, else pixman and raster). After the first frame (headless: Resumed) and
-# --use (drags and wheel scrolls at the window centre, live only), it waits --settle seconds
+# Vulkan, else pixman and raster). After the first frame (headless: Resumed),
+# --use (drags and wheel scrolls at the window centre, live only) and --hide (live only: the
+# compositor's output is turned off, so the window is hidden and its Activities stop, as for a
+# minimized app), it waits --settle seconds
 # and prints one TSV row per run, then the median of the runs:
 #   RSS, PSS, anonymous and file-backed memory (smaps_rollup), the RSS of the Java heap's
 #   mappings, the AOT cache, libjvm, GPU driver libraries, fonts and other anonymous memory
@@ -16,12 +18,15 @@
 #   jars and its APKs (file pages of data/app/<pkg>/*.jar and *.apk), the Java heap
 #   committed and used (GC.heap_info), the metaspace committed and used and the classes
 #   loaded, all and from the AOT cache (VM.metaspace), threads, and the launch-to-first-frame time (live).
-# All sizes are MB. --nmt adds the JVM's native memory summary (VM.native_memory) and
+# All sizes are MB. --nmt adds the JVM's native memory summary (VM.native_memory), its
+# annotated memory map (System.map: which VM subsystem owns each mapping, and how much of it
+# is resident) and
 # --histo a class histogram, both as files beside the run's smaps breakdown
-# (target/bench/memory/<app>/<mode>-<n>.*); --nmt also changes the AOT cache's key, so it
-# warms its own cache.
+# (target/bench/memory/<app>/<mode>-<n>.*, with the thread names counted in .threads; for the
+# split of a saved .smaps by kind of mapping see tests/bench/smaps-report.py); --nmt also
+# changes the AOT cache's key, so it warms its own cache.
 #
-#   tests/bench/memory.sh [--live|--gpu] [--use] [--runs N] [--settle S] [--nmt] [--histo] <apk|pkg|calc>...
+#   tests/bench/memory.sh [--live|--gpu] [--use] [--hide] [--runs N] [--settle S] [--nmt] [--histo] <apk|pkg|calc>...
 #
 # A package name runs target/apks/compat/<pkg>_*.apk (see tests/compat/survey.sh); calc builds
 # tests/apks/calc. JFLAGS adds launcher options to every launch (e.g. JFLAGS=-J-Xms16m), and
@@ -29,11 +34,12 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
-live= gpu= use= nmt= histo= runs=3 settle=12
+live= gpu= use= hide= nmt= histo= runs=3 settle=12
 while [ $# -gt 0 ]; do
     case $1 in
         --live) live=1; shift ;;
         --use) use=1; shift ;;
+        --hide) hide=1; shift ;;
         --gpu) live=1 gpu=1; shift ;;
         --nmt) nmt=1; shift ;;
         --histo) histo=1; shift ;;
@@ -42,7 +48,7 @@ while [ $# -gt 0 ]; do
         *) break ;;
     esac
 done
-[ $# -gt 0 ] || { echo "usage: $0 [--live|--gpu] [--use] [--runs N] [--settle S] [--nmt] [--histo] <apk|pkg|calc>..." >&2; exit 2; }
+[ $# -gt 0 ] || { echo "usage: $0 [--live|--gpu] [--use] [--hide] [--runs N] [--settle S] [--nmt] [--histo] <apk|pkg|calc>..." >&2; exit 2; }
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
@@ -54,6 +60,7 @@ renderer=pixman
 [ -n "$live" ] && mode=live
 [ -n "$gpu" ] && mode=gpu renderer=gles2
 [ -n "$use" ] && mode=$mode-use
+[ -n "$hide" ] && mode=$mode-hidden
 flags="${JFLAGS:-}"
 [ -n "$nmt" ] && flags="$flags -J-XX:NativeMemoryTracking=summary"
 
@@ -86,6 +93,7 @@ launch() {
                 done
             fi
             echo "screenshot $PWD/$1/ready.png"
+            [ -n "$hide" ] && echo 'output off'
             printf 'wait %s\nkey Escape\nwait 1000\nkey Escape\nwait 1000\nkey Escape\nwait-exit 20000\n' "$4"
         } > "$1/steps"
         rm -f "$1/ready.png"
@@ -122,9 +130,12 @@ measure() {
     cat "/proc/$1/smaps" > "$2.smaps"
     cat "/proc/$1/smaps_rollup" > "$2.rollup"
     threads=$(awk '/^Threads:/ { print $2 }' "/proc/$1/status")
+    cat "/proc/$1"/task/*/comm 2> /dev/null | sed 's/[-#]*[0-9][0-9]*$//' | sort | uniq -c | sort -rn > "$2.threads"
     heap=$(timeout 15 jcmd "$1" GC.heap_info 2> /dev/null || true)
     echo "$heap" > "$2.heap"
     [ -n "$nmt" ] && timeout 15 jcmd "$1" VM.native_memory summary > "$2.nmt" 2>&1
+    # Every mapping with its resident size and the VM subsystem that owns it.
+    [ -n "$nmt" ] && timeout 15 jcmd "$1" System.map > "$2.map" 2>&1
     [ -n "$histo" ] && timeout 30 jcmd "$1" GC.class_histogram > "$2.histo" 2>&1
     range=$(echo "$heap" | grep -m1 -o '\[0x[0-9a-f]*, 0x[0-9a-f]*)' | tr -d '[),' || true)
     # Per mapping: the Java heap (anonymous inside its range), the AOT cache, libjvm, GPU
