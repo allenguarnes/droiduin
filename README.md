@@ -309,6 +309,7 @@ Droiduin doesn't have release packages yet. Building from source is the way to i
 - Optional, but most apps want them:
   - **PipeWire**, for sound;
   - **FFmpeg** 7 or newer (libavcodec 61, 62 or 63), for audio and video;
+  - **libpulse** (`libpulse.so.0`, part of most desktops), for sound and the microphone in apps' web pages (without it those pages are silent);
   - **libfdk-aac** 2 or newer, for xHE-AAC audio (used by Instagram reels; most desktops have it as a PipeWire dependency).
 
 ### Build and install
