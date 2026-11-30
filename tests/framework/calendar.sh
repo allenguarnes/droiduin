@@ -75,7 +75,7 @@ check() { # check <name> <want> <got>
 }
 
 check "preinstalled" "com.android.providers.calendar	droiduin-preinstalled" \
-    "$(cut -f1,7 "$DROIDUIN_ROOT/data/system/packages.list" | grep '^com.android.providers')"
+    "$(cut -f1,7 "$DROIDUIN_ROOT/data/system/packages.list" | grep '^com.android.providers.calendar')"
 
 timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
     com.example.calendar.b > "$t/b.log" 2>&1 &

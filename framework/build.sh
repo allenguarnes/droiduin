@@ -104,16 +104,22 @@ cp framework/aot-base.classlist "$out/"
 # extensions' common classes (androidx/window/common) in its jar too, as AOSP builds both.
 # com.android.providers.calendar: framework/calendar-provider, the code of Calendar Storage
 # (AOSP packages/providers/CalendarProvider with frameworks/opt/calendar's calendarcommon2),
-# whose package framework/res/build.sh builds and every prefix gets preinstalled. No shared
-# library: its jar goes beside that APK, priv-app/CalendarProvider.jar, on that package's class
-# path only (crates/droiduin/src/manifest.rs).
+# whose package framework/res/build.sh builds and every prefix gets preinstalled.
+# com.android.providers.contacts: framework/contacts-provider, the code of Contacts Storage
+# (AOSP packages/providers/ContactsProvider: ContactsProvider2 and CallLogProvider), preinstalled
+# the same way. Both providers link AOSP's android-common (framework/android-common,
+# frameworks/ex/common) into their jars, as AOSP's static_libs does. No shared libraries: each
+# jar goes beside its APK (priv-app/CalendarProvider.jar, priv-app/ContactsProvider.jar), on
+# that package's class path only (crates/droiduin/src/manifest.rs).
 # A library's compile-only/ holds stand-ins (annotations) its sources need only to compile.
 libs="org.apache.http.legacy:apache-http com.android.location.provider:location-provider
 androidx.window.extensions:window-extensions androidx.window.sidecar:window-sidecar
-com.android.providers.calendar:calendar-provider"
+com.android.providers.calendar:calendar-provider
+com.android.providers.contacts:contacts-provider"
 lib_jar() { # lib_jar <lib>: where its jar goes
     case $1 in
     com.android.providers.calendar) echo "$out/priv-app/CalendarProvider.jar" ;;
+    com.android.providers.contacts) echo "$out/priv-app/ContactsProvider.jar" ;;
     *) echo "$out/$1.jar" ;;
     esac
 }
@@ -126,6 +132,7 @@ for entry in $libs; do
         srcs="$srcs framework/window-extensions/src/androidx/window/common"
         stubs=framework/window-extensions/compile-only
     fi
+    case $lib in com.android.providers.*) srcs="$srcs framework/android-common/src" ;; esac
     jar=$(lib_jar "$lib")
     rm -rf "$out/$lib" "$out/$lib.jar" "$jar" "$out/$lib.compile-only" && mkdir -p "$out/$lib"
     cp=$out/framework.jar

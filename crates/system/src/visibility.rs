@@ -20,8 +20,8 @@
 //! Google Play services and the Play Store are on a phone). Droiduin's system packages are the
 //! ones the hub's Components page installs (installer [`microg::INSTALLER`], which `droiduin
 //! install` takes only for microG's packages signed with its pinned certificate) and the
-//! preinstalled ones (`prefix::preinstalled`, Calendar Storage); an app's own `forceQueryable`
-//! counts for nothing, as on Android.
+//! preinstalled ones (`prefix::preinstalled`, Calendar and Contacts Storage); an app's own
+//! `forceQueryable` counts for nothing, as on Android.
 //!
 //! Spec: <https://developer.android.com/training/package-visibility>; AOSP
 //! `AppsFilterImpl.shouldFilterApplication` and `AppsFilterUtils.canQueryViaComponents`. Not

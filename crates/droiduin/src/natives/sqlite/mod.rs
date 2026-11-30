@@ -2,7 +2,8 @@
 //! (`libsqlite3-sys`): `SQLiteConnection` ([`connection`]), the cursor-window
 //! fill ([`window`]), `SQLiteRawStatement` ([`raw_statement`]), and
 //! `SQLiteGlobal` (process-wide setup, AOSP
-//! `core/jni/android_database_SQLiteGlobal.cpp`).
+//! `core/jni/android_database_SQLiteGlobal.cpp`). Connections get Android's
+//! SQL functions and collations ([`functions`], [`phone_numbers`]).
 //!
 //! `CursorWindow` itself is plain Java (arrays the fill writes in one call),
 //! so it has no natives.
@@ -10,6 +11,7 @@
 mod connection;
 mod error;
 mod functions;
+mod phone_numbers;
 mod raw_statement;
 mod text;
 mod window;

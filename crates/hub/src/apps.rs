@@ -1493,8 +1493,8 @@ fn add_on_tag() -> Tag {
 }
 
 /// The installed packages; none (logged) if the list is unreadable. Droiduin's preinstalled
-/// system packages (Calendar Storage) are part of Droiduin, not apps the user manages: left
-/// out, as Android's app list hides its system apps.
+/// system packages (Calendar and Contacts Storage) are part of Droiduin, not apps the user
+/// manages: left out, as Android's app list hides its system apps.
 fn read(list: &Path) -> Vec<Package> {
     let mut all = packages::read(list).unwrap_or_else(|e| {
         eprintln!("hub: {e}");

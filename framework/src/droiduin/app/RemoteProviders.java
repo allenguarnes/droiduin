@@ -237,8 +237,12 @@ final class RemoteProviders {
                 }
                 String[] columns = reply.createStringArray();
                 int count = reply.readInt();
+                Bundle extras = reply.readBundle();
                 rows = form == ROWS_IN_FD ? readRows(reply.readFileDescriptor()) : reply;
                 MatrixCursor cursor = new MatrixCursor(columns, Math.max(count, 1));
+                if (extras != null) {
+                    cursor.setExtras(extras);
+                }
                 Object[] row = new Object[columns.length];
                 for (int i = 0; i < count; i++) {
                     for (int j = 0; j < columns.length; j++) {
@@ -527,8 +531,9 @@ final class RemoteProviders {
     }
 
     /**
-     * Writes a cursor's columns, row count and rows (and closes it): the rows inline, or in a
-     * sealed memfd past {@link #INLINE_ROWS_MAX} bytes; {@code NO_CURSOR} for none.
+     * Writes a cursor's columns, row count, extras (the address book index of Contacts Storage's
+     * cursors...) and rows (and closes it): the rows inline, or in a sealed memfd past
+     * {@link #INLINE_ROWS_MAX} bytes; {@code NO_CURSOR} for none.
      */
     private static void writeCursor(Parcel p, Cursor c) throws android.system.ErrnoException,
             java.io.IOException {
@@ -544,6 +549,8 @@ final class RemoteProviders {
             p.writeInt(inline ? ROWS_INLINE : ROWS_IN_FD);
             p.writeStringArray(columns);
             p.writeInt(count);
+            Bundle extras = c.getExtras();
+            p.writeBundle(extras == null || extras.isEmpty() ? null : extras);
             if (inline) {
                 p.appendFrom(rows, 0, rows.dataSize());
                 return;

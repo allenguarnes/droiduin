@@ -1,5 +1,5 @@
 //! SQL functions and collations a connection gets beyond stock SQLite:
-//! the `LOCALIZED` and `UNICODE` collations of AOSP
+//! the `LOCALIZED`, `PHONEBOOK` and `UNICODE` collations of AOSP
 //! `external/sqlite/android/sqlite3_android.cpp`, the `REGEXP` operator of
 //! SQLite's ICU extension (`ext/icu/icu.c`, which AOSP builds in with
 //! `SQLITE_ENABLE_ICU`), and app-defined scalar and aggregate functions

@@ -17,8 +17,9 @@
 # Intent.resolveType through the app's provider, recent search suggestions (a
 # SearchRecentSuggestionsProvider of the app: saved, suggested, cleared), Android's built-in providers (contract URIs;
 # empty cursors with the default or requested columns; contract MIME types; writes dropped;
-# files never found; Calendar Storage, a real provider in its own process, refuses the app's reads
-# with its calendar permission denied), DocumentsContract URI helpers, Parcel round trips (ComponentName, Intent
+# files never found; Calendar Storage and Contacts Storage, real providers in their own
+# processes, refuse the app's calendar reads with its calendar permission denied and its call
+# log reads without the permission, and give its empty contacts), DocumentsContract URI helpers, Parcel round trips (ComponentName, Intent
 # with extras, ActivityInfo), PackageItemInfo labels and icons, UrlQuerySanitizer, CursorWindow's
 # hidden sCursorWindowSize raised by reflection, IntentFilter matching and in-process
 # broadcasts (normal, ordered with priorities one after the other in send order, abort, result
@@ -76,15 +77,15 @@ D/Content: assets open=hello assets avail=13 skip=6 rest=assets thread=deep miss
 D/Content: assets fd len=12 offset=true text=stored-bytes compressed=This file can not be opened as a file descriptor; it is probably compressed
 D/Content: raw raw note name=raw note id=raw note
 D/Content: fonts wider=true cached=true family=null weight=400 bold=true,true builder=700 font=400 missing=Font asset not found fonts/missing.ttf
-D/Content: permissions camera=0 contacts=0 audio=-1 pm=0,-1 calling=-1 callingOrSelf=0 rationale=false info=android,NameNotFound enforce=mic: Neither user 10002 nor current process has android.permission.RECORD_AUDIO.
+D/Content: permissions camera=0 contacts=0 audio=-1 pm=0,-1 calling=-1 callingOrSelf=0 rationale=false info=android,NameNotFound enforce=mic: Neither user 10003 nor current process has android.permission.RECORD_AUDIO.
 D/Content: permissions calendar=-1,true sms=-1,false notifications=-1,false posted=0
 D/Content: permissions requested
 D/Content: fillIn plain=311 act x:/y [C] pkg=p cmp=null id=id bounds=[1,2][3,4] flags=10000000 k=own f=1 forced=317 act own:/z cmp=p/.A blocked=0 selector=64 sel setPackage=IllegalArgument
 D/Content: type content=vnd.content/item explicit=text/plain file=null ifNeeded=vnd.content/item,null
 D/Content: recentSuggestions suggested=lofi beats cleared=true
 D/Content: providers uris unset=0 content://com.android.contacts/contacts content://com.android.contacts/data/phones content://call_log/calls?allow_voicemails=true content://media/external/images/media content://media/external/file/3 content://media/external/audio/playlists/2/members internal content://com.android.calendar/instances/when content://sms/inbox content://com.android.contacts/contacts/lookup/key/4
-D/Content: providers query contacts=0,true phones=0,true lookup=0,true calls=0,true images=0,true words=0,true events=SecurityException blocked=0,true sms=0,true
-D/Content: providers projection=[_id, number, custom] first=false types=vnd.android.cursor.dir/contact,vnd.android.cursor.item/contact,vnd.android.cursor.item/calls,vnd.android.cursor.dir/phone_v2,vnd.android.cursor.dir/image,vnd.android-dir/sms,vnd.android.cursor.dir/event insert=null update=0 delete=0 bulk=0 file=FileNotFound unknown=null blockedOk=false
+D/Content: providers query contacts=0,true phones=0,true lookup=0,true calls=SecurityException images=0,true words=0,true events=SecurityException blocked=0,true sms=0,true
+D/Content: providers projection=[_id, word, custom] first=false types=vnd.android.cursor.dir/contact,vnd.android.cursor.item/contact,vnd.android.cursor.item/calls,vnd.android.cursor.dir/phone_v2,vnd.android.cursor.dir/image,vnd.android-dir/sms,vnd.android.cursor.dir/event insert=null update=0 delete=0 bulk=0 file=FileNotFound unknown=null blockedOk=false
 D/Content: documents doc=content://com.x.docs/document/root%3Aa%20b id=root:a b tree=content://com.x.docs/tree/root%3A/document/root%3Ac treeId=root:,root:c isTree=true,false children=content://com.x.docs/document/d/children search=q x root=r isDocument=false bad=IllegalArgument
 D/Content: parcels cn=true null=null intent=true act.X x://y/z [cat.A] flags=10000000 extras=str,7,true selector=act.SEL activity=com.example.content.MainActivity,true,-1 left=0
 D/Content: labels app=Content activity=Content bare=com.example.content icon=true,true logo=null

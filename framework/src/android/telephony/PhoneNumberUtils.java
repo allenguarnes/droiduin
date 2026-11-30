@@ -2513,9 +2513,14 @@ public class PhoneNumberUtils {
     //==== End of utility methods used only in compareStrictly() =====
 
 
+    /**
+     * Whether the two numbers are the same number. AOSP asks libphonenumber whether they match
+     * exactly or by national number; without its metadata this makes the loose comparison
+     * {@link #compare(String, String)} makes.
+     */
     public static boolean areSamePhoneNumber(String number1,
             String number2, String defaultCountryIso) {
-        throw new droiduin.NotImplemented("android.telephony.PhoneNumberUtils#areSamePhoneNumber(java.lang.String,java.lang.String,java.lang.String)");
+        return compare(number1, number2);
     }
 
     /**

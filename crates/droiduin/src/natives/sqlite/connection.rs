@@ -18,12 +18,12 @@ use jni::sys::{jboolean, jdouble, jint, jlong, jstring};
 use libsqlite3_sys as ffi;
 
 use super::error::{throw_code, throw_db, throw_plain};
-use super::functions;
 use super::text::{
     new_string_utf16, sqlite3_bind_text16, sqlite3_column_bytes16, sqlite3_column_name16,
     sqlite3_column_text16, sqlite3_prepare16_v2, with_utf16,
 };
 use super::window::{self, FillError, Rows};
+use super::{functions, phone_numbers};
 
 /// How long a statement waits on another connection's lock before
 /// `SQLITE_BUSY` (AOSP's `BUSY_TIMEOUT_MS`).
@@ -124,6 +124,7 @@ pub(super) extern "system" fn open(
         }
         if functions::register_collation(db, c"UNICODE") != ffi::SQLITE_OK
             || functions::register_regexp(db) != ffi::SQLITE_OK
+            || phone_numbers::register(db) != ffi::SQLITE_OK
         {
             fail_open(&mut env, db, "Could not register Android SQL functions.");
             return 0;
@@ -214,7 +215,10 @@ pub(super) extern "system" fn register_localized_collators(
 ) {
     // SAFETY: live handle from Java.
     let c = unsafe { conn(ptr) };
-    if functions::register_collation(c.db, c"LOCALIZED") != ffi::SQLITE_OK {
+    // AOSP registers PHONEBOOK (Contacts Storage's sort keys) with the same collator.
+    if functions::register_collation(c.db, c"LOCALIZED") != ffi::SQLITE_OK
+        || functions::register_collation(c.db, c"PHONEBOOK") != ffi::SQLITE_OK
+    {
         throw_db(&mut env, c.db, None);
     }
 }

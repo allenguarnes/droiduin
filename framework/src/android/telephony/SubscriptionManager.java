@@ -85,7 +85,7 @@ public class SubscriptionManager {
         return java.util.Collections.emptyList();
     }
     public java.util.List<android.telephony.SubscriptionInfo> getAllSubscriptionInfoList() {
-        throw new droiduin.NotImplemented("android.telephony.SubscriptionManager#getAllSubscriptionInfoList()");
+        return java.util.Collections.emptyList();
     }
     public java.util.List<android.telephony.SubscriptionInfo> getCompleteActiveSubscriptionInfoList() {
         return java.util.Collections.emptyList();
