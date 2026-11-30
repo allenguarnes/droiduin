@@ -45,6 +45,20 @@ public class MainActivity extends Activity {
 
     static native int pipe();
 
+    /** A guest SIGSEGV handler calling {@link #probe} (see arm64test.c). */
+    static native int segvJava();
+
+    /** The system libraries through the bridge's proxies (see arm64test.c). */
+    static native int logGuest();
+
+    static native String guestAbis();
+
+    static native String asset(android.content.res.AssetManager assets);
+
+    static native int looper();
+
+    static native String gles();
+
     /** 1 when the string is null (a NullPointerException: an implicit null check once JIT-compiled). */
     static int probe(int i) {
         try {
@@ -56,6 +70,18 @@ public class MainActivity extends Activity {
 
     private static int length(String s) {
         return s.length();
+    }
+
+    /**
+     * 1 for null, else 0 (for a 2-char string): warmed up with strings only, so once compiled its null check is an
+     * implicit one that has never trapped, and the first null faults (a SIGSEGV the JVM takes).
+     */
+    static int fresh(String s) {
+        try {
+            return s.length() - 2;
+        } catch (NullPointerException e) {
+            return 1;
+        }
     }
 
     static int twice(int x) {
@@ -98,7 +124,24 @@ public class MainActivity extends Activity {
         signals += " jvm " + npes + " blocked " + probeBlocked(100000) + " gc " + garbage.length
                 + " recovered " + segvRecover() + " restored " + segvRestore();
         Log.d(TAG, signals);
-        Log.d(TAG, "usr1 " + usr1() + " pipe " + pipe());
+        int warm = 0;
+        for (int i = 0; i < 200000; i++) {
+            warm += fresh("ab");
+        }
+        Log.d(TAG, "usr1 " + usr1() + " pipe " + pipe() + " handler java " + (warm + segvJava()));
+        Log.d(TAG, "log " + (logGuest() > 0) + " asset " + asset(getAssets()) + " looper " + looper()
+                + " " + gles());
+        android.content.pm.ApplicationInfo info = getApplicationInfo();
+        String primary;
+        try {
+            primary = (String) info.getClass().getField("primaryCpuAbi").get(info);
+        } catch (ReflectiveOperationException e) {
+            primary = e.toString();
+        }
+        Log.d(TAG, "abis " + String.join(",", android.os.Build.SUPPORTED_ABIS) + " 64 "
+                + String.join(",", android.os.Build.SUPPORTED_64_BIT_ABIS) + " guest " + guestAbis()
+                + " primary " + primary + " libdir " + new java.io.File(info.nativeLibraryDir).getName()
+                + " " + new java.io.File(info.nativeLibraryDir, "libarm64test.so").isFile());
         Log.d("Arm64Perf", "100000 calls " + loopNanos / 1000 + " us");
         finish();
     }

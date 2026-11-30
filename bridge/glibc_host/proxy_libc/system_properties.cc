@@ -17,9 +17,12 @@
 // Android system properties for the guest on a host that has none.
 //
 // The store is private to the process: there is no /dev/__properties__ and no property service.
-// It starts with the entries of the file named by $BERBERIS_SYSTEM_PROPERTIES ("name=value" lines,
-// build.prop syntax) or, without one, the single entry ro.build.version.sdk. prop_info is opaque
-// to guest code (it only passes the pointers back), so it is a host type here.
+// In a host process that has system properties of its own (Droiduin's NDK shim: the app's device
+// identity), a property the store lacks is read from the host process's when first found, so the
+// guest sees the values the app's other code does. Without one it starts with the entries of the
+// file named by $BERBERIS_SYSTEM_PROPERTIES ("name=value" lines, build.prop syntax) or, without
+// one, the single entry ro.build.version.sdk. Enumeration lists only what the store holds.
+// prop_info is opaque to guest code (it only passes the pointers back), so it is a host type here.
 // API: bionic/libc/include/sys/system_properties.h.
 
 #include "system_properties.h"
@@ -34,6 +37,8 @@
 #include <memory>
 #include <mutex>
 #include <string>
+
+#include "host_process.h"
 
 namespace berberis {
 
@@ -78,10 +83,26 @@ void LoadFile(Store* store, const char* path) {
   fclose(file);
 }
 
+// The host process's own properties (host_process.h), when it has them.
+struct HostProperties {
+  using Find = const void* (*)(const char*);
+  using Read = int (*)(const void*, char*, char*);
+  Find find = HostProcessFunction<Find>("__system_property_find");
+  Read read = HostProcessFunction<Read>("__system_property_read");
+  bool available() const { return find != nullptr && read != nullptr; }
+};
+
+const HostProperties& Host() {
+  static const HostProperties host;
+  return host;
+}
+
 Store* GetStore() {
   static Store* store = [] {
     auto* s = new Store();
-    if (const char* path = getenv("BERBERIS_SYSTEM_PROPERTIES")) {
+    if (Host().available()) {
+      // filled from the host process's properties as they are found
+    } else if (const char* path = getenv("BERBERIS_SYSTEM_PROPERTIES")) {
       LoadFile(s, path);
     } else {
       auto prop = std::make_unique<PropInfo>();
@@ -138,7 +159,19 @@ const void* DoThunk___system_property_find(const char* name) {
   Store* store = GetStore();
   std::lock_guard<std::mutex> guard(store->lock);
   auto it = store->props.find(name);
-  return it != store->props.end() ? it->second.get() : nullptr;
+  if (it != store->props.end()) {
+    return it->second.get();
+  }
+  const void* host_pi = Host().available() ? Host().find(name) : nullptr;
+  if (host_pi == nullptr) {
+    return nullptr;
+  }
+  char value[kPropValueMax] = "";
+  Host().read(host_pi, nullptr, value);
+  auto prop = std::make_unique<PropInfo>();
+  prop->name = name;
+  prop->value = value;
+  return (store->props[name] = std::move(prop)).get();
 }
 
 const void* DoThunk___system_property_find_nth(uint32_t n) {
@@ -204,6 +237,7 @@ int DoThunk___system_property_set(const char* name, const char* value) {
   if (strlen(value) >= kPropValueMax && !IsReadOnly(prop_name)) {
     return -1;
   }
+  DoThunk___system_property_find(name);  // the host process's value, if it has one
   Store* store = GetStore();
   std::lock_guard<std::mutex> guard(store->lock);
   return SetLocked(store, prop_name, value);
@@ -217,6 +251,7 @@ int DoThunk___system_property_add(const char* name,
   if (name_length < 1 || (value_length >= kPropValueMax && !IsReadOnly(prop_name))) {
     return -1;
   }
+  DoThunk___system_property_find(prop_name.c_str());  // the host process's value, if it has one
   Store* store = GetStore();
   std::lock_guard<std::mutex> guard(store->lock);
   if (store->props.count(prop_name) != 0) {

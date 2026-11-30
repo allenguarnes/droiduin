@@ -43,7 +43,7 @@ cc_library_static {
 
 // Built as real shared libraries (everything else links statically): the runtime, so that the
 // runner, Droiduin's entry library and the proxy libraries the runtime dlopens share one copy of
-// it, and those themselves.
+// it, and those themselves (with the forwarding library the NDK proxies link against).
 droiduin_shared {
     name: "droiduin_shared_modules",
     modules: [
@@ -51,5 +51,16 @@ droiduin_shared {
         "libdroiduin_arm64_bridge",
         "libberberis_proxy_libc_glibc",
         "libberberis_proxy_libm_glibc",
+        "libdroiduin_ndk_forward",
+        "libberberis_proxy_libandroid_glibc",
+        "libberberis_proxy_libjnigraphics_glibc",
+        "libberberis_proxy_libnativewindow_glibc",
+        "libberberis_proxy_libEGL_glibc",
+        "libberberis_proxy_libGLESv1_CM_glibc",
+        "libberberis_proxy_libGLESv2_glibc",
+        "libberberis_proxy_libGLESv3_glibc",
+        "libberberis_proxy_libaaudio_glibc",
+        "libberberis_proxy_libOpenSLES_glibc",
+        "libberberis_proxy_libmediandk_glibc",
     ],
 }

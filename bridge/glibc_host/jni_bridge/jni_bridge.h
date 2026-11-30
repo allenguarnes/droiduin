@@ -36,13 +36,23 @@ typedef int (*droiduin_bridge_sigaction_fn)(int sig,
                                             const struct sigaction* act,
                                             struct sigaction* old);
 
+// The host process's system libraries (Droiduin's NDK shim, bionic's x86_64 ABI): the function or
+// variable `name` of `library` ("libandroid.so", ...), or null. With a null name: non-null when
+// the host process serves the whole library (the proxy for it then binds only to the host
+// process); libc.so and libm.so are not, but single libc functions may be (system properties,
+// name resolution, the allocator). Called from any thread.
+typedef void* (*droiduin_bridge_host_symbol_fn)(const char* library, const char* name);
+
 // Starts the runtime and the guest linker (/system/bin/arm64/app_process64 and linker64). Once
 // per process; null, or why it failed. Every host signal action the runtime sets goes through
 // host_sigaction, and the guest may not block the signals in unblockable (bit n-1 for signal n).
+// Guest calls into the system libraries go to host_symbol's answers, and the guest liblog's
+// messages to host_symbol("liblog.so", "__android_log_write_log_message").
 __attribute__((visibility("default")))
 const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty,
                                  droiduin_bridge_sigaction_fn host_sigaction,
-                                 uint64_t unblockable);
+                                 uint64_t unblockable,
+                                 droiduin_bridge_host_symbol_fn host_symbol);
 
 // Whether a fault (si_code > 0) at host pc on the calling thread is the guest's, for the host's
 // signal handler: the runtime's handler takes it, not the JVM's. Async-signal-safe.

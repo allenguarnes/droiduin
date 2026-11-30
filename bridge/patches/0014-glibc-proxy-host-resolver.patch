@@ -1,0 +1,205 @@
+Reason: glibc host: system libraries the host process serves (Droiduin's NDK shim: libandroid.so, libEGL.so, ...) resolve through a resolver it sets, not a host library file; proxies bind by name to their own dependencies first (RTLD_DEEPBIND); a guest stub library without a proxy loads, its functions failing by name when called
+
+--- a/frameworks/libs/binary_translation/proxy_loader/include/berberis/proxy_loader/proxy_library_builder.h
++++ b/frameworks/libs/binary_translation/proxy_loader/include/berberis/proxy_loader/proxy_library_builder.h
+@@ -35,6 +35,18 @@
+   size_t size;
+ };
+ 
++// region droiduin
++#if defined(__GLIBC__)
++// A glibc host serves some of the system libraries (libandroid.so, libEGL.so, ...) from its own
++// process rather than from host library files: the resolver gives a symbol of such a library
++// (name non-null), or non-null for a library it serves (name null); null otherwise. Set once,
++// before the first proxy library loads.
++using ProxyHostSymbolFn = void* (*)(const char* library, const char* name);
++void SetProxyHostSymbolResolver(ProxyHostSymbolFn resolver);
++void* ProxyHostSymbol(const char* library, const char* name);
++#endif
++// endregion
++
+ // TODO(eaeltsin): these are stubs used by known trampolines, consider killing!
+ void DoBadThunk();
+ void DoBadTrampoline(HostCode callee, ThreadState* state);
+@@ -125,6 +137,11 @@
+   // endregion
+ 
+  private:
++  // region droiduin - the host function or variable `name` of the library (dlsym, or the host
++  // resolver for a library it serves).
++  void* HostSymbol(const char* name) const;
++  // endregion
++
+   const char* library_name_ = nullptr;
+   size_t num_functions_ = 0;
+   const KnownTrampoline* functions_ = nullptr;
+--- a/frameworks/libs/binary_translation/proxy_loader/proxy_library_builder.cc
++++ b/frameworks/libs/binary_translation/proxy_loader/proxy_library_builder.cc
+@@ -47,6 +47,31 @@
+ 
+ namespace berberis {
+ 
++// region droiduin
++#if defined(__GLIBC__)
++namespace {
++ProxyHostSymbolFn g_host_symbol = nullptr;
++}  // namespace
++
++void SetProxyHostSymbolResolver(ProxyHostSymbolFn resolver) {
++  g_host_symbol = resolver;
++}
++
++void* ProxyHostSymbol(const char* library, const char* name) {
++  return g_host_symbol != nullptr ? g_host_symbol(library, name) : nullptr;
++}
++#endif
++
++void* ProxyLibraryBuilder::HostSymbol(const char* name) const {
++#if defined(__GLIBC__)
++  if (handle_ == nullptr) {
++    return ProxyHostSymbol(library_name_, name);
++  }
++#endif
++  return dlsym(handle_, name);
++}
++// endregion
++
+ void DoBadThunk() {
+   LOG_ALWAYS_FATAL("Bad thunk call before %p", __builtin_return_address(0));
+ }
+@@ -267,7 +292,7 @@
+       void* thunk = function.thunk;
+       if (!thunk) {
+         // Default thunk.
+-        thunk = dlsym(handle_, name);
++        thunk = HostSymbol(name);
+       }
+       if (!thunk) {
+         // Assume no thunk needed, all work is done by trampoline.
+@@ -286,7 +311,7 @@
+             extra != nullptr && extra->marshal_and_call != DoBadTrampoline) {
+           void* extra_thunk = extra->thunk;
+           if (!extra_thunk) {
+-            extra_thunk = dlsym(handle_, name);
++            extra_thunk = HostSymbol(name);
+           }
+           if (!extra_thunk) {
+             extra_thunk = reinterpret_cast<void*>(DoBadThunk);
+@@ -345,7 +370,7 @@
+   if (const KnownTrampoline* extra = FindExtraTrampoline(library_name_, name); extra != nullptr) {
+     void* thunk = extra->thunk;
+     if (!thunk) {
+-      thunk = dlsym(handle_, name);
++      thunk = HostSymbol(name);
+     }
+     if (!thunk) {
+       thunk = reinterpret_cast<void*>(DoBadThunk);
+@@ -369,7 +394,7 @@
+         // TODO(b/287342829): at the moment, all intercepted variables are assumed to be pointers!
+         TRACE("proxy library \"%s\": size mismatch for variable \"%s\"", library_name_, name);
+       }
+-      void* addr = dlsym(handle_, name);
++      void* addr = HostSymbol(name);
+       if (!addr) {
+         TRACE("proxy library \"%s\": symbol for variable \"%s\" is NULL", library_name_, name);
+       } else {
+@@ -400,19 +425,27 @@
+                                 size_t size_data_symbols,
+                                 const KnownVariable* variables) {
+ #if defined(__GLIBC__)
+-  // Host libraries have glibc sonames ("libc.so" is a linker script) and glibc's dlopen needs a
+-  // binding mode. Libraries with no glibc counterpart resolve nothing: their proxies carry
+-  // explicit thunks.
+-  const char* host_name = strcmp(library_name, "libc.so") == 0   ? "libc.so.6"
+-                          : strcmp(library_name, "libm.so") == 0 ? "libm.so.6"
+-                                                                 : library_name;
+-  handle_ = dlopen(host_name, RTLD_NOW | RTLD_GLOBAL);
++  // region droiduin - a library the host process serves resolves through it (handle_ stays
++  // null); no host library file of that name is opened.
++  if (ProxyHostSymbol(library_name, nullptr) == nullptr) {
++    // Host libraries have glibc sonames ("libc.so" is a linker script) and glibc's dlopen needs
++    // a binding mode. Libraries with no glibc counterpart resolve nothing: their proxies carry
++    // explicit thunks.
++    const char* host_name = strcmp(library_name, "libc.so") == 0   ? "libc.so.6"
++                            : strcmp(library_name, "libm.so") == 0 ? "libm.so.6"
++                                                                   : library_name;
++    handle_ = dlopen(host_name, RTLD_NOW | RTLD_GLOBAL);
++    if (!handle_) {
++      LOG_ALWAYS_FATAL("dlopen failed: %s: %s", library_name, dlerror());
++    }
++  }
++  // endregion
+ #else
+   handle_ = dlopen(library_name, RTLD_GLOBAL);
+-#endif
+   if (!handle_) {
+     LOG_ALWAYS_FATAL("dlopen failed: %s: %s", library_name, dlerror());
+   }
++#endif
+ 
+   library_name_ = library_name;
+   num_functions_ = size_translation;
+--- a/frameworks/libs/binary_translation/proxy_loader/proxy_loader.cc
++++ b/frameworks/libs/binary_translation/proxy_loader/proxy_loader.cc
+@@ -20,12 +20,14 @@
+ 
+ #include <map>
+ #include <mutex>
++#include <set>
+ #include <string>
+ 
+ #include "berberis/base/checks.h"
+ #include "berberis/base/forever_alloc.h"
+ #include "berberis/base/tracing.h"
+ #include "berberis/proxy_loader/proxy_library_builder.h"
++#include "berberis/runtime_primitives/host_function_wrapper_impl.h"  // MakeTrampolineCallable
+ 
+ namespace berberis {
+ 
+@@ -38,7 +40,15 @@
+   std::string proxy_name = proxy_prefix;
+   proxy_name += library_name;
+ 
++#if defined(__GLIBC__)
++  // region droiduin - a proxy binds the host functions it calls by name to its own dependencies
++  // first: the host process may have libraries of the same names loaded globally (the host's
++  // libEGL), which are not the ones the proxy stands for.
++  void* proxy = dlopen(proxy_name.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
++  // endregion
++#else
+   void* proxy = dlopen(proxy_name.c_str(), RTLD_NOW | RTLD_LOCAL);
++#endif
+   if (!proxy) {
+     TRACE("proxy library \"%s\" not found", proxy_name.c_str());
+     return false;
+@@ -70,10 +80,30 @@
+   using Libraries = std::map<std::string, ProxyLibraryBuilder>;
+   static auto* g_libraries = NewForever<Libraries>();
+ 
++#if defined(__GLIBC__)
++  // region droiduin - a guest stub library binds all its symbols when it loads, used or not: one
++  // the host has no proxy for (libandroid_runtime.so, which libandroid.so needs) still loads,
++  // and its functions fail, naming themselves, only when called.
++  static auto* g_no_proxy = NewForever<std::set<std::string>>();
++  if (g_no_proxy->count(library_name) != 0) {
++    MakeTrampolineCallable(addr, false, DoBadTrampoline, name, name);
++    return;
++  }
++  auto res = g_libraries->insert({library_name, {}});
++  if (res.second && !LoadProxyLibrary(&res.first->second, library_name, proxy_prefix)) {
++    TRACE("no proxy library for \"%s\": its functions are unavailable", library_name);
++    g_libraries->erase(res.first);
++    g_no_proxy->insert(library_name);
++    MakeTrampolineCallable(addr, false, DoBadTrampoline, name, name);
++    return;
++  }
++  // endregion
++#else
+   auto res = g_libraries->insert({library_name, {}});
+   if (res.second && !LoadProxyLibrary(&res.first->second, library_name, proxy_prefix)) {
+     FATAL("Unable to load library \"%s\" (upon using symbol \"%s\")", library_name, name);
+   }
++#endif
+ 
+   res.first->second.InterceptSymbol(addr, name);
+ }

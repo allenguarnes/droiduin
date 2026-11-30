@@ -21,6 +21,8 @@
 //  - AI_* and NI_* flag bits, and EAI_* codes (bionic positive, glibc negative).
 // Results are copied into guest-layout nodes owned by this file, so freeaddrinfo() never hands a
 // glibc list to the guest. sockaddr and hostent are identical on both sides (kernel layouts).
+// A host process with these functions in bionic's ABI (Droiduin's NDK shim) serves getaddrinfo,
+// freeaddrinfo and getnameinfo instead, so the guest resolves names as its native code does.
 
 #include "netdb_thunks.h"
 
@@ -32,10 +34,28 @@
 #include <cstring>
 
 #include "berberis/guest_os_primitives/bionic_host_thread.h"
+#include "host_process.h"
 
 namespace berberis {
 
 namespace {
+
+// The host process's resolver functions with bionic's ABI, when it has them (host_process.h):
+// they translate addrinfo, flags and codes themselves, so the guest's arguments and results pass
+// through as they are. Results of one side are freed by the same side.
+struct HostNetdb {
+  using GetAddrInfo = int (*)(const char*, const char*, const BionicAddrinfo*, BionicAddrinfo**);
+  using FreeAddrInfo = void (*)(BionicAddrinfo*);
+  using GetNameInfo = int (*)(const sockaddr*, socklen_t, char*, size_t, char*, size_t, int);
+  GetAddrInfo getaddrinfo = HostProcessFunction<GetAddrInfo>("getaddrinfo");
+  FreeAddrInfo freeaddrinfo = HostProcessFunction<FreeAddrInfo>("freeaddrinfo");
+  GetNameInfo getnameinfo = HostProcessFunction<GetNameInfo>("getnameinfo");
+};
+
+const HostNetdb& Host() {
+  static const HostNetdb host;
+  return host;
+}
 
 constexpr int kBionicAiPassive = 0x1;
 constexpr int kBionicAiCanonname = 0x2;
@@ -156,6 +176,13 @@ int DoThunk_getaddrinfo(const char* node,
                         const char* service,
                         const BionicAddrinfo* hints,
                         BionicAddrinfo** result) {
+  if (Host().getaddrinfo != nullptr) {
+    int error = Host().getaddrinfo(node, service, hints, result);
+    if (error == kBionicEaiSystem) {
+      CurrentBionicHostThread()->thread.errno_value = errno;
+    }
+    return error;
+  }
   addrinfo host_hints{};
   int guest_flags = 0;
   if (hints != nullptr) {
@@ -201,6 +228,10 @@ int DoThunk_android_getaddrinfofornetcontext(const char* node,
 }
 
 void DoThunk_freeaddrinfo(BionicAddrinfo* info) {
+  if (Host().freeaddrinfo != nullptr) {
+    Host().freeaddrinfo(info);
+    return;
+  }
   while (info != nullptr) {
     BionicAddrinfo* next = info->ai_next;
     free(info);
@@ -240,6 +271,13 @@ int DoThunk_getnameinfo(const sockaddr* addr,
                         char* service,
                         size_t service_len,
                         int flags) {
+  if (Host().getnameinfo != nullptr) {
+    int error = Host().getnameinfo(addr, addr_len, host, host_len, service, service_len, flags);
+    if (error == kBionicEaiSystem) {
+      CurrentBionicHostThread()->thread.errno_value = errno;
+    }
+    return error;
+  }
   int host_flags = 0;
   host_flags |= (flags & kBionicNiNofqdn) ? NI_NOFQDN : 0;
   host_flags |= (flags & kBionicNiNumerichost) ? NI_NUMERICHOST : 0;

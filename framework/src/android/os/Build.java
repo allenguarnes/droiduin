@@ -20,7 +20,7 @@ public class Build {
     public static final String BOOTLOADER = getString("ro.bootloader", UNKNOWN);
     public static final String BRAND = getString("ro.product.brand", "droiduin");
     @Deprecated public static final String CPU_ABI = getString("ro.product.cpu.abi", "x86_64");
-    @Deprecated public static final String CPU_ABI2 = "";
+    @Deprecated public static final String CPU_ABI2 = secondAbi();
     public static final String DEVICE = getString("ro.product.device", "droiduin");
     public static final String DISPLAY = getString("ro.build.display.id", "droiduin");
     public static final String FINGERPRINT = getString("ro.build.fingerprint",
@@ -38,8 +38,10 @@ public class Build {
     public static final String SOC_MANUFACTURER = getString("ro.soc.manufacturer", UNKNOWN);
     public static final String SOC_MODEL = getString("ro.soc.model", UNKNOWN);
     public static final String[] SUPPORTED_32_BIT_ABIS = {};
-    public static final String[] SUPPORTED_64_BIT_ABIS = {CPU_ABI};
-    public static final String[] SUPPORTED_ABIS = {CPU_ABI};
+    // As AOSP: from the ABI list properties (a process the arm64 bridge runs lists arm64-v8a
+    // first, then the host's).
+    public static final String[] SUPPORTED_64_BIT_ABIS = getStringList("ro.product.cpu.abilist64", CPU_ABI);
+    public static final String[] SUPPORTED_ABIS = getStringList("ro.product.cpu.abilist", CPU_ABI);
     public static final String TAGS = getString("ro.build.tags", "release-keys");
     public static final long TIME = 0L;
     public static final String TYPE = getString("ro.build.type", "user");
@@ -50,6 +52,18 @@ public class Build {
     /** System property {@code property}, or {@code def} when it is unset. */
     private static String getString(String property, String def) {
         return SystemProperties.get(property, def);
+    }
+
+    /** The second ABI of the device's list, or "" (AOSP's CPU_ABI2). */
+    private static String secondAbi() {
+        String[] abis = getStringList("ro.product.cpu.abilist", CPU_ABI);
+        return abis.length > 1 ? abis[1] : "";
+    }
+
+    /** The comma-separated list in system property {@code property}, or {@code def} alone. */
+    private static String[] getStringList(String property, String def) {
+        String value = SystemProperties.get(property, "");
+        return value.isEmpty() ? new String[] {def} : value.split(",");
     }
     public static int getBackportedFixStatus(long p0) {
         throw new droiduin.NotImplemented("android.os.Build#getBackportedFixStatus(long)");

@@ -521,6 +521,7 @@ pub fn run(args: &[String]) -> Result<()> {
     live_settings::set_package(manifest.package.clone());
     crate::device::init(
         live_settings::with(|s| s.permissions.device(&manifest.package)).unwrap_or_default(),
+        crate::arm64_bridge::for_app(&app_dir).is_some(),
     );
 
     let mut launcher_args = vec![

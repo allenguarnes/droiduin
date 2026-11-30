@@ -1,0 +1,21 @@
+Reason: JVM host: keep the host's claimed signals unblocked while a guest signal handler runs (a guest SIGSEGV handler calling into Java takes the JVM's implicit null-check faults)
+
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling_arch.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling_arch.cc
+@@ -51,6 +51,16 @@
+   if ((sa->sa_flags & SA_NODEFER) == 0u) {
+     HostSigaddset(&block_mask, info->si_signo);
+   }
++  // region droiduin - the host's claimed signals stay unblocked while the guest handler runs, as
++  // they do for the guest's own rt_sigprocmask (kernel_api/runtime_bridge.cc): a guest handler
++  // that calls into the JVM would otherwise be killed by its first implicit null check.
++#if !defined(__BIONIC__)
++  for (uint64_t unblockable = HostUnblockableSignals(); unblockable != 0;
++       unblockable &= unblockable - 1) {
++    sigdelset(&block_mask, __builtin_ctzll(unblockable) + 1);
++  }
++#endif
++  // endregion
+   ScopedSignalBlocker signal_blocker(&block_mask);
+ 
+   // Save state to ucontext.

@@ -33,6 +33,20 @@
 //! runtime's handler gets those the runtime claims ([`is_guest_fault`]) and those sent by a
 //! process or thread, and the guest can't block the JVM's signals.
 //!
+//! **System libraries.** The guest's system libraries (libandroid, libEGL, the GLES ones,
+//! libjnigraphics, libnativewindow, libaaudio, libOpenSLES, libmediandk) are Berberis' stubs,
+//! whose proxies call the NDK shim, as an x86_64 library of the app would ([`host_symbol`]):
+//! guest functions handed to them (looper and debug callbacks) are wrapped by the proxies' own
+//! trampolines. The guest libc proxy takes system properties, name resolution and the
+//! allocator from the shim too, and the guest liblog logs through the shim's logger. Guest
+//! stub libraries without a proxy (libandroid_runtime, libvulkan, libcamera2ndk, ...) load,
+//! and their functions abort, named, when called.
+//!
+//! **Identity.** A bridged process reports `arm64-v8a` first among its ABIs
+//! (`crate::device`), so `Build.SUPPORTED_ABIS`, the `ro.product.cpu.abi*` properties and
+//! `ApplicationInfo.primaryCpuAbi` agree with the libraries it runs. An app installed bridged
+//! doesn't start without the bridge ([`UNAVAILABLE`]); its libraries stay.
+//!
 //! A bridged process reserves tens of GB of address space, which makes a core dump take
 //! many seconds: its core size limit is set to 0 when the runtime starts.
 
@@ -62,6 +76,11 @@ const SWITCH: &str = "DROIDUIN_ARM64_BRIDGE";
 /// The first line of a library dir's stamp when its libraries are [`ABI`]'s.
 pub(crate) const STAMP: &str = "abi arm64-v8a\n";
 
+/// Why an app installed to run through the bridge doesn't start without it.
+pub(crate) const UNAVAILABLE: &str = "the app's native code is for ARM (arm64-v8a) only and \
+    runs through ARM translation, which is not available: the arm64 bridge component is not \
+    installed or not enabled";
+
 /// The component's entry library, in its `lib/`.
 const ENTRY: &str = "lib/libdroiduin_arm64_bridge.so";
 
@@ -80,10 +99,11 @@ pub(crate) fn installed() -> Option<PathBuf> {
 }
 
 /// The installed bridge, when the app at `app_dir` runs through it (its extracted libraries
-/// are [`ABI`]'s).
+/// are [`ABI`]'s). Without a usable bridge this reads no file.
 pub(crate) fn for_app(app_dir: &Path) -> Option<PathBuf> {
+    let dir = installed()?;
     let stamp = fs::read_to_string(app_dir.join("lib/.stamp")).ok()?;
-    stamp.starts_with(STAMP).then(installed).flatten()
+    stamp.starts_with(STAMP).then_some(dir)
 }
 
 /// Where a bridged app's view shows the guest system of the bridge at `dir`: (host path,
@@ -125,7 +145,8 @@ struct Api {
 type MethodShorty = unsafe extern "C" fn(*mut JNIEnv, jmethodID) -> *const c_char;
 type HostSigaction =
     unsafe extern "C" fn(libc::c_int, *const libc::sigaction, *mut libc::sigaction) -> libc::c_int;
-type Init = unsafe extern "C" fn(MethodShorty, HostSigaction, u64) -> *const c_char;
+type HostSymbol = unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void;
+type Init = unsafe extern "C" fn(MethodShorty, HostSigaction, u64, HostSymbol) -> *const c_char;
 
 /// The runtime's `droiduin_bridge_is_guest_fault` ([`IsGuestFault`]), set before the runtime
 /// starts (its handlers are in place from then on); 0 in every process without the runtime.
@@ -285,12 +306,39 @@ fn start(vm: *mut JavaVM) -> Result<Api, String> {
             method_shorty,
             crate::ndk::shim::bridge_sigaction,
             crate::ndk::shim::jvm_claimed_signals(),
+            host_symbol,
         );
         if !error.is_null() {
             return Err(CStr::from_ptr(error).to_string_lossy().into_owned());
         }
         Ok(api)
     }
+}
+
+/// The guest system libraries' host side, for the runtime (`droiduin_bridge_host_symbol_fn`):
+/// what the NDK shim binds `name` of the system library `library` to, the same binding an
+/// x86_64 library of the app gets, or null. With a null `name`, non-null when the shim serves
+/// the whole library: every system library it has but libc, libm and libdl, whose proxies are
+/// the runtime's own (they ask for single functions: system properties, name resolution, the
+/// allocator).
+unsafe extern "C" fn host_symbol(library: *const c_char, name: *const c_char) -> *mut c_void {
+    // SAFETY: the runtime passes a C string library name.
+    let library = unsafe { CStr::from_ptr(library) }.to_bytes();
+    let Some(lib) = std::str::from_utf8(library)
+        .ok()
+        .and_then(crate::ndk::shim::system_lib)
+    else {
+        return ptr::null_mut();
+    };
+    if name.is_null() {
+        return match lib.name {
+            "libc.so" | "libm.so" | "libdl.so" => ptr::null_mut(),
+            _ => ptr::from_ref(lib).cast_mut().cast(),
+        };
+    }
+    // SAFETY: a non-null name is a C string.
+    let name = unsafe { CStr::from_ptr(name) }.to_bytes();
+    crate::ndk::shim::lookup(lib, name).map_or(ptr::null_mut(), |a| a as *mut c_void)
 }
 
 /// ART's shorty of a method descriptor: the return type, then the parameters, every

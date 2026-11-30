@@ -4,8 +4,10 @@
 #   sh bridge/package.sh        -> $W/component/<version>/ and
 #                                  $W/component/droiduin-arm64-bridge-<version>-x86_64.tar.zst (+ .sha256)
 # Contents:
-#   lib/      the host runtime (x86_64, glibc): libberberis_arm64.so, its libc and libm proxies,
-#             and Droiduin's entry library libdroiduin_arm64_bridge.so, without debug info
+#   lib/      the host runtime (x86_64, glibc): libberberis_arm64.so, its proxy libraries (libc,
+#             libm, and the NDK libraries Droiduin's NDK shim serves, with their forwarding
+#             library libdroiduin_ndk_forward.so), and Droiduin's entry library
+#             libdroiduin_arm64_bridge.so, without debug info
 #   system/   the guest's arm64 bionic system, shown at /system in a bridged app's sandbox
 #             (bin/arm64, lib64/arm64, etc/ld.config.arm64.txt): Digitalis' prebuilts for the
 #             pinned commit, less the 7 libraries its CI takes from an Android image
@@ -16,12 +18,12 @@ set -eu
 B=$(cd "$(dirname "$0")" && pwd)
 W=${DROIDUIN_BRIDGE_DIR:-$(dirname "$B")/target/bridge}
 # Bump with every change to what the component contains (build.sh's pins, patches/, glibc_host/).
-VERSION=0.2.0+digitalis.5d66dd11
+VERSION=0.3.0+digitalis.5d66dd11
 OUT=$W/out; GSYS=$W/guest_system
 [ -f "$OUT/lib/libdroiduin_arm64_bridge.so" ] && [ -f "$GSYS/.done" ] || { echo "package: run bridge/build.sh first" >&2; exit 1; }
 C=$W/component; D=$C/$VERSION
 rm -rf "$D"; mkdir -p "$D/lib"
-for l in libberberis_arm64 libberberis_proxy_libc libberberis_proxy_libm libdroiduin_arm64_bridge; do
+for l in libberberis_arm64 libdroiduin_arm64_bridge libdroiduin_ndk_forward $(cd "$OUT/lib" && ls libberberis_proxy_*.so | sed 's/\.so$//'); do
   llvm-strip --strip-debug -o "$D/lib/$l.so" "$OUT/lib/$l.so"; done
 cp -r "$GSYS/system" "$D/system"
 cp "$GSYS/LICENSE" "$GSYS/MANIFEST.txt" "$GSYS/SOURCES.json" "$D/"

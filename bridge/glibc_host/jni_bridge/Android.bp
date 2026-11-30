@@ -19,6 +19,7 @@ cc_library_shared {
         "libberberis_guest_state_headers",
         "libberberis_jni_headers",
         "libberberis_native_bridge_headers",
+        "libberberis_proxy_loader_headers",
         "libberberis_runtime_headers",
         "libberberis_runtime_library_headers",
         "libberberis_runtime_primitives_headers",
