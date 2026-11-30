@@ -58,6 +58,7 @@ mod dns;
 mod host_local;
 mod inside;
 mod link;
+mod message;
 mod pending;
 mod relocate;
 mod seccomp;
@@ -201,6 +202,12 @@ pub(super) fn leave() -> io::Result<()> {
 /// An app process (after no-new-privileges): installs the filter and hands its listener and
 /// a question socket to the broker. When PID 1 made no namespace, the filter with sockets
 /// the kernel makes (none without the INTERNET permission, `internet`).
+///
+/// The filter sends `sendmsg()` to the broker, which doesn't have the listener yet, so the
+/// listener can't go in one: the process sends a pidfd of itself and the question socket
+/// first, then installs the filter and names the listener's number on the question socket
+/// (a plain send, which the filter lets run); the broker takes it from the process
+/// (`pidfd_getfd`) and answers `ok`.
 pub(super) fn enter(internet: bool) -> io::Result<()> {
     let Some(channel) = CHANNEL.get() else {
         if seccomp::ARCH.is_some() {
@@ -208,11 +215,28 @@ pub(super) fn enter(internet: bool) -> io::Result<()> {
         }
         return Ok(());
     };
+    // SAFETY: pidfd_open(2) of this process; the result is checked.
+    let me = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) };
+    if me < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new descriptor nothing else owns.
+    let me = unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(me as i32) };
+    let (mine, theirs) = seqpacket()?;
+    send(channel, b"app", &[me.as_fd(), theirs.as_fd()])?;
+    drop((me, theirs));
     let Some(listener) = seccomp::install(seccomp::Mode::Brokered)? else {
         return Err(io::Error::other("no seccomp listener"));
     };
-    let (mine, theirs) = seqpacket()?;
-    send(channel, b"app", &[listener.as_fd(), theirs.as_fd()])?;
+    send(
+        &mine,
+        format!("listener {}", listener.as_raw_fd()).as_bytes(),
+        &[],
+    )?;
+    match receive(&mine)?.0.as_slice() {
+        b"ok" => {}
+        _ => return Err(io::Error::other("the broker did not take the listener")),
+    }
     let _ = QUESTIONS.set(Mutex::new(mine));
     Ok(())
 }
@@ -319,8 +343,13 @@ fn socket(domain: libc::c_int, kind: libc::c_int, protocol: libc::c_int) -> io::
     Ok(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) })
 }
 
-/// Sends one message with `fds` on `socket`.
+/// Sends one message with `fds` on `socket` (without descriptors a plain send, which an app
+/// process's filter lets run; `sendmsg()` goes to the broker).
 fn send(socket: &OwnedFd, msg: &[u8], fds: &[BorrowedFd]) -> io::Result<()> {
+    if fds.is_empty() {
+        rustix::net::send(socket, msg, SendFlags::NOSIGNAL)?;
+        return Ok(());
+    }
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
     let mut control = SendAncillaryBuffer::new(&mut space);
     if !fds.is_empty() {

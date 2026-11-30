@@ -6,9 +6,10 @@
 //!
 //! Messages on the channel: `init` from PID 1 with the app namespace's rtnetlink, IPv4 and
 //! IPv6 sockets (answered `ok` once its links are set up, or with the error); `app` from
-//! each app process with its seccomp listener and its question socket. On a question
-//! socket: `watch` with a descriptor to write to after each change, or a question for
-//! `natives::network::answer`.
+//! each app process with a pidfd of itself and its question socket. On a question socket:
+//! first `listener <fd>`, its seccomp listener's number, which the broker takes from the
+//! process (answered `ok`; see `super::enter`), then `watch` with a descriptor to write to
+//! after each change, or a question for `natives::network::answer`.
 //!
 //! It serves the app's DNS ([`Resolver`], `super::dns`; once PID 1's helper in the app's
 //! namespace is there) and keeps the app's resolv.conf naming it (with the covering VPN's
@@ -93,6 +94,8 @@ pub(in crate::sandbox) struct Broker {
     settle: Option<Instant>,
     listeners: Vec<OwnedFd>,
     questions: Vec<OwnedFd>,
+    /// For each question socket, its process (a pidfd) until it named its listener.
+    joining: Vec<Option<OwnedFd>>,
     watches: Vec<OwnedFd>,
     /// The app's network settings.
     network: Network,
@@ -259,6 +262,7 @@ impl Broker {
             settle: None,
             listeners: Vec::new(),
             questions: Vec::new(),
+            joining: Vec::new(),
             watches: Vec::new(),
             local: HostLocal::read(),
             apps: Listeners::new(apps),
@@ -408,6 +412,7 @@ impl Broker {
         }
         for i in gone.into_iter().rev() {
             self.questions.remove(i);
+            self.joining.remove(i);
         }
         // Polled before this round's new ones were added.
         let ready: Vec<bool> = fds.map(|f| f.revents != 0).collect();
@@ -464,10 +469,11 @@ impl Broker {
                     let _ = super::send(channel, reply.as_bytes(), &[]);
                 }
             }
+            // Its listener comes next, on the question socket (`super::enter`).
             b"app" => {
-                if let (Some(listener), Some(questions)) = (next(), next()) {
-                    self.listeners.push(listener);
+                if let (Some(process), Some(questions)) = (next(), next()) {
                     self.questions.push(questions);
+                    self.joining.push(Some(process));
                 }
             }
             b"" => {
@@ -586,7 +592,32 @@ impl Broker {
         if msg.is_empty() && fds.is_empty() {
             return false;
         }
-        let reply = if msg == b"watch" {
+        let reply = if let Some(process) = self.joining[i].take() {
+            // The process's first message names its seccomp listener.
+            let listener = std::str::from_utf8(&msg)
+                .ok()
+                .and_then(|m| m.strip_prefix("listener "))
+                .and_then(|n| n.parse::<i32>().ok())
+                .and_then(|n| {
+                    // SAFETY: pidfd_getfd(2) with integer arguments; the result is checked.
+                    let fd =
+                        unsafe { libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), n, 0) };
+                    // SAFETY: a new descriptor nothing else owns.
+                    (fd >= 0).then(|| unsafe {
+                        <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32)
+                    })
+                });
+            match listener {
+                Some(listener) => {
+                    self.listeners.push(listener);
+                    b"ok".to_vec()
+                }
+                None => {
+                    eprintln!("W/droiduin: network broker: an app process's listener not taken");
+                    return false;
+                }
+            }
+        } else if msg == b"watch" {
             // Past the limit the descriptor is dropped: that watch ends at once.
             if self.watches.len() < MAX_WATCHES {
                 self.watches.extend(fds.pop());

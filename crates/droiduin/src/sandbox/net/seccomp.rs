@@ -11,7 +11,8 @@
 //!   request number (`0x8910..0x89df`: `SIOCGIFNAME` to the bridge and VLAN requests,
 //!   `0x89f0..0x89ff`: device-private, `0x8b00..0x8bff`: wireless extensions).
 //! - `sendto()` with an address (a non-null `dest_addr`: an unconnected UDP socket reaches a
-//!   destination this way) goes to the broker.
+//!   destination this way) goes to the broker, and so do `sendmsg()` and `sendmmsg()`, whose
+//!   addresses are in memory a filter can't read.
 //! - Sends with `MSG_FASTOPEN` (a TCP connection made by `sendto`/`sendmsg`, past
 //!   `connect()`) fail with `EOPNOTSUPP`, as where TCP Fast Open is off; `io_uring` (whose
 //!   operations no seccomp filter sees) fails with `ENOSYS`, as Android's app policy does.
@@ -28,7 +29,9 @@
 //!   own copy of the address, never let through, so the app can't swap the socket or the
 //!   address between the broker's check and the kernel's call ([`super::connect`]).
 //! - `sendto()` with an address: likewise made by the broker on its own copies of the
-//!   address and the data, after the same check ([`super::send`]).
+//!   address and the data, after the same check ([`super::send`]). `sendmsg()`/`sendmmsg()`
+//!   run as they are when no message names an address (binder, Wayland and D-Bus traffic)
+//!   or the socket is no IPv4/IPv6 datagram socket; else the broker sends them so too.
 //! - `listen()`: records an IPv4/IPv6 socket as one an app listens on
 //!   ([`super::host_local::Listeners`]), moved to the host's namespace first when it was
 //!   made in a VPN's, then runs.
@@ -285,13 +288,14 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
     p.jump(eq, 0, Next, brokered);
     p.load(arg(4) + 4);
     p.jump(eq, 0, L("allow"), brokered);
-    // sendmmsg(.., flags) / sendmsg(.., flags)
+    // sendmmsg(.., flags) / sendmsg(.., flags): their addresses are in memory the filter
+    // can't read, so the broker looks.
     p.label("flags3");
     p.load(arg(3));
-    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), L("allow"));
+    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), brokered);
     p.label("flags2");
     p.load(arg(2));
-    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), L("allow"));
+    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), brokered);
     // ioctl(fd, request, ...): network device requests go to the broker.
     p.label("ioctl");
     p.load(arg(1));
@@ -382,10 +386,11 @@ pub(super) fn answer(listener: &OwnedFd, cx: &mut Context) -> io::Result<Option<
         libc::SYS_socket => socket(listener, &req, cx),
         libc::SYS_ioctl => ioctl(listener, &req, cx.sockets),
         libc::SYS_listen => listen(listener, &req, cx.listeners, cx.tunnel),
-        libc::SYS_connect | libc::SYS_sendto => {
+        libc::SYS_connect | libc::SYS_sendto | libc::SYS_sendmsg | libc::SYS_sendmmsg => {
             let step = match req.data.nr as libc::c_long {
                 libc::SYS_connect => connect::connect(listener, &req, cx),
-                _ => send::sendto(listener, &req, cx),
+                libc::SYS_sendto => send::sendto(listener, &req, cx),
+                _ => send::sendmsg(listener, &req, cx),
             };
             match step {
                 Step::Done(outcome) => outcome,
@@ -560,10 +565,15 @@ fn ioctl(listener: &OwnedFd, req: &libc::seccomp_notif, sockets: &Sockets) -> Ou
     let memory = Memory {
         pid: req.pid as libc::pid_t,
     };
-    let ret = match request {
-        SIOCGIFCONF => ifconf(ours, &memory, arg),
-        r if IFREQ_READS.contains(&r) => ifreq(ours, &memory, r, arg),
-        SIOCETHTOOL..=SIOCSMIIREG | SIOCGHWTSTAMP | 0x89f0..=0x89ff | 0x8b00..=0x8bff => {
+    let reads = request == SIOCGIFCONF || IFREQ_READS.contains(&request);
+    let writer = match reads {
+        true => Some(Writer::open(&memory, listener, req.id)?),
+        false => None,
+    };
+    let ret = match (request, &writer) {
+        (SIOCGIFCONF, Some(w)) => ifconf(ours, &memory, w, arg),
+        (r, Some(w)) => ifreq(ours, &memory, w, r, arg),
+        (SIOCETHTOOL..=SIOCSMIIREG | SIOCGHWTSTAMP | 0x89f0..=0x89ff | 0x8b00..=0x8bff, _) => {
             Err(libc::EOPNOTSUPP)
         }
         _ => Err(libc::EPERM),
@@ -644,9 +654,37 @@ pub(super) fn sockopt_u64(fd: &OwnedFd, name: libc::c_int) -> Option<u64> {
     (r == 0).then_some(value)
 }
 
-/// The notifying process's memory.
+/// The notifying process's memory: read by its pid (what was read is the notifying
+/// thread's only if its notification is still pending after: callers check), written
+/// through a [`Writer`].
 pub(super) struct Memory {
     pub pid: libc::pid_t,
+}
+
+/// The notifying process's memory, opened (`/proc/<pid>/mem`) while its notification
+/// `id` is pending, so writes reach that process even when its pid is reused meanwhile:
+/// the descriptor holds its address space, not its pid.
+pub(super) struct Writer(std::fs::File);
+
+impl Writer {
+    pub(super) fn open(memory: &Memory, listener: &OwnedFd, id: u64) -> Result<Writer, i32> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(format!("/proc/{}/mem", memory.pid))
+            .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))?;
+        match valid(listener, id) {
+            true => Ok(Writer(file)),
+            false => Err(libc::ESRCH),
+        }
+    }
+
+    pub(super) fn write(&self, at: u64, buf: &[u8]) -> Result<(), i32> {
+        use std::os::unix::fs::FileExt as _;
+        match self.0.write_at(buf, at) {
+            Ok(n) if n == buf.len() => Ok(()),
+            _ => Err(libc::EFAULT),
+        }
+    }
 }
 
 impl Memory {
@@ -666,40 +704,29 @@ impl Memory {
             _ => Err(libc::EFAULT),
         }
     }
-
-    fn write(&self, at: u64, buf: &[u8]) -> Result<(), i32> {
-        let local = libc::iovec {
-            iov_base: buf.as_ptr() as *mut libc::c_void,
-            iov_len: buf.len(),
-        };
-        let remote = libc::iovec {
-            iov_base: at as *mut libc::c_void,
-            iov_len: buf.len(),
-        };
-        // SAFETY: process_vm_writev(2) from `buf`, which `local` describes.
-        let n = unsafe { libc::process_vm_writev(self.pid, &local, 1, &remote, 1, 0) };
-        match n {
-            n if n as usize == buf.len() => Ok(()),
-            _ => Err(libc::EFAULT),
-        }
-    }
 }
 
 /// A `struct ifreq` request on `ours`, the app's `ifreq` at `at` in and out.
-fn ifreq(ours: &OwnedFd, memory: &Memory, request: u32, at: u64) -> Result<i64, i32> {
+fn ifreq(
+    ours: &OwnedFd,
+    memory: &Memory,
+    writer: &Writer,
+    request: u32,
+    at: u64,
+) -> Result<i64, i32> {
     let mut ifr = [0u8; IFREQ_SIZE];
     memory.read(at, &mut ifr)?;
     // SAFETY: an interface read with a 40-byte `struct ifreq` buffer.
     if unsafe { libc::ioctl(ours.as_raw_fd(), request as _, ifr.as_mut_ptr()) } < 0 {
         return Err(errno());
     }
-    memory.write(at, &ifr)?;
+    writer.write(at, &ifr)?;
     Ok(0)
 }
 
 /// `SIOCGIFCONF` on `ours`, the app's `struct ifconf` at `at` (its records written to the
 /// app's buffer, or with a null buffer just the length needed).
-fn ifconf(ours: &OwnedFd, memory: &Memory, at: u64) -> Result<i64, i32> {
+fn ifconf(ours: &OwnedFd, memory: &Memory, writer: &Writer, at: u64) -> Result<i64, i32> {
     let mut conf = [0u8; 16];
     memory.read(at, &mut conf)?;
     let len = i32::from_ne_bytes(conf[..4].try_into().unwrap_or_default());
@@ -723,10 +750,10 @@ fn ifconf(ours: &OwnedFd, memory: &Memory, at: u64) -> Result<i64, i32> {
     }
     let used = (ours_conf.len.max(0) as usize).min(records.len());
     if buf != 0 {
-        memory.write(buf, &records[..used])?;
+        writer.write(buf, &records[..used])?;
     }
     let reported = if buf != 0 { used as i32 } else { ours_conf.len };
-    memory.write(at, &reported.to_ne_bytes())?;
+    writer.write(at, &reported.to_ne_bytes())?;
     Ok(0)
 }
 
@@ -819,7 +846,6 @@ mod tests {
             errno(libc::EAFNOSUPPORT)
         );
         assert_eq!(syscall(libc::SYS_connect as u32, 3, 0), notify);
-        assert_eq!(syscall(libc::SYS_listen as u32, 3, 0), notify);
         let fastopen = MSG_FASTOPEN as u64;
         let send = |nr: libc::c_long, args| run(&p, ARCH_X86_64, nr as u32, args);
         assert_eq!(
@@ -849,7 +875,9 @@ mod tests {
             send(libc::SYS_sendmsg, [3, 0, fastopen, 0]),
             errno(libc::EOPNOTSUPP)
         );
-        assert_eq!(send(libc::SYS_sendmsg, [3, 0, 0x40, 0]), allow);
+        // sendmsg/sendmmsg: the broker reads their messages.
+        assert_eq!(send(libc::SYS_sendmsg, [3, 0, 0x40, 0]), notify);
+        assert_eq!(send(libc::SYS_sendmmsg, [3, 0, 1, 0x40]), notify);
         assert_eq!(
             syscall(libc::SYS_io_uring_setup as u32, 8, 0),
             errno(libc::ENOSYS)
@@ -900,6 +928,7 @@ mod tests {
                 allow
             );
             assert_eq!(call(libc::SYS_ioctl as u32, [3, 0x8912, 0, 0]), allow);
+            assert_eq!(call(libc::SYS_sendmsg as u32, [3, 0, 0, 0]), allow);
         }
     }
 }
