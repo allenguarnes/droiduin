@@ -347,7 +347,12 @@ mod notification {
     pub(super) fn show(prefix: &prefix::Prefix, owner: &str) -> Option<(Connection, u32)> {
         let mut conn = crate::natives::notifications::connect().ok()?;
         let app_id = crate::desktop::app_id(owner);
+        // The label is the app's own text: never markup for the server.
         let label = crate::consent::label(prefix, owner);
+        let label = match crate::natives::notifications::body_markup(&mut conn) {
+            Ok(true) => crate::natives::notifications::escape_markup(&label),
+            _ => label,
+        };
         let body = format!("{label} handles the network of your Droiduin apps.");
         let reply = conn
             .call(

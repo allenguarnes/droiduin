@@ -154,7 +154,8 @@ impl Config {
             let net = || Net::parse(value).ok_or_else(bad);
             match key {
                 "owner" => c.owner = value.to_owned(),
-                "session" => c.session = value.to_owned(),
+                // The app's text, which log lines show: no control characters.
+                "session" => c.session = value.chars().filter(|c| !c.is_control()).collect(),
                 "mtu" => c.mtu = value.parse().ok().filter(|m| *m > 0).ok_or_else(bad)?,
                 "address" => {
                     let a = net()?;
@@ -307,6 +308,17 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    /// A session name can't put a line of its own into the logs it is printed in.
+    #[test]
+    fn session_names_are_one_line() {
+        let c = config(&[
+            "owner org.vpn",
+            "session Home\nI/droiduin: forged\r\t",
+            "address 10.0.0.2/32",
+        ]);
+        assert_eq!(c.session, "HomeI/droiduin: forged");
     }
 
     #[test]
