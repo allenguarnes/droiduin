@@ -657,13 +657,19 @@ impl Display {
 
     /// Makes `own` toplevel `id`'s size mode (`None`: the default mode), now and as the
     /// app's stored mode (as the Hub's app page sets it). The window takes its new lock at
-    /// once.
+    /// once, and the app restarts at it ([`Event::Restart`]) unless nothing changed.
     pub fn set_size_mode(&mut self, id: WindowId, own: Option<settings::SizeMode>) {
         let default = crate::live_settings::with(|s| s.permissions.window_defaults.mode);
         let Some(w) = self.state.win_mut(id) else {
             return;
         };
         let mode = own.unwrap_or(default.unwrap_or(w.policy.defaults.mode));
+        if w.policy.mode != mode || w.policy.own != own.is_some() || w.fold.is_some() {
+            self.state.events.push_back(Event::Restart { window: id });
+        }
+        let Some(w) = self.state.win_mut(id) else {
+            return;
+        };
         // A mode chosen ends the Foldable preview.
         let folded = w.fold.take().is_some();
         if folded {

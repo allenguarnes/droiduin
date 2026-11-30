@@ -29,7 +29,8 @@ import java.util.Set;
  * is at least 600 dp wide, as androidx.window's default minWidthDp), logs the splits, and
  * starts the detail activity when pressed. Started with {@code placeholder=true}, it gives
  * itself a {@link PlaceholderActivity} beside it under the same conditions instead. Its
- * {@code getResources} is its own copy, frozen at the size it was made at.
+ * {@code getResources} is its own copy, frozen at the size it was made at: each creation logs
+ * its size ({@code D/WinExt: Main resources <w>x<h>}).
  */
 public class MainActivity extends WindowActivity {
     private static boolean sRulesSet;
@@ -113,6 +114,9 @@ public class MainActivity extends WindowActivity {
             embedding.setSplitInfoCallback(splitsLogger);
         }
         super.onCreate(savedInstanceState);
+        Resources own = getResources();
+        Log.d(TAG, "Main resources " + own.getDisplayMetrics().widthPixels + "x"
+                + own.getDisplayMetrics().heightPixels);
     }
 
     @Override

@@ -15,14 +15,23 @@ import androidx.window.extensions.layout.FoldingFeature;
 import androidx.window.extensions.layout.WindowLayoutInfo;
 
 /**
- * One of the app's two activities: a full-size view of its color that logs presses, and logs
+ * One of the app's activities: a full-size view of its color that logs presses, and logs
  * its lifecycle, its window bounds whenever the view gets a new size ({@code D/WinExt: <name>
- * window <bounds> view <w>x<h>}) and every WindowLayoutInfo it gets ({@code D/WinExt: <name>
- * layout <bounds> folds=<n> [fold=<bounds> state=<1 flat|2 half-opened> type=<1 fold>]...}).
+ * window <bounds> view <w>x<h>}), every WindowLayoutInfo it gets ({@code D/WinExt: <name>
+ * layout <bounds> folds=<n> [fold=<bounds> state=<1 flat|2 half-opened> type=<1 fold>]...})
+ * and every configuration change it handles ({@code D/WinExt: <name> configuration <w>x<h>
+ * dp}). Each creation logs its number for the class, the number of the instance whose saved
+ * state it got (none when created fresh) and what the one before retained for it
+ * ({@code onRetainNonConfigurationInstance}: its number): {@code D/WinExt: <name> created
+ * <bounds> embedded=<b> #<n> state=<#m|none> retained=<#m|none>}.
  */
 abstract class WindowActivity extends Activity {
     static final String TAG = "WinExt";
+    /** Creations per activity class. */
+    private static final java.util.HashMap<String, Integer> sCreations = new java.util.HashMap<>();
     private Consumer<WindowLayoutInfo> mLayout;
+    /** This instance's number among its class's creations. */
+    private int mNumber;
 
     abstract String name();
 
@@ -69,8 +78,13 @@ abstract class WindowActivity extends Activity {
         WindowExtensions ext = extensions();
         ActivityEmbeddingComponent embedding = ext != null
                 ? ext.getActivityEmbeddingComponent() : null;
+        mNumber = sCreations.merge(name(), 1, Integer::sum);
+        Object retained = getLastNonConfigurationInstance();
         Log.d(TAG, name() + " created " + bounds() + " embedded="
-                + (embedding != null && embedding.isActivityEmbedded(this)));
+                + (embedding != null && embedding.isActivityEmbedded(this)) + " #" + mNumber
+                + " state=" + (savedInstanceState != null
+                        ? "#" + savedInstanceState.getInt("number") : "none")
+                + " retained=" + (retained != null ? "#" + retained : "none"));
         if (ext != null) {
             mLayout = info -> Log.d(TAG, name() + " layout " + bounds() + " " + describe(info));
             ext.getWindowLayoutComponent().addWindowLayoutInfoListener(this, mLayout);
@@ -87,6 +101,24 @@ abstract class WindowActivity extends Activity {
             }
         }
         return sb.toString();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt("number", mNumber);
+    }
+
+    @Override
+    public Object onRetainNonConfigurationInstance() {
+        return mNumber;
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        Log.d(TAG, name() + " configuration " + config.screenWidthDp + "x"
+                + config.screenHeightDp + " dp");
     }
 
     @Override

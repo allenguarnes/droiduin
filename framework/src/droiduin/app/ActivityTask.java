@@ -128,6 +128,11 @@ public final class ActivityTask {
      * apply together, by its caller, after it returns.
      */
     private int mLayoutBatch;
+    /**
+     * The app is restarting at a size chosen in the size menu ({@link #restartAtNewSize}):
+     * bounds the organizer sets meanwhile are no configuration change.
+     */
+    private boolean mRestarting;
     private final Runnable mHide = new Runnable() {
         @Override
         public void run() {
@@ -159,6 +164,12 @@ public final class ActivityTask {
                 @Override
                 public void run() {
                     taskResized();
+                }
+            });
+            window.setRestartCallback(new Runnable() {
+                @Override
+                public void run() {
+                    restartAtNewSize();
                 }
             });
             window.setVisibilityCallback(new Runnable() {
@@ -961,7 +972,7 @@ public final class ActivityTask {
         mNextRemoteResult = 0;
         mNextRemoteCaller = null;
         record.mToken = token;
-        record.setBounds(bounds);
+        record.setBounds(bounds, true);
         mNextResultCallback = null;
         mStack.add(record);
         record.launchOrThrow();
@@ -1337,15 +1348,7 @@ public final class ActivityTask {
      * the visible ones hear of their configuration, and visibility follows.
      */
     void taskResized() {
-        TaskLayout.Organizer organizer = TaskLayout.organizer();
-        if (organizer != null && !mStack.isEmpty()) {
-            mLayoutBatch++;
-            try {
-                organizer.onTaskResized();
-            } finally {
-                mLayoutBatch--;
-            }
-        }
+        layoutResized();
         int[] shown = visibility();
         for (int i = mStack.size() - 1; i >= 0; i--) {
             if (shown[i] != HIDDEN) {
@@ -1356,6 +1359,45 @@ public final class ActivityTask {
             updateVisibility(null);
         }
         TaskLayout.changed();
+    }
+
+    /**
+     * The user chose another size in the title bar's size menu (or turned the Foldable
+     * preview on or off), and the window took it: the app restarts at it, as Android's per-app
+     * aspect ratio setting restarts an app (AOSP {@code ActivityRecord.restartProcessIfVisible}
+     * for a restart that keeps the task). The organizer may move activities; every Activity is
+     * then destroyed with its saved state and created again with it, none hearing of a
+     * configuration change: the visible ones now, the others when they come back
+     * ({@link Launcher#restartAtNewSize}).
+     */
+    void restartAtNewSize() {
+        mRestarting = true;
+        try {
+            layoutResized();
+        } finally {
+            mRestarting = false;
+        }
+        int[] shown = visibility();
+        for (int i = mStack.size() - 1; i >= 0; i--) {
+            mStack.get(i).restartAtNewSize(shown[i] != HIDDEN && !mHidden);
+        }
+        if (!mStack.isEmpty()) {
+            updateVisibility(null);
+        }
+        TaskLayout.changed();
+    }
+
+    /** The window's size changed: the organizer may move activities. */
+    private void layoutResized() {
+        TaskLayout.Organizer organizer = TaskLayout.organizer();
+        if (organizer != null && !mStack.isEmpty()) {
+            mLayoutBatch++;
+            try {
+                organizer.onTaskResized();
+            } finally {
+                mLayoutBatch--;
+            }
+        }
     }
 
     /** Where the organizer puts an activity starting from {@code caller}; null fills. */
@@ -1385,7 +1427,7 @@ public final class ActivityTask {
         if (bounds != null && bounds.equals(taskBounds())) {
             bounds = null;
         }
-        if (mStack.get(i).setBounds(bounds) && mLayoutBatch == 0) {
+        if (mStack.get(i).setBounds(bounds, !mRestarting) && mLayoutBatch == 0) {
             updateVisibility(null);
             TaskLayout.changed();
         }

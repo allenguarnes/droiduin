@@ -15,8 +15,8 @@
 #    still works, and close finishes the app.
 # 3. Window (night mode): the app sees its content below the bar (420x860), a click on the
 #    content lands at content coordinates, one on the title reaches nothing; the size menu's
-#    16:9 letterboxes the content below the bar and is stored as the app's mode; Rotate turns
-#    it to 9:16; maximize and a double click on the title send their requests; App info opens
+#    16:9 letterboxes the content below the bar, restarts the app at it and is stored as the
+#    app's mode; Rotate (a live change) turns it to 9:16; maximize and a double click on the title send their requests; App info opens
 #    the app's Hub page (a stand-in hub); a two-finger touchpad swipe right is Back.
 # 3b. The Hub's lists and default mode: the app without its own mode opens locked to the
 #    default mode; its menu shows the shown sizes and ratios (custom names too), and Use
@@ -219,6 +219,7 @@ props="-J-Dinteractive.window=1 -J-Ddroiduin.hub=$PWD/$root/hub.sh" \
 want window '^I/droiduin: window 0: title bar Droiduin.s$'
 want window '^I/droiduin: window 0: letterbox 420x236 at 0,312 in 420x860 logical$'
 want window '^I/droiduin: window 0: lock Ratio(Ratio { w: 9, h: 16 }) (rotate)$'
+want window '^I/Launcher: Restarting com.example.interactive/.MainActivity at the window.s new size$'
 # The maximize button and the double click each sent a request (cage keeps its size).
 requests=$(grep -c 'xdg_toplevel#[0-9]*\.\(un\)\{0,1\}set_maximized()' "$root/window.log" || true)
 [ "$requests" -ge 2 ] || {
@@ -245,7 +246,7 @@ touches=$(grep -c '^D/Size: touch' "$root/window.log")
 # "Small" (500x700), Keep this size, then Cinema (21:9) and 9:21 (9:16 is hidden):
 # Use default at y=122, Cinema at y=255. Choosing Cinema stores it as the app's own mode;
 # Use default then goes back to 9:21 and removes it. Escape waits for the Activity that
-# change relaunches: sent during the relaunch, it would reach the one going away.
+# change restarts: sent during the restart, it would reach the one going away.
 cat > "$root/presets.steps" << EOF
 wait-log "^D/Size: " 30000
 wait 300

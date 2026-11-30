@@ -48,7 +48,9 @@ pub(in crate::display) fn policy(policy: sizing::Policy, fold: Option<Posture>) 
 impl Display {
     /// Turns toplevel `id`'s Foldable preview on with `fold`'s posture, or off (`None`). The
     /// framework never hears of a hinge at a size it doesn't belong to: turned on, the window
-    /// takes its new size before the hinge comes; turned off, the hinge goes first.
+    /// takes its new size before the hinge comes; turned off, the hinge goes first. Turned on
+    /// or off, the app restarts at the new size ([`Event::Restart`]); a posture change is a
+    /// live one, as a foldable's hinge.
     pub(in crate::display) fn set_fold(&mut self, id: WindowId, fold: Option<Posture>) {
         let Some(w) = self.state.win_mut(id) else {
             return;
@@ -59,6 +61,10 @@ impl Display {
         let resize = w.fold.is_none() != fold.is_none();
         w.fold = fold;
         if resize {
+            self.state.events.push_back(Event::Restart { window: id });
+            let Some(w) = self.state.win_mut(id) else {
+                return;
+            };
             // A preview size turns from its natural landscape, as a rotated one does.
             w.rotated = false;
             let mode = w.policy.mode;

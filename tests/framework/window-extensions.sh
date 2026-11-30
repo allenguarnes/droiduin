@@ -4,18 +4,24 @@
 # Droiduin's title bar on: the app gets 1280x860) with tests/apks/window:
 #
 # 1. The library is found (vendor API level 7) and a normal window reports no fold.
+# 1b. A live resize (cage's output resized, as dragging the window's edge): the main activity
+#    handles its size changes (configChanges), so it only hears of them
+#    (onConfigurationChanged) and is not created again.
 # 2. The size menu's Foldable preview: the window takes the inner screen's size (841x701 dp)
-#    and the activity gets a vertical FoldingFeature across its middle, zero wide, flat; then
-#    half-opened; turned off, the window is back to its size with no fold. The main activity's
-#    getResources is its own copy frozen at its first size (as Instagram's): its window
-#    bounds still follow each size.
+#    and the app restarts at it, as after Android's per-app aspect ratio setting: the main
+#    activity is created again with its saved state, nothing retained, and no configuration
+#    change; it gets a vertical FoldingFeature across its middle, zero wide, flat. Half-opened
+#    is a live change; turned off, the app restarts at the window's size with no fold. The
+#    main activity's getResources is its own copy frozen at its creation's size (as
+#    Instagram's): each restart makes it at the new size.
 # 3. Activity Embedding: a press on the main activity starts the detail one, which its
 #    SplitPairRule (600 dp wide or more, half and half) puts beside it: each reports half the
 #    window as its window, both resumed, drawn side by side (red | blue), and a press on the
 #    detail half reaches the detail activity in its own coordinates.
-# 4. The size menu's Phone size (450x800, letterboxed) is too narrow: the split expands, the
-#    detail activity fills the window and the main one stops; Automatic brings the window
-#    back and the two side by side again.
+# 4. The size menu's Phone size (450x800, letterboxed) is too narrow: the split expands, and
+#    the app restarts: the detail activity is created again filling the window, the main one
+#    stops (created again only when it shows: lazily, as on Android); Automatic brings the
+#    window back and the two side by side again, each created again with its saved state.
 # 5. Back finishes the detail activity (the last pressed), and the main one fills the window
 #    again; Back again ends the app.
 # 6. A SplitPlaceholderRule (the app started with placeholder=true): the placeholder starts
@@ -48,6 +54,11 @@ cat > "$root/steps" << EOF
 wait-log "^D/WinExt: Main resumed$" 60000
 wait 500
 screenshot $root/normal.png
+resize 1100 900
+wait-log "^D/WinExt: Main configuration 1100x860 dp$"
+resize 1280 900
+wait-log "^D/WinExt: Main configuration 1280x860 dp$"
+wait 500
 click 1162 20
 wait-log "size menu open"
 wait 300
@@ -130,22 +141,50 @@ expect() {
 all=$(from '.')
 expect "extensions" '^extensions level=7$' "$all"
 expect "normal window" '^Main layout \[0,0\]\[1280,860\] folds=0$' "$all"
+expect "first creation" '^Main created \[0,0\]\[1280,860\] embedded=false #1 state=none retained=none$' "$all"
+# 1b. The live resize: configuration changes only, no creation until the size menu's.
+live=$(from 'Main configuration 1100x860' | sed '/^Main created/,$d')
+expect "live resize" '^Main window \[0,0\]\[1100,860\] view 1100x860$' "$live"
+expect "live resize back" '^Main configuration 1280x860 dp$' "$live"
+creations=$(printf '%s\n' "$all" | sed '/^Main touch/,$d' | grep -c '^Main created' || true)
+[ "$creations" = 3 ] || {
+    printf 'FAIL: %s creations of the main activity before the split, want 3 (start, preview on, off):\n%s\n' \
+        "$creations" "$all" >&2
+    exit 1
+}
+configs=$(printf '%s\n' "$all" | sed '/^Main touch/,$d' | grep '^Main configuration' || true)
+[ "$configs" = "$(printf 'Main configuration 1100x860 dp\nMain configuration 1280x860 dp')" ] || {
+    printf 'FAIL: the size menu changed the configuration instead of restarting:\n%s\n' \
+        "$configs" >&2
+    exit 1
+}
 fold=$(from 'folds=1')
+restarted=$(from 'Main configuration 1280x860')
+expect "preview: restarted" '^Main created \[0,0\]\[841,701\] embedded=false #2 state=#1 retained=none$' "$restarted"
+expect "preview: own resources" '^Main resources 841x701$' "$restarted"
 expect "foldable preview" '^Main layout \[0,0\]\[841,701\] folds=1 fold=\[420,0\]\[420,701\] state=1 type=1$' "$fold"
 expect "half-opened" '^Main layout \[0,0\]\[841,701\] folds=1 fold=\[420,0\]\[420,701\] state=2 type=1$' "$fold"
 off=$(from 'state=2')
-expect "preview off" '^Main layout \[0,0\]\[841,701\] folds=0$' "$off"
-expect "preview off: size" '^Main window \[0,0\]\[1280,860\] view 1280x' "$off"
+expect "preview off: restarted" '^Main created \[0,0\]\[1280,860\] embedded=false #3 state=#2 retained=none$' "$off"
+expect "preview off: own resources" '^Main resources 1280x860$' "$off"
+expect "preview off" '^Main layout \[0,0\]\[1280,860\] folds=0$' "$off"
 split=$(from 'Main touch')
 expect "split: main" '^Main window \[0,0\]\[640,860\] view 640x' "$split"
-expect "split: detail" '^Detail created \[640,0\]\[1280,860\] embedded=true$' "$split"
+expect "split: detail" '^Detail created \[640,0\]\[1280,860\] embedded=true #1 state=none retained=none$' "$split"
 expect "split: detail view" '^Detail window \[640,0\]\[1280,860\] view 640x' "$split"
 expect "split: touch" '^Detail touch 320,' "$split"
-narrow=$(from 'Detail touch')
-expect "narrow: detail fills" '^Detail created \[0,0\]\[450,800\] embedded=false$' "$narrow"
+narrow=$(from 'Detail touch' | sed '/shown=false/q')
+expect "narrow: detail restarts filling" '^Detail created \[0,0\]\[450,800\] embedded=false #2 state=#1 retained=none$' "$narrow"
 expect "narrow: main stops" '^Main stopped$' "$narrow"
+if printf '%s\n' "$narrow" | grep -q '^Main created'; then
+    printf 'FAIL: the hidden main activity was created again before it showed:\n%s\n' \
+        "$narrow" >&2
+    exit 1
+fi
 wide=$(from 'shown=false')
+expect "wide: detail restarts" '^Detail created \[640,0\]\[1280,860\] embedded=true #3 state=#2 retained=none$' "$wide"
 expect "wide again" '^Detail window \[640,0\]\[1280,860\] view 640x' "$wide"
+expect "wide: main restarts" '^Main created \[0,0\]\[640,860\] embedded=true #4 state=#3 retained=none$' "$wide"
 expect "wide: main resumed" '^Main resumed$' "$wide"
 expect "wide: main" '^Main window \[0,0\]\[640,860\] view 640x' "$wide"
 back=$(from 'splits=0')
@@ -200,10 +239,11 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION\|panicked' "$l
     exit 1
 fi
 all=$(from '.')
-expect "placeholder" '^Placeholder created \[640,0\]\[1280,860\] embedded=true$' "$all"
+expect "placeholder" '^Placeholder created \[640,0\]\[1280,860\] embedded=true #1 state=none retained=none$' "$all"
 expect "placeholder: main" '^Main window \[0,0\]\[640,860\] view 640x' "$all"
+expect "placeholder: main restarts" '^Main created \[0,0\]\[450,800\] embedded=false #2 state=#1 retained=none$' "$all"
 again=$(from 'Placeholder destroyed')
 expect "placeholder: narrow" '^Main window \[0,0\]\[450,800\] view 450x' "$again"
-expect "placeholder: back" '^Placeholder created \[640,0\]\[1280,860\] embedded=true$' "$again"
+expect "placeholder: back" '^Placeholder created \[640,0\]\[1280,860\] embedded=true #2 state=none retained=none$' "$again"
 
-echo "ok: window-extensions (extensions found, no fold in a normal window, the Foldable preview's fold flat and half-opened, activities side by side when wide, one when narrow, back to one; a placeholder beside, dismissed when narrow, back when wide)"
+echo "ok: window-extensions (extensions found, no fold in a normal window; a live resize only changes the configuration; size menu choices restart the app with saved state, the hidden activity when it shows; the Foldable preview's fold flat and half-opened, activities side by side when wide, one when narrow, back to one; a placeholder beside, dismissed when narrow, back when wide)"

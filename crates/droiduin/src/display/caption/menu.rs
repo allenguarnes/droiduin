@@ -7,8 +7,11 @@
 //! click outside it (`popup_done`) or Escape closes it; the arrow keys, Enter and Space work
 //! it from the keyboard. Choosing a mode applies it to the window at once and stores it as the
 //! app's mode, as the Hub's app page does (`Display::set_size_mode`), ending the Foldable
-//! preview, which is never stored. The sizes and ratios
-//! are the Hub's lists (`settings::WindowPresets`) as they are when the menu opens.
+//! preview, which is never stored. A mode chosen, or the Foldable preview turned on or off,
+//! restarts the app at the new size, as Android's per-app aspect ratio setting does
+//! (`Event::Restart`); Rotate and the hinge's posture are live changes, as dragging the
+//! window's edge is. The sizes and ratios are the Hub's lists (`settings::WindowPresets`) as
+//! they are when the menu opens.
 
 use settings::{PresetKind, SizeMode, WindowPresets};
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};

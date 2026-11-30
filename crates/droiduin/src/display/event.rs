@@ -96,6 +96,11 @@ pub enum Event {
     AppInfo { window: WindowId },
     /// The size menu's Foldable preview: `posture` 0 off, 1 flat, 2 half-opened (`fold`).
     Fold { window: WindowId, posture: u8 },
+    /// The size menu chose another size mode, or turned the Foldable preview on or off: the
+    /// app restarts at the new size (its activities recreated with their saved state), as
+    /// after Android's per-app aspect ratio setting. The size and fold events that follow
+    /// in the same dispatch are that new size, not a configuration change of their own.
+    Restart { window: WindowId },
     /// The toplevel is exported (`foreign`): another process's toplevel given `handle` can
     /// be its child.
     Exported { window: WindowId, handle: String },
@@ -120,6 +125,7 @@ impl Event {
             | Event::Back { window }
             | Event::AppInfo { window }
             | Event::Fold { window, .. }
+            | Event::Restart { window }
             | Event::Exported { window, .. } => Some(window),
             Event::Outputs
             | Event::Selection
