@@ -1,11 +1,14 @@
 //! Droiduin's SOCKS5 proxy (`settings::proxy`) for an app's TCP connections: the broker
-//! connects the app's own socket to the proxy and runs the handshake on it (RFC 1928, with
-//! RFC 1929's user name and password when set), and answers the app's `connect()` once the
-//! proxy has connected to the destination. The socket is then a plain byte stream to the
-//! destination, which the app uses as any connected socket. Every connection is made this
-//! way, blocking or not: the app's call returns once the handshake is over (a non-blocking
-//! one with success at once rather than `EINPROGRESS`, as the kernel may answer too), so the
-//! app never writes into the socket before it.
+//! connects a socket of its own, like the app's, to the proxy and runs the handshake on it
+//! (RFC 1928, with RFC 1929's user name and password when set), and once the proxy has
+//! connected to the destination puts it in the app's socket's place and answers the app's
+//! `connect()`. The socket is then a plain byte stream to the destination, which the app
+//! uses as any connected socket. Every connection is made this way, blocking or not: the
+//! app's call returns once the handshake is over (a non-blocking one with success at once
+//! rather than `EINPROGRESS`, as the kernel may answer too), and nothing another thread or
+//! process of the app writes into its socket meanwhile reaches the handshake (the app's
+//! socket isn't connected to anything yet). The app's socket's bound port, if it bound one,
+//! is not carried over.
 //!
 //! Proxied: TCP connections leaving through the computer's network, which includes a VPN
 //! app's own connections. Not: connections inside a VPN tunnel (sockets the VPN's routing
@@ -22,7 +25,7 @@
 
 use std::{
     net::{IpAddr, SocketAddr, ToSocketAddrs as _},
-    os::fd::{AsRawFd as _, OwnedFd},
+    os::fd::{AsRawFd as _, OwnedFd, RawFd},
     time::Duration,
 };
 
@@ -98,43 +101,44 @@ pub(super) fn resolve(server: &Server) -> Vec<SocketAddr> {
 }
 
 /// Connects the app's `socket` (TCP, on the host) to `target` through `proxy`, for the
-/// notification of `at` (see the module docs).
+/// notification of `at` (see the module docs): on a socket of the broker's own, like the
+/// app's, which takes the app's place once the proxy has connected ([`finish`]), so nothing
+/// the app's other threads or processes write into its socket meanwhile reaches the
+/// handshake.
 pub(super) fn connect(at: &Target, socket: OwnedFd, target: SocketAddr, proxy: &Proxy) -> Step {
     let domain = seccomp::sockopt(&socket, libc::SOL_SOCKET, libc::SO_DOMAIN).unwrap_or(0);
     let v6_only = seccomp::sockopt(&socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY) == Some(1);
-    let Some((server, replace)) = proxy.address_for(domain, v6_only) else {
+    let Some((server, other_family)) = proxy.address_for(domain, v6_only) else {
         return Step::Done(Err(libc::ENETUNREACH));
     };
-    let socket = match replace {
-        true => {
-            let family = match server {
-                SocketAddr::V4(_) => libc::AF_INET,
-                SocketAddr::V6(_) => libc::AF_INET6,
-            };
-            let made = relocate::like(&socket, |_, kind, protocol| {
-                super::socket(family, kind, protocol).map_err(|e| relocate::errno(&e))
-            });
-            match made.and_then(|new| at.replace(&socket, new)) {
-                Ok(new) => new,
-                Err(errno) => return Step::Done(Err(errno)),
-            }
-        }
-        false => socket,
+    let family = match (other_family, server) {
+        (false, _) => domain,
+        (true, SocketAddr::V4(_)) => libc::AF_INET,
+        (true, SocketAddr::V6(_)) => libc::AF_INET6,
+    };
+    let private = match relocate::unbound_like(&socket, family) {
+        Ok(s) => s,
+        Err(errno) => return Step::Done(Err(errno)),
     };
     let login = proxy
         .login
         .as_ref()
         .map(|l| (l.user.clone(), l.password.clone()));
     let mut handshake = Handshake::new(target, login);
-    match connect_nonblocking(&socket, server) {
+    match connect_nonblocking(&private, server) {
         Ok(()) => handshake.enter(Stage::Greeting),
         Err(libc::EINPROGRESS) => {}
         Err(errno) => return Step::Done(Err(errno)),
     }
-    match handshake.advance(&socket) {
-        Progress::Done(result) => Step::Done(finish(&socket, result)),
+    let place = Place {
+        req: *at.req,
+        fd: at.fd,
+        app: socket,
+    };
+    match handshake.advance(&private) {
+        Progress::Done(result) => Step::Done(finish(at.listener, &place, &private, result)),
         Progress::Wait(events) => {
-            match Pending::socks(at.listener, at.req.id, socket, handshake, events) {
+            match Pending::socks(at.listener, at.req.id, private, handshake, place, events) {
                 Ok(p) => Step::Wait(p),
                 Err(errno) => Step::Done(Err(errno)),
             }
@@ -142,17 +146,31 @@ pub(super) fn connect(at: &Target, socket: OwnedFd, target: SocketAddr, proxy: &
     }
 }
 
-/// The app's answer for a finished handshake; a failed one leaves the socket shut, so
-/// nothing the app writes reaches the proxy as a request.
-pub(super) fn finish(socket: &OwnedFd, result: Result<(), i32>) -> seccomp::Outcome {
-    match result {
-        Ok(()) => Ok(Some(0)),
-        Err(errno) => {
-            // SAFETY: shutdown(2) of a socket we hold.
-            unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR) };
-            Err(errno)
-        }
-    }
+/// Where a proxied connection goes once made: the app's descriptor and socket, of a
+/// notification still pending.
+pub(super) struct Place {
+    req: libc::seccomp_notif,
+    fd: RawFd,
+    app: OwnedFd,
+}
+
+/// The app's answer for a finished handshake on the broker's socket `private`: once
+/// connected, `private` takes the app's socket's place (`EBADF` when the app closed or
+/// replaced it meanwhile); failed, it goes, and the app's socket stays as it was.
+pub(super) fn finish(
+    listener: &OwnedFd,
+    place: &Place,
+    private: &OwnedFd,
+    result: Result<(), i32>,
+) -> seccomp::Outcome {
+    result?;
+    let target = Target {
+        listener,
+        req: &place.req,
+        fd: place.fd,
+    };
+    let private = private.try_clone().map_err(|e| relocate::errno(&e))?;
+    target.replace(&place.app, private).map(|_| Some(0))
 }
 
 /// connect(2) of `socket` to `server` without blocking, whatever the app set.

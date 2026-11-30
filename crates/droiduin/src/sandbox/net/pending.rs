@@ -35,8 +35,9 @@ enum Then {
     Connected,
     /// Sends (the rest of) the data.
     Send(Send),
-    /// Goes on with the SOCKS handshake, waiting for these events.
-    Socks(Box<Handshake>, i16),
+    /// Goes on with the SOCKS handshake on the broker's socket, waiting for these events;
+    /// then puts it in the app's socket's place.
+    Socks(Box<(Handshake, socks::Place)>, i16),
     /// Tries a Unix `connect()` to `address` again when [`Pending::retry`] comes (`file`:
     /// the socket file it names, open meanwhile).
     UnixConnect {
@@ -94,19 +95,21 @@ impl Pending {
         Pending::new(listener, id, socket, Then::Send(send))
     }
 
-    /// A connection through the SOCKS proxy on `socket`, `handshake` waiting for `events`.
+    /// A connection through the SOCKS proxy on the broker's `socket`, `handshake` waiting
+    /// for `events`, for the app's socket at `place`.
     pub(super) fn socks(
         listener: &OwnedFd,
         id: u64,
         socket: OwnedFd,
         handshake: Handshake,
+        place: socks::Place,
         events: i16,
     ) -> Result<Pending, i32> {
         let mut p = Pending::new(
             listener,
             id,
             socket,
-            Then::Socks(Box::new(handshake), events),
+            Then::Socks(Box::new((handshake, place)), events),
         )?;
         let latest = Instant::now() + socks::TIMEOUT;
         p.deadline = Some(p.deadline.map_or(latest, |d| d.min(latest)));
@@ -181,12 +184,14 @@ impl Pending {
                 None => return Some(self),
                 Some(result) => result,
             },
-            Then::Socks(handshake, events) => match handshake.advance(&self.socket) {
+            Then::Socks(socks, events) => match socks.0.advance(&self.socket) {
                 Progress::Wait(next) => {
                     *events = next;
                     return Some(self);
                 }
-                Progress::Done(result) => socks::finish(&self.socket, result),
+                Progress::Done(result) => {
+                    socks::finish(&self.listener, &socks.1, &self.socket, result)
+                }
             },
             Then::UnixConnect { address, .. } => {
                 match connect::without_blocking(&self.socket, address).1 {
@@ -209,21 +214,17 @@ impl Pending {
         let result = match &self.then {
             Then::Connected => Err(libc::EINPROGRESS),
             Then::Send(send) => send.timed_out(),
-            Then::Socks(..) => socks::finish(&self.socket, Err(libc::ETIMEDOUT)),
+            Then::Socks(..) => Err(libc::ETIMEDOUT),
             Then::UnixConnect { .. } => Err(libc::EAGAIN),
         };
         self.answer(result, activity);
     }
 
     /// Whether the waiting thread still waits (not interrupted, alive). A proxied
-    /// connection whose caller left is shut: the app would otherwise write into the
-    /// unfinished handshake.
+    /// connection whose caller left goes with the broker's socket; the app's stays
+    /// unconnected.
     pub(super) fn waiting(&self) -> bool {
-        let waiting = seccomp::valid(&self.listener, self.id);
-        if !waiting && let Then::Socks(..) = self.then {
-            let _ = socks::finish(&self.socket, Err(libc::EINTR));
-        }
-        waiting
+        seccomp::valid(&self.listener, self.id)
     }
 }
 

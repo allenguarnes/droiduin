@@ -16,7 +16,8 @@ import java.nio.charset.StandardCharsets;
  * finishes. Extras: {@code port} (a test server on the host's 0.0.0.0, not an app's),
  * {@code port6} (one on the host's ::1), {@code hostip} (an address of the host's own, or
  * empty), {@code hostsock} (a Unix socket of the host's, outside the sandbox's view); with
- * {@code timing=1} only the app's own server.
+ * {@code timing=1} only the app's own server and a Unix sendmsg() timing; with
+ * {@code socksrace=<ip>:<port>} only a connect() there racing a write into its socket.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Net";
@@ -39,6 +40,14 @@ public class MainActivity extends Activity {
         String hostip = extra("hostip");
         String hostsock = extra("hostsock");
         String udpport = extra("udpport");
+        String socksRace = extra("socksrace");
+        if (!socksRace.isEmpty()) {
+            String[] at = socksRace.split(":");
+            log("socks race", probe("S", at[0], at[1]));
+            Log.d(TAG, "done");
+            finish();
+            return;
+        }
         if (extra("timing").equals("1")) {
             ownServer();
             unixSendmsg();

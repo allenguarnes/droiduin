@@ -316,6 +316,44 @@ static const char *unix_sendmsg(int count) {
     return out;
 }
 
+ssize_t send(int fd, const void *buf, size_t n, int flags);
+enum { MSG_NOSIGNAL = 0x4000 };
+
+// A TCP connect() to ip:port (through the SOCKS proxy, whose handshake takes a second) while
+// a child process writes into the same socket: "connect=<ok|E..> inject=<ok|E..>"; the
+// write must not reach the proxy's handshake.
+static const char *socks_race(const char *ip, int port) {
+    union address a;
+    unsigned len = inet(&a, ip, port);
+    int fd = socket(a.v4.family, SOCK_STREAM, 0);
+    if (fd < 0) return err();
+    long child = syscall(SYS_fork);
+    if (child == 0) {
+        nap(300);
+        long r = send(fd, "INJECT", 6, MSG_NOSIGNAL);
+        syscall(SYS_exit_group, r == 6 ? 0 : *__errno());
+    }
+    const char *c = connect(fd, &a, len) == 0 ? "ok" : err();
+    char connected[16];
+    int i = 0;
+    while (c[i] && i < 15) { connected[i] = c[i]; i++; }
+    connected[i] = 0;
+    int status = 0;
+    syscall(SYS_wait4, child, &status, 0, 0);
+    close(fd);
+    char *p = out;
+    put(&p, "connect=");
+    put(&p, connected);
+    int code = (status >> 8) & 0xff;
+    if (code == 0) {
+        put(&p, " inject=ok");
+    } else {
+        put(&p, " inject=E");
+        put_num(&p, code);
+    }
+    return out;
+}
+
 static const char *hostname(void) {
     if (gethostname(out, sizeof out) != 0) return err();
     return out;
@@ -342,6 +380,7 @@ jstring Java_com_example_netescape_MainActivity_probe(JNIEnv *env, jclass c, jst
     case 'A': r = reuse_bind(a, number(b)); break;
     case 'F': r = unix_full(a); break;
     case 'M': r = unix_sendmsg(number(a)); break;
+    case 'S': r = socks_race(a, number(b)); break;
     default: r = "unknown probe";
     }
     jstring s = NewStringUTF(env, r);

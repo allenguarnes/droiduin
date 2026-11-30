@@ -1,8 +1,10 @@
 """Test proxies on 127.0.0.1 for tests/framework/proxy.sh: a SOCKS5 server and an HTTP
 proxy. Neither forwards anything anywhere: each plays the destination itself.
 
-Arguments: <port file> <socks user> <socks password>. The port file gets "socks <port>" and
-"http <port>" lines once both listen. Logged, one line each:
+Arguments: <port file> <socks user> <socks password>. The port file gets "socks <port>",
+"http <port>" and "slow <port>" lines once all listen ("slow": the SOCKS server answering
+the greeting a second late, logging "socks injected <bytes>" and closing when bytes other
+than the client's followed it meanwhile). Logged, one line each:
 - SOCKS: "socks connect <host>:<port> user=<user|->" for a CONNECT it accepts (it answers
   success and sends "hello <host>:<port>\\n" as the destination), "socks auth failed <user>"
   for a wrong login (RFC 1929 failure), "socks no method" when the client offers no method
@@ -16,6 +18,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 
 
 def log(line):
@@ -32,10 +35,23 @@ def read(conn, n):
     return data
 
 
-def socks(conn, user, password):
+def socks(conn, user, password, slow=False):
     with conn:
         version, count = read(conn, 2)
         methods = read(conn, count)
+        if slow:
+            # Answers a second late; anything that came after the greeting meanwhile was
+            # written into the handshake by someone else.
+            time.sleep(1)
+            conn.setblocking(False)
+            try:
+                extra = conn.recv(64, socket.MSG_PEEK)
+            except BlockingIOError:
+                extra = b""
+            conn.setblocking(True)
+            if extra:
+                log(f"socks injected {extra!r}")
+                return
         if version != 5 or 2 not in methods:
             conn.sendall(b"\x05\xff")
             log("socks no method")
@@ -95,13 +111,16 @@ def serve(listener, handle, *args):
 def main():
     port_file, user, password = sys.argv[1:4]
     listeners = {}
-    for name in ("socks", "http"):
+    for name in ("socks", "http", "slow"):
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         s.listen(16)
         listeners[name] = s
     threading.Thread(target=serve, args=(listeners["socks"], socks, user, password), daemon=True).start()
     threading.Thread(target=serve, args=(listeners["http"], http), daemon=True).start()
+    threading.Thread(
+        target=serve, args=(listeners["slow"], socks, user, password, True), daemon=True
+    ).start()
     with open(port_file + ".tmp", "w") as f:
         for name, s in listeners.items():
             f.write(f"{name} {s.getsockname()[1]}\n")
