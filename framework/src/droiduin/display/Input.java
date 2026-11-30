@@ -41,10 +41,11 @@ import droiduin.view.ViewRoot;
  *       scrollables and pagers never drag for one; with no buttons it is the fake finger
  *       Android's touchpad gestures send, a touch pointer. The source stays
  *       {@code SOURCE_MOUSE}, so View text still selects by drag (Editor keys on the source);
- *       other buttons start {@code TOOL_TYPE_MOUSE} gestures with their button state. ponytail: no
- *       ACTION_BUTTON_PRESS/RELEASE yet (MotionEvent has no action-button setter), so
- *       {@code OnContextClickListener} fires only from that path.
- *       Without it the pointer hovers: HOVER_ENTER, HOVER_MOVE and HOVER_EXIT go through the
+ *       other buttons start {@code TOOL_TYPE_MOUSE} gestures with their button state. Each
+ *       press is also an ACTION_BUTTON_PRESS after the DOWN, each release an
+ *       ACTION_BUTTON_RELEASE before the UP, with the action button, through the generic
+ *       motion dispatch: engines that draw their own UI on a SurfaceView (Roblox) ignore a
+ *       mouse's DOWN/UP and click on these. Without a button held the pointer hovers: HOVER_ENTER, HOVER_MOVE and HOVER_EXIT go through the
  *       window's generic motion dispatch, and, as Android's input dispatcher does, a press
  *       exits the hover and a release enters it again. The wheel scrolls as ACTION_SCROLL at
  *       the pointer, AXIS_VSCROLL / AXIS_HSCROLL in detents (positive: up, right); smooth
@@ -266,6 +267,7 @@ final class Input {
                             ? MotionEvent.TOOL_TYPE_FINGER : MotionEvent.TOOL_TYPE_MOUSE;
                     sendPointer(root, MotionEvent.ACTION_DOWN, x, y);
                 }
+                sendButton(root, MotionEvent.ACTION_BUTTON_PRESS, bit, x, y);
                 break;
             }
             case 4: { // button up
@@ -274,6 +276,7 @@ final class Input {
                     break;
                 }
                 mButtons &= ~bit;
+                sendButton(root, MotionEvent.ACTION_BUTTON_RELEASE, bit, x, y);
                 if (mButtons == 0) {
                     sendPointer(root, MotionEvent.ACTION_UP, x, y);
                     hover(root, MotionEvent.ACTION_HOVER_ENTER, x, y);
@@ -695,6 +698,26 @@ final class Input {
         fillMouse(x, y, action == MotionEvent.ACTION_UP ? 0f : 1f);
         mProps[0].toolType = mPointerTool;
         dispatch(root, mPointerDownTime, action, 1, gestureButtons(), InputDevice.SOURCE_MOUSE);
+    }
+
+    /**
+     * A press's ACTION_BUTTON_PRESS (after its DOWN) or a release's ACTION_BUTTON_RELEASE
+     * (before its UP), as Android's cursor input mapper sends them, through the generic
+     * motion dispatch to the view under the pointer, with the gesture's tool type and button
+     * state (so a Compose pointer stays the same pointer).
+     */
+    private void sendButton(ViewRoot root, int action, int bit, float x, float y) {
+        fillMouse(x, y, mButtons != 0 ? 1f : 0f);
+        mProps[0].toolType = mPointerTool;
+        MotionEvent ev = MotionEvent.obtain(mPointerDownTime, mEventTime, action, 1, mProps,
+                mCoords, mMetaState, gestureButtons(), 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE,
+                0);
+        ev.setActionButton(bit);
+        try {
+            root.dispatchGenericMotion(ev);
+        } finally {
+            ev.recycle();
+        }
     }
 
     /** The button state of a pressed gesture's events: none for a finger (class comment). */

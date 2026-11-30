@@ -13,7 +13,9 @@ import android.view.View;
  * it. Captured events are logged with their action, source, X/Y, relative axes, button
  * state, action button and scroll axes; capture changes as the view and the Activity hear
  * them; window focus changes; and every other key, Escape included (handled here, so it never
- * becomes Back).
+ * becomes Back). Uncaptured, it takes mouse clicks as engines drawing their own UI do (Roblox):
+ * the touch listener's DOWN/UP and the generic motion listener's BUTTON_PRESS/RELEASE are
+ * logged as {@code pointer} lines with the source and action button.
  */
 public class CaptureActivity extends Activity {
     private static final String TAG = "Capture";
@@ -65,8 +67,36 @@ public class CaptureActivity extends Activity {
                 return true;
             }
         });
+        view.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                logPointer(e);
+                return true;
+            }
+        });
+        view.setOnGenericMotionListener(new View.OnGenericMotionListener() {
+            @Override
+            public boolean onGenericMotion(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_BUTTON_PRESS:
+                    case MotionEvent.ACTION_BUTTON_RELEASE:
+                        logPointer(e);
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
         setContentView(view);
         view.requestFocus();
+    }
+
+    private static void logPointer(MotionEvent e) {
+        if (e.getActionMasked() != MotionEvent.ACTION_MOVE) {
+            Log.d(TAG, "pointer " + MotionEvent.actionToString(e.getActionMasked())
+                    + " src=0x" + Integer.toHexString(e.getSource())
+                    + " ab=" + e.getActionButton());
+        }
     }
 
     @Override
