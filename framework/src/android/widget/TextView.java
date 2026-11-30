@@ -285,6 +285,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
     private int mBatchEditNesting;
     private boolean mImeUpdatePending;
     private OnEditorActionListener mEditorActionListener;
+    /** The listener took an Enter press, so it hears the release too (AOSP enterDown). */
+    private boolean mEnterDown;
     /** Width bounds, in pixels or in ems (line heights) per mode (AOSP). */
     private int mMinWidth;
     private int mMaxWidth = Integer.MAX_VALUE;
@@ -2865,6 +2867,33 @@ public class TextView extends android.view.View implements android.view.ViewTree
         return true;
     }
 
+    /**
+     * AOSP shouldAdvanceFocusOnEnter: Enter moves focus instead of inserting a newline in
+     * editable one-line fields, and in email addresses and subjects.
+     */
+    private boolean shouldAdvanceFocusOnEnter() {
+        if (getKeyListener() == null) {
+            return false;
+        }
+        if (mSingleLine) {
+            return true;
+        }
+        final int type = getInputType();
+        if ((type & android.text.InputType.TYPE_MASK_CLASS)
+                == android.text.InputType.TYPE_CLASS_TEXT) {
+            final int variation = type & android.text.InputType.TYPE_MASK_VARIATION;
+            return variation == android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+                    || variation == android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_SUBJECT;
+        }
+        return false;
+    }
+
+    /** AOSP getActionIdForEnterEvent: a one-line field's Enter action, else IME_NULL. */
+    private int getActionIdForEnterEvent() {
+        return mSingleLine ? getImeOptions() & android.view.inputmethod.EditorInfo.IME_MASK_ACTION
+                : android.view.inputmethod.EditorInfo.IME_NULL;
+    }
+
     @Override
     public boolean onKeyDown(int keyCode, android.view.KeyEvent event) {
         if (!isEnabled()) {
@@ -2880,15 +2909,19 @@ public class TextView extends android.view.View implements android.view.ViewTree
                 break;
             case android.view.KeyEvent.KEYCODE_ENTER:
             case android.view.KeyEvent.KEYCODE_NUMPAD_ENTER:
-                // One line: Enter does not insert a newline. AOSP: a hardware Enter goes to
-                // the editor action listener first, as IME_NULL with the key event.
-                if (mSingleLine && event.hasNoModifiers() && mEditorActionListener != null
-                        && mEditorActionListener.onEditorAction(this,
-                                android.view.inputmethod.EditorInfo.IME_NULL, event)) {
-                    return true;
-                }
-                if (mSingleLine && event.hasNoModifiers()) {
-                    return super.onKeyDown(keyCode, event);
+                // AOSP doKeyDown: the editor action listener first, with the field's Enter
+                // action; then a field that moves focus on Enter (one line) never takes the
+                // newline, and a click listener gets the key instead.
+                if (event.hasNoModifiers()) {
+                    if (mEditorActionListener != null && mEditorActionListener.onEditorAction(
+                            this, getActionIdForEnterEvent(), event)) {
+                        mEnterDown = true;
+                        return true;
+                    }
+                    if ((event.getFlags() & android.view.KeyEvent.FLAG_EDITOR_ACTION) != 0
+                            || shouldAdvanceFocusOnEnter()) {
+                        return hasOnClickListeners() ? super.onKeyDown(keyCode, event) : true;
+                    }
                 }
                 break;
             case android.view.KeyEvent.KEYCODE_TAB:
@@ -2915,6 +2948,32 @@ public class TextView extends android.view.View implements android.view.ViewTree
     @Override
     public boolean onKeyUp(int keyCode, android.view.KeyEvent event) {
         if (!isEnabled()) {
+            return super.onKeyUp(keyCode, event);
+        }
+        if ((keyCode == android.view.KeyEvent.KEYCODE_ENTER
+                || keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER)
+                && event.hasNoModifiers()) {
+            // AOSP onKeyUp: the listener that took the press hears the release; else a field
+            // that moves focus on Enter moves it down, unless a click listener takes the key.
+            if (mEditorActionListener != null && mEnterDown) {
+                mEnterDown = false;
+                if (mEditorActionListener.onEditorAction(this, getActionIdForEnterEvent(),
+                        event)) {
+                    return true;
+                }
+            }
+            if (((event.getFlags() & android.view.KeyEvent.FLAG_EDITOR_ACTION) != 0
+                    || shouldAdvanceFocusOnEnter()) && !hasOnClickListeners()) {
+                final android.view.View v = focusSearch(FOCUS_DOWN);
+                if (v != null) {
+                    if (!v.requestFocus(FOCUS_DOWN)) {
+                        throw new IllegalStateException("focus search returned a view "
+                                + "that wasn't able to take focus!");
+                    }
+                    super.onKeyUp(keyCode, event);
+                    return true;
+                }
+            }
             return super.onKeyUp(keyCode, event);
         }
         if (mKeyListener != null && mText instanceof android.text.Editable e
@@ -4748,6 +4807,14 @@ public class TextView extends android.view.View implements android.view.ViewTree
             setTransformationMethod(dots);
         } else if (mTransformation == dots) {
             setTransformationMethod(null);
+        }
+        // AOSP: one line unless multi-line text.
+        final boolean singleLine = (p0 & (android.text.InputType.TYPE_MASK_CLASS
+                | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE))
+                != (android.text.InputType.TYPE_CLASS_TEXT
+                        | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        if (mSingleLine != singleLine) {
+            applySingleLine(singleLine);
         }
     }
     /** Reaches the StaticLayout, which reports the mode but does not stretch lines yet. */

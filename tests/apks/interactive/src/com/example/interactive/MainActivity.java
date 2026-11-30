@@ -66,6 +66,7 @@ import android.widget.TextView;
  * ({@link CoverWindow}). With {@code interactive.layouts}, the input method's subtypes are
  * logged at start and on each {@code ACTION_INPUT_METHOD_CHANGED} and
  * {@code selected_input_method_subtype} change (tag {@code Layouts}, see {@link #logLayouts}).
+ * With {@code interactive.enter}, text fields check what Enter does ({@link EnterFields}).
  * Stops and restarts are logged (tag {@code Life}).
  */
 public class MainActivity extends Activity {
@@ -168,6 +169,9 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("interactive.layouts") != null) {
             watchLayouts();
+        }
+        if (System.getProperty("interactive.enter") != null) {
+            EnterFields.show(this);
         }
         final String cover = System.getProperty("interactive.cover");
         if (cover != null) {

@@ -14,7 +14,8 @@
 # drag and Shift+wheel, a ninth releases a (stand-in) Compose pull-to-refresh after a wheel,
 # a tenth (headless) feeds an EditText input method edits, an eleventh switches the
 # keyboard's layouts and checks the input method's subtypes follow, and a twelfth checks key
-# events across windows (canceled releases on focus loss, down times, dialogs closed by keys).
+# events across windows (canceled releases on focus loss, down times, dialogs closed by keys),
+# and a thirteenth checks what Enter does in single- and multi-line text fields.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -570,4 +571,62 @@ if [ "$got" != "$want" ]; then
     echo "$got" >&2
     exit 1
 fi
-echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes; keys across windows)"
+# Enter in text fields whose input types are set in code (AOSP TextView.setInputType makes
+# them single-line unless multi-line text): a password with actionDone gets Enter as its
+# editor action listener's call with IME_ACTION_DONE on press and release; a password with
+# actionGo and plain text, with no listener, move focus down; multi-line text takes a newline.
+# No single-line field gets a newline.
+elog=$root/enter.log
+cat > "$root/enter-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+wait-log "^D/Enter: done focused$"
+type "ab"
+wait-log "^D/Enter: done text ab$"
+key Return
+wait-log "^D/Enter: done action 6 KEYCODE_ENTER up$"
+key Tab
+wait-log "^D/Enter: go focused$"
+type "cd"
+wait-log "^D/Enter: go text cd$"
+key Return
+wait-log "^D/Enter: plain focused$"
+type "e"
+wait-log "^D/Enter: plain text e$"
+key Return
+wait-log "^D/Enter: multi focused$"
+type "f"
+key Return
+type "g"
+wait-log "^D/Enter: multi text f.ng$"
+key Escape
+wait-exit 30000
+EOF
+target/debug/wl-inject --log "$elog" --script "$root/enter-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.enter=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: enter phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$elog" >&2 || true
+    exit 1
+}
+got=$(grep '^D/Enter: ' "$elog" | sed 's/^D\/Enter: //')
+want='done focused
+done text a
+done text ab
+done action 6 KEYCODE_ENTER down
+done action 6 KEYCODE_ENTER up
+go focused
+go text c
+go text cd
+plain focused
+plain text e
+multi focused
+multi text f
+multi text f\n
+multi text f\ng'
+if [ "$got" != "$want" ]; then
+    echo "FAIL: Enter in text fields: got" >&2
+    echo "$got" >&2
+    exit 1
+fi
+echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes; keys across windows; Enter in text fields)"
