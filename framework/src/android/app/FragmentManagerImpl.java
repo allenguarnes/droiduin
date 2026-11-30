@@ -7,9 +7,10 @@ import java.util.ArrayList;
  * without a container, as Jetpack Lifecycle's {@code ReportFragment} is, or into a container
  * view), replace a container's fragments and remove fragments; they run at the next loop turn
  * or {@code executePendingTransactions}. Fragments follow the Activity's lifecycle state and
- * are reported to lifecycle callbacks. The back stack, hide/show, attach/detach, animations,
- * state saving and child managers are not implemented: the back stack stays empty (popping it
- * does nothing, its listeners never fire) and transitions are ignored.
+ * are reported to lifecycle callbacks; hide and show hide and show their views. The back
+ * stack, attach/detach, animations, state saving and child managers are not implemented: the
+ * back stack stays empty (popping it does nothing, its listeners never fire) and transitions
+ * are ignored.
  */
 final class FragmentManagerImpl extends FragmentManager {
     static final int INITIALIZING = 0;
@@ -88,6 +89,8 @@ final class FragmentManagerImpl extends FragmentManager {
                             add(op);
                         }
                     }
+                    case OP_HIDE -> op.fragment.setHidden(true);
+                    case OP_SHOW -> op.fragment.setHidden(false);
                     default -> remove(op.fragment);
                 }
             }
@@ -397,6 +400,8 @@ final class FragmentManagerImpl extends FragmentManager {
     private static final int OP_ADD = 1;
     private static final int OP_REPLACE = 2;
     private static final int OP_REMOVE = 3;
+    private static final int OP_HIDE = 4;
+    private static final int OP_SHOW = 5;
 
     /** One step of a transaction; {@code containerId} 0 for a headless fragment. */
     private record Op(int cmd, Fragment fragment, int containerId, String tag) {
@@ -407,6 +412,7 @@ final class FragmentManagerImpl extends FragmentManager {
         final ArrayList<Op> mOps = new ArrayList<>();
         final ArrayList<Runnable> mOnCommit = new ArrayList<>();
         private boolean mCommitted;
+        private boolean mAddToBackStackAllowed = true;
 
         private int schedule() {
             if (mCommitted) {
@@ -464,6 +470,10 @@ final class FragmentManagerImpl extends FragmentManager {
 
         @Override
         public android.app.FragmentTransaction addToBackStack(String p0) {
+            if (!mAddToBackStackAllowed) {
+                throw new IllegalStateException(
+                        "This FragmentTransaction is not allowed to be added to the back stack.");
+            }
             throw new droiduin.NotImplemented("android.app.FragmentTransaction#addToBackStack(java.lang.String)");
         }
 
@@ -500,17 +510,19 @@ final class FragmentManagerImpl extends FragmentManager {
 
         @Override
         public android.app.FragmentTransaction disallowAddToBackStack() {
-            throw new droiduin.NotImplemented("android.app.FragmentTransaction#disallowAddToBackStack()");
+            mAddToBackStackAllowed = false;
+            return this;
         }
 
         @Override
         public android.app.FragmentTransaction hide(android.app.Fragment p0) {
-            throw new droiduin.NotImplemented("android.app.FragmentTransaction#hide(android.app.Fragment)");
+            mOps.add(new Op(OP_HIDE, p0, 0, null));
+            return this;
         }
 
         @Override
         public boolean isAddToBackStackAllowed() {
-            throw new droiduin.NotImplemented("android.app.FragmentTransaction#isAddToBackStackAllowed()");
+            return mAddToBackStackAllowed;
         }
 
         @Override
@@ -595,7 +607,8 @@ final class FragmentManagerImpl extends FragmentManager {
 
         @Override
         public android.app.FragmentTransaction show(android.app.Fragment p0) {
-            throw new droiduin.NotImplemented("android.app.FragmentTransaction#show(android.app.Fragment)");
+            mOps.add(new Op(OP_SHOW, p0, 0, null));
+            return this;
         }
     }
 }

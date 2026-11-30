@@ -20,7 +20,9 @@
 //! `None`: installs of ARM-only apps are refused, and nothing here is reached.
 //!
 //! **In the process.** The guest linker (`/system/bin/arm64/linker64`, started by the
-//! runtime with the guest `app_process64`) loads the library and its dependencies; guest
+//! runtime with the guest `app_process64`) loads the library and its dependencies, in a
+//! namespace that searches the app's library directory first, as the classloader namespace
+//! libnativeloader makes on Android (`droiduin_bridge_load`); guest
 //! code sees the JVM through Berberis' guest `JNIEnv`/`JavaVM`, whose functions trampoline
 //! to HotSpot's. The launcher binds natives itself (`natives/ndk.rs`), so what it needs of
 //! the bridge is small ([`Api`]: `bridge/glibc_host/jni_bridge/jni_bridge.h`): the `Java_*`
@@ -39,13 +41,20 @@
 //! process or thread, and the guest can't block the JVM's signals.
 //!
 //! **System libraries.** The guest's system libraries (libandroid, libEGL, the GLES ones,
-//! libjnigraphics, libnativewindow, libaaudio, libOpenSLES, libmediandk) are Berberis' stubs,
+//! libjnigraphics, libnativewindow, libaaudio, libOpenSLES, libmediandk, libvulkan) are
+//! Berberis' stubs,
 //! whose proxies call the NDK shim, as an x86_64 library of the app would ([`host_symbol`]):
 //! guest functions handed to them (looper and debug callbacks) are wrapped by the proxies' own
 //! trampolines. The guest libc proxy takes system properties, name resolution and the
 //! allocator from the shim too, and the guest liblog logs through the shim's logger. Guest
-//! stub libraries without a proxy (libandroid_runtime, libvulkan, libcamera2ndk, ...) load,
-//! and their functions abort, named, when called.
+//! stub libraries without a proxy (libandroid_runtime, libcamera2ndk, ...) load, and their
+//! functions abort, named, when called. libvulkan's proxy is Berberis' generated one (every
+//! Vulkan type and function, from the Vulkan registry), over the shim's Vulkan.
+//!
+//! **NativeActivity.** A `NativeActivity` whose library is arm64 gets a handle for it
+//! ([`activity_handle`]) and host code for its `ANativeActivity_onCreate`
+//! ([`activity_on_create`]): Berberis gives the guest its own `ANativeActivity` and wraps the
+//! callbacks it sets into the host one's.
 //!
 //! **Identity.** The device stays x86_64 first (`crate::device`): with the bridge usable
 //! every process lists `x86_64,arm64-v8a`, as an x86 Android device with a native bridge, so
@@ -212,6 +221,7 @@ type Load = unsafe extern "C" fn(*const c_char, *mut *const c_char) -> *mut c_vo
 type Symbol = unsafe extern "C" fn(*mut c_void, *const c_char) -> u64;
 type JniFunction = unsafe extern "C" fn(u64, *const c_char, *const c_char, bool) -> *const c_void;
 type JniOnLoad = unsafe extern "C" fn(u64) -> *const c_void;
+type ActivityOnCreate = unsafe extern "C" fn(u64) -> *const c_void;
 
 /// The entry library's functions (`jni_bridge.h`).
 struct Api {
@@ -220,6 +230,7 @@ struct Api {
     symbol: Symbol,
     jni_function: JniFunction,
     jni_on_load: JniOnLoad,
+    activity_on_create: ActivityOnCreate,
 }
 
 type MethodShorty = unsafe extern "C" fn(*mut JNIEnv, jmethodID) -> *const c_char;
@@ -246,6 +257,50 @@ pub(crate) struct Loaded {
     /// Host code for its `JNI_OnLoad`, `jint (*)(JavaVM*, void*)`, if it has one that has
     /// not run yet; else 0.
     pub on_load: usize,
+    /// The guest linker's handle of the library.
+    handle: usize,
+}
+
+/// The guest libraries `NativeActivity.nLoad` loaded, by [`activity_handle`].
+static ACTIVITY_LIBS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// What `NativeActivity.nLoad` returns for a guest library, for `nCreate`: odd, where a
+/// host library's handle (an address) is even ([`is_activity_handle`]).
+pub(crate) fn activity_handle(loaded: &Loaded) -> i64 {
+    let mut libs = ACTIVITY_LIBS.lock().unwrap_or_else(|e| e.into_inner());
+    let i = match libs.iter().position(|&h| h == loaded.handle) {
+        Some(i) => i,
+        None => {
+            libs.push(loaded.handle);
+            libs.len() - 1
+        }
+    };
+    ((i as i64) << 1) | 1
+}
+
+/// Whether `nLoad`'s result `h` is a guest library's ([`activity_handle`]). False in every
+/// process that loaded no arm64 library.
+pub(crate) fn is_activity_handle(h: i64) -> bool {
+    h & 1 == 1 && matches!(API.get(), Some(Ok(_)))
+}
+
+/// Host code for the function `func` (`ANativeActivity_onCreate` or the one the activity
+/// names) of the guest library behind `h` ([`activity_handle`]): `void (*)(ANativeActivity*,
+/// void*, size_t)`, the guest getting its own `ANativeActivity` and its callbacks wrapped
+/// into the host one's (Berberis' native_activity). `None` without such a function.
+pub(crate) fn activity_on_create(h: i64, func: &str) -> Option<usize> {
+    let Some(Ok(api)) = API.get() else {
+        return None;
+    };
+    let handle = *ACTIVITY_LIBS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get((h >> 1) as usize)?;
+    let name = CString::new(func).ok()?;
+    // SAFETY: `handle` is a loaded guest library's, `name` a C string.
+    let pc = unsafe { (api.symbol)(handle as *mut c_void, name.as_ptr()) };
+    // SAFETY: `pc` is the guest address of that function.
+    (pc != 0).then(|| unsafe { (api.activity_on_create)(pc) } as usize)
 }
 
 /// Loads the arm64 library at `path` with the guest linker, starting the runtime first.
@@ -269,15 +324,6 @@ pub(crate) fn load(vm: *mut JavaVM, path: &Path) -> Result<Loaded, String> {
             false => Ok(handle),
         }
     };
-    // The app's libraries it needs first, those they need before them: the guest linker
-    // looks for a needed library among the loaded ones by name, and in the system's
-    // directories, not beside the library (on Android the app's linker namespace has its
-    // library directory, which libnativeloader makes; here there is the default one).
-    let mut needed = Vec::new();
-    needed_first(path, &mut needed)?;
-    for dep in &needed[..needed.len() - 1] {
-        open(dep)?;
-    }
     let handle = open(path)?;
     let symbol = |name: &str| {
         let name = CString::new(name).ok()?;
@@ -316,25 +362,11 @@ pub(crate) fn load(vm: *mut JavaVM, path: &Path) -> Result<Loaded, String> {
         Some(pc) if first_load => unsafe { (api.jni_on_load)(pc as u64) as usize },
         _ => 0,
     };
-    Ok(Loaded { natives, on_load })
-}
-
-/// Appends the library at `file` to `order` after the libraries beside it that it needs
-/// (and those they need): each once, in an order in which they load.
-fn needed_first(file: &Path, order: &mut Vec<PathBuf>) -> Result<(), String> {
-    // Marks it seen, for a cycle; its place is after what it needs.
-    order.push(file.to_owned());
-    let symbols = guest_elf::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    for name in symbols.needed {
-        let dep = file.with_file_name(name);
-        if dep.is_file() && !order.contains(&dep) {
-            needed_first(&dep, order)?;
-        }
-    }
-    let at = order.iter().position(|f| f == file).unwrap_or(0);
-    let this = order.remove(at);
-    order.push(this);
-    Ok(())
+    Ok(Loaded {
+        natives,
+        on_load,
+        handle: handle as usize,
+    })
 }
 
 /// Whether `addr` is arm64 code: false in every process that loaded no arm64 library.
@@ -411,6 +443,9 @@ fn start(vm: *mut JavaVM) -> Result<Api, String> {
             )?),
             jni_on_load: std::mem::transmute::<*mut c_void, JniOnLoad>(sym(
                 c"droiduin_bridge_jni_on_load",
+            )?),
+            activity_on_create: std::mem::transmute::<*mut c_void, ActivityOnCreate>(sym(
+                c"droiduin_bridge_native_activity_on_create",
             )?),
         };
         let is_guest_fault = sym(c"droiduin_bridge_is_guest_fault")?;

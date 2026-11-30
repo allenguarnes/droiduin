@@ -61,6 +61,7 @@ if [ ! -f "$SRC/.done" ]; then
   mkdir -p "$SRC/external/googletest"; tar -xzf "$W/dl/googletest-$GTEST.tar.gz" -C "$SRC/external/googletest" --strip-components=1
   . "$B/tools/aosp_headers.sh"
   . "$B/tools/ndk_headers.sh"
+  . "$B/tools/vulkan.sh"
   cp "$B/tools/extra.bp" "$SRC/Android.bp"
   # Our own sources for a glibc host (not patches: whole new files). The thread record becomes
   # part of guest_os_primitives, the host signal chain part of base; the libc proxy and the JNI
