@@ -110,6 +110,11 @@ impl Assets {
             .map(|a| unsafe { &*std::ptr::from_ref::<[u8]>(a.arsc()) })
             .collect();
         let table = ResourceTable::new(&arscs).map_err(|e| format!("resources.arsc: {e}"))?;
+        // Indexing read every chunk header (most pages of a large arsc: 6-7 MB of
+        // framework-res's 18); lookups map back only the pages they read.
+        for a in &apks {
+            a.map.0.release_except(0..0);
+        }
         Ok(Assets {
             tables: RwLock::new(Tables {
                 table,
