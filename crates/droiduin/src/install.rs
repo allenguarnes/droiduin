@@ -909,8 +909,14 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     }
     let dir = app_dir.join("lib");
     let stamp_path = dir.join(".stamp");
-    if fs::read_to_string(&stamp_path).is_ok_and(|s| s == stamp) {
+    let old = fs::read_to_string(&stamp_path).ok();
+    if old.as_deref() == Some(stamp.as_str()) {
         return Ok(());
+    }
+    // Installed to run through the bridge, which is gone: its libraries stay for when it is
+    // back, and the app doesn't start without them.
+    if !bridged && old.is_some_and(|s| s.starts_with(crate::arm64_bridge::STAMP)) {
+        return Err(crate::arm64_bridge::UNAVAILABLE.into());
     }
     remove_dir(&dir)?;
     if names.is_empty() {

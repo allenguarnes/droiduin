@@ -17,6 +17,11 @@
 //!
 //! [`all`] lists them as `getprop` does on a phone, with the partition copies a phone has
 //! ([`MIRRORED`]).
+//!
+//! The ABI properties are the process's own: in a process whose app the arm64 bridge runs
+//! ([`init`]'s `bridged`), `arm64-v8a` comes first ([`BRIDGED_ABIS`]), as on a phone, so
+//! `Build.SUPPORTED_ABIS` and native code reading `ro.product.cpu.abi` agree with the
+//! libraries the app runs.
 
 use std::{
     collections::BTreeMap,
@@ -38,6 +43,13 @@ pub(crate) const ABI: &str = "arm64-v8a";
 compile_error!("no Android ABI for this target architecture");
 
 static PROFILE: OnceLock<Option<&'static Profile>> = OnceLock::new();
+
+/// Whether the arm64 bridge runs this process's app ([`init`]).
+static BRIDGED: OnceLock<bool> = OnceLock::new();
+
+/// `ro.product.cpu.abilist` and `abilist64` in a bridged process: the bridged ABI first, then
+/// the host's (the bridge exists for x86_64 hosts only).
+const BRIDGED_ABIS: &str = "arm64-v8a,x86_64";
 
 /// The app's VM, which [`from_vm`] asks.
 static VM: OnceLock<JavaVM> = OnceLock::new();
@@ -123,9 +135,11 @@ const PARTITIONS: &[&str] = &[
     "bootimage",
 ];
 
-/// Fixes the identity for this process; later calls keep the first.
-pub(crate) fn init(identity: Identity) {
+/// Fixes the identity for this process, and whether the arm64 bridge runs its app's native
+/// code (`bridged`); later calls keep the first.
+pub(crate) fn init(identity: Identity, bridged: bool) {
     let _ = PROFILE.set(identity.profile());
+    let _ = BRIDGED.set(bridged);
     if let Some(p) = identity.profile() {
         eprintln!("I/droiduin: device identity: {} ({})", p.name, p.id);
     }
@@ -142,6 +156,13 @@ pub(crate) fn property(name: &str) -> Option<&'static str> {
         return from_vm(name);
     }
     let name = plain(name).unwrap_or(name);
+    if BRIDGED.get() == Some(&true) {
+        match name {
+            "ro.product.cpu.abi" => return Some(crate::arm64_bridge::ABI),
+            "ro.product.cpu.abilist" | "ro.product.cpu.abilist64" => return Some(BRIDGED_ABIS),
+            _ => {}
+        }
+    }
     let profile = PROFILE.get().copied().flatten();
     profile
         .and_then(|p| p.property(name))
@@ -375,6 +396,9 @@ mod tests {
         assert!(has("ro.build.fingerprint") && has("ro.board.platform"));
         assert!(has("ro.product.vendor.model") && has("ro.system.build.date.utc"));
         assert!(!has("ro.product.vendor.cpu.abi"));
+        // Not bridged (no process here is): the host's ABI alone.
+        assert_eq!(property("ro.product.cpu.abi"), Some(ABI));
+        assert_eq!(property("ro.product.cpu.abilist"), Some(ABI));
     }
 
     /// The VM's properties go to the VM, never to a profile or a partition copy: without one

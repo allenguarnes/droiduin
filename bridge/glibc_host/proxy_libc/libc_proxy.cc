@@ -15,7 +15,8 @@
  */
 
 // libberberis_proxy_libc for a glibc host: every symbol the native-bridge guest libc.so forwards
-// to "the host libc" (native_bridge_support/android_api/libc/stubs_arm64.cpp), served by glibc.
+// to "the host libc" (native_bridge_support/android_api/libc/stubs_arm64.cpp), served by glibc,
+// or by the host process where it has functions with bionic's ABI of its own (host_process.h).
 //
 // The upstream proxy binds most of these straight to the host's function of the same name, which
 // is only right when the host libc is bionic. Here every entry names its host function, and
@@ -41,6 +42,7 @@
 #include "berberis/proxy_loader/proxy_library_builder.h"
 
 #include "cxa_trampolines.h"
+#include "host_process.h"
 #include "netdb_thunks.h"
 #include "pthread_thunks.h"
 #include "setjmp_thunks.h"
@@ -76,33 +78,64 @@ int DoThunk_gettimeofday(timeval* tv, void* tz) {
 }
 
 // ---------------------------------------------------------------- malloc
+//
+// The host process's allocator functions when it has them (host_process.h; Droiduin's NDK shim
+// counts the app's native allocations with them), else glibc's: blocks stay glibc's either way,
+// so they may be freed on either side.
+
+struct Allocator {
+  decltype(&malloc) malloc_fn = Get("malloc", &::malloc);
+  decltype(&calloc) calloc_fn = Get("calloc", &::calloc);
+  decltype(&realloc) realloc_fn = Get("realloc", &::realloc);
+  decltype(&reallocarray) reallocarray_fn = Get("reallocarray", &::reallocarray);
+  decltype(&free) free_fn = Get("free", &::free);
+  decltype(&memalign) memalign_fn = Get("memalign", &::memalign);
+  decltype(&aligned_alloc) aligned_alloc_fn = Get("aligned_alloc", &::aligned_alloc);
+  decltype(&posix_memalign) posix_memalign_fn = Get("posix_memalign", &::posix_memalign);
+  decltype(&malloc_usable_size) usable_size_fn = Get("malloc_usable_size", &::malloc_usable_size);
+
+  template <typename Func>
+  static Func Get(const char* name, Func glibc) {
+    Func host = HostProcessFunction<Func>(name);
+    return host != nullptr ? host : glibc;
+  }
+};
+
+const Allocator& Alloc() {
+  static const Allocator allocator;
+  return allocator;
+}
 
 void* DoThunk_malloc(size_t size) {
-  void* p = malloc(size);
+  void* p = Alloc().malloc_fn(size);
   if (p == nullptr) SetGuestErrno(ENOMEM);
   return p;
 }
 
 void* DoThunk_calloc(size_t count, size_t size) {
-  void* p = calloc(count, size);
+  void* p = Alloc().calloc_fn(count, size);
   if (p == nullptr) SetGuestErrno(ENOMEM);
   return p;
 }
 
 void* DoThunk_realloc(void* old, size_t size) {
-  void* p = realloc(old, size);
+  void* p = Alloc().realloc_fn(old, size);
   if (p == nullptr && size != 0) SetGuestErrno(ENOMEM);
   return p;
 }
 
 void* DoThunk_reallocarray(void* old, size_t count, size_t size) {
-  void* p = reallocarray(old, count, size);
+  void* p = Alloc().reallocarray_fn(old, count, size);
   if (p == nullptr && count != 0 && size != 0) SetGuestErrno(ENOMEM);
   return p;
 }
 
+void DoThunk_free(void* p) {
+  Alloc().free_fn(p);
+}
+
 void* DoThunk_memalign(size_t alignment, size_t size) {
-  void* p = memalign(alignment, size);
+  void* p = Alloc().memalign_fn(alignment, size);
   if (p == nullptr) SetGuestErrno(errno);
   return p;
 }
@@ -113,9 +146,17 @@ void* DoThunk_aligned_alloc(size_t alignment, size_t size) {
     SetGuestErrno(EINVAL);
     return nullptr;
   }
-  void* p = aligned_alloc(alignment, size);
+  void* p = Alloc().aligned_alloc_fn(alignment, size);
   if (p == nullptr) SetGuestErrno(ENOMEM);
   return p;
+}
+
+int DoThunk_posix_memalign(void** p, size_t alignment, size_t size) {
+  return Alloc().posix_memalign_fn(p, alignment, size);
+}
+
+size_t DoThunk_malloc_usable_size(void* p) {
+  return Alloc().usable_size_fn(p);
 }
 
 // bionic's mallopt parameters (bionic/libc/include/malloc.h) are not glibc's.
@@ -245,17 +286,17 @@ const KnownTrampoline kKnownTrampolines[] = {
     SYM("native_bridge_aligned_alloc", auto(size_t, size_t)->void*, DoThunk_aligned_alloc),
     SYM("native_bridge_calloc", auto(size_t, size_t)->void*, DoThunk_calloc),
     SYM("native_bridge_exit", auto(int)->void, exit),
-    SYM("native_bridge_free", auto(void*)->void, free),
+    SYM("native_bridge_free", auto(void*)->void, DoThunk_free),
     CUSTOM("native_bridge_mallinfo", DoCustomTrampoline_mallinfo),
     SYM("native_bridge_malloc", auto(size_t)->void*, DoThunk_malloc),
     SYM("native_bridge_malloc_disable", auto(void)->void, DoThunk_malloc_disable_enable),
     SYM("native_bridge_malloc_enable", auto(void)->void, DoThunk_malloc_disable_enable),
     SYM("native_bridge_malloc_info_helper", auto(int, int)->int, DoThunk_malloc_info_helper),
     SYM("native_bridge_malloc_iterate", auto(uintptr_t, size_t, void*, void*)->int, DoThunk_malloc_iterate),
-    SYM("native_bridge_malloc_usable_size", auto(void*)->size_t, malloc_usable_size),
+    SYM("native_bridge_malloc_usable_size", auto(void*)->size_t, DoThunk_malloc_usable_size),
     SYM("native_bridge_mallopt", auto(int, int)->int, DoThunk_mallopt),
     SYM("native_bridge_memalign", auto(size_t, size_t)->void*, DoThunk_memalign),
-    SYM("native_bridge_posix_memalign", auto(void**, size_t, size_t)->int, posix_memalign),
+    SYM("native_bridge_posix_memalign", auto(void**, size_t, size_t)->int, DoThunk_posix_memalign),
     SYM("native_bridge_realloc", auto(void*, size_t)->void*, DoThunk_realloc),
     SYM("native_bridge_reallocarray", auto(void*, size_t, size_t)->void*, DoThunk_reallocarray),
     SYM("pthread_attr_destroy", auto(AttrPtr)->int, DoThunk_pthread_attr_destroy),

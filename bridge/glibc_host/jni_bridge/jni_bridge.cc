@@ -24,15 +24,20 @@
 
 #include <dlfcn.h>
 
+#include <atomic>
 #include <string>
 
 #include "berberis/base/host_signal.h"
+#include "berberis/guest_abi/function_wrappers.h"
+#include "berberis/guest_abi/guest_function_wrapper.h"
+#include "berberis/guest_abi/guest_type.h"
 #include "berberis/guest_loader/guest_loader.h"
 #include "berberis/guest_os_primitives/guest_map_shadow.h"
 #include "berberis/guest_os_primitives/guest_signal.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/jni/jni_trampolines.h"
 #include "berberis/native_bridge/jmethod_shorty.h"
+#include "berberis/proxy_loader/proxy_library_builder.h"
 #include "berberis/runtime/berberis.h"
 #include "berberis/runtime_primitives/known_guest_function_wrapper.h"
 
@@ -43,6 +48,40 @@ droiduin_bridge_method_shorty_fn g_method_shorty = nullptr;
 
 // The last error of the calling thread, kept for the returned pointer's sake.
 thread_local std::string g_error;
+
+// liblog's struct __android_log_message (<android/log.h>), the same on arm64 and x86_64 (LP64).
+struct LogMessage {
+  size_t struct_size;
+  int32_t buffer_id;
+  int32_t priority;
+  const char* tag;
+  const char* file;
+  uint32_t line;
+  const char* message;
+};
+using LoggerFn = void (*)(const LogMessage*);
+
+// The host process's __android_log_write_log_message, which the guest liblog logs with.
+LoggerFn g_host_logger = nullptr;
+std::atomic<bool> g_guest_logger_set = false;
+
+// The guest liblog writes to logd, which a glibc host has not: once a loaded library brings the
+// guest liblog in, its logger becomes the host process's (as __android_log_set_logger lets an
+// app do). Its formatting, tag and priority filtering stay the guest's own.
+void SetGuestLogger(void* handle) {
+  if (g_host_logger == nullptr || g_guest_logger_set.load(std::memory_order_acquire)) {
+    return;
+  }
+  berberis::GuestAddr set_logger = g_loader->DlSym(handle, "__android_log_set_logger");
+  if (set_logger == 0 || g_guest_logger_set.exchange(true)) {
+    return;
+  }
+  berberis::WrapHostFunction(g_host_logger, "__android_log_write_log_message");
+  // The argument is a host function the guest may call (wrapped above): passed as it is.
+  using SetLogger = void (*)(void*);
+  berberis::WrapGuestFunction(berberis::GuestType<SetLogger>(set_logger),
+                              "__android_log_set_logger")(reinterpret_cast<void*>(g_host_logger));
+}
 
 }  // namespace
 
@@ -59,11 +98,15 @@ extern "C" {
 
 const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty,
                                  droiduin_bridge_sigaction_fn host_sigaction,
-                                 uint64_t unblockable) {
+                                 uint64_t unblockable,
+                                 droiduin_bridge_host_symbol_fn host_symbol) {
   if (g_loader != nullptr) {
     return nullptr;
   }
   g_method_shorty = method_shorty;
+  berberis::SetProxyHostSymbolResolver(host_symbol);
+  g_host_logger =
+      reinterpret_cast<LoggerFn>(host_symbol("liblog.so", "__android_log_write_log_message"));
   berberis::SetHostSignalChain(host_sigaction, unblockable);
   berberis::InitBerberis();
   g_loader = berberis::GuestLoader::StartAppProcessInNewThread(&g_error);
@@ -80,6 +123,8 @@ void* droiduin_bridge_load(const char* path, const char** error) {
     const char* e = g_loader->DlError();
     g_error = e != nullptr ? e : "unknown error";
     *error = g_error.c_str();
+  } else {
+    SetGuestLogger(handle);
   }
   return handle;
 }

@@ -60,15 +60,17 @@ if [ ! -f "$SRC/.done" ]; then
   fetch https://github.com/google/googletest/archive/refs/tags/v$GTEST.tar.gz 65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c "$W/dl/googletest-$GTEST.tar.gz"
   mkdir -p "$SRC/external/googletest"; tar -xzf "$W/dl/googletest-$GTEST.tar.gz" -C "$SRC/external/googletest" --strip-components=1
   . "$B/tools/aosp_headers.sh"
+  . "$B/tools/ndk_headers.sh"
   cp "$B/tools/extra.bp" "$SRC/Android.bp"
   # Our own sources for a glibc host (not patches: whole new files). The thread record becomes
   # part of guest_os_primitives, the host signal chain part of base; the libc proxy and the JNI
-  # bridge are their own modules (glibc_host/{proxy_libc,jni_bridge}/Android.bp).
+  # bridge are their own modules (glibc_host/{proxy_libc,proxy_ndk,jni_bridge}/Android.bp).
   BT=$SRC/frameworks/libs/binary_translation
   cp "$B/glibc_host/base/host_signal_chain.cc" "$BT/base/"
   cp "$B/glibc_host/guest_os_primitives/bionic_host_thread.cc" "$BT/guest_os_primitives/"
   cp "$B/glibc_host/guest_os_primitives/bionic_host_thread.h" "$BT/guest_os_primitives/include/berberis/guest_os_primitives/"
-  mkdir -p "$BT/glibc_host"; cp -r "$B/glibc_host/proxy_libc" "$B/glibc_host/jni_bridge" "$BT/glibc_host/"
+  mkdir -p "$BT/glibc_host"; cp -r "$B/glibc_host/proxy_libc" "$B/glibc_host/proxy_ndk" "$B/glibc_host/jni_bridge" "$BT/glibc_host/"
+  python3 -I "$B/tools/ndk_forward.py" "$SRC" "$BT/glibc_host/proxy_ndk"
   for p in "$B"/patches/*.patch; do [ -f "$p" ] || continue
     echo "patch $(basename "$p"): $(sed -n 's/^Reason: //p' "$p" | head -1)"; patch -s -p1 -d "$SRC" < "$p"; done
   touch "$SRC/.done"

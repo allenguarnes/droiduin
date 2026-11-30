@@ -10,8 +10,13 @@
 # handler that recovers from the library's own fault with siglongjmp stays installed while the
 # JVM takes its null-check faults, from Java and from guest callbacks with every signal blocked,
 # collects and reaches safepoints; SIGUSR1 and SIGPIPE handlers; the old actions the guest
-# sees); three launches, as the VM's memory layout differs
-# between them. Without the developer switch the same prefix refuses
+# sees; a guest SIGSEGV handler calling Java, whose null checks fault into the JVM); the
+# system libraries through their proxies to the NDK shim (the guest liblog's messages in our
+# log, an AAssetManager read, an ALooper fd callback into guest code, a GLES clear read back on
+# a surfaceless EGL context); the process's ABI identity (Build.SUPPORTED_ABIS, the
+# ro.product.cpu.abi* properties native code reads, ApplicationInfo.primaryCpuAbi and
+# nativeLibraryDir); three launches, as the VM's memory layout differs between them. With the
+# component gone, the installed app refuses to start, saying why. Without the developer switch the same prefix refuses
 # the install as ever, and with it an app with x86_64 code never has the bridge in its view.
 #
 # The bridge is an optional component built apart from the normal build (minutes of C++), so
@@ -21,10 +26,13 @@ set -eu
 unset LD_LIBRARY_PATH
 cd "$(dirname "$0")/../.."
 for s in bridge/build.sh bridge/package.sh bridge/guest/ndk_sysroot.sh bridge/tools/aosp_headers.sh \
-    bridge/tools/mkpatch.sh bridge/tests/ndktest/build.sh bridge/tests/ndktest/run.sh; do
+    bridge/tools/ndk_headers.sh bridge/tools/mkpatch.sh bridge/tests/ndktest/build.sh \
+    bridge/tests/ndktest/run.sh; do
     sh -n "$s"
 done
-python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' bridge/tools/bp.py
+for p in bridge/tools/bp.py bridge/tools/ndk_forward.py; do
+    python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' "$p"
+done
 bridge=${DROIDUIN_BRIDGE_DIR:-$PWD/target/bridge}
 component=$(ls -d "$bridge"/component/*/ 2> /dev/null | tail -n 1)
 if [ "$(uname -m)" != x86_64 ] || [ -z "$component" ]; then
@@ -75,7 +83,9 @@ D/Arm64: checksum 115397260940329 scale 8.0
 D/Arm64: callback 42 registered 1099511627779 thread 42
 D/Arm64: loop 5000050000
 D/Arm64: signals installed 1 recovered 1 jvm 1000 blocked 1000 gc 64 recovered 1 restored 1
-D/Arm64: usr1 2 pipe 1'
+D/Arm64: usr1 2 pipe 1 handler java 3
+D/Arm64: log true asset hello from assets 18 looper 42 egl 1 pixel 336699ff
+D/Arm64: abis arm64-v8a,x86_64 64 arm64-v8a,x86_64 guest arm64-v8a arm64-v8a,x86_64 primary arm64-v8a libdir lib true'
 # Three launches: the VM lays its memory out differently in each (the shared base archive,
 # recording the app's AOT cache, running from it), and the bridge needs room below 2 GB.
 for launch in first recording cached; do
@@ -83,10 +93,21 @@ for launch in first recording cached; do
         -J-Ddroiduin.headless=1 com.example.arm64 2>&1) || fail "$launch run exited nonzero" "$log"
     [ "$(echo "$log" | grep '^D/Arm64: ')" = "$want" ] ||
         fail "natives through the bridge ($launch run)" "$log"
+    echo "$log" | grep -qxF 'I/Arm64Guest: guest says hello 42' ||
+        fail "the guest liblog's message ($launch run)" "$log"
     if echo "$log" | grep -q 'NotImplemented\|^Exception in thread\|UnsatisfiedLinkError'; then
         fail "framework gaps or uncaught exceptions ($launch run)" "$log"
     fi
 done
+
+# ---- the component gone (here: the switch off): the bridged app says why it can't start ----
+if log=$(droiduin run --framework target/framework -J-Ddroiduin.headless=1 com.example.arm64 2>&1); then
+    fail "the bridged app ran without the bridge" "$log"
+fi
+echo "$log" | grep -qF 'runs through ARM translation, which is not available' ||
+    fail "no clear error without the bridge" "$log"
+[ -f "$root/data/app/com.example.arm64/lib/libarm64test.so" ] ||
+    fail "the arm64 libraries were removed without the bridge"
 
 # ---- an app with x86_64 code never sees the bridge, switch or not ----
 log=$(DROIDUIN_ARM64_BRIDGE=1 droiduin run --framework target/framework \
