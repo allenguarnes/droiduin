@@ -100,8 +100,11 @@ fn resolve(name: &CStr) -> *mut c_void {
     super::egl::proc_address(name)
 }
 
+/// A class name and its generated natives.
+type GeneratedNatives = (&'static str, fn() -> Vec<NativeMethod>);
+
 /// The generated natives of each GLES class.
-const CLASSES: [(&str, fn() -> Vec<NativeMethod>); 9] = [
+const CLASSES: [GeneratedNatives; 9] = [
     ("android.opengl.GLES10", gles::gles10),
     ("android.opengl.GLES10Ext", gles::gles10ext),
     ("android.opengl.GLES11", gles::gles11),

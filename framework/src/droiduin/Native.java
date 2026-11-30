@@ -12,5 +12,26 @@ public final class Native {
      * load and initialize every one of them in every app (crates/droiduin/src/natives/mod.rs
      * lists them). Throws {@link UnsatisfiedLinkError} for a class it has no natives for.
      */
-    public static native void bind(Class<?> c);
+    public static void bind(Class<?> c) {
+        try {
+            bind0(c);
+        } catch (UnsatisfiedLinkError e) {
+            // Outside Droiduin's runtime (plain-JVM unit tests) no natives exist at all: the
+            // class just has none bound, as before natives were bound lazily.
+            if (linked()) {
+                throw e;
+            }
+        }
+    }
+
+    private static boolean linked() {
+        try {
+            hello();
+            return true;
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+    }
+
+    private static native void bind0(Class<?> c);
 }

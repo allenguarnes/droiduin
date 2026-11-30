@@ -90,7 +90,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 fn_ptr: native_hello as *mut c_void,
             },
             NativeMethod {
-                name: "bind".into(),
+                name: "bind0".into(),
                 sig: "(Ljava/lang/Class;)V".into(),
                 fn_ptr: native_bind as *mut c_void,
             },
