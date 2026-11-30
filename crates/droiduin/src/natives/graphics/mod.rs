@@ -28,6 +28,7 @@ mod replay;
 mod runtime_effect;
 pub(crate) mod text;
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::time::Instant;
 
@@ -306,15 +307,32 @@ extern "system" fn record_picture<'l>(
         props_size,
         sync,
     };
-    let mut rec = PictureRecorder::new();
-    let canvas = rec.begin_recording(Rect::from_wh(width as f32, height as f32), false);
-    if let Err(e) = replay_args(&mut env, &frame, canvas, Target::Window) {
-        if let Some(e) = e {
-            throw(&mut env, IAE, &e);
-        }
-        return 0;
+    // One recorder per thread, reused frame after frame (a new one allocates its recording
+    // canvas each time); a nested recording, if any, gets its own.
+    thread_local! {
+        static RECORDER: RefCell<PictureRecorder> = RefCell::new(PictureRecorder::new());
     }
-    match rec.finish_recording_as_picture(None) {
+    let mut record = |rec: &mut PictureRecorder| {
+        let canvas = rec.begin_recording(Rect::from_wh(width as f32, height as f32), false);
+        let replayed = replay_args(&mut env, &frame, canvas, Target::Window);
+        // Ended either way, so the next frame starts a fresh recording.
+        let picture = rec.finish_recording_as_picture(None);
+        replayed.map(|()| picture)
+    };
+    let recorded = RECORDER.with(|r| match r.try_borrow_mut() {
+        Ok(mut rec) => record(&mut rec),
+        Err(_) => record(&mut PictureRecorder::new()),
+    });
+    let picture = match recorded {
+        Ok(p) => p,
+        Err(e) => {
+            if let Some(e) = e {
+                throw(&mut env, IAE, &e);
+            }
+            return 0;
+        }
+    };
+    match picture {
         Some(p) => Box::into_raw(Box::new(p)) as jlong,
         None => {
             throw(
