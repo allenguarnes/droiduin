@@ -173,10 +173,14 @@ public final class AutofillManager {
         return true;
     }
 
-    /** Whether the user chose an autofill service, and it is not this app's. */
+    /**
+     * Whether the user chose an autofill service, the app's own included: AOSP's system
+     * service enables every client while a service is set, and password managers check this
+     * with {@link #hasEnabledAutofillServices} to show their own as on. (The service's own app
+     * gets no fill sessions here: {@link #entered}.)
+     */
     public boolean isEnabled() {
-        ComponentName s = service();
-        return s != null && !s.getPackageName().equals(ownPackage());
+        return service() != null;
     }
     public boolean isFieldClassificationEnabled() {
         return false;

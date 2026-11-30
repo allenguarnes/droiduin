@@ -10,6 +10,10 @@
 //! activity started for another app to the caller's window. Each process keeps drawing and
 //! taking input for its own surfaces: a system dialog stays out of the app's reach.
 //!
+//! A modal tie ends with `unset_modal` before the dialog object goes: compositors re-check
+//! the parent on that request (Hyprland lifts its dimming of the parent then), and may not
+//! when the object is only destroyed.
+//!
 //! Without the globals (cage, weston) nothing is exported and parents are ignored: the
 //! windows stay toplevels of their own, as before. A handle the compositor doesn't know (or
 //! whose window went) gets `zxdg_imported_v2.destroyed`, which unties the child.
@@ -51,7 +55,7 @@ impl Globals {
 }
 
 /// A toplevel's ties: its export, and the foreign parent it is a child of. Destroyed before
-/// the toplevel (`Display::destroy_window` drops them while the shell is retired).
+/// the toplevel (`Display::destroy_window` drops them first, and they come first in `Win`).
 #[derive(Default)]
 pub(super) struct Links {
     exported: Option<ZxdgExportedV2>,
@@ -61,11 +65,15 @@ pub(super) struct Links {
 struct Parent {
     imported: ZxdgImportedV2,
     dialog: Option<XdgDialogV1>,
+    modal: bool,
 }
 
 impl Drop for Parent {
     fn drop(&mut self) {
         if let Some(d) = &self.dialog {
+            if self.modal {
+                d.unset_modal();
+            }
             d.destroy();
         }
         self.imported.destroy();
@@ -143,7 +151,11 @@ impl Display {
                 }
             );
         }
-        w.links.parent = Some(Parent { imported, dialog });
+        w.links.parent = Some(Parent {
+            imported,
+            dialog,
+            modal,
+        });
         true
     }
 }

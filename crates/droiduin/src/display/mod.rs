@@ -254,6 +254,10 @@ enum Pending {
 }
 
 struct Win {
+    /// A toplevel's export and foreign parent (`foreign`). First field: dropped before the
+    /// shell, so a modal child's `unset_modal` reaches the compositor before its toplevel
+    /// goes.
+    links: foreign::Links,
     shell: window::Shell,
     /// The window this one is a dialog or popup of.
     parent: Option<WindowId>,
@@ -314,8 +318,6 @@ struct Win {
     overlay: bool,
     /// An overlay the user is resizing from its edge (`overlay`).
     overlay_resize: Option<overlay::Resize>,
-    /// A toplevel's export and foreign parent (`foreign`).
-    links: foreign::Links,
 }
 
 /// Smallest window side in dp.

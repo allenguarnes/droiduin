@@ -19,7 +19,10 @@ import java.util.List;
  * {@code RESULT_CANCELED}); it gets {@code RESULT_OK} at once when its service is the one
  * already, else when the user says OK in Droiduin's dialog outside the app (natives:
  * {@code crate::consent::set_autofill_service}), which stores Settings.Secure
- * {@code autofill_service}; apps never write it themselves.
+ * {@code autofill_service}; apps never write it themselves. The dialog stands in for
+ * Settings' full-screen picker ({@link ActivityTask#startOutside}): the caller stops while it
+ * is up and starts again after, so an app that checks its service when it comes back to the
+ * foreground (Bitwarden, through the process lifecycle) sees the answer.
  */
 public final class AutofillServices {
     private static final String TAG = "AutofillServices";
@@ -43,11 +46,16 @@ public final class AutofillServices {
         if (service == null) {
             Log.w(TAG, "Autofill service request for " + asked + " from " + own
                     + ": not its own autofill service");
-            result(caller, requestCode, false);
+            Log.i(TAG, "Autofill service not set");
+            ActivityTask.postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
             return;
         }
-        Thread asking = new Thread(() -> result(caller, requestCode, nativeRequest(service)),
-                "AutofillServices");
+        ActivityTask.Outside settings = ActivityTask.startOutside(caller, requestCode, true);
+        Thread asking = new Thread(() -> {
+            boolean set = nativeRequest(service);
+            Log.i(TAG, "Autofill service " + (set ? "set" : "not set"));
+            settings.finish(set ? Activity.RESULT_OK : Activity.RESULT_CANCELED, null);
+        }, "AutofillServices");
         asking.setDaemon(true);
         asking.start();
     }
@@ -69,12 +77,6 @@ public final class AutofillServices {
             }
         }
         return null;
-    }
-
-    private static void result(Activity caller, int requestCode, boolean set) {
-        Log.i(TAG, "Autofill service " + (set ? "set" : "not set"));
-        ActivityTask.postResult(caller, requestCode,
-                set ? Activity.RESULT_OK : Activity.RESULT_CANCELED, null);
     }
 
     /** Asks the user to make the app's service {@code className} the autofill service. */
