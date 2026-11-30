@@ -6,7 +6,7 @@ import android.util.Log;
 
 /**
  * Logs what the natives of libarm64test.so (arm64 code only, run through the arm64 bridge)
- * return, then finishes. See tests/framework/arm64.sh.
+ * return, then finishes. See tests/framework/arm64-bridge.sh.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Arm64";
@@ -32,6 +32,32 @@ public class MainActivity extends Activity {
 
     static native int fromThread();
 
+    /** Signal handlers next to the JVM's (see arm64test.c). */
+    static native int segvInstall();
+
+    static native int segvRecover();
+
+    static native int segvRestore();
+
+    static native int probeBlocked(int n);
+
+    static native int usr1();
+
+    static native int pipe();
+
+    /** 1 when the string is null (a NullPointerException: an implicit null check once JIT-compiled). */
+    static int probe(int i) {
+        try {
+            return length(i % 100 == 99 ? null : "ab") - 2;
+        } catch (NullPointerException e) {
+            return 1;
+        }
+    }
+
+    private static int length(String s) {
+        return s.length();
+    }
+
     static int twice(int x) {
         return 2 * x;
     }
@@ -47,11 +73,33 @@ public class MainActivity extends Activity {
         Log.d(TAG, "checksum " + checksum(data) + " scale " + scale(new double[] {1.5, 2.5}, 2f));
         Log.d(TAG, "callback " + callback(21) + " registered " + registered(1L << 40, 3)
                 + " thread " + fromThread());
+        long start = System.nanoTime();
         long sum = 0;
         for (int i = 0; i < 100000; i++) {
             sum += add(i, 1);
         }
+        long loopNanos = System.nanoTime() - start;
         Log.d(TAG, "loop " + sum);
+        // The guest's SIGSEGV handler stays installed while the JVM takes its own faults
+        // (null checks, from Java and from the guest's callbacks), collects and reaches
+        // safepoints; the handler still works after.
+        String signals = "signals installed " + segvInstall() + " recovered " + segvRecover();
+        int npes = 0;
+        for (int i = 0; i < 100000; i++) {
+            npes += probe(i);
+        }
+        byte[][] garbage = new byte[64][];
+        for (int i = 0; i < 20000; i++) {
+            garbage[i % 64] = new byte[1024];
+        }
+        for (int i = 0; i < 3; i++) {
+            System.gc();
+        }
+        signals += " jvm " + npes + " blocked " + probeBlocked(100000) + " gc " + garbage.length
+                + " recovered " + segvRecover() + " restored " + segvRestore();
+        Log.d(TAG, signals);
+        Log.d(TAG, "usr1 " + usr1() + " pipe " + pipe());
+        Log.d("Arm64Perf", "100000 calls " + loopNanos / 1000 + " us");
         finish();
     }
 }

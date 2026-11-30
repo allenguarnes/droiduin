@@ -1,0 +1,261 @@
+Reason: JVM host: set every host signal action through the host sigaction (droiduin_bridge_init), which chains it behind HotSpot's handlers, keep the host's claimed signals unblockable by guest rt_sigprocmask, add IsGuestFault for the host's handler, and report the fatal-signal stub to the guest as SIG_DFL
+
+--- a/frameworks/libs/binary_translation/base/Android.bp
++++ b/frameworks/libs/binary_translation/base/Android.bp
+@@ -58,6 +58,7 @@ cc_library_static {
+         "config_globals.cc",
+         "exec_region.cc",
+         "format_buffer.cc",
++        "host_signal_chain.cc",
+         "large_mmap.cc",
+         "maps_snapshot.cc",
+         "mapped_file_fragment.cc",
+--- a/frameworks/libs/binary_translation/base/include/berberis/base/host_signal.h
++++ b/frameworks/libs/binary_translation/base/include/berberis/base/host_signal.h
+@@ -40,7 +40,20 @@ using HostStructSigaction = struct sigaction;
+ 
+ #define HostSigaddset sigaddset
+ #define HostSigfillset sigfillset
++#if defined(__BIONIC__)
+ #define HostSigaction sigaction
++#else
++// region droiduin - a glibc host shares the process with a JVM: every host action goes through
++// the host's sigaction, which chains it behind the JVM's handlers (host_signal_chain.cc).
++using HostSigactionFn = int (*)(int, const struct sigaction*, struct sigaction*);
++// Set once, before InitBerberis; unblockable is a kernel set (bit n-1 for signal n) the guest
++// may not block.
++void SetHostSignalChain(HostSigactionFn sigaction_fn, uint64_t unblockable);
++int HostSigactionChained(int sig, const struct sigaction* act, struct sigaction* old);
++uint64_t HostUnblockableSignals();
++#define HostSigaction HostSigactionChained
++// endregion
++#endif
+ 
+ #endif
+ 
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling.cc
+@@ -33,6 +33,8 @@
+ #include "berberis/base/checks.h"
+ #include "berberis/base/config_globals.h"
+ #include "berberis/base/forever_alloc.h"
++#include "berberis/base/gettid.h"
++#include "berberis/base/host_signal.h"
+ #include "berberis/base/tracing.h"
+ #include "berberis/guest_os_primitives/guest_signal.h"
+ #include "berberis/guest_os_primitives/guest_thread.h"
+@@ -48,6 +50,7 @@
+ 
+ #include "guest_signal_action.h"
+ #include "guest_thread_manager_impl.h"  // AttachCurrentThread, DetachCurrentThread
++#include "guest_thread_map.h"
+ #include "scoped_signal_blocker.h"
+ 
+ // Glibc didn't define this macro for i386 and x86_64 at the moment of adding
+@@ -625,7 +628,10 @@ void GuestThread::ProcessPendingSignalsImpl() {
+             "  SP=%p", (void*)sp_val);
+       }
+ 
+-      ::signal(signo, SIG_DFL);
++      // region droiduin - through the host's chain (base/host_signal.h)
++      struct sigaction dfl {};
++      HostSigaction(signo, &dfl, nullptr);
++      // endregion
+       raise(signo);
+     }
+ #else
+@@ -665,9 +671,33 @@ bool SetGuestSignalHandler(int signal,
+ 
+   std::lock_guard<std::mutex> lock(*GetSignalActionsGuardMutex());
+   GuestSignalAction& action = GetCurrentGuestThread()->GetSignalActionsTable()->at(signal - 1);
+-  return action.Change(signal, act, HandleHostSignal, old_act, error);
++  // region droiduin - the fatal-signal stub claims SIGSEGV/SIGILL/SIGBUS/SIGFPE for Berberis,
++  // not for the guest: to the guest the action is still the default one, and the stub's
++  // address (host data, never guest code) must not reach a guest that chains to the old action.
++  if (!action.Change(signal, act, HandleHostSignal, old_act, error)) {
++    return false;
++  }
++  if (old_act != nullptr && old_act->guest_sa_sigaction == kFatalGuestHandlerStub) {
++    old_act->guest_sa_sigaction = Guest_SIG_DFL;
++    old_act->sa_flags &= ~SA_SIGINFO;
++  }
++  return true;
++  // endregion
+ }
+ 
++// region droiduin
++#if !defined(__BIONIC__)
++bool IsGuestFault(uintptr_t pc) {
++  GuestThread* thread = GuestThreadMap::GetInstance()->FindThread(GettidSyscall());
++  if (thread == nullptr) {
++    return false;
++  }
++  ThreadState* state = thread->state();
++  return GetResidence(*state) == kInsideGeneratedCode || FindRecoveryCode(pc, state) != 0;
++}
++#endif
++// endregion
++
+ // region digitalis
+ #if defined(NATIVE_BRIDGE_GUEST_ARCH_ARM64)
+ namespace {
+@@ -720,7 +750,10 @@ void HandleFaultForRecovery(int sig, siginfo_t* info, void* context) {
+   }
+ 
+   // No recovery found. Re-raise with default handler to terminate.
+-  ::signal(sig, SIG_DFL);
++  // region droiduin - through the host's chain (base/host_signal.h)
++  struct sigaction dfl {};
++  HostSigaction(sig, &dfl, nullptr);
++  // endregion
+   raise(sig);
+ }
+ 
+@@ -734,7 +767,7 @@ void ClaimHostFaultSignals() {
+     sa.sa_sigaction = HandleFaultForRecovery;
+     sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_NODEFER;
+     sigfillset(&sa.sa_mask);
+-    sigaction(sig, &sa, nullptr);
++    HostSigaction(sig, &sa, nullptr);
+   }
+ 
+   // Neutralize a handler-less SIGALRM deadman watchdog.
+@@ -764,12 +797,12 @@ void ClaimHostFaultSignals() {
+   // whole function is arm64-only).
+   {
+     struct sigaction old_sa = {};
+-    if (sigaction(SIGALRM, nullptr, &old_sa) == 0 && (old_sa.sa_flags & SA_SIGINFO) == 0 &&
++    if (HostSigaction(SIGALRM, nullptr, &old_sa) == 0 && (old_sa.sa_flags & SA_SIGINFO) == 0 &&
+         old_sa.sa_handler == SIG_DFL) {
+       struct sigaction sa = {};
+       sa.sa_handler = SIG_IGN;
+       sigemptyset(&sa.sa_mask);
+-      sigaction(SIGALRM, &sa, nullptr);
++      HostSigaction(SIGALRM, &sa, nullptr);
+       TRACE("Berberis: host SIGALRM default set to SIG_IGN (deadman-watchdog guard)");
+     }
+   }
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling_arch.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling_arch.cc
+@@ -111,7 +111,7 @@ void ProcessGuestSignal(GuestThread* thread, const Guest_sigaction* sa, Guest_si
+     // performs the default action for this signal (terminate + tombstone).
+     struct sigaction dfl {};
+     dfl.sa_handler = SIG_DFL;
+-    sigaction(info->si_signo, &dfl, nullptr);
++    HostSigaction(info->si_signo, &dfl, nullptr);
+     syscall(__NR_tgkill, GetpidSyscall(), GettidSyscall(), info->si_signo);
+     // The re-raised signal fires once the ScopedSignalBlocker at the top of this
+     // function unblocks it on return; nothing below should run.
+--- a/frameworks/libs/binary_translation/guest_os_primitives/include/berberis/guest_os_primitives/guest_signal.h
++++ b/frameworks/libs/binary_translation/guest_os_primitives/include/berberis/guest_os_primitives/guest_signal.h
+@@ -92,6 +92,15 @@ void InitGuestSignalHandling();
+ void ClaimHostFaultSignals();
+ #endif
+ // endregion
++// region droiduin
++#if !defined(__BIONIC__)
++// Whether a fault (si_code > 0) at host pc on the current thread is the guest's: the thread
++// runs translated guest code, or pc is a guest memory access with recovery code. A host that
++// chains Berberis' handlers behind its own (base/host_signal.h) asks this from its handler to
++// tell guest faults from its own. Async-signal-safe as HandleHostSignal is.
++bool IsGuestFault(uintptr_t pc);
++#endif
++// endregion
+ 
+ }  // namespace berberis
+ 
+--- a/frameworks/libs/binary_translation/kernel_api/arm64/gen_syscall_emulation_arm64_to_x86_64-inl.h
++++ b/frameworks/libs/binary_translation/kernel_api/arm64/gen_syscall_emulation_arm64_to_x86_64-inl.h
+@@ -536,7 +536,9 @@ long RunGuestSyscallImpl(long guest_nr,
+     case 136:  // __NR_rt_sigpending
+       return syscall(127, arg_1, arg_2);
+     case 135:  // __NR_rt_sigprocmask
+-      return syscall(14, arg_1, arg_2, arg_3, arg_4);
++      // region droiduin
++      return RunGuestSyscall___NR_rt_sigprocmask(arg_1, arg_2, arg_3, arg_4);
++      // endregion
+     case 138:  // __NR_rt_sigqueueinfo
+       return syscall(129, arg_1, arg_2, arg_3);
+     case 139:  // __NR_rt_sigreturn
+--- a/frameworks/libs/binary_translation/kernel_api/include/berberis/kernel_api/runtime_bridge.h
++++ b/frameworks/libs/binary_translation/kernel_api/include/berberis/kernel_api/runtime_bridge.h
+@@ -23,6 +23,9 @@ long RunGuestSyscall___NR_rt_sigaction(long sig_num_arg,
+                                        long act_arg,
+                                        long old_act_arg,
+                                        long sigset_size_arg);
++// region droiduin
++long RunGuestSyscall___NR_rt_sigprocmask(long how, long set, long old_set, long sigset_size);
++// endregion
+ long RunGuestSyscall___NR_sigaltstack(long stack, long old_stack);
+ long RunGuestSyscall___NR_timer_create(long arg_1, long arg_2, long arg_3);
+ long RunGuestSyscall___NR_exit(long arg);
+--- a/frameworks/libs/binary_translation/kernel_api/runtime_bridge.cc
++++ b/frameworks/libs/binary_translation/kernel_api/runtime_bridge.cc
+@@ -24,6 +24,7 @@
+ #include <linux/sched.h>
+ 
+ #include "berberis/base/config.h"
++#include "berberis/base/host_signal.h"
+ #include "berberis/base/tracing.h"
+ #include "berberis/guest_os_primitives/guest_signal.h"
+ #include "berberis/guest_os_primitives/guest_thread.h"
+@@ -75,6 +76,25 @@ long RunGuestSyscall___NR_rt_sigaction(long sig_num_arg,
+   return -1;
+ }
+ 
++// region droiduin
++// The signals the host claims stay unblocked, as the host's own sigprocmask keeps them for its
++// native code (base/host_signal.h): a guest thread that blocks every signal and then calls
++// into the JVM would otherwise be killed by its first implicit null check.
++long RunGuestSyscall___NR_rt_sigprocmask(long how, long set, long old_set, long sigset_size) {
++#if !defined(__BIONIC__)
++  uint64_t unblockable = HostUnblockableSignals();
++  if (set != 0 && unblockable != 0 && (how == SIG_BLOCK || how == SIG_SETMASK) &&
++      sigset_size == sizeof(uint64_t)) {
++    uint64_t kept;
++    memcpy(&kept, std::bit_cast<const void*>(set), sizeof(kept));
++    kept &= ~unblockable;
++    return syscall(__NR_rt_sigprocmask, how, &kept, old_set, sigset_size);
++  }
++#endif
++  return syscall(__NR_rt_sigprocmask, how, set, old_set, sigset_size);
++}
++// endregion
++
+ long RunGuestSyscall___NR_sigaltstack(long stack, long old_stack) {
+   int error;
+   if (GetCurrentGuestThread()->SigAltStack(
+--- a/frameworks/libs/binary_translation/runtime_primitives/crash_reporter.cc
++++ b/frameworks/libs/binary_translation/runtime_primitives/crash_reporter.cc
+@@ -29,6 +29,7 @@
+ // endregion
+ 
+ #include "berberis/base/gettid.h"
++#include "berberis/base/host_signal.h"
+ #include "berberis/base/tracing.h"
+ #include "berberis/instrument/crash.h"
+ 
+@@ -72,7 +73,7 @@ void HandleFatalSignal(int sig, siginfo_t* info, void* context) {
+ 
+   // Let the default crash reporter do the job. Restore the original signal action, as the default
+   // crash reporter can re-raise the signal.
+-  sigaction(sig, &g_orig_action[sig], nullptr);
++  HostSigaction(sig, &g_orig_action[sig], nullptr);
+   if (g_orig_action[sig].sa_flags & SA_SIGINFO) {
+     // Run the original signal action manually and provide actual siginfo and context.
+     g_orig_action[sig].sa_sigaction(sig, info, context);
+@@ -88,10 +89,10 @@ void HandleFatalSignal(int sig, siginfo_t* info, void* context) {
+ }
+ 
+ void InitCrashReporter() {
+-  sigaction(SIGSEGV, nullptr, &g_orig_action[SIGSEGV]);
+-  sigaction(SIGILL, nullptr, &g_orig_action[SIGILL]);
+-  sigaction(SIGFPE, nullptr, &g_orig_action[SIGFPE]);
+-  sigaction(SIGABRT, nullptr, &g_orig_action[SIGABRT]);
++  HostSigaction(SIGSEGV, nullptr, &g_orig_action[SIGSEGV]);
++  HostSigaction(SIGILL, nullptr, &g_orig_action[SIGILL]);
++  HostSigaction(SIGFPE, nullptr, &g_orig_action[SIGFPE]);
++  HostSigaction(SIGABRT, nullptr, &g_orig_action[SIGABRT]);
+ }
+ 
+ }  // namespace berberis

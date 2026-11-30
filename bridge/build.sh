@@ -62,11 +62,13 @@ if [ ! -f "$SRC/.done" ]; then
   . "$B/tools/aosp_headers.sh"
   cp "$B/tools/extra.bp" "$SRC/Android.bp"
   # Our own sources for a glibc host (not patches: whole new files). The thread record becomes
-  # part of guest_os_primitives; the libc proxy is its own module (glibc_host/proxy_libc/Android.bp).
+  # part of guest_os_primitives, the host signal chain part of base; the libc proxy and the JNI
+  # bridge are their own modules (glibc_host/{proxy_libc,jni_bridge}/Android.bp).
   BT=$SRC/frameworks/libs/binary_translation
+  cp "$B/glibc_host/base/host_signal_chain.cc" "$BT/base/"
   cp "$B/glibc_host/guest_os_primitives/bionic_host_thread.cc" "$BT/guest_os_primitives/"
   cp "$B/glibc_host/guest_os_primitives/bionic_host_thread.h" "$BT/guest_os_primitives/include/berberis/guest_os_primitives/"
-  mkdir -p "$BT/glibc_host"; cp -r "$B/glibc_host/proxy_libc" "$BT/glibc_host/"
+  mkdir -p "$BT/glibc_host"; cp -r "$B/glibc_host/proxy_libc" "$B/glibc_host/jni_bridge" "$BT/glibc_host/"
   for p in "$B"/patches/*.patch; do [ -f "$p" ] || continue
     echo "patch $(basename "$p"): $(sed -n 's/^Reason: //p' "$p" | head -1)"; patch -s -p1 -d "$SRC" < "$p"; done
   touch "$SRC/.done"

@@ -30,6 +30,12 @@
 //! children) gets the dispatcher back at its next `sigprocmask`, so trap hooks keep working
 //! while everything else takes the default action ([`rearm`]).
 //!
+//! The arm64 bridge (`crate::arm64_bridge`) sets its host actions through the same record
+//! ([`bridge_sigaction`]), glibc structs instead of bionic ones: its runtime's handlers stand
+//! where a library's would, and take a fault the runtime says is the guest's
+//! (`arm64_bridge::is_guest_fault`: translated code, or a guest memory access) as they take
+//! one in a loaded library. The guest never sees the JVM's handlers as old actions.
+//!
 //! Spec reference: bionic `libc/include/bits/signal_types.h`; ART `sigchainlib/sigchain.cc`
 //! @ android-15.0.0_r36 (the behavior emulated); HotSpot `NativeDeoptInstruction`
 //! (`nativeInst_x86.hpp`) and the serviceability agent's `gHotSpotVMStructs` table
@@ -43,7 +49,7 @@ use std::{
     },
 };
 
-use super::signal::{Sigaction, narrow};
+use super::signal::{Sigaction, narrow, wide};
 
 /// The signals the JVM handles itself.
 const JVM_SIGNALS: [c_int; 5] = [
@@ -209,7 +215,7 @@ unsafe fn code_cache_bounds(lib: *mut c_void) -> Option<(usize, usize)> {
 /// The signals a thread may not block, as a bionic set: the JVM's when it handles them (ART's
 /// sigchain drops the signals it claims from `SIG_BLOCK` and `SIG_SETMASK` sets the same
 /// way), else none.
-pub(super) fn claimed() -> u64 {
+pub(crate) fn claimed() -> u64 {
     if !JVM_PRESENT.load(Ordering::Relaxed) {
         // SAFETY: zeroed is a valid glibc sigaction; the query only fills it.
         let mut cur: ::libc::sigaction = unsafe { std::mem::zeroed() };
@@ -271,6 +277,79 @@ pub(super) fn sigaction(sig: c_int, act: Option<&Sigaction>, old: *mut Sigaction
         slot.reset.store(false, Ordering::Release);
     }
     Some(0)
+}
+
+/// The arm64 bridge's host `sigaction` (`droiduin_bridge_sigaction_fn`, glibc structs): the
+/// JVM's signals chain behind its handler as through [`sigaction`], others are set directly.
+/// An old action that is the JVM's handler is reported as what it means to the guest, which
+/// must never call or reinstall it (it reads a host context): the default action, or ignoring
+/// the signal for SIGPIPE and SIGXFSZ, which HotSpot's handler ignores.
+///
+/// # Safety
+/// `act`/`old` are null or glibc `struct sigaction`s.
+pub(crate) unsafe extern "C" fn bridge_sigaction(
+    sig: c_int,
+    act: *const ::libc::sigaction,
+    old: *mut ::libc::sigaction,
+) -> c_int {
+    // SAFETY: per the contract.
+    let act = unsafe { act.as_ref() }.map(|a| Sigaction {
+        flags: a.sa_flags,
+        handler: a.sa_sigaction,
+        mask: narrow(&a.sa_mask),
+        restorer: 0,
+    });
+    let mut prev = Sigaction {
+        flags: 0,
+        handler: 0,
+        mask: 0,
+        restorer: 0,
+    };
+    let r = match sigaction(sig, act.as_ref(), &mut prev) {
+        Some(r) => r,
+        None => {
+            // SAFETY: zeroed is a valid glibc sigaction.
+            let mut g_act: ::libc::sigaction = unsafe { std::mem::zeroed() };
+            // SAFETY: as above.
+            let mut g_old: ::libc::sigaction = unsafe { std::mem::zeroed() };
+            if let Some(a) = &act {
+                g_act.sa_sigaction = a.handler;
+                g_act.sa_mask = wide(a.mask);
+                g_act.sa_flags = a.flags;
+            }
+            // SAFETY: valid glibc structs or null.
+            let r = unsafe {
+                ::libc::sigaction(
+                    sig,
+                    act.as_ref().map_or(std::ptr::null(), |_| &g_act),
+                    &mut g_old,
+                )
+            };
+            prev = Sigaction {
+                flags: g_old.sa_flags,
+                handler: g_old.sa_sigaction,
+                mask: narrow(&g_old.sa_mask),
+                restorer: 0,
+            };
+            r
+        }
+    };
+    // SAFETY: per the contract.
+    if let (0, Some(o)) = (r, unsafe { old.as_mut() }) {
+        if is_jvm_handler(prev.handler) {
+            prev.handler = match sig {
+                ::libc::SIGPIPE | ::libc::SIGXFSZ => ::libc::SIG_IGN,
+                _ => ::libc::SIG_DFL,
+            };
+            prev.flags &= !::libc::SA_SIGINFO;
+        }
+        // SAFETY: zeroed is a valid glibc sigaction.
+        *o = unsafe { std::mem::zeroed() };
+        o.sa_sigaction = prev.handler;
+        o.sa_flags = prev.flags;
+        o.sa_mask = wide(prev.mask);
+    }
+    r
 }
 
 /// Puts the dispatcher back where a library reset one of these signals to `SIG_DFL` with a
@@ -368,7 +447,9 @@ unsafe extern "C" fn dispatch(sig: c_int, info: *mut ::libc::siginfo_t, uc: *mut
     let pc = unsafe { fault_pc(uc) };
     let from_app = code <= 0
         || (!CODE_CACHE.contains(pc)
-            && (is_trap(sig, code) || crate::ndk::in_library_nonblocking(pc)));
+            && (is_trap(sig, code)
+                || crate::ndk::in_library_nonblocking(pc)
+                || crate::arm64_bridge::is_guest_fault(pc)));
     if from_app && app != jvm && app != ::libc::SIG_DFL {
         if app == ::libc::SIG_IGN {
             return;
@@ -399,7 +480,6 @@ unsafe extern "C" fn dispatch(sig: c_int, info: *mut ::libc::siginfo_t, uc: *mut
 
 #[cfg(test)]
 mod tests {
-    use super::super::signal::wide;
     use super::*;
 
     #[test]
@@ -418,5 +498,30 @@ mod tests {
         // Not located (no JVM): no address is the JVM's code.
         assert!(!CODE_CACHE.contains(dispatch as *const () as usize));
         assert_eq!(narrow(&wide(5)), 5);
+    }
+
+    #[test]
+    fn bridge_actions_without_a_jvm_install_as_usual() {
+        // SAFETY: zeroed glibc sigactions; SIGUSR2 is set to ignore and put back.
+        unsafe {
+            let mut act: ::libc::sigaction = std::mem::zeroed();
+            act.sa_sigaction = ::libc::SIG_IGN;
+            act.sa_mask = wide(1 << (::libc::SIGINT - 1));
+            let mut prev: ::libc::sigaction = std::mem::zeroed();
+            assert_eq!(bridge_sigaction(::libc::SIGUSR2, &act, &mut prev), 0);
+            let mut now: ::libc::sigaction = std::mem::zeroed();
+            assert_eq!(
+                bridge_sigaction(::libc::SIGUSR2, std::ptr::null(), &mut now),
+                0
+            );
+            assert_eq!(now.sa_sigaction, ::libc::SIG_IGN);
+            assert_eq!(narrow(&now.sa_mask), 1 << (::libc::SIGINT - 1));
+            assert_eq!(
+                bridge_sigaction(::libc::SIGUSR2, &prev, std::ptr::null_mut()),
+                0
+            );
+        }
+        // No JVM: nothing claimed, no fault is the guest's.
+        assert!(!crate::arm64_bridge::is_guest_fault(0));
     }
 }
