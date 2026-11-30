@@ -3,11 +3,16 @@ package com.example.alarms;
 import android.app.Activity;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+
+import java.util.TimeZone;
 
 /**
  * First run: sets alarms with broadcast PendingIntents to {@link Fired} (A on the wall clock,
@@ -15,7 +20,9 @@ import android.util.Log;
  * new process: finds the records the first one made (droiduin-system keeps them for the
  * alarms), cancels C and the alarm clock through equal PendingIntents made anew, and exits. A,
  * M and B fire later, into a process started for them. A run with a {@code set} extra sets
- * just that alarm, {@link #LATER} on.
+ * just that alarm, {@link #LATER} on ({@code hold}: an hour on, on the wall clock). A run
+ * with a {@code watch} extra stays until the time zone changes, then logs the zone the
+ * broadcast names and its own default zone.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Alarms";
@@ -34,7 +41,26 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         sStarted = true;
+        if (getIntent().hasExtra("watch")) {
+            registerReceiver(new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    Log.d(TAG, "zone running " + intent.getStringExtra(Intent.EXTRA_TIMEZONE)
+                            + " default=" + TimeZone.getDefault().getID());
+                    finish();
+                }
+            }, new IntentFilter(Intent.ACTION_TIMEZONE_CHANGED), RECEIVER_NOT_EXPORTED);
+            Log.d(TAG, "watching");
+            return;
+        }
         String set = getIntent().getStringExtra("set");
+        if ("hold".equals(set)) {
+            getSystemService(AlarmManager.class).set(AlarmManager.RTC,
+                    System.currentTimeMillis() + 3_600_000, fire(set, 0));
+            Log.d(TAG, "set " + set);
+            finish();
+            return;
+        }
         if (set != null) {
             getSystemService(AlarmManager.class).setExact(AlarmManager.ELAPSED_REALTIME,
                     SystemClock.elapsedRealtime() + LATER, fire(set, 0));

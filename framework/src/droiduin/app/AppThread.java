@@ -449,6 +449,13 @@ public final class AppThread extends Binder {
                 work = () -> RemoteBroadcasts.hostReceive(id, ordered, resultCode, resultData,
                         cls, intent);
             }
+            case AmClient.SCHEDULE_TIME_ZONE -> {
+                // As ActivityThread.updateTimeZone: the default zone follows the system's
+                // (persist.sys.timezone, which user.timezone answers here).
+                System.setProperty("user.timezone", data.readString());
+                java.util.TimeZone.setDefault(null);
+                return true;
+            }
             case AmClient.SCHEDULE_EXIT -> {
                 sMain.post(AppThread::evicted);
                 return true;
@@ -491,10 +498,14 @@ public final class AppThread extends Binder {
                 // Another app sent a PendingIntent of this app: send it as this app.
                 int kind = data.readInt();
                 String permission = data.readString();
+                // An alarm's broadcast is ordered (AOSP's alarm manager passes onFinished).
+                boolean ordered = data.readInt() != 0;
                 android.content.Intent intent = AmClient.readIntent(data, loader);
                 android.app.Application app = Services.application();
                 work = switch (kind) {
-                    case AmClient.PENDING_BROADCAST -> () -> app.sendBroadcast(intent, permission);
+                    case AmClient.PENDING_BROADCAST -> ordered
+                            ? () -> app.sendOrderedBroadcast(intent, permission)
+                            : () -> app.sendBroadcast(intent, permission);
                     case AmClient.PENDING_SERVICE -> () -> app.startService(intent);
                     case AmClient.PENDING_FOREGROUND_SERVICE ->
                             () -> app.startForegroundService(intent);

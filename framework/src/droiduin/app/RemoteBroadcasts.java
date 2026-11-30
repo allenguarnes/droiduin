@@ -30,7 +30,9 @@ import java.util.Iterator;
  * action other apps may send (not a protected {@code android.*} one) is also registered with
  * the broker, as a {@link Receiver} (AOSP's {@code LoadedApk.ReceiverDispatcher.InnerReceiver}).
  * When the app has other processes, one registered with {@code RECEIVER_NOT_EXPORTED} for
- * such an action is too, as not exported: only the app's other processes reach it.
+ * such an action is too, as not exported: only the app's other processes reach it. One for a
+ * broadcast droiduin-system sends ({@link #FROM_BROKER}) always is, so the system reaches it
+ * even when not exported, as on Android.
  * A manifest receiver runs here when the broker schedules it ({@link #hostReceive}), the
  * process started in the background if needed. Both tell the broker when they finished, so
  * ordered broadcasts go on and the process can go idle. Result extras stay in each process.
@@ -52,10 +54,23 @@ final class RemoteBroadcasts {
         return RemoteServices.mayBeRemote(intent, ownPackage) || Processes.count() > 1;
     }
 
-    /** Protected broadcasts droiduin-system itself sends (its account manager). */
+    /** Protected broadcasts droiduin-system itself sends (its account manager and clock). */
     private static final java.util.Set<String> FROM_BROKER = java.util.Set.of(
             android.accounts.AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION,
-            android.accounts.AccountManager.ACTION_ACCOUNT_REMOVED);
+            android.accounts.AccountManager.ACTION_ACCOUNT_REMOVED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_DATE_CHANGED);
+
+    /** Whether {@code filter} takes a broadcast droiduin-system sends. */
+    private static boolean fromBroker(IntentFilter filter) {
+        for (Iterator<String> it = filter.actionsIterator(); it != null && it.hasNext();) {
+            if (FROM_BROKER.contains(it.next())) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /**
      * Whether another process (an app's, or the broker) may send a broadcast {@code filter}
@@ -64,11 +79,11 @@ final class RemoteBroadcasts {
     private static boolean sendable(IntentFilter filter) {
         for (Iterator<String> it = filter.actionsIterator(); it != null && it.hasNext();) {
             String action = it.next();
-            if (!action.startsWith("android.") || FROM_BROKER.contains(action)) {
+            if (!action.startsWith("android.")) {
                 return true;
             }
         }
-        return false;
+        return fromBroker(filter);
     }
 
     // ---- receivers ----
@@ -79,7 +94,8 @@ final class RemoteBroadcasts {
             return;
         }
         boolean exported = (flags & Context.RECEIVER_NOT_EXPORTED) == 0;
-        if (!exported && Processes.count() == 1) {
+        // The system's broadcasts reach it even so, as on Android.
+        if (!exported && Processes.count() == 1 && !fromBroker(filter)) {
             return;
         }
         Receiver r = new Receiver(receiver, context,

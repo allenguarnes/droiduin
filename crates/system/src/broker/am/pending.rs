@@ -23,7 +23,8 @@
 //! A broadcast or service is handed to the creator's process
 //! ([`SCHEDULE_SEND_PENDING`](super::SCHEDULE_SEND_PENDING)), started in the background when
 //! it doesn't run, which sends it as itself, so its own receivers (registered ones included)
-//! and services get it as from itself and other apps as from it. Only the creator cancels;
+//! and services get it as from itself and other apps as from it; a broadcast an alarm fires
+//! is ordered, as Android's, whose alarm manager waits for it (`onFinished`). Only the creator cancels;
 //! canceling drops the record's alarms (`alarms`), as Android's cancel listener does.
 //! Every holder may ask the kind, flags and creator ([`PENDING_INFO`](super::PENDING_INFO)).
 
@@ -312,6 +313,7 @@ impl Broker {
             (intent, payload),
             permission.as_deref(),
             (&result, request_code),
+            false,
         ))
     }
 
@@ -335,12 +337,13 @@ impl Broker {
             w.int_bundle(&[(EXTRA_ALARM_COUNT, count)]);
             payload.data.extend_from_slice(&w.data);
         }
-        self.am_pending_dispatch(sender, id, (intent, payload), None, (&|_| None, -1))
+        self.am_pending_dispatch(sender, id, (intent, payload), None, (&|_| None, -1), true)
     }
 
     /// Delivers record `id`'s merged `intent` and its `payload` for `sender`, acting as the
     /// creator (see the module docs); an activity's result goes to the node `result` gives,
-    /// under its request code. A one-shot record is canceled. The status.
+    /// under its request code; a broadcast is `ordered` or not. A one-shot record is
+    /// canceled. The status.
     fn am_pending_dispatch(
         &mut self,
         sender: &Caller,
@@ -348,6 +351,7 @@ impl Broker {
         (intent, payload): (Intent, Payload),
         permission: Option<&str>,
         (result, request_code): (ResultTo<'_>, i32),
+        ordered: bool,
     ) -> i32 {
         let Some(x) = self.am.pending.get(id) else {
             self.am_release(payload);
@@ -393,7 +397,7 @@ impl Broker {
             );
         } else {
             let mut head = Writer::new();
-            head.int(kind).string(permission);
+            head.int(kind).string(permission).int(i32::from(ordered));
             self.am_schedule_for(
                 &creator.package,
                 Outgoing {

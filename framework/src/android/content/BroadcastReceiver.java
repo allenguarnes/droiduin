@@ -22,10 +22,12 @@ public abstract class BroadcastReceiver {
         if (r == null) {
             throw new IllegalStateException("Call while result is not pending");
         }
-        if (!r.mOrdered) {
-            android.util.Log.e("BroadcastReceiver",
-                    "BroadcastReceiver trying to return result during a non-ordered broadcast",
-                    new RuntimeException("here"));
+        // As AOSP's checkSynchronousHint: logged, not thrown; an initial sticky value may
+        // come from an ordered broadcast.
+        if (!r.mOrdered && !r.mInitialStickyHint) {
+            RuntimeException e = new RuntimeException(
+                    "BroadcastReceiver trying to return result during a non-ordered broadcast");
+            android.util.Log.e("BroadcastReceiver", e.getMessage(), e);
         }
         return r;
     }

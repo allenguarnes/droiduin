@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds build/alarms.apk with SDK build-tools only (no Gradle): tests/framework/alarms.sh's
 # app, which sets alarms with broadcast PendingIntents in one run, cancels one in the next,
-# and logs the alarms (and BOOT_COMPLETED) that reach it after it exited. Unsigned.
+# and logs the alarms (and BOOT_COMPLETED) that reach it after it exited, and time zone
+# changes. Unsigned.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh

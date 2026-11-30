@@ -27,7 +27,8 @@
 #   reminder again (AOSP's rescheduleMissedAlarms: no app marked the alert fired), so it may
 #   come twice, as on a phone whose Calendar Storage process had been killed. Calendar
 #   Storage sets one wall-clock alarm, at the reminder's time, and after it fired the next
-#   day's (no periodic check);
+#   day's (no periodic check). Its alarms' broadcasts are ordered, as on Android, so its
+#   receiver's setResultCode logs no error;
 # - with its calendar permission denied, calendar-b is refused reads;
 # - calendar-a, run again, deletes the reminder: Calendar Storage cancels the next day's alarm
 #   and the broker exits idle (it stays while any alarm is set);
@@ -185,6 +186,9 @@ D/CalB: done" "$(grep -e '^D/CalB: observed' -e '^D/CalB: broadcast' -e '^D/CalB
     done
     # A second reminder would follow within moments.
     [ "$caching" = off ] || sleep 2
+    # Its alarms' broadcasts are ordered, as on Android: its receiver's result is no error.
+    check "$caching: no result error" "" "$(grep -h 'non-ordered broadcast' \
+        "$DROIDUIN_ROOT"/log/com.android.providers.calendar.log* 2> /dev/null)"
     check "$caching: calendar-a woken" "D/CalA: reminder android.intent.action.EVENT_REMINDER com.android.calendar alarmTime=true" \
         "$(grep '^D/CalA: reminder' "$alog" 2> /dev/null | once)"
 

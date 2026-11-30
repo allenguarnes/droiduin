@@ -47,7 +47,7 @@ use std::{
     os::fd::{AsFd, BorrowedFd, OwnedFd},
 };
 
-pub(crate) use am::alarms::ALARM_TIMER;
+pub(crate) use am::{alarms::ALARM_TIMER, time::TIME_ZONE_WATCH};
 use rustix::{
     event::epoll,
     net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags},
@@ -159,7 +159,7 @@ impl Broker {
         prefix: Option<prefix::Prefix>,
         droiduin: Option<std::path::PathBuf>,
     ) -> Broker {
-        Broker {
+        let mut broker = Broker {
             epoll,
             am: am::Am::new(prefix, droiduin),
             conns: Table::new(),
@@ -171,7 +171,9 @@ impl Broker {
             closing: Vec::new(),
             out: Vec::with_capacity(HEADER_LEN + protocol::MAX_OBJECTS * OBJECT_LEN),
             objects: Vec::with_capacity(protocol::MAX_OBJECTS),
-        }
+        };
+        broker.am_time_start();
+        broker
     }
 
     /// No app is connected (nothing can be in flight, no service is registered), none the
@@ -193,6 +195,13 @@ impl Broker {
     /// An alarm timer ([`ALARM_TIMER`]) fired: sends the alarms due.
     pub fn alarms_due(&mut self) {
         self.am_alarms_due();
+        self.reap();
+    }
+
+    /// The zone watch ([`TIME_ZONE_WATCH`]) saw a change: sends `TIMEZONE_CHANGED` if the
+    /// zone changed.
+    pub fn time_zone_changed(&mut self) {
+        self.am_zone_changed();
         self.reap();
     }
 

@@ -11,7 +11,8 @@
 //! connected (or until the activity manager's next deadline: an app start or a receiver
 //! timing out); frames are read into one reused buffer and forwarded without parsing parcel
 //! data, larger parcels as a descriptor. Apps' alarms wake it through timer descriptors in
-//! the same epoll (`broker::ALARM_TIMER`). With no app connected and no alarm set for
+//! the same epoll (`broker::ALARM_TIMER`), the host's time zone changes through an inotify
+//! watch (`broker::TIME_ZONE_WATCH`). With no app connected and no alarm set for
 //! [`IDLE`], it exits; systemd (or the next app) starts it again on the next connection.
 //!
 //! It also exits once its socket's path no longer leads to it ([`SocketWatch`]): the runtime
@@ -46,7 +47,7 @@ use rustix::{
 };
 use system::client;
 
-use crate::broker::{ALARM_TIMER, Broker, Id};
+use crate::broker::{ALARM_TIMER, Broker, Id, TIME_ZONE_WATCH};
 
 /// How long the broker lingers with no app connected.
 const IDLE: Duration = Duration::from_secs(10);
@@ -149,6 +150,10 @@ fn run() -> io::Result<()> {
             }
             if data == ALARM_TIMER {
                 broker.alarms_due();
+                continue;
+            }
+            if data == TIME_ZONE_WATCH {
+                broker.time_zone_changed();
                 continue;
             }
             if data == SOCKET_WATCH {

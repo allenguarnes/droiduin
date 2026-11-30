@@ -57,7 +57,10 @@ public class CalendarProviderBroadcastReceiver extends BroadcastReceiver {
                 .setExpedited(true);
         JobScheduler jobScheduler = context.getSystemService(JobScheduler.class);
         if (jobScheduler.enqueue(alarmJobBuilder.build(), jwi) == JobScheduler.RESULT_SUCCESS) {
-            setResultCode(Activity.RESULT_OK);
+            // Droiduin: TIME_SET and TIMEZONE_CHANGED (above) aren't ordered: no result.
+            if (isOrderedBroadcast()) {
+                setResultCode(Activity.RESULT_OK);
+            }
         } else {
             Log.wtf(TAG, "Failed to schedule expedited job");
             // Unable to schedule an expedited job. Fall back to a regular job.
