@@ -11,7 +11,11 @@ import android.view.Choreographer;
  * through {@link #nFrame}, which wakes the choreographer's looper.
  */
 public final class NativeFrames {
-    /** Made on first use: the class is loaded (its natives bound) before the main looper. */
+    static {
+        droiduin.Native.bind(NativeFrames.class);
+    }
+
+    /** Made on first use: the class may initialize (binding its natives) before the main looper. */
     private static Handler sMain;
 
     private NativeFrames() {}

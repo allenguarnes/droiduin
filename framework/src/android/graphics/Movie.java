@@ -25,6 +25,10 @@ package android.graphics;
  */
 @Deprecated
 public class Movie {
+    static {
+        droiduin.Native.bind(Movie.class);
+    }
+
     private final Bitmap[] mFrames;
     /** Start time of each frame, ms. */
     private final int[] mStarts;

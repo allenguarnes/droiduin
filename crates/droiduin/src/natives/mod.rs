@@ -79,7 +79,6 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     resources::register(env)?;
     class_jar::register(env)?;
     settings::register(env)?;
-    sqlite::register(env)?;
     system_properties::register(env)?;
     env.register_native_methods(
         "droiduin/Native",
@@ -136,7 +135,15 @@ fn bind(env: &mut JNIEnv, name: &str) -> jni::errors::Result<bool> {
         "android.net.VpnService" => vpn::register(env)?,
         "droiduin.app.VulkanFeatures" => vulkan_features::register(env)?,
         "android.webkit.WebViewHost" => webview::register(env)?,
-        _ => return gl::register_class(env, name),
+        "android.database.sqlite.SQLiteConnection" => sqlite::register_connection(env)?,
+        "android.database.sqlite.SQLiteRawStatement" => sqlite::register_raw_statement(env)?,
+        "android.database.sqlite.SQLiteGlobal" => sqlite::register_global(env)?,
+        "android.app.NativeActivity" => ndk::register_native_activity(env)?,
+        _ => {
+            return Ok(gl::register_class(env, name)?
+                || graphics::bind(env, name)?
+                || crate::ndk::shim::bind(env, name)?);
+        }
     }
     Ok(true)
 }

@@ -30,6 +30,10 @@ package android.database.sqlite;
  * {@code debug.sqlite.*} system property overrides.
  */
 final class SQLiteGlobal {
+    static {
+        droiduin.Native.bind(SQLiteGlobal.class);
+    }
+
     static final String SYNC_MODE_FULL = "FULL";
 
     static final String WIPE_CHECK_FILE_SUFFIX = "-wipecheck";

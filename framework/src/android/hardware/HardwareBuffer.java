@@ -28,6 +28,10 @@ package android.hardware;
  * so GL pipelines that render into one still fail at that step; the natives name the upgrade.
  */
 public final class HardwareBuffer implements java.lang.AutoCloseable, android.os.Parcelable {
+    static {
+        droiduin.Native.bind(HardwareBuffer.class);
+    }
+
     public static final int BLOB = 33;
     public static final android.os.Parcelable.Creator<android.hardware.HardwareBuffer> CREATOR = null;
     public static final int DS_24UI8 = 50;

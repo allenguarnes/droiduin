@@ -23,6 +23,10 @@ import java.lang.reflect.Constructor;
  * {@code FLAG_FALLBACK}), a Back release as {@code onBackPressed}.
  */
 public final class NativeContentView extends SurfaceView {
+    static {
+        droiduin.Native.bind(NativeContentView.class);
+    }
+
     /**
      * Axes per pointer passed natively: AXIS_X (0) through AXIS_RELATIVE_Y (28), for captured
      * pointer events' relative axes.

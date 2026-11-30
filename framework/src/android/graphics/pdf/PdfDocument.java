@@ -33,6 +33,10 @@ import java.util.List;
  * one native call. The page canvas spans the content rect, its origin at the rect's corner.
  */
 public class PdfDocument {
+    static {
+        droiduin.Native.bind(PdfDocument.class);
+    }
+
     /** Recorded page pictures; freed on close, or when the document is collected. */
     private static final class Pictures implements Runnable {
         long[] handles = new long[4];

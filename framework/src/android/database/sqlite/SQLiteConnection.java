@@ -93,6 +93,10 @@ import java.util.function.UnaryOperator;
  *
  */
 final class SQLiteConnection implements CancellationSignal.OnCancelListener {
+    static {
+        droiduin.Native.bind(SQLiteConnection.class);
+    }
+
     private static final String TAG = "SQLiteConnection";
     private static final boolean DEBUG = false;
 

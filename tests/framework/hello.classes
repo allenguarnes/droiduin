@@ -29,7 +29,6 @@ android.app.FragmentManagerImpl$Transaction
 android.app.FragmentTransaction
 android.app.LoaderManager
 android.app.LoaderManagerImpl
-android.app.NativeActivity
 android.app.ResourcesManager
 android.app.Service
 android.content.ActivityNotFoundException
@@ -81,18 +80,7 @@ android.content.SyncResult
 android.content.SyncResult$1
 android.content.SyncStats
 android.content.SyncStats$1
-android.database.CursorWindow
-android.database.CursorWindow$1
 android.database.DataSetObserver
-android.database.SQLException
-android.database.sqlite.SQLiteBindOrColumnIndexOutOfRangeException
-android.database.sqlite.SQLiteCantOpenDatabaseException
-android.database.sqlite.SQLiteClosable
-android.database.sqlite.SQLiteConnection
-android.database.sqlite.SQLiteDatabaseLockedException
-android.database.sqlite.SQLiteException
-android.database.sqlite.SQLiteGlobal
-android.database.sqlite.SQLiteRawStatement
 android.graphics.Bitmap
 android.graphics.Bitmap$1
 android.graphics.Bitmap$Config
@@ -122,9 +110,6 @@ android.graphics.DashPathEffect
 android.graphics.drawable.AdaptiveIconDrawable
 android.graphics.drawable.AdaptiveIconDrawable$ChildDrawable
 android.graphics.drawable.AdaptiveIconDrawable$LayerState
-android.graphics.drawable.Animatable
-android.graphics.drawable.Animatable2
-android.graphics.drawable.AnimatedImageDrawable
 android.graphics.drawable.BitmapDrawable
 android.graphics.drawable.BitmapDrawable$BitmapState
 android.graphics.drawable.ColorDrawable
@@ -163,7 +148,6 @@ android.graphics.Insets$1
 android.graphics.LinearGradient
 android.graphics.Matrix
 android.graphics.Matrix$ScaleToFit
-android.graphics.Movie
 android.graphics.NinePatch
 android.graphics.Outline
 android.graphics.Paint
@@ -175,8 +159,6 @@ android.graphics.Paint$Style
 android.graphics.Path
 android.graphics.Path$FillType
 android.graphics.PathEffect
-android.graphics.pdf.NativePdf
-android.graphics.pdf.PdfDocument
 android.graphics.PixelFormat
 android.graphics.PorterDuff$Mode
 android.graphics.PorterDuffColorFilter
@@ -197,9 +179,7 @@ android.graphics.SweepGradient
 android.graphics.text.LineBreaker
 android.graphics.Typeface
 android.graphics.Xfermode
-android.hardware.HardwareBuffer
 android.icu.util.ULocale
-android.media.MediaCodec$Callback
 android.net.ConnectivityManager
 android.net.HostNetwork
 android.net.Proxy
@@ -209,7 +189,6 @@ android.os.BinderTransport
 android.os.Build
 android.os.Bundle
 android.os.Bundle$1
-android.os.CancellationSignal$OnCancelListener
 android.os.DeadObjectException
 android.os.Environment
 android.os.Handler
@@ -326,7 +305,6 @@ android.view.inputmethod.InputConnection
 android.view.inputmethod.InputMethodManager
 android.view.inputmethod.InputMethodManager$1
 android.view.inputmethod.InputMethodManager$2
-android.view.InputQueue$Callback
 android.view.KeyCharacterMap
 android.view.KeyCharacterMap$1
 android.view.KeyEvent$Callback
@@ -342,11 +320,7 @@ android.view.MotionEvent$PointerCoords
 android.view.MotionEvent$PointerProperties
 android.view.RoundedCorner
 android.view.SubMenu
-android.view.SurfaceHolder
-android.view.SurfaceHolder$Callback
-android.view.SurfaceHolder$Callback2
 android.view.SurfaceLayers
-android.view.SurfaceView
 android.view.View
 android.view.View$1
 android.view.View$10
@@ -391,7 +365,6 @@ android.view.ViewStub
 android.view.ViewTreeObserver
 android.view.ViewTreeObserver$OnGlobalLayoutListener
 android.view.ViewTreeObserver$OnPreDrawListener
-android.view.ViewTreeObserver$OnScrollChangedListener
 android.view.ViewTreeObserver$OnTouchModeChangeListener
 android.view.Window
 android.view.Window$Callback
@@ -606,9 +579,6 @@ droiduin.graphics.NodeSync
 droiduin.graphics.NodeSync$Free
 droiduin.graphics.ShadowLight
 droiduin.Native
-droiduin.ndk.NativeCodecCallback
-droiduin.ndk.NativeContentView
-droiduin.ndk.NativeFrames
 droiduin.NotImplemented
 droiduin.res.AppResources
 droiduin.runtime.DirectBuffers

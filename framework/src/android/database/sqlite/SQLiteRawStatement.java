@@ -68,6 +68,9 @@ import java.util.Objects;
  * @see <a href="http://sqlite.org/c3ref/stmt.html">sqlite3_stmt</a>
  */
 public final class SQLiteRawStatement implements Closeable {
+    static {
+        droiduin.Native.bind(SQLiteRawStatement.class);
+    }
 
     private static final String TAG = "SQLiteRawStatement";
 

@@ -5,6 +5,10 @@
 //! `core/jni/android_database_SQLiteGlobal.cpp`). Connections get Android's
 //! SQL functions and collations ([`functions`], [`phone_numbers`]).
 //!
+//! Each of the three classes binds its natives as it initializes
+//! (`droiduin.Native.bind`), so apps that never open a database load none of
+//! them.
+//!
 //! `CursorWindow` itself is plain Java (arrays the fill writes in one call),
 //! so it has no natives.
 
@@ -28,26 +32,22 @@ const CONNECTION: &str = "android/database/sqlite/SQLiteConnection";
 /// The page-cache soft limit and what `releaseMemory` frees (AOSP: 8 MB).
 const SOFT_HEAP_LIMIT: c_int = 8 * 1024 * 1024;
 
-/// Binds the SQLite natives; skipped when the framework is not on the
-/// classpath.
-pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
-    match env.find_class(CONNECTION) {
-        Ok(_) => {}
-        Err(jni::errors::Error::JavaException) => return env.exception_clear(),
-        Err(e) => return Err(e),
-    }
+macro_rules! m {
+    ($name:literal, $sig:literal, $f:expr) => {
+        NativeMethod {
+            name: $name.into(),
+            sig: $sig.into(),
+            fn_ptr: $f as *mut c_void,
+        }
+    };
+}
+
+/// Binds `SQLiteConnection` as it initializes, after the process-wide setup
+/// ([`initialize`]). Each SQLite class binds only itself: finding another one
+/// from a static initializer could deadlock with a thread initializing it.
+pub(super) fn register_connection(env: &mut JNIEnv) -> jni::errors::Result<()> {
     initialize();
-    window::init(env)?;
     functions::init(env)?;
-    macro_rules! m {
-        ($name:literal, $sig:literal, $f:expr) => {
-            NativeMethod {
-                name: $name.into(),
-                sig: $sig.into(),
-                fn_ptr: $f as *mut c_void,
-            }
-        };
-    }
     use connection as c;
     env.register_native_methods(
         CONNECTION,
@@ -136,7 +136,12 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nativeChanges", "(J)J", c::changes),
             m!("nativeTotalChanges", "(J)J", c::total_changes),
         ],
-    )?;
+    )
+}
+
+/// Binds `SQLiteRawStatement` as it initializes.
+pub(super) fn register_raw_statement(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    initialize();
     use raw_statement as r;
     env.register_native_methods(
         "android/database/sqlite/SQLiteRawStatement",
@@ -172,7 +177,12 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nativeColumnLong", "(JI)J", r::column_long),
             m!("nativeColumnText", "(JI)Ljava/lang/String;", r::column_text),
         ],
-    )?;
+    )
+}
+
+/// Binds `SQLiteGlobal` as it initializes.
+pub(super) fn register_global(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    initialize();
     env.register_native_methods(
         "android/database/sqlite/SQLiteGlobal",
         &[m!("nativeReleaseMemory", "()I", release_memory)],
