@@ -1,5 +1,5 @@
-//! Installs Droiduin's preinstalled system packages (`prefix::preinstalled`, Calendar Storage)
-//! in the prefix: each APK the framework directory ships (`priv-app/`, built by
+//! Installs Droiduin's preinstalled system packages (`prefix::preinstalled`, Calendar and
+//! Contacts Storage) in the prefix: each APK the framework directory ships (`priv-app/`, built by
 //! `framework/res/build.sh`), installed by Droiduin's own installer when it isn't installed or
 //! the installed copy differs (Droiduin was updated). `install`, `run` and `setup` call
 //! [`ensure`], so a new prefix gets them before its first app and an existing one at its next

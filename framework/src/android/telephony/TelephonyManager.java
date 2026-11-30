@@ -389,7 +389,7 @@ public class TelephonyManager {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getManufacturerCode(int)");
     }
     public static long getMaximumCallComposerPictureSize() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#getMaximumCallComposerPictureSize()");
+        return 80000; // AOSP's MAXIMUM_CALL_COMPOSER_PICTURE_SIZE
     }
     @Deprecated public String getMeid() {
         return deviceIdentifier("getMeid");

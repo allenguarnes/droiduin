@@ -154,12 +154,15 @@ rust() {
 # Beside them, sharing no outputs: cargo deny only reads metadata, target/release has a
 # cargo lock of its own, and the AArch64 check (tests/aarch64.sh) builds nothing in
 # target/debug but build scripts.
-# The resource build also links preinstalled packages (Calendar Storage): rebuild when one's
-# manifest or resources changed, not only when framework-res.apk is missing.
+# The resource build also links preinstalled packages (Calendar and Contacts Storage): rebuild
+# when one's manifest or resources changed, not only when framework-res.apk is missing.
 res_fresh() {
-    cal=target/framework/priv-app/CalendarProvider.apk
-    [ -f target/framework/framework-res.apk ] && [ -f "$cal" ] &&
-        [ -z "$(find framework/calendar-provider/AndroidManifest.xml framework/calendar-provider/res -newer "$cal")" ]
+    [ -f target/framework/framework-res.apk ] || return 1
+    for entry in calendar-provider:CalendarProvider contacts-provider:ContactsProvider; do
+        apk=target/framework/priv-app/${entry#*:}.apk
+        src=framework/${entry%%:*}
+        [ -f "$apk" ] && [ -z "$(find "$src/AndroidManifest.xml" "$src/res" -newer "$apk")" ] || return 1
+    done
 }
 framework() {
     sh framework/build.sh &&

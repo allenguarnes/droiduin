@@ -143,12 +143,17 @@ pub fn vpn(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Option<Row> {
 fn grant_meaning(group: Group) -> &'static str {
     match group {
         Group::Location => "Allowed privately, apps see your custom location instead of yours.",
-        Group::Contacts => "Allowed privately, apps see an empty address book.",
+        Group::Contacts => {
+            "Allowed privately, apps share Droiduin's own contacts storage, never your \
+             desktop's contacts."
+        }
         Group::Calendar => {
             "Allowed privately, apps share Droiduin's own calendar storage, never your \
              desktop's calendars."
         }
-        Group::CallLog => "Allowed privately, apps see no calls.",
+        Group::CallLog => {
+            "Allowed privately, apps share Droiduin's own call log: this computer makes no calls."
+        }
         Group::Phone => "This computer has no phone: apps see none.",
         Group::Sms => "Allowed privately, apps see no messages.",
         Group::Camera => "Allowed privately, apps see a placeholder picture, not your camera.",

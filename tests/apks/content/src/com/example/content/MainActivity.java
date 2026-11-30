@@ -798,7 +798,9 @@ public class MainActivity extends Activity {
     /**
      * Android's built-in providers: contract URIs, empty cursors (default and requested
      * projections), contract MIME types, writes dropped, files never found; Calendar Storage
-     * (a real provider in its own process) refuses reads, as the test denies the calendar.
+     * and Contacts Storage (real providers in their own processes) refuse what the app may not
+     * do: calendar reads (the test denies the calendar), call log reads (the app doesn't ask
+     * for the call log); its empty contacts it may read.
      */
     private void systemProviders() {
         ContentResolver cr = getContentResolver();
@@ -852,9 +854,10 @@ public class MainActivity extends Activity {
                 + " sms=" + empty(cr, Telephony.Sms.Inbox.CONTENT_URI, Telephony.Sms.BODY));
 
         String projected;
-        try (Cursor c = cr.query(CallLog.Calls.CONTENT_URI, new String[] {CallLog.Calls._ID,
-                CallLog.Calls.NUMBER, "custom"}, CallLog.Calls.TYPE + "=?", new String[] {"1"},
-                CallLog.Calls.DEFAULT_SORT_ORDER)) {
+        try (Cursor c = cr.query(UserDictionary.Words.CONTENT_URI, new String[] {
+                UserDictionary.Words._ID, UserDictionary.Words.WORD, "custom"},
+                UserDictionary.Words.FREQUENCY + "=?", new String[] {"1"},
+                UserDictionary.Words.DEFAULT_SORT_ORDER)) {
             projected = Arrays.toString(c.getColumnNames()) + " first=" + c.moveToFirst();
         }
         String missing;
@@ -875,10 +878,10 @@ public class MainActivity extends Activity {
                 + cr.getType(MediaStore.Images.Media.EXTERNAL_CONTENT_URI) + ","
                 + cr.getType(Telephony.Sms.CONTENT_URI) + ","
                 + cr.getType(CalendarContract.Events.CONTENT_URI)
-                + " insert=" + cr.insert(CallLog.Calls.CONTENT_URI, values)
+                + " insert=" + cr.insert(Telephony.Sms.CONTENT_URI, values)
                 + " update=" + cr.update(UserDictionary.Words.CONTENT_URI, values, null, null)
                 + " delete=" + cr.delete(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, null, null)
-                + " bulk=" + cr.bulkInsert(ContactsContract.RawContacts.CONTENT_URI,
+                + " bulk=" + cr.bulkInsert(UserDictionary.Words.CONTENT_URI,
                         new ContentValues[] {values})
                 + " file=" + missing + " unknown=" + cr.query(Uri.parse("content://nope/x"),
                         null, null, null, null)

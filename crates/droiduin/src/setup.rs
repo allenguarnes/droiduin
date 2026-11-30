@@ -93,7 +93,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if list.is_file() {
         installed.push(copy_file(&list, &framework.join("aot-base.classlist"))?);
     }
-    // Droiduin's preinstalled packages (Calendar Storage), installed below.
+    // Droiduin's preinstalled packages (Calendar and Contacts Storage), installed below.
     let priv_app = source.join("priv-app");
     if priv_app.is_dir() {
         installed.push(copy_dir(&priv_app, &framework.join("priv-app"))?);

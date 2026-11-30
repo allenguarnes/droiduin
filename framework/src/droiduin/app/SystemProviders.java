@@ -13,8 +13,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Android's built-in content providers. Contacts, call log, user dictionary, blocked numbers
- * and SMS/MMS are inert and empty. No host data is exposed: every query returns an
+ * Android's built-in content providers. User dictionary, blocked numbers and SMS/MMS are inert
+ * and empty. No host data is exposed: every query returns an
  * empty cursor whose columns are the requested projection, or the table's usual columns when
  * the projection is null, so loaders and {@code getColumnIndexOrThrow} work. {@code getType}
  * returns the contract MIME types. Writes are dropped the way a provider that refuses them
@@ -23,9 +23,9 @@ import java.util.Map;
  * {@code SecurityException}. Files are never found. {@link Providers#get} falls back to these
  * after the app's own providers. Media has a real provider over the shared storage the app
  * sees, {@link MediaProvider}, and documents picked from the desktop have one,
- * {@link HostDocumentsProvider}, under ExternalStorageProvider's authority. The calendar is no
- * stand-in: Calendar Storage, a preinstalled package, serves every app from its own process
- * ({@link RemoteProviders}).
+ * {@link HostDocumentsProvider}, under ExternalStorageProvider's authority. The calendar,
+ * contacts and call log are no stand-ins: Calendar Storage and Contacts Storage, preinstalled
+ * packages, serve every app from their own processes ({@link RemoteProviders}).
  */
 final class SystemProviders {
     private SystemProviders() {}
@@ -145,34 +145,6 @@ final class SystemProviders {
     }
 
     // Usual columns, from the contracts' column interfaces.
-    private static final String CONTACT = "_id lookup display_name display_name_alt"
-            + " display_name_source phonetic_name sort_key starred pinned has_phone_number"
-            + " photo_id photo_file_id photo_uri photo_thumb_uri custom_ringtone"
-            + " send_to_voicemail times_contacted last_time_contacted in_visible_group"
-            + " name_raw_contact_id contact_last_updated_timestamp contact_presence"
-            + " contact_status";
-    private static final String RAW_CONTACT = "_id contact_id account_name account_type"
-            + " data_set sourceid version dirty deleted display_name display_name_alt starred"
-            + " times_contacted last_time_contacted custom_ringtone send_to_voicemail"
-            + " aggregation_mode";
-    private static final String DATA = "_id raw_contact_id contact_id mimetype is_primary"
-            + " is_super_primary data1 data2 data3 data4 data5 data6 data7 data8 data9 data10"
-            + " data11 data12 data13 data14 data15 data_version lookup display_name"
-            + " display_name_alt photo_id photo_uri photo_thumb_uri starred account_name"
-            + " account_type in_visible_group times_used last_time_used";
-    private static final String PHONE_LOOKUP = "_id contact_id data_id lookup display_name"
-            + " type label number normalized_number photo_id photo_uri photo_thumb_uri starred"
-            + " custom_ringtone send_to_voicemail in_visible_group has_phone_number";
-    private static final String GROUP = "_id title notes system_id account_name account_type"
-            + " sourceid group_visible deleted should_sync auto_add favorites"
-            + " group_is_read_only";
-    private static final String DIRECTORY = "_id packageName typeResourceId displayName"
-            + " authority accountName accountType exportSupport shortcutSupport photoSupport";
-    private static final String CALL = "_id number presentation date duration type new name"
-            + " numbertype numberlabel countryiso voicemail_uri is_read geocoded_location"
-            + " lookup_uri matched_number normalized_number photo_id photo_uri formatted_number"
-            + " features data_usage subscription_component_name subscription_id transcription"
-            + " via_number post_dial_digits phone_account_address last_modified";
     private static final String SMS = "_id thread_id address person date date_sent protocol"
             + " read status type reply_path_present subject body service_center locked sub_id"
             + " error_code creator seen";
@@ -182,56 +154,6 @@ final class SystemProviders {
             + " snippet_cs read archived type error has_attachment";
 
     private static final Map<String, ContentProvider> BY_AUTHORITY = Map.of(
-            "com.android.contacts", new EmptyProvider(
-                    new Table("contacts", "vnd.android.cursor.dir/contact",
-                            "vnd.android.cursor.item/contact", CONTACT),
-                    new Table("contacts/lookup", "vnd.android.cursor.item/contact",
-                            "vnd.android.cursor.item/contact", CONTACT),
-                    new Table("contacts/as_vcard", "text/x-vcard", "text/x-vcard", "_id"),
-                    new Table("contacts/as_multi_vcard", "text/x-vcard", "text/x-vcard", "_id"),
-                    new Table("raw_contacts", "vnd.android.cursor.dir/raw_contact",
-                            "vnd.android.cursor.item/raw_contact", RAW_CONTACT),
-                    new Table("data", "vnd.android.cursor.dir/data", null, DATA),
-                    new Table("data/phones", "vnd.android.cursor.dir/phone_v2",
-                            "vnd.android.cursor.item/phone_v2", DATA),
-                    new Table("data/emails", "vnd.android.cursor.dir/email_v2",
-                            "vnd.android.cursor.item/email_v2", DATA),
-                    new Table("data/postals", "vnd.android.cursor.dir/postal-address_v2",
-                            "vnd.android.cursor.item/postal-address_v2", DATA),
-                    new Table("data/callables", null, null, DATA),
-                    new Table("data/contactables", null, null, DATA),
-                    new Table("phone_lookup", "vnd.android.cursor.dir/phone_lookup",
-                            "vnd.android.cursor.dir/phone_lookup", PHONE_LOOKUP),
-                    new Table("groups", "vnd.android.cursor.dir/group",
-                            "vnd.android.cursor.item/group", GROUP),
-                    new Table("groups_summary", "vnd.android.cursor.dir/group",
-                            "vnd.android.cursor.item/group", GROUP + " summ_count"),
-                    new Table("profile", "vnd.android.cursor.item/contact",
-                            "vnd.android.cursor.item/contact", CONTACT),
-                    new Table("profile/raw_contacts", "vnd.android.cursor.dir/raw_contact",
-                            "vnd.android.cursor.item/raw_contact", RAW_CONTACT),
-                    new Table("profile/as_vcard", "text/x-vcard", "text/x-vcard", "_id"),
-                    new Table("directories", "vnd.android.cursor.dir/contact_directories",
-                            "vnd.android.cursor.item/contact_directory", DIRECTORY),
-                    new Table("settings", "vnd.android.cursor.dir/setting",
-                            "vnd.android.cursor.item/setting",
-                            "account_name account_type ungrouped_visible should_sync"),
-                    new Table("provider_status", "vnd.android.cursor.dir/provider_status",
-                            null, "status"),
-                    new Table("deleted_contacts", null, null,
-                            "contact_id contact_deleted_timestamp"),
-                    new Table("aggregation_exceptions",
-                            "vnd.android.cursor.dir/aggregation_exception",
-                            "vnd.android.cursor.item/aggregation_exception",
-                            "_id type raw_contact_id1 raw_contact_id2"),
-                    new Table("raw_contact_entities", "vnd.android.cursor.dir/raw_contact_entity",
-                            null, RAW_CONTACT + " data_id"),
-                    new Table("status_updates", "vnd.android.cursor.dir/status-update",
-                            "vnd.android.cursor.item/status-update",
-                            "presence_data_id mode chat_capability status status_ts")),
-            "call_log", new EmptyProvider(
-                    new Table("calls", "vnd.android.cursor.dir/calls",
-                            "vnd.android.cursor.item/calls", CALL)),
             "media", new MediaProvider(),
             "user_dictionary", new EmptyProvider(
                     new Table("words", "vnd.android.cursor.dir/vnd.google.userword",

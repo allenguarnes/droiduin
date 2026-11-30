@@ -160,22 +160,25 @@ mv "$OUT.tmp" "$OUT"
 echo "wrote $OUT"
 
 # ------------------------------------------------------ preinstalled packages
-# Calendar Storage (framework/calendar-provider): AOSP's CalendarProvider package with
-# Droiduin's manifest, linked against the framework-res just built. It has no dex: its code is
-# priv-app/CalendarProvider.jar beside it, which framework/build.sh builds. Every prefix gets
-# it preinstalled (crates/droiduin/src/preinstalled.rs).
-CAL_SRC=$ROOT/framework/calendar-provider
-CAL_WORK=$WORK/calendar-provider
-CAL_OUT=$OUT_DIR/priv-app/CalendarProvider.apk
-rm -rf "$CAL_WORK"
-mkdir -p "$CAL_WORK/flat" "$(dirname "$CAL_OUT")"
-compile "$CAL_SRC/res" "$CAL_WORK/flat"
-"$AAPT2" link -o "$CAL_OUT.tmp" \
-    --manifest "$CAL_SRC/AndroidManifest.xml" \
-    -I "$OUT" \
-    --min-sdk-version "$SDK_INT" --target-sdk-version "$SDK_INT" \
-    --version-code "$SDK_INT" --version-name "$SDK_NAME" \
-    "$CAL_WORK"/flat/*.flat ||
-    die "aapt2 link failed for $CAL_SRC"
-mv "$CAL_OUT.tmp" "$CAL_OUT"
-echo "wrote $CAL_OUT"
+# Calendar Storage (framework/calendar-provider) and Contacts Storage
+# (framework/contacts-provider): AOSP's CalendarProvider and ContactsProvider packages with
+# Droiduin's manifests, linked against the framework-res just built. They have no dex: their code
+# is the jar beside each APK (priv-app/<Name>.jar), which framework/build.sh builds. Every prefix
+# gets them preinstalled (crates/droiduin/src/preinstalled.rs).
+for entry in calendar-provider:CalendarProvider contacts-provider:ContactsProvider; do
+    PKG_SRC=$ROOT/framework/${entry%%:*}
+    PKG_WORK=$WORK/${entry%%:*}
+    PKG_OUT=$OUT_DIR/priv-app/${entry#*:}.apk
+    rm -rf "$PKG_WORK"
+    mkdir -p "$PKG_WORK/flat" "$(dirname "$PKG_OUT")"
+    compile "$PKG_SRC/res" "$PKG_WORK/flat"
+    "$AAPT2" link -o "$PKG_OUT.tmp" \
+        --manifest "$PKG_SRC/AndroidManifest.xml" \
+        -I "$OUT" \
+        --min-sdk-version "$SDK_INT" --target-sdk-version "$SDK_INT" \
+        --version-code "$SDK_INT" --version-name "$SDK_NAME" \
+        "$PKG_WORK"/flat/*.flat ||
+        die "aapt2 link failed for $PKG_SRC"
+    mv "$PKG_OUT.tmp" "$PKG_OUT"
+    echo "wrote $PKG_OUT"
+done
