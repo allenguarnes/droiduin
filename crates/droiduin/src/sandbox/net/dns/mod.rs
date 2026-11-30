@@ -72,6 +72,9 @@ const PORT: u16 = 53;
 const MAX_CLIENTS: usize = 64;
 /// How long a TCP client may stay idle.
 const CLIENT_IDLE: Duration = Duration::from_secs(10);
+/// The most answers a TCP client may leave unread (bytes): one that sends queries and never
+/// reads would otherwise grow the broker's memory without end. Past it, it is dropped.
+const CLIENT_BACKLOG: usize = 256 * 1024;
 
 /// Where a query came from, for its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -460,10 +463,7 @@ impl Resolver {
             Origin::Tcp(id) => {
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
                     c.waiting = c.waiting.saturating_sub(1);
-                    c.out
-                        .extend_from_slice(&(answer.len() as u16).to_be_bytes());
-                    c.out.extend_from_slice(&answer);
-                    c.flush();
+                    c.queue(&answer);
                 }
             }
             Origin::Provider => {}
@@ -504,6 +504,19 @@ impl Client {
             self.got.drain(..2 + len);
         }
         out
+    }
+
+    /// Queues `answer` (length-prefixed) and writes what it can; past [`CLIENT_BACKLOG`]
+    /// unread, the client fails (and is dropped).
+    fn queue(&mut self, answer: &[u8]) {
+        self.out
+            .extend_from_slice(&(answer.len() as u16).to_be_bytes());
+        self.out.extend_from_slice(answer);
+        self.flush();
+        if self.out.len() > CLIENT_BACKLOG {
+            self.failed = true;
+            self.out = Vec::new();
+        }
     }
 
     /// Writes what it can of the answers.
@@ -611,6 +624,37 @@ mod tests {
             SocketAddr::V6(v6) => assert_eq!(v6.scope_id(), 1),
             _ => panic!(),
         }
+    }
+
+    /// A client that never reads its answers is dropped, its backlog freed.
+    #[test]
+    fn unread_answers_are_bounded() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let mut c = Client {
+            id: 1,
+            stream,
+            got: Vec::new(),
+            out: Vec::new(),
+            last: Instant::now(),
+            eof: false,
+            waiting: 0,
+            failed: false,
+        };
+        let answer = vec![0u8; 4096];
+        for _ in 0..4096 {
+            c.queue(&answer);
+            if c.failed {
+                break;
+            }
+        }
+        assert!(
+            c.failed,
+            "16 MB of answers queued for a client that never reads"
+        );
+        assert!(c.out.is_empty());
     }
 
     #[test]
