@@ -554,25 +554,28 @@ unsafe fn is_critical(
 }
 
 /// Whether the one adapter ([`THUNK`]) serves a `@CriticalNative` of descriptor `sig`
-/// (primitive only): on x86-64 its integer arguments move down two registers, the fifth and
-/// sixth from the caller's stack into `r8`/`r9`, and floating-point ones stay in their `xmm`
-/// registers (System V AMD64 ABI §3.2.3). That holds while it takes at most six integer
-/// arguments and either
-/// - at most four, so `JNIEnv*` and `jclass` still leave every integer one in a register
+/// (primitive only): its integer arguments move down two registers, the last two from the
+/// caller's stack into registers, and floating-point ones stay in their vector registers
+/// (System V AMD64 ABI §3.2.3: six integer registers, `r8`/`r9` last; AAPCS64 §6.8.2: eight,
+/// `x6`/`x7` last; eight floating-point ones on both). That holds while it takes at most as
+/// many integer arguments as there are registers, and either
+/// - two fewer, so `JNIEnv*` and `jclass` still leave every integer one in a register
 ///   and the stack holds the same arguments for both (floating-point ones past the eighth,
 ///   in order): Google Maps' `glUniformMatrix4fv(int, boolean, 16 floats)`; or
-/// - at most eight floating-point ones, so the stack holds only the fifth and sixth
-///   integer ones, which move into registers.
+/// - at most eight floating-point ones, so the stack holds only the last two integer ones,
+///   which move into registers.
 fn fits_adapter(sig: &[u8]) -> bool {
+    const INT_REGS: usize = if cfg!(target_arch = "x86_64") { 6 } else { 8 };
     let close = sig.iter().position(|&c| c == b')').unwrap_or(sig.len());
     let args = sig.get(1..close).unwrap_or_default();
     let floats = args.iter().filter(|c| b"FD".contains(c)).count();
     let ints = args.len() - floats;
-    ints <= 4 || (ints <= 6 && floats <= 8)
+    ints <= INT_REGS - 2 || (ints <= INT_REGS && floats <= 8)
 }
 
 /// The adapter: `JNIEnv*` and `jclass` dropped, then a jump to the function (patched into
 /// bytes [`THUNK_TARGET`]..+8).
+#[cfg(target_arch = "x86_64")]
 const THUNK: [u8; 38] = [
     0x48, 0x89, 0xd7, // mov rdi, rdx
     0x48, 0x89, 0xce, // mov rsi, rcx
@@ -584,7 +587,36 @@ const THUNK: [u8; 38] = [
     0x41, 0xff, 0xe3, // jmp r11
     0xcc, 0xcc, 0xcc, // int3 padding
 ];
+#[cfg(target_arch = "x86_64")]
 const THUNK_TARGET: usize = 24;
+#[cfg(target_arch = "aarch64")]
+const THUNK: [u8; 48] = {
+    const CODE: [u32; 10] = [
+        0xaa0203e0, // mov x0, x2
+        0xaa0303e1, // mov x1, x3
+        0xaa0403e2, // mov x2, x4
+        0xaa0503e3, // mov x3, x5
+        0xaa0603e4, // mov x4, x6
+        0xaa0703e5, // mov x5, x7
+        0xf94003e6, // ldr x6, [sp]
+        0xf94007e7, // ldr x7, [sp, #8]
+        0x58000050, // ldr x16, function (pc + 8)
+        0xd61f0200, // br x16
+    ];
+    let mut bytes = [0; 48];
+    let mut i = 0;
+    while i < CODE.len() {
+        let w = CODE[i].to_le_bytes();
+        bytes[i * 4] = w[0];
+        bytes[i * 4 + 1] = w[1];
+        bytes[i * 4 + 2] = w[2];
+        bytes[i * 4 + 3] = w[3];
+        i += 1;
+    }
+    bytes
+};
+#[cfg(target_arch = "aarch64")]
+const THUNK_TARGET: usize = 40;
 /// Bytes per adapter, 16-aligned.
 const THUNK_SIZE: usize = 48;
 
@@ -634,6 +666,10 @@ impl Thunks {
     /// Makes the pages read-only and executable.
     fn seal(self) {
         for page in self.pages {
+            // AArch64's instruction fetch does not see data writes until the lines are
+            // cleaned to the point of unification and the instruction cache is invalidated.
+            #[cfg(target_arch = "aarch64")]
+            sync_icache(page, Self::PAGE);
             // SAFETY: a page `add` mapped.
             unsafe {
                 ::libc::mprotect(
@@ -643,6 +679,29 @@ impl Thunks {
                 )
             };
         }
+    }
+}
+
+/// Makes the instructions written to `start..start + len` visible to instruction fetch, as
+/// `__builtin___clear_cache` does (Arm ARM B2.4.4, "Concurrent modification and execution
+/// of instructions").
+#[cfg(target_arch = "aarch64")]
+fn sync_icache(start: *mut u8, len: usize) {
+    let ctr: usize;
+    // SAFETY: CTR_EL0 is readable at EL0 on Linux.
+    unsafe { std::arch::asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
+    let (dline, iline) = (4 << ((ctr >> 16) & 0xf), 4 << (ctr & 0xf));
+    let (start, end) = (start as usize, start as usize + len);
+    // SAFETY: cache maintenance of a range this process has mapped; no memory changes.
+    unsafe {
+        for line in (start & !(dline - 1)..end).step_by(dline) {
+            std::arch::asm!("dc cvau, {}", in(reg) line, options(nostack));
+        }
+        std::arch::asm!("dsb ish", options(nostack));
+        for line in (start & !(iline - 1)..end).step_by(iline) {
+            std::arch::asm!("ic ivau, {}", in(reg) line, options(nostack));
+        }
+        std::arch::asm!("dsb ish", "isb", options(nostack));
     }
 }
 
@@ -731,6 +790,22 @@ mod tests {
         n as f32 * 1000.0 + sum + i * 10.0 + j * 100.0
     }
 
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn critical_adapter_moves_the_last_two_integers_from_the_stack() {
+        #[allow(clippy::too_many_arguments)]
+        extern "C" fn sum8(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) -> i64 {
+            sum6(a, b, c, d, e, f) + 1_000_000 * g + 10_000_000 * h
+        }
+        let mut thunks = Thunks::default();
+        let adapter = thunks.add(sum8 as *mut c_void).unwrap();
+        thunks.seal();
+        type Jni = extern "C" fn(usize, usize, i64, i64, i64, i64, i64, i64, i64, i64) -> i64;
+        // SAFETY: the adapter forwards to `sum8`, whose arguments are these minus two.
+        let call = unsafe { std::mem::transmute::<*mut c_void, Jni>(adapter) };
+        assert_eq!(call(0xe, 0xc, 1, 2, 3, 4, 5, 6, 7, 8), 87_654_321);
+    }
+
     #[test]
     fn critical_adapter_keeps_floats_past_the_eighth_on_the_stack() {
         assert!(fits_adapter(b"(IZFFFFFFFFFFFFFFFF)V"));
@@ -769,8 +844,11 @@ mod tests {
         assert!(fits_adapter(b"(JJJJJJ)J"));
         assert!(fits_adapter(b"(IDDDDDDDDJ)V"));
         assert!(fits_adapter(b"(FFFFFFFFF)V"));
-        assert!(!fits_adapter(b"(JJJJJJJ)J"));
-        assert!(!fits_adapter(b"(JJJJJFFFFFFFFF)V"));
+        let x86 = cfg!(target_arch = "x86_64");
+        assert_eq!(fits_adapter(b"(JJJJJJJ)J"), !x86);
+        assert_eq!(fits_adapter(b"(JJJJJFFFFFFFFF)V"), !x86);
+        assert!(!fits_adapter(b"(JJJJJJJJJ)J"));
+        assert!(!fits_adapter(b"(JJJJJJJFFFFFFFFF)V"));
     }
 
     #[test]

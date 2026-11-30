@@ -747,7 +747,7 @@ mod tests {
         (w, unsafe { &*(w as *const Header) })
     }
 
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(target_pointer_width = "64")]
     #[test]
     fn header_matches_aosp_layout() {
         assert_eq!(std::mem::size_of::<NativeBase>(), 56);

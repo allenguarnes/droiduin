@@ -20,6 +20,9 @@
 //! are still low (when the natives are bound, before app code runs), and the first key a Go
 //! runtime creates without a destructor (`inittls`'s) is that one.
 //!
+//! None of this applies on AArch64: there `TLS_SLOT_APP` (`tpidr_el0 + 0x10`) lies in the
+//! slots [`crate::ndk::tls`] keeps free as bionic does, so Go uses it as on Android.
+//!
 //! Spec references: Go `src/runtime/cgo/gcc_android.c`, `src/runtime/asm_amd64.s` (`tls_g`,
 //! `rt0_go`) @ go1.26.4; bionic `libc/platform/bionic/tls_defines.h` @ android-15.0.0_r36;
 //! glibc `sysdeps/x86_64/nptl/tls.h`, `nptl/descr.h` (`specific_1stblock`,
@@ -30,11 +33,14 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::ndk::{Library, elf};
 
-/// Whether `lib` holds Go's runtime with its cgo glue (`x_cgo_init`, which `rt0_go` calls).
+/// Whether `lib` holds Go's runtime with its cgo glue (`x_cgo_init`, which `rt0_go` calls)
+/// and needs the x86_64 workaround.
 pub(crate) fn is_runtime(lib: &Library) -> bool {
     let name = b"x_cgo_init";
-    lib.find(name, elf::gnu_hash(name), elf::sysv_hash(name))
-        .is_some()
+    cfg!(target_arch = "x86_64")
+        && lib
+            .find(name, elf::gnu_hash(name), elf::sysv_hash(name))
+            .is_some()
 }
 
 /// What an import of a Go library binds to instead of the usual, if anything.
@@ -58,6 +64,9 @@ static RESERVED: AtomicU32 = AtomicU32::new(NO_KEY);
 /// Takes a key whose values glibc keeps at the thread pointer, for [`go_key_create`]. Called
 /// once, before app code runs; keeps nothing if glibc gives a higher key.
 pub(crate) fn reserve_key() {
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
     let mut key: c_uint = 0;
     // SAFETY: `key` is a valid out pointer; no destructor.
     if unsafe { libc::pthread_key_create(&mut key, None) } != 0 {

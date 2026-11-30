@@ -7,9 +7,10 @@
 #
 # Order: the debug-profile Rust steps (clippy, hub, cargo-test, then a prebuild of every binary
 # and example the scripts use) run one after another, since cargo locks target/debug per
-# invocation anyway. Beside them run the license check, the framework build and the release
-# droiduin (graphics, res and text). The scripts' own builds (tests/build.sh) are skipped in
-# a gate run, and the `binaries` step fails if a binary changed while they ran. Then smoke,
+# invocation anyway. Beside them run the license check, the framework build, the release
+# droiduin (graphics, res and text) and the AArch64 build check. The scripts' own builds
+# (tests/build.sh) are skipped in a gate run, and the `binaries` step fails if a binary
+# changed while they ran. Then smoke,
 # translate and tests/framework/*.sh run N at a time (-j N or DROIDUIN_GATE_JOBS), longest
 # first by the previous run's times. The default N fits both CPU and memory:
 # min(nproc/4, (MemAvailable - reserve_mb) / job_mb, 8), at least 1. Each step
@@ -150,8 +151,9 @@ rust() {
     step cargo-test cargo test -q
     step prebuild prebuild
 }
-# Beside them, sharing no outputs: cargo deny only reads metadata, and target/release has a
-# cargo lock of its own.
+# Beside them, sharing no outputs: cargo deny only reads metadata, target/release has a
+# cargo lock of its own, and the AArch64 check (tests/aarch64.sh) builds nothing in
+# target/debug but build scripts.
 framework() {
     sh framework/build.sh &&
         { [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh; } &&
@@ -161,6 +163,7 @@ side() {
     step licenses cargo deny check licenses
     step framework framework
     step prebuild-release cargo build -q --release -p droiduin
+    step aarch64 sh tests/aarch64.sh
 }
 rust &
 rust_pid=$!
@@ -193,7 +196,7 @@ for s in smoke translate $scripts; do
     echo "${t:-9999} $s"
 done | sort -rn | cut -d' ' -f2 | xargs -P "$jobs" -n 1 sh tests/gate.sh --step
 step binaries binaries
-steps="clippy hub cargo-test prebuild licenses framework prebuild-release smoke translate $scripts binaries"
+steps="clippy hub cargo-test prebuild licenses framework prebuild-release aarch64 smoke translate $scripts binaries"
 if [ -n "$corpus" ]; then
     step corpus cargo test -q -p dex2class --release --test corpus -- --ignored
     steps="$steps corpus"

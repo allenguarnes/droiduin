@@ -1,4 +1,5 @@
-//! Running apps' x86_64 NDK libraries: our own ELF loader for bionic-linked shared objects,
+//! Running apps' x86_64 NDK libraries (arm64-v8a ones on an AArch64 host: the loader is ported,
+//! not supported yet): our own ELF loader for bionic-linked shared objects,
 //! a bionic compatibility shim over the host glibc, and the bridge to the JVM's JNI.
 //!
 //! # Design
@@ -11,8 +12,8 @@
 //! bionic version references (`malloc@LIBC`) depend on glibc's version-matching rules. So
 //! [`library`] maps the objects itself (segments read-write or read-execute, never both;
 //! RELRO made read-only after relocation), applies RELA/RELR relocations
-//! (`R_X86_64_{RELATIVE,64,GLOB_DAT,JUMP_SLOT,IRELATIVE}`), and runs `DT_INIT` /
-//! `DT_INIT_ARRAY` dependencies first. Symbols bind as bionic binds them: first in the
+//! (`R_X86_64_{RELATIVE,64,GLOB_DAT,JUMP_SLOT,IRELATIVE}`, the same `R_AARCH64_*`), and runs
+//! `DT_INIT` / `DT_INIT_ARRAY` dependencies first. Symbols bind as bionic binds them: first in the
 //! global group (libraries `dlopen`ed with `RTLD_GLOBAL`, with the libraries they needed, in
 //! load order), then breadth-first over the local group of the library the load started from
 //! (the root, then its `DT_NEEDED` tree), ignoring symbol versions. (Android's global group
@@ -58,7 +59,8 @@
 //!   `posix_spawn*` (pointer-sized attribute objects on bionic).
 //!
 //! **TLS:** bionic's TLS slots sit behind `%fs` as glibc's TCB does, and both keep the
-//! stack guard at `%fs:0x28`, so `-fstack-protector` code works unchanged. NDK code
+//! stack guard at `%fs:0x28`, so `-fstack-protector` code works unchanged (on AArch64 the
+//! executable reserves bionic's slots after glibc's TCB, see [`tls`]). NDK code
 //! before API 29 uses emulated TLS (pthread keys, in the library itself); ELF TLS
 //! (`PT_TLS`, API 29+) is dynamic TLS of our own ([`tls`]): `__tls_get_addr` and TLSDESC,
 //! with initial exec refused as bionic refuses it for `dlopen`ed libraries. Bionic's
@@ -522,16 +524,16 @@ mod tests {
     fn build() -> Option<PathBuf> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let src = root.join("tests/fixtures/ndk");
-        let out = root.join("../../target/ndk-fixtures/loader");
+        let target = format!("--target={}-linux-android24", std::env::consts::ARCH);
+        let out = root.join(if cfg!(target_arch = "x86_64") {
+            "../../target/ndk-fixtures/loader"
+        } else {
+            "../../target/ndk-fixtures/loader-aarch64"
+        });
         fs_create(&out);
         let clang = |args: &[&str]| -> bool {
             Command::new("clang")
-                .args([
-                    "--target=x86_64-linux-android24",
-                    "-fuse-ld=lld",
-                    "-shared",
-                    "-nostdlib",
-                ])
+                .args([target.as_str(), "-fuse-ld=lld", "-shared", "-nostdlib"])
                 .args([
                     "-fPIC",
                     "-O1",
@@ -597,7 +599,7 @@ mod tests {
                 &p("extracted/libappuser.so"),
             ]);
         if !ok {
-            eprintln!("skipped: clang with lld for x86_64-linux-android is not available");
+            eprintln!("skipped: clang with lld for {target} is not available");
             return None;
         }
         // The stub libc must not be found: libc.so is the shim.
@@ -681,9 +683,9 @@ mod tests {
     #[test]
     fn rtld_noload_finds_only_loaded_libraries_and_rtld_next_skips_the_caller() {
         let Some(dir) = build_fixtures() else { return };
-        type Dlopen = unsafe extern "C" fn(*const i8, i32) -> usize;
-        type Dlsym = unsafe extern "C" fn(usize, *const i8) -> usize;
-        type LoaderDlsym = unsafe extern "C" fn(usize, *const i8, usize) -> usize;
+        type Dlopen = unsafe extern "C" fn(*const std::ffi::c_char, i32) -> usize;
+        type Dlsym = unsafe extern "C" fn(usize, *const std::ffi::c_char) -> usize;
+        type LoaderDlsym = unsafe extern "C" fn(usize, *const std::ffi::c_char, usize) -> usize;
         let libdl = shim::system_lib("libdl.so").unwrap();
         let bind = |n: &[u8]| shim::lookup(libdl, n).unwrap();
         // SAFETY: the shim's dlopen, dlsym and __loader_dlsym, with their signatures.
@@ -732,8 +734,8 @@ mod tests {
             library_fd_offset: i64,
             library_namespace: usize,
         }
-        type DlopenExt = unsafe extern "C" fn(*const i8, i32, *const Info) -> usize;
-        type Dlsym = unsafe extern "C" fn(usize, *const i8) -> usize;
+        type DlopenExt = unsafe extern "C" fn(*const std::ffi::c_char, i32, *const Info) -> usize;
+        type Dlsym = unsafe extern "C" fn(usize, *const std::ffi::c_char) -> usize;
         let libdl = shim::system_lib("libdl.so").unwrap();
         let bind = |n: &[u8]| shim::lookup(libdl, n).unwrap();
         // SAFETY: the shim's android_dlopen_ext and dlsym, with their signatures.
@@ -793,7 +795,7 @@ mod tests {
     #[test]
     fn rtld_global_libraries_answer_later_loads() {
         let Some(dir) = build_fixtures() else { return };
-        type Dlopen = unsafe extern "C" fn(*const i8, i32) -> usize;
+        type Dlopen = unsafe extern "C" fn(*const std::ffi::c_char, i32) -> usize;
         // SAFETY: the shim's dlopen, with its signature.
         let dlopen = unsafe {
             std::mem::transmute::<usize, Dlopen>(

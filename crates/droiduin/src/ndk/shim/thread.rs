@@ -28,7 +28,7 @@ use std::ffi::{c_int, c_void};
 const MIN_STACK: usize = 1 << 20;
 
 unsafe extern "C" {
-    // bionic's `pthread_attr_t` is 56 bytes on LP64, as glibc's.
+    // bionic's `pthread_attr_t` is 56 bytes on LP64, as glibc's on x86_64.
     fn pthread_attr_setstacksize(attr: *mut c_void, size: usize) -> c_int;
 }
 
@@ -44,16 +44,16 @@ fn stack_size(size: usize) -> usize {
     size.max(MIN_STACK)
 }
 
-/// `pthread_attr_setstacksize`: bionic refuses a size under `PTHREAD_STACK_MIN` with
-/// `EINVAL`, as glibc does (16 KiB on both), so the request is checked as it is, then
-/// raised.
+/// Bionic's `PTHREAD_STACK_MIN` on LP64 (glibc's is the same on x86_64, 128 KiB on AArch64).
+const BIONIC_STACK_MIN: usize = 16 << 10;
+
+/// `pthread_attr_setstacksize`: bionic refuses a size under its `PTHREAD_STACK_MIN` with
+/// `EINVAL`, so the request is checked as it is, then raised.
 unsafe extern "C" fn attr_setstacksize(attr: *mut c_void, size: usize) -> c_int {
-    // SAFETY: the caller's initialized attribute object, as for glibc's function.
-    let rc = unsafe { pthread_attr_setstacksize(attr, size) };
-    if rc != 0 || size >= MIN_STACK {
-        return rc;
+    if size < BIONIC_STACK_MIN {
+        return libc::EINVAL;
     }
-    // SAFETY: as above.
+    // SAFETY: the caller's initialized attribute object, as for glibc's function.
     unsafe { pthread_attr_setstacksize(attr, stack_size(size)) }
 }
 

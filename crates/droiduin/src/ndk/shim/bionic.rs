@@ -83,17 +83,35 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
 }
 
 /// The address of bionic's global `__stack_chk_guard`: code built with a global stack
-/// protector guard reads it where other code reads `%fs:0x28`. Bionic gives both the same
-/// value at startup (`__libc_safe_init_stack_guard`, `__init_tcb_stack_guard`), so it holds
-/// the process's TLS guard, which glibc gives every thread too.
+/// protector guard reads it where other code reads bionic's `TLS_SLOT_STACK_GUARD`. Bionic
+/// gives both the same value at startup (`__libc_safe_init_stack_guard`,
+/// `__init_tcb_stack_guard`), so it holds the thread's TLS guard, the same on every thread.
 fn stack_chk_guard() -> usize {
     static GUARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let guard: usize;
-    // SAFETY: reads the thread control block's stack guard word, at `%fs:0x28` on glibc
-    // and bionic x86_64 alike.
-    unsafe { std::arch::asm!("mov {}, fs:[0x28]", out(reg) guard, options(nostack, readonly)) };
-    GUARD.store(guard, std::sync::atomic::Ordering::Relaxed);
+    GUARD.store(tls_stack_guard(), std::sync::atomic::Ordering::Relaxed);
     GUARD.as_ptr() as usize
+}
+
+/// The word in bionic's `TLS_SLOT_STACK_GUARD`: `%fs:0x28` on x86_64, which glibc sets to
+/// its guard on every thread; `tpidr_el0 + 0x28` on AArch64, 0 on every thread (`ndk::tls`).
+fn tls_stack_guard() -> usize {
+    let guard: usize;
+    // SAFETY: reads a word of the thread's TCB / TLS area, mapped on every thread.
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        std::arch::asm!("mov {}, fs:[0x28]", out(reg) guard, options(nostack, readonly))
+    };
+    // SAFETY: as above.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        std::arch::asm!(
+            "mrs {0}, tpidr_el0",
+            "ldr {0}, [{0}, #0x28]",
+            out(reg) guard,
+            options(nostack, readonly)
+        )
+    };
+    guard
 }
 
 /// `pthread_atfork`, which libraries built for old API levels import (newer ones call
@@ -242,7 +260,7 @@ extern "C" fn bionic_fpathconf(fd: c_int, name: c_int) -> c_long {
     }
 }
 
-/// `x` as IEEE binary128 bits: bionic's x86_64 `long double`.
+/// `x` as IEEE binary128 bits: bionic's LP64 `long double`.
 fn f64_to_f128_bits(x: f64) -> u128 {
     let bits = x.to_bits();
     let sign = ((bits >> 63) as u128) << 127;
@@ -262,8 +280,12 @@ fn f64_to_f128_bits(x: f64) -> u128 {
     sign | (exp128 << 112) | frac128
 }
 
-/// Returned in `%xmm0`, as the x86-64 psABI returns a binary128 `long double` (`__float128`).
+/// Returned in `%xmm0` / `v0`, as the x86-64 psABI and AAPCS64 return a binary128
+/// `long double` (`__float128`).
+#[cfg(target_arch = "x86_64")]
 type LongDouble = core::arch::x86_64::__m128i;
+#[cfg(target_arch = "aarch64")]
+type LongDouble = core::arch::aarch64::uint8x16_t;
 
 fn long_double(x: f64) -> LongDouble {
     // SAFETY: __m128i is 16 plain bytes, as is u128.
@@ -684,9 +706,7 @@ mod tests {
 
     #[test]
     fn stack_chk_guard_holds_the_thread_guard() {
-        let tls: usize;
-        // SAFETY: as in stack_chk_guard.
-        unsafe { std::arch::asm!("mov {}, fs:[0x28]", out(reg) tls, options(nostack, readonly)) };
+        let tls = tls_stack_guard();
         let addr = lookup(b"__stack_chk_guard").unwrap();
         // SAFETY: the address of a static word.
         assert_eq!(unsafe { *(addr as *const usize) }, tls);
