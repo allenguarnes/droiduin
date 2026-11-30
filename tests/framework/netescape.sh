@@ -21,6 +21,8 @@
 #   (ENOSYS);
 # - the host's Unix socket is out of reach by its path and through a symlink to it that the
 #   app makes (the path resolves inside the app's view);
+# - every address getifaddrs lists (lo's, wlan0's: the host link's, IPv6 link-local ones too)
+#   takes a UDP and a TCP bind (getsockname names it), as SIP stacks bind each;
 # - the host name is Android's (localhost), and the resolver configuration names no search
 #   domain.
 # Without the INTERNET permission (the same app as com.example.netescape.offline): no TCP
@@ -171,6 +173,12 @@ if grep -q '^nameserver' /etc/resolv.conf 2> /dev/null; then
     check "the host's DNS" "dns=ok"
 fi
 check "the app's own server" "own=ok"
+binds=$(printf '%s\n' "$got" | grep '^bind ' || true)
+printf '%s\n' "$binds" | grep -q '^bind lo 127\.0\.0\.1 ' || fail "its own addresses: no lo"
+if [ -n "$hostip" ]; then
+    printf '%s\n' "$binds" | grep -q '^bind wlan0 ' || fail "its own addresses: no wlan0"
+fi
+printf '%s\n' "$binds" | grep -v ' udp=ok tcp=ok$' && fail "its own addresses: a bind failed"
 check "socket kinds" "socket raw=E1" "socket packet=E97" "socket alg=E97" "socket vsock=E97" \
     "socket bluetooth=E97" "socket netfilter=E13" "socket xfrm=E13" "socket sockdiag=E13" \
     "socket route=ok" "socket sctp=E93" "socket mptcp=E93" "socket udp6=ok" "uring=E38"

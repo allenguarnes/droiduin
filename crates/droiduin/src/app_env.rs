@@ -17,6 +17,17 @@
 //! `DROIDUIN_ROOT` names the prefix, which the process and the programs it starts need.
 //! `TMPDIR` is the app's cache dir, as Android's `ActivityThread` sets it (`crate::run`).
 //!
+//! The host's implicit Vulkan layers stay out of the app's processes ([`VULKAN_LAYERS`]):
+//! the loader loads every one installed into each process that makes an instance, as
+//! overlays, frame generators and capture hooks (MangoHud, lsfg-vk, OBS, Steam's) install
+//! themselves, and those read the user's config, write logs or draw over the app, which no
+//! Android app has. Kept are the ones the host's GPU choice depends on: Mesa's device
+//! select layer, which orders the devices so the default GPU (the boot GPU, or `DRI_PRIME`'s
+//! and `MESA_VK_DEVICE_SELECT`'s choice) comes first on a multi-GPU machine, and NVIDIA's
+//! Optimus layer, which does that for PRIME render offload (it acts only under
+//! `__NV_PRIME_RENDER_OFFLOAD`). Layers the user names in the loader's own filter variables
+//! (`VK_LOADER_LAYERS_*`) are theirs to load, as are explicit layers (`VK_INSTANCE_LAYERS`).
+//!
 //! The kernel keeps the environment the process started with apart from the one libc
 //! reads: `/proc/self/environ` would still show the launcher's, so its bytes are cleared
 //! ([`forget_initial`]). Its command line (`/proc/self/cmdline`, the launcher's arguments:
@@ -37,14 +48,13 @@ const PATH: &str = "/product/bin:/apex/com.android.runtime/bin:/apex/com.android
 /usr/bin:/bin";
 
 /// Variables kept from the launcher's environment.
-const KEPT: [&str; 24] = [
+const KEPT: [&str; 23] = [
     "DISPLAY",
     "XDG_RUNTIME_DIR",
     "XDG_ACTIVATION_TOKEN",
     "DESKTOP_STARTUP_ID",
     "XDG_CURRENT_DESKTOP",
     "XDG_SESSION_TYPE",
-    "XDG_SESSION_DESKTOP",
     "XDG_DATA_DIRS",
     "XDG_CONFIG_DIRS",
     "DBUS_SESSION_BUS_ADDRESS",
@@ -91,6 +101,18 @@ const KEPT_PREFIXES: [&str; 19] = [
     "LIBVA_",
     "VDPAU_",
     "CUDA_",
+];
+
+/// The Vulkan loader's layer filters (Vulkan-Loader `docs/LoaderLayerInterface.md`, "Layer
+/// Filtering", loader 1.3.234 and later; older loaders ignore them): every implicit layer
+/// disabled, but the GPU-choice ones allowed (see the module docs). Set only when the user
+/// set none of them nor `VK_LOADER_LAYERS_ENABLE`.
+const VULKAN_LAYERS: [(&str, &str); 2] = [
+    ("VK_LOADER_LAYERS_DISABLE", "~implicit~"),
+    (
+        "VK_LOADER_LAYERS_ALLOW",
+        "VK_LAYER_MESA_device_select,VK_LAYER_NV_optimus",
+    ),
 ];
 
 /// Droiduin's variables that name host paths of the launcher's: not the app's to see.
@@ -241,6 +263,13 @@ pub(crate) fn apply(dirs: &Dirs, hidden: &Hidden) {
         } else {
             kept.push((name, value));
         }
+    }
+    let users_filter = |n: &OsString| {
+        n.to_str()
+            .is_some_and(|n| n.starts_with("VK_LOADER_LAYERS_"))
+    };
+    if !kept.iter().any(|(n, _)| users_filter(n)) {
+        kept.extend(VULKAN_LAYERS.iter().map(|&(n, v)| (n.into(), v.into())));
     }
     kept.push(("PATH".into(), PATH.into()));
     kept.push(("XDG_CONFIG_HOME".into(), dirs.config.clone().into()));

@@ -50,6 +50,7 @@ mod sqlite;
 mod surface;
 mod system_properties;
 mod vpn;
+mod vulkan_features;
 mod webview;
 
 use std::{ffi::c_void, ptr};
@@ -99,6 +100,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     processes::register(env)?;
     renderscript::register(env)?;
     vpn::register(env)?;
+    vulkan_features::register(env)?;
     resources::register(env)?;
     class_jar::register(env)?;
     settings::register(env)?;

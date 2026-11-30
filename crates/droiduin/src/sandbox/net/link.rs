@@ -2,8 +2,13 @@
 //! mirrors the host's default-route link ([`HostLink`]) with the same index (so interface
 //! indexes the app passes to its host sockets, such as IPv6 scope ids or multicast
 //! interfaces, name the right host link), MTU and addresses, the MAC address
-//! 02:00:00:00:00:00, default routes, and an IPv6 link-local address of its own only when
-//! the host link has one, and while a Droiduin VPN covers the app, `tun0`, a dummy link with
+//! 02:00:00:00:00:00, default routes, and the host link's IPv6 link-local addresses, so the
+//! app can bind to every address its interface lists, as on Android (SIP stacks bind one
+//! transport per local address). A link-local address made from the host link's MAC address
+//! (EUI-64, `ff:fe` in the middle of its interface id) would show that address, which apps
+//! never see: when the host link has only such ones, `wlan0` gets one the kernel makes from
+//! its own MAC address instead (an app can't bind to it: the host has no such address). And
+//! while a Droiduin VPN covers the app, `tun0`, a dummy link with
 //! the VPN's addresses and MTU (no routes: the broker routes the app's sockets, `super::vpn`),
 //! as a phone shows its VPN's interface. Changes are diffed, so the app's namespace only
 //! changes when the mirrored facts do. The request builders also serve the VPN's own
@@ -75,11 +80,12 @@ pub(super) struct HostLink {
     pub name: String,
     index: u32,
     mtu: u32,
-    /// Its addresses but IPv6 link-local ones (the kernel makes `wlan0`'s from its MAC).
+    /// Its addresses but IPv6 link-local ones made from its MAC address.
     addresses: Vec<Address>,
-    /// Whether it has an IPv6 link-local address (else IPv6 is off there, and `wlan0` gets
-    /// none either).
-    link_local: bool,
+    /// Whether it has IPv6 link-local addresses, all made from its MAC address: `wlan0` gets
+    /// the kernel's own, from `wlan0`'s MAC (see the module docs). Otherwise the kernel makes
+    /// none (IPv6 is off on the host link, or `wlan0` has the host's).
+    own_link_local: bool,
 }
 
 /// The host's default-route link, read in the host's namespace: the link holding the local
@@ -119,22 +125,29 @@ pub(super) fn host_default() -> Option<HostLink> {
         .ok()
         .and_then(|m| m.trim().parse().ok())
         .unwrap_or(1500);
-    let (link_locals, addresses): (Vec<Address>, Vec<Address>) = all
+    let (from_mac, addresses): (Vec<Address>, Vec<Address>) = all
         .into_iter()
         .filter(|(i, _)| *i == index)
         .map(|(_, a)| a)
-        .partition(link_local);
+        .partition(|a| link_local(a) && from_mac(a));
+    let own_link_local = !from_mac.is_empty() && !addresses.iter().any(link_local);
     Some(HostLink {
         name,
         index,
         mtu,
         addresses,
-        link_local: !link_locals.is_empty(),
+        own_link_local,
     })
 }
 
 fn link_local(a: &Address) -> bool {
     a.family == libc::AF_INET6 as u8 && a.bytes[0] == 0xfe && a.bytes[1] & 0xc0 == 0x80
+}
+
+/// Whether an IPv6 address's interface id is an EUI-64 one made from a MAC address
+/// (RFC 4291 appendix A: `ff:fe` between the MAC's halves).
+fn from_mac(a: &Address) -> bool {
+    a.bytes.len() == 16 && a.bytes[11] == 0xff && a.bytes[12] == 0xfe
 }
 
 /// Every address of the host's links (read in the host's namespace).
@@ -197,7 +210,7 @@ fn parse_address(payload: &[u8]) -> Option<(u32, Address)> {
 /// The app namespace's links, as last set.
 pub(super) struct Mirror {
     socket: Socket,
-    /// `wlan0`'s index and whether it makes an IPv6 link-local address, once made.
+    /// `wlan0`'s index and whether the kernel makes its IPv6 link-local address, once made.
     made: Option<(u32, bool)>,
     mtu: u32,
     addresses: Vec<Address>,
@@ -272,7 +285,7 @@ impl Mirror {
             self.set_addresses(&[])?;
             return self.set_routes(&[]);
         };
-        if self.made != Some((host.index, host.link_local)) {
+        if self.made != Some((host.index, host.own_link_local)) {
             if let Some((old, _)) = self.made.take() {
                 let gone = Msg::new(libc::RTM_DELLINK, 0, &ifinfomsg(old, 0, 0));
                 self.transact(gone)?;
@@ -290,7 +303,7 @@ impl Mirror {
             .attr(IFLA_MTU, &host.mtu.to_ne_bytes())
             .attr(IFLA_LINKINFO, &kind);
             self.transact(create)?;
-            if !host.link_local {
+            if !host.own_link_local {
                 // Set before the link is up, when the kernel would make the address; fails
                 // where IPv6 is off altogether, which is as good.
                 let mode = attr(IFLA_INET6_ADDR_GEN_MODE, &[IN6_ADDR_GEN_MODE_NONE]);
@@ -304,7 +317,7 @@ impl Mirror {
                 0,
                 &ifinfomsg(host.index, up, up),
             ))?;
-            self.made = Some((host.index, host.link_local));
+            self.made = Some((host.index, host.own_link_local));
             self.mtu = host.mtu;
         } else if self.mtu != host.mtu {
             let mtu = Msg::new(libc::RTM_NEWLINK, 0, &ifinfomsg(host.index, 0, 0))
@@ -331,7 +344,8 @@ impl Mirror {
         Ok(())
     }
 
-    /// Sets a default route for each family `addresses` has, and removes the others.
+    /// Sets a default route for each family `addresses` has (but IPv6 link-local ones, which
+    /// reach no further than the link), and removes the others.
     fn set_routes(&mut self, addresses: &[Address]) -> io::Result<()> {
         let Some((index, _)) = self.made else {
             return Ok(());
@@ -340,7 +354,9 @@ impl Mirror {
             .into_iter()
             .enumerate()
         {
-            let want = addresses.iter().any(|a| a.family == family);
+            let want = addresses
+                .iter()
+                .any(|a| a.family == family && !link_local(a));
             if want == self.routes[i] {
                 continue;
             }
@@ -517,6 +533,10 @@ mod tests {
         let mut ll = v6;
         ll.bytes[..2].copy_from_slice(&[0xfe, 0x80]);
         assert!(link_local(&ll));
+        assert!(!from_mac(&ll));
+        // fe80::200:5eff:fe00:5301, from MAC 00:00:5e:00:53:01.
+        ll.bytes[8..].copy_from_slice(&[2, 0, 0x5e, 0xff, 0xfe, 0, 0x53, 1]);
+        assert!(from_mac(&ll));
     }
 
     #[test]

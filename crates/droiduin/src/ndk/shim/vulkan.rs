@@ -93,7 +93,7 @@ static WAYLAND_INSTANCES: Mutex<Option<HashSet<vk::Instance>>> = Mutex::new(None
 
 /// PCI vendor id of NVIDIA, whose driver unloads Wayland for the whole process when one
 /// Wayland instance goes (module docs).
-const NVIDIA: u32 = 0x10de;
+pub(crate) const NVIDIA: u32 = 0x10de;
 
 /// # Safety
 /// `name` is NUL-terminated.

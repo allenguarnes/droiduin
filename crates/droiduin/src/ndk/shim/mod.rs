@@ -60,7 +60,7 @@ mod sync;
 mod thread;
 mod trace;
 mod unwind;
-mod vulkan;
+pub(crate) mod vulkan;
 mod window;
 
 use std::{
