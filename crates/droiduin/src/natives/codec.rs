@@ -24,6 +24,7 @@ use crate::ffmpeg::{
     codec::{self, Decoder, Format, Params, Received},
     fdk,
     format::{Demuxer, Seek},
+    to_bgra::i420_to_bgra,
 };
 
 const CLASS: &str = "android/media/NativeCodec";
@@ -398,7 +399,7 @@ extern "system" fn to_argb(
         // SAFETY: the ints viewed as bytes; BGRA bytes are 0xAARRGGBB little-endian ints.
         let bytes =
             unsafe { std::slice::from_raw_parts_mut(px.as_mut_ptr().cast::<u8>(), w * h * 4) };
-        codec::i420_to_bgra(src, w, h, bytes, w, h);
+        i420_to_bgra(src, w, h, bytes, w, h);
     }
 }
 
@@ -432,14 +433,14 @@ extern "system" fn render(
     if sub.is_texture() {
         let mut stored = false;
         sub.store_frame(w as i32, h as i32, |dst| {
-            codec::i420_to_bgra(src, w, h, dst, w, h);
+            i420_to_bgra(src, w, h, dst, w, h);
             stored = true;
             true
         });
         return stored.into();
     }
     let posted = sub.post_pixels(|dst, (dw, dh)| {
-        codec::i420_to_bgra(src, w, h, dst, dw as usize, dh as usize);
+        i420_to_bgra(src, w, h, dst, dw as usize, dh as usize);
     });
     match posted {
         Ok(shown) => shown.into(),

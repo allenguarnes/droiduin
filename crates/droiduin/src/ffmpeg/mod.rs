@@ -7,7 +7,7 @@
 //! - `api.rs`: the libraries and functions we bind, per supported release.
 //! - `layout.rs`: the few struct fields we touch directly.
 //! - `codec.rs`: Android MIME types to decoders; frame output as PCM or I420; `threads.rs`:
-//!   how many threads a video decoder gets.
+//!   how many threads a video decoder gets; `to_bgra.rs`: I420 frames to a Surface's BGRA.
 //! - `csd.rs`: codec-specific data and sample framing, Android's form vs FFmpeg's.
 //! - `fdk.rs`: the system's Fraunhofer FDK AAC decoder (also `dlopen`ed), for xHE-AAC, which
 //!   FFmpeg's AAC decoder only partly decodes.
@@ -32,4 +32,5 @@ mod layout;
 pub(crate) mod mux;
 mod pixels;
 mod threads;
+pub(crate) mod to_bgra;
 mod track_meta;
