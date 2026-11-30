@@ -6,6 +6,10 @@ package android.media;
  * free each handle once. Results of {@link #nReceive} are {@link NativeCodec}'s.
  */
 final class NativeEncoder {
+    static {
+        droiduin.Native.bind(NativeEncoder.class);
+    }
+
     private NativeEncoder() {
     }
 

@@ -8,6 +8,10 @@ package android.media.audiofx;
  * <p>A handle refers to one session's settings; its owner frees it once with {@link #nFree}.
  */
 final class NativeEffects {
+    static {
+        droiduin.Native.bind(NativeEffects.class);
+    }
+
     private NativeEffects() {
     }
 

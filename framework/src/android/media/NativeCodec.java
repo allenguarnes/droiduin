@@ -5,6 +5,10 @@ package android.media;
  * over the system FFmpeg). Callers serialize calls per handle and free each handle once.
  */
 final class NativeCodec {
+    static {
+        droiduin.Native.bind(NativeCodec.class);
+    }
+
     private NativeCodec() {
     }
 

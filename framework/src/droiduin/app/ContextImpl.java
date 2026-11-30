@@ -872,170 +872,186 @@ public final class ContextImpl extends Context {
         return SharedPreferencesImpl.get(getSharedPreferencesPath(name));
     }
 
-    /** A system service: the class {@link #getSystemServiceName} maps to it, and its maker. */
-    private record Service(Class<?> type, boolean perContext,
-            java.util.function.Function<ContextImpl, Object> factory) {
-    }
-
-    /** Service name to service, and service class to name; filled once by {@link #service}. */
-    private static final java.util.HashMap<String, Service> SERVICES = new java.util.HashMap<>();
-    private static final java.util.HashMap<Class<?>, String> SERVICE_NAMES =
-            new java.util.HashMap<>();
-
     /**
-     * Registers a service. A per-context one is made once per context and kept; the others'
-     * factories return their process-wide instance.
+     * The service name of each service class's name, for {@link #getSystemServiceName}, and
+     * whether each service is made once per context (and kept) or is process-wide (its maker
+     * returns the one instance). Keyed by names, and made by {@link #makeService}, so that no
+     * service class loads before an app asks for it (AOSP's zygote preloads them all; here every
+     * class loaded at startup costs each app's AOT cache).
      */
-    private static void service(String name, Class<?> type, boolean perContext,
-            java.util.function.Function<ContextImpl, Object> factory) {
-        SERVICES.put(name, new Service(type, perContext, factory));
+    private static final java.util.HashMap<String, String> SERVICE_NAMES =
+            new java.util.HashMap<>(128);
+    private static final java.util.HashMap<String, Boolean> PER_CONTEXT =
+            new java.util.HashMap<>(128);
+
+    private static void service(String name, String type, boolean perContext) {
+        PER_CONTEXT.put(name, perContext);
         SERVICE_NAMES.put(type, name);
     }
 
     static {
-        service(LAYOUT_INFLATER_SERVICE, android.view.LayoutInflater.class, true,
-                c -> new droiduin.view.PhoneLayoutInflater(c.mOuterContext));
-        service(WINDOW_SERVICE, android.view.WindowManager.class, true,
-                android.view.WindowManagerImpl::new);
-        service(ACCESSIBILITY_SERVICE, android.view.accessibility.AccessibilityManager.class,
-                false, c -> android.view.accessibility.AccessibilityManager.getInstance());
-        service(CLIPBOARD_SERVICE, android.content.ClipboardManager.class, true,
-                android.content.ClipboardManager::new);
+        service(LAYOUT_INFLATER_SERVICE, "android.view.LayoutInflater", true);
+        service(WINDOW_SERVICE, "android.view.WindowManager", true);
+        service(ACCESSIBILITY_SERVICE, "android.view.accessibility.AccessibilityManager", false);
+        service(CLIPBOARD_SERVICE, "android.content.ClipboardManager", true);
         service(TEXT_CLASSIFICATION_SERVICE,
-                android.view.textclassifier.TextClassificationManager.class, true,
-                android.view.textclassifier.TextClassificationManager::create);
-        service(JOB_SCHEDULER_SERVICE, android.app.job.JobScheduler.class, true,
-                android.app.job.JobSchedulerImpl::create);
-        service(WIFI_SERVICE, android.net.wifi.WifiManager.class, true,
-                android.net.wifi.WifiManager::create);
-        service(NSD_SERVICE, android.net.nsd.NsdManager.class, false,
-                c -> android.net.nsd.NsdManager.getInstance());
-        service(BLUETOOTH_SERVICE, android.bluetooth.BluetoothManager.class, false,
-                c -> android.bluetooth.BluetoothManager.get());
-        service(SHORTCUT_SERVICE, android.content.pm.ShortcutManager.class, false,
-                android.content.pm.ShortcutManager::get);
-        service(ACTIVITY_SERVICE, android.app.ActivityManager.class, true,
-                android.app.ActivityManager::create);
-        service(APP_OPS_SERVICE, android.app.AppOpsManager.class, true,
-                android.app.AppOpsManager::create);
-        service(USAGE_STATS_SERVICE, android.app.usage.UsageStatsManager.class, false,
-                c -> android.app.usage.UsageStatsManager.get());
-        service(NETWORK_STATS_SERVICE, android.app.usage.NetworkStatsManager.class, false,
-                c -> android.app.usage.NetworkStatsManager.get());
-        service(ALARM_SERVICE, android.app.AlarmManager.class, false,
-                android.app.AlarmManager::get);
-        service(CONNECTIVITY_SERVICE, android.net.ConnectivityManager.class, false,
-                c -> android.net.ConnectivityManager.get());
-        service(NOTIFICATION_SERVICE, android.app.NotificationManager.class, false,
-                android.app.NotificationManager::get);
-        service(AUDIO_SERVICE, android.media.AudioManager.class, false,
-                c -> android.media.AudioManager.get());
-        service(APPWIDGET_SERVICE, android.appwidget.AppWidgetManager.class, false,
-                android.appwidget.AppWidgetManager::getInstance);
-        service(TELEPHONY_SERVICE, android.telephony.TelephonyManager.class, false,
-                c -> android.telephony.TelephonyManager.get());
-        service(TELEPHONY_SUBSCRIPTION_SERVICE, android.telephony.SubscriptionManager.class,
-                false, c -> android.telephony.SubscriptionManager.get());
-        service(TELECOM_SERVICE, android.telecom.TelecomManager.class, false,
-                c -> android.telecom.TelecomManager.get());
-        service(SYSTEM_HEALTH_SERVICE, android.os.health.SystemHealthManager.class, false,
-                c -> android.os.health.SystemHealthManager.get());
-        service(PERFORMANCE_HINT_SERVICE, android.os.PerformanceHintManager.class, false,
-                c -> android.os.PerformanceHintManager.get());
-        service(DEVICE_POLICY_SERVICE, android.app.admin.DevicePolicyManager.class, false,
-                c -> android.app.admin.DevicePolicyManager.get());
-        service(USER_SERVICE, android.os.UserManager.class, false,
-                c -> android.os.UserManager.get());
-        service(RESTRICTIONS_SERVICE, android.content.RestrictionsManager.class, true,
-                c -> android.content.RestrictionsManager.create(c.mOuterContext));
-        service(AUTOFILL_SERVICE, android.view.autofill.AutofillManager.class, false,
-                c -> android.view.autofill.AutofillManager.get());
-        service(CREDENTIAL_SERVICE, android.credentials.CredentialManager.class, true,
-                c -> new android.credentials.CredentialManager(c.mOuterContext));
-        service(INPUT_METHOD_SERVICE, android.view.inputmethod.InputMethodManager.class, false,
-                c -> android.view.inputmethod.InputMethodManager.get());
-        service(MEDIA_METRICS_SERVICE, android.media.metrics.MediaMetricsManager.class, false,
-                c -> android.media.metrics.MediaMetricsManager.get());
-        service(MEDIA_ROUTER_SERVICE, android.media.MediaRouter.class, false,
-                c -> android.media.MediaRouter.get());
-        service(MEDIA_SESSION_SERVICE, android.media.session.MediaSessionManager.class, true,
-                c -> android.media.session.MediaSessionManager.create(c.mOuterContext));
-        service(MEDIA_PROJECTION_SERVICE,
-                android.media.projection.MediaProjectionManager.class, false,
-                c -> android.media.projection.MediaProjectionManager.get());
-        service(DROPBOX_SERVICE, android.os.DropBoxManager.class, true,
-                c -> android.os.DropBoxManager.create(c.mOuterContext));
+                "android.view.textclassifier.TextClassificationManager", true);
+        service(JOB_SCHEDULER_SERVICE, "android.app.job.JobScheduler", true);
+        service(WIFI_SERVICE, "android.net.wifi.WifiManager", true);
+        service(NSD_SERVICE, "android.net.nsd.NsdManager", false);
+        service(BLUETOOTH_SERVICE, "android.bluetooth.BluetoothManager", false);
+        service(SHORTCUT_SERVICE, "android.content.pm.ShortcutManager", false);
+        service(ACTIVITY_SERVICE, "android.app.ActivityManager", true);
+        service(APP_OPS_SERVICE, "android.app.AppOpsManager", true);
+        service(USAGE_STATS_SERVICE, "android.app.usage.UsageStatsManager", false);
+        service(NETWORK_STATS_SERVICE, "android.app.usage.NetworkStatsManager", false);
+        service(ALARM_SERVICE, "android.app.AlarmManager", false);
+        service(CONNECTIVITY_SERVICE, "android.net.ConnectivityManager", false);
+        service(NOTIFICATION_SERVICE, "android.app.NotificationManager", false);
+        service(AUDIO_SERVICE, "android.media.AudioManager", false);
+        service(APPWIDGET_SERVICE, "android.appwidget.AppWidgetManager", false);
+        service(TELEPHONY_SERVICE, "android.telephony.TelephonyManager", false);
+        service(TELEPHONY_SUBSCRIPTION_SERVICE, "android.telephony.SubscriptionManager", false);
+        service(TELECOM_SERVICE, "android.telecom.TelecomManager", false);
+        service(SYSTEM_HEALTH_SERVICE, "android.os.health.SystemHealthManager", false);
+        service(PERFORMANCE_HINT_SERVICE, "android.os.PerformanceHintManager", false);
+        service(DEVICE_POLICY_SERVICE, "android.app.admin.DevicePolicyManager", false);
+        service(USER_SERVICE, "android.os.UserManager", false);
+        service(RESTRICTIONS_SERVICE, "android.content.RestrictionsManager", true);
+        service(AUTOFILL_SERVICE, "android.view.autofill.AutofillManager", false);
+        service(CREDENTIAL_SERVICE, "android.credentials.CredentialManager", true);
+        service(INPUT_METHOD_SERVICE, "android.view.inputmethod.InputMethodManager", false);
+        service(MEDIA_METRICS_SERVICE, "android.media.metrics.MediaMetricsManager", false);
+        service(MEDIA_ROUTER_SERVICE, "android.media.MediaRouter", false);
+        service(MEDIA_SESSION_SERVICE, "android.media.session.MediaSessionManager", true);
+        service(MEDIA_PROJECTION_SERVICE, "android.media.projection.MediaProjectionManager", false);
+        service(DROPBOX_SERVICE, "android.os.DropBoxManager", true);
         service(TEXT_SERVICES_MANAGER_SERVICE,
-                android.view.textservice.TextServicesManager.class, false,
-                c -> android.view.textservice.TextServicesManager.get());
-        service(VIRTUAL_DEVICE_SERVICE, android.companion.virtual.VirtualDeviceManager.class,
-                false, c -> android.companion.virtual.VirtualDeviceManager.get());
-        service(GAME_SERVICE, android.app.GameManager.class, true,
-                c -> android.app.GameManager.create(c.mOuterContext));
-        // Null for apps targeting O or later, as AOSP without FEATURE_FINGERPRINT.
-        service(FINGERPRINT_SERVICE, android.hardware.fingerprint.FingerprintManager.class, true,
-                c -> android.hardware.fingerprint.FingerprintManager.forTarget(
-                        c.getApplicationInfo().targetSdkVersion));
-        service(LAUNCHER_APPS_SERVICE, android.content.pm.LauncherApps.class, true,
-                android.content.pm.LauncherApps::new);
-        service(CROSS_PROFILE_APPS_SERVICE, android.content.pm.CrossProfileApps.class, false,
-                c -> android.content.pm.CrossProfileApps.get());
-        service(DISPLAY_SERVICE, android.hardware.display.DisplayManager.class, true,
-                android.hardware.display.DisplayManager::new);
-        service(STORAGE_SERVICE, android.os.storage.StorageManager.class, false,
-                c -> android.os.storage.StorageManager.get());
-        service(SENSOR_SERVICE, android.hardware.SensorManager.class, false,
-                c -> android.hardware.SensorManager.get());
-        service(BATTERY_SERVICE, android.os.BatteryManager.class, false,
-                c -> android.os.BatteryManager.get());
-        service(VIBRATOR_SERVICE, android.os.Vibrator.class, false,
-                c -> android.os.VibratorManager.defaultVibrator());
-        service(VIBRATOR_MANAGER_SERVICE, android.os.VibratorManager.class, false,
-                c -> android.os.VibratorManager.get());
-        service(CAMERA_SERVICE, android.hardware.camera2.CameraManager.class, false,
-                c -> android.hardware.camera2.CameraManager.get());
-        service(WALLPAPER_SERVICE, android.app.WallpaperManager.class, false,
-                android.app.WallpaperManager::getInstance);
-        service(STORAGE_STATS_SERVICE, android.app.usage.StorageStatsManager.class, true,
-                android.app.usage.StorageStatsManager::create);
-        service(LOCATION_SERVICE, android.location.LocationManager.class, true,
-                android.location.LocationManager::create);
-        service(POWER_SERVICE, android.os.PowerManager.class, false,
-                c -> android.os.PowerManager.get());
-        service(UI_MODE_SERVICE, android.app.UiModeManager.class, false,
-                c -> android.app.UiModeManager.get());
-        service(INPUT_SERVICE, android.hardware.input.InputManager.class, false,
-                c -> android.hardware.input.InputManager.get());
-        service(SEARCH_SERVICE, android.app.SearchManager.class, false,
-                c -> android.app.SearchManager.get());
-        service(DOWNLOAD_SERVICE, android.app.DownloadManager.class, false,
-                android.app.DownloadManager::create);
-        service(KEYGUARD_SERVICE, android.app.KeyguardManager.class, false,
-                c -> android.app.KeyguardManager.get());
-        service(STATUS_BAR_SERVICE, android.app.StatusBarManager.class, true,
-                android.app.StatusBarManager::create);
-        service(ACCOUNT_SERVICE, android.accounts.AccountManager.class, false,
-                c -> android.accounts.AccountManager.get(c));
-        service(ROLE_SERVICE, android.app.role.RoleManager.class, false,
-                c -> android.app.role.RoleManager.get());
-        service(GRAMMATICAL_INFLECTION_SERVICE, android.app.GrammaticalInflectionManager.class,
-                false, c -> android.app.GrammaticalInflectionManager.get());
-        service(LOCALE_SERVICE, android.app.LocaleManager.class, true,
-                android.app.LocaleManager::create);
-        service(BIOMETRIC_SERVICE, android.hardware.biometrics.BiometricManager.class, false,
-                c -> android.hardware.biometrics.BiometricManager.get());
-        service(PRINT_SERVICE, android.print.PrintManager.class, false,
-                c -> android.print.PrintManager.get());
-        service(CAPTIONING_SERVICE, android.view.accessibility.CaptioningManager.class, true,
-                android.view.accessibility.CaptioningManager::new);
-        service(USB_SERVICE, android.hardware.usb.UsbManager.class, true,
-                android.hardware.usb.UsbManager::create);
-        service(NFC_SERVICE, android.nfc.NfcManager.class, false,
-                c -> android.nfc.NfcManager.get());
+                "android.view.textservice.TextServicesManager", false);
+        service(VIRTUAL_DEVICE_SERVICE, "android.companion.virtual.VirtualDeviceManager", false);
+        service(GAME_SERVICE, "android.app.GameManager", true);
+        service(FINGERPRINT_SERVICE, "android.hardware.fingerprint.FingerprintManager", true);
+        service(LAUNCHER_APPS_SERVICE, "android.content.pm.LauncherApps", true);
+        service(CROSS_PROFILE_APPS_SERVICE, "android.content.pm.CrossProfileApps", false);
+        service(DISPLAY_SERVICE, "android.hardware.display.DisplayManager", true);
+        service(STORAGE_SERVICE, "android.os.storage.StorageManager", false);
+        service(SENSOR_SERVICE, "android.hardware.SensorManager", false);
+        service(BATTERY_SERVICE, "android.os.BatteryManager", false);
+        service(VIBRATOR_SERVICE, "android.os.Vibrator", false);
+        service(VIBRATOR_MANAGER_SERVICE, "android.os.VibratorManager", false);
+        service(CAMERA_SERVICE, "android.hardware.camera2.CameraManager", false);
+        service(WALLPAPER_SERVICE, "android.app.WallpaperManager", false);
+        service(STORAGE_STATS_SERVICE, "android.app.usage.StorageStatsManager", true);
+        service(LOCATION_SERVICE, "android.location.LocationManager", true);
+        service(POWER_SERVICE, "android.os.PowerManager", false);
+        service(UI_MODE_SERVICE, "android.app.UiModeManager", false);
+        service(INPUT_SERVICE, "android.hardware.input.InputManager", false);
+        service(SEARCH_SERVICE, "android.app.SearchManager", false);
+        service(DOWNLOAD_SERVICE, "android.app.DownloadManager", false);
+        service(KEYGUARD_SERVICE, "android.app.KeyguardManager", false);
+        service(STATUS_BAR_SERVICE, "android.app.StatusBarManager", true);
+        service(ACCOUNT_SERVICE, "android.accounts.AccountManager", false);
+        service(ROLE_SERVICE, "android.app.role.RoleManager", false);
+        service(GRAMMATICAL_INFLECTION_SERVICE, "android.app.GrammaticalInflectionManager", false);
+        service(LOCALE_SERVICE, "android.app.LocaleManager", true);
+        service(BIOMETRIC_SERVICE, "android.hardware.biometrics.BiometricManager", false);
+        service(PRINT_SERVICE, "android.print.PrintManager", false);
+        service(CAPTIONING_SERVICE, "android.view.accessibility.CaptioningManager", true);
+        service(USB_SERVICE, "android.hardware.usb.UsbManager", true);
+        service(NFC_SERVICE, "android.nfc.NfcManager", false);
         service(DOMAIN_VERIFICATION_SERVICE,
-                android.content.pm.verify.domain.DomainVerificationManager.class, false,
-                c -> android.content.pm.verify.domain.DomainVerificationManager.create(
-                        c.mPackageName, c::webHosts, InstalledPackages::linkStates));
+                "android.content.pm.verify.domain.DomainVerificationManager", false);
+    }
+
+    /** A new service {@code name} (registered above), or its process-wide instance. */
+    private Object makeService(String name) {
+        switch (name) {
+            case LAYOUT_INFLATER_SERVICE:
+                return new droiduin.view.PhoneLayoutInflater(mOuterContext);
+            case WINDOW_SERVICE: return new android.view.WindowManagerImpl(this);
+            case ACCESSIBILITY_SERVICE:
+                return android.view.accessibility.AccessibilityManager.getInstance();
+            case CLIPBOARD_SERVICE: return new android.content.ClipboardManager(this);
+            case TEXT_CLASSIFICATION_SERVICE:
+                return android.view.textclassifier.TextClassificationManager.create(this);
+            case JOB_SCHEDULER_SERVICE: return android.app.job.JobSchedulerImpl.create(this);
+            case WIFI_SERVICE: return android.net.wifi.WifiManager.create(this);
+            case NSD_SERVICE: return android.net.nsd.NsdManager.getInstance();
+            case BLUETOOTH_SERVICE: return android.bluetooth.BluetoothManager.get();
+            case SHORTCUT_SERVICE: return android.content.pm.ShortcutManager.get(this);
+            case ACTIVITY_SERVICE: return android.app.ActivityManager.create(this);
+            case APP_OPS_SERVICE: return android.app.AppOpsManager.create(this);
+            case USAGE_STATS_SERVICE: return android.app.usage.UsageStatsManager.get();
+            case NETWORK_STATS_SERVICE: return android.app.usage.NetworkStatsManager.get();
+            case ALARM_SERVICE: return android.app.AlarmManager.get(this);
+            case CONNECTIVITY_SERVICE: return android.net.ConnectivityManager.get();
+            case NOTIFICATION_SERVICE: return android.app.NotificationManager.get(this);
+            case AUDIO_SERVICE: return android.media.AudioManager.get();
+            case APPWIDGET_SERVICE: return android.appwidget.AppWidgetManager.getInstance(this);
+            case TELEPHONY_SERVICE: return android.telephony.TelephonyManager.get();
+            case TELEPHONY_SUBSCRIPTION_SERVICE: return android.telephony.SubscriptionManager.get();
+            case TELECOM_SERVICE: return android.telecom.TelecomManager.get();
+            case SYSTEM_HEALTH_SERVICE: return android.os.health.SystemHealthManager.get();
+            case PERFORMANCE_HINT_SERVICE: return android.os.PerformanceHintManager.get();
+            case DEVICE_POLICY_SERVICE: return android.app.admin.DevicePolicyManager.get();
+            case USER_SERVICE: return android.os.UserManager.get();
+            case RESTRICTIONS_SERVICE:
+                return android.content.RestrictionsManager.create(mOuterContext);
+            case AUTOFILL_SERVICE: return android.view.autofill.AutofillManager.get();
+            case CREDENTIAL_SERVICE:
+                return new android.credentials.CredentialManager(mOuterContext);
+            case INPUT_METHOD_SERVICE: return android.view.inputmethod.InputMethodManager.get();
+            case MEDIA_METRICS_SERVICE: return android.media.metrics.MediaMetricsManager.get();
+            case MEDIA_ROUTER_SERVICE: return android.media.MediaRouter.get();
+            case MEDIA_SESSION_SERVICE:
+                return android.media.session.MediaSessionManager.create(mOuterContext);
+            case MEDIA_PROJECTION_SERVICE:
+                return android.media.projection.MediaProjectionManager.get();
+            case DROPBOX_SERVICE: return android.os.DropBoxManager.create(mOuterContext);
+            case TEXT_SERVICES_MANAGER_SERVICE:
+                return android.view.textservice.TextServicesManager.get();
+            case VIRTUAL_DEVICE_SERVICE:
+                return android.companion.virtual.VirtualDeviceManager.get();
+            case GAME_SERVICE: return android.app.GameManager.create(mOuterContext);
+            // Null for apps targeting O or later, as AOSP without FEATURE_FINGERPRINT.
+            case FINGERPRINT_SERVICE:
+                return android.hardware.fingerprint.FingerprintManager.forTarget(
+                        getApplicationInfo().targetSdkVersion);
+            case LAUNCHER_APPS_SERVICE: return new android.content.pm.LauncherApps(this);
+            case CROSS_PROFILE_APPS_SERVICE: return android.content.pm.CrossProfileApps.get();
+            case DISPLAY_SERVICE: return new android.hardware.display.DisplayManager(this);
+            case STORAGE_SERVICE: return android.os.storage.StorageManager.get();
+            case SENSOR_SERVICE: return android.hardware.SensorManager.get();
+            case BATTERY_SERVICE: return android.os.BatteryManager.get();
+            case VIBRATOR_SERVICE: return android.os.VibratorManager.defaultVibrator();
+            case VIBRATOR_MANAGER_SERVICE: return android.os.VibratorManager.get();
+            case CAMERA_SERVICE: return android.hardware.camera2.CameraManager.get();
+            case WALLPAPER_SERVICE: return android.app.WallpaperManager.getInstance(this);
+            case STORAGE_STATS_SERVICE: return android.app.usage.StorageStatsManager.create(this);
+            case LOCATION_SERVICE: return android.location.LocationManager.create(this);
+            case POWER_SERVICE: return android.os.PowerManager.get();
+            case UI_MODE_SERVICE: return android.app.UiModeManager.get();
+            case INPUT_SERVICE: return android.hardware.input.InputManager.get();
+            case SEARCH_SERVICE: return android.app.SearchManager.get();
+            case DOWNLOAD_SERVICE: return android.app.DownloadManager.create(this);
+            case KEYGUARD_SERVICE: return android.app.KeyguardManager.get();
+            case STATUS_BAR_SERVICE: return android.app.StatusBarManager.create(this);
+            case ACCOUNT_SERVICE: return android.accounts.AccountManager.get(this);
+            case ROLE_SERVICE: return android.app.role.RoleManager.get();
+            case GRAMMATICAL_INFLECTION_SERVICE:
+                return android.app.GrammaticalInflectionManager.get();
+            case LOCALE_SERVICE: return android.app.LocaleManager.create(this);
+            case BIOMETRIC_SERVICE: return android.hardware.biometrics.BiometricManager.get();
+            case PRINT_SERVICE: return android.print.PrintManager.get();
+            case CAPTIONING_SERVICE: return new android.view.accessibility.CaptioningManager(this);
+            case USB_SERVICE: return android.hardware.usb.UsbManager.create(this);
+            case NFC_SERVICE: return android.nfc.NfcManager.get();
+            case DOMAIN_VERIFICATION_SERVICE:
+                return android.content.pm.verify.domain.DomainVerificationManager.create(
+                        mPackageName, this::webHosts, InstalledPackages::linkStates);
+            default:
+                throw new IllegalStateException("No maker for registered service " + name);
+        }
     }
 
     /**
@@ -1067,17 +1083,17 @@ public final class ContextImpl extends Context {
 
     @Override
     public Object getSystemService(String name) {
-        final Service service = SERVICES.get(name);
-        if (service == null) {
+        final Boolean perContext = PER_CONTEXT.get(name);
+        if (perContext == null) {
             return null;
         }
-        if (!service.perContext()) {
-            return service.factory().apply(this);
+        if (!perContext) {
+            return makeService(name);
         }
         // Not computeIfAbsent: a factory may ask this context for another service.
         Object instance = mServices.get(name);
         if (instance == null) {
-            instance = service.factory().apply(this);
+            instance = makeService(name);
             mServices.put(name, instance);
         }
         return instance;
@@ -1085,7 +1101,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public String getSystemServiceName(Class<?> serviceClass) {
-        return SERVICE_NAMES.get(serviceClass);
+        return serviceClass == null ? null : SERVICE_NAMES.get(serviceClass.getName());
     }
 
     @Override

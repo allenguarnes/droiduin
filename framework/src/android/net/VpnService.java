@@ -57,6 +57,10 @@ import java.util.List;
  * tunnel's descriptor fails and {@link #onRevoke} runs on the main thread.
  */
 public class VpnService extends Service {
+    static {
+        droiduin.Native.bind(VpnService.class);
+    }
+
     private static final String TAG = "VpnService";
 
     public static final String SERVICE_INTERFACE = "android.net.VpnService";

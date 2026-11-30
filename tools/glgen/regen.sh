@@ -18,12 +18,13 @@ fetch() { # <project> <path>
 java=opengl/java/android/opengl
 for class in GLES10 GLES10Ext GLES11 GLES11Ext GLES20 GLES30 GLES31 GLES32 GLES31Ext; do
     fetch platform/frameworks/base "$java/$class.java"
-    # Derived-file marker before `package`; drop the hidden-API annotation and the static
-    # `_nativeClassInit()` call (FindClass at native registration runs <clinit>, before the
-    # natives are bound).
+    # Derived-file marker before `package`; drop the hidden-API annotation, and have the
+    # static initializer bind the class's natives (droiduin.Native.bind) instead of calling
+    # `_nativeClassInit()`.
     sed -e "/^package /i // Derived from AOSP frameworks/base/$java/$class.java @ $tag" \
         -e '/UnsupportedAppUsage/d' \
-        -e '/native private static void _nativeClassInit();/,/^    }$/d' \
+        -e '/native private static void _nativeClassInit();/d' \
+        -e "s/^        _nativeClassInit();\$/        droiduin.Native.bind($class.class);/" \
         "target/aosp/platform/frameworks/base/$java/$class.java" \
         > "framework/src/android/opengl/$class.java"
 done

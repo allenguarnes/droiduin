@@ -407,7 +407,8 @@ public final class PhoneWindow extends Window {
     /** The decor's action bar, installing the decor first (AOSP initWindowDecorActionBar). */
     public android.app.ActionBar getWindowActionBar() {
         installDecor();
-        return mActionBar;
+        // Through Object, as Activity.getActionBar: no verifier load of the bar classes.
+        return (android.app.ActionBar) (Object) mActionBar;
     }
 
     /** AOSP: no title dominates the action bar. */

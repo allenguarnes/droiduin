@@ -506,70 +506,62 @@ public abstract class Drawable {
                         "<drawable> tag must specify class attribute");
             }
         }
-        final Drawable drawable;
-        switch (name) {
-            case "selector":
-                drawable = new StateListDrawable();
-                break;
-            case "shape":
-                drawable = new GradientDrawable();
-                break;
-            case "layer-list":
-                drawable = new LayerDrawable();
-                break;
-            case "inset":
-                drawable = new InsetDrawable();
-                break;
-            case "clip":
-                drawable = new ClipDrawable();
-                break;
-            case "scale":
-                drawable = new ScaleDrawable();
-                break;
-            case "rotate":
-                drawable = new RotateDrawable();
-                break;
-            case "level-list":
-                drawable = new LevelListDrawable();
-                break;
-            case "ripple":
-                drawable = new RippleDrawable();
-                break;
-            case "bitmap":
-                drawable = new BitmapDrawable();
-                break;
-            case "nine-patch":
-                drawable = new NinePatchDrawable();
-                break;
-            case "color":
-                drawable = new ColorDrawable();
-                break;
-            case "adaptive-icon":
-                drawable = new AdaptiveIconDrawable();
-                break;
-            case "vector":
-                drawable = new VectorDrawable();
-                break;
-            case "animated-vector":
-                drawable = new AnimatedVectorDrawable();
-                break;
-            case "animated-selector":
-                drawable = new AnimatedStateListDrawable();
-                break;
-            case "animation-list":
-                drawable = new AnimationDrawable();
-                break;
-            case "transition":
-                drawable = new TransitionDrawable();
-                break;
-            case AnimationScaleListDrawable.TAG_NAME:
-                drawable = new AnimationScaleListDrawable();
-                break;
-            default:
-                drawable = inflateFromClass(r, parser, name);
-        }
+        final Object made = newForTag(name);
+        final Drawable drawable =
+                made != null ? (Drawable) made : inflateFromClass(r, parser, name);
         drawable.inflate(r, parser, attrs, theme);
         return drawable;
+    }
+
+    /**
+     * A new framework drawable for XML tag {@code name}, or null for another class. Typed
+     * {@code Object}, not {@code Drawable}: checking each class against a {@code Drawable}
+     * result would have the verifier load every drawable class here when {@code Drawable}
+     * links, used or not, and each class loaded at startup costs every app's AOT cache.
+     */
+    private static Object newForTag(String name) {
+        switch (name) {
+            case "selector":
+                return new StateListDrawable();
+            case "shape":
+                return new GradientDrawable();
+            case "layer-list":
+                return new LayerDrawable();
+            case "inset":
+                return new InsetDrawable();
+            case "clip":
+                return new ClipDrawable();
+            case "scale":
+                return new ScaleDrawable();
+            case "rotate":
+                return new RotateDrawable();
+            case "level-list":
+                return new LevelListDrawable();
+            case "ripple":
+                return new RippleDrawable();
+            case "bitmap":
+                return new BitmapDrawable();
+            case "nine-patch":
+                return new NinePatchDrawable();
+            case "color":
+                return new ColorDrawable();
+            case "adaptive-icon":
+                return new AdaptiveIconDrawable();
+            case "vector":
+                return new VectorDrawable();
+            case "animated-vector":
+                return new AnimatedVectorDrawable();
+            case "animated-selector":
+                return new AnimatedStateListDrawable();
+            case "animation-list":
+                return new AnimationDrawable();
+            case "transition":
+                return new TransitionDrawable();
+            case AnimationScaleListDrawable.TAG_NAME:
+                return new AnimationScaleListDrawable();
+            default:
+                return null;
+        }
     }
 
     /**

@@ -7,6 +7,10 @@ package android.hardware.camera2.impl;
  * it but {@link #nInterrupt}, and frees it with {@link #nClose} after that thread ended.
  */
 final class CameraNative {
+    static {
+        droiduin.Native.bind(CameraNative.class);
+    }
+
     private CameraNative() {
     }
 

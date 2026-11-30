@@ -12,6 +12,10 @@ import java.util.ArrayList;
  * ({@code droiduin.app.ActivityTask}).
  */
 public final class Playback {
+    static {
+        droiduin.Native.bind(Playback.class);
+    }
+
     /** Media counts as playing while it was audible this recently (ms). */
     public static final long PLAYING_MS = 2000;
 

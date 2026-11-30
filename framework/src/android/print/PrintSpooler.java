@@ -33,6 +33,10 @@ import java.util.Map;
  * their own.
  */
 final class PrintSpooler {
+    static {
+        droiduin.Native.bind(PrintSpooler.class);
+    }
+
     private static final String LOG_TAG = "PrintSpooler";
 
     private final Handler mMain = new Handler(Looper.getMainLooper());

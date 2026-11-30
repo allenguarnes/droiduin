@@ -331,6 +331,9 @@ public class GLES20 {
     public static final int GL_MAX_RENDERBUFFER_SIZE                   = 0x84E8;
     public static final int GL_INVALID_FRAMEBUFFER_OPERATION           = 0x0506;
 
+    static {
+        droiduin.Native.bind(GLES20.class);
+    }
     // C function void glActiveTexture ( GLenum texture )
 
     public static native void glActiveTexture(

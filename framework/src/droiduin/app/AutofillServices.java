@@ -25,6 +25,10 @@ import java.util.List;
  * foreground (Bitwarden, through the process lifecycle) sees the answer.
  */
 public final class AutofillServices {
+    static {
+        droiduin.Native.bind(AutofillServices.class);
+    }
+
     private static final String TAG = "AutofillServices";
     private static final String ACTION = "android.settings.REQUEST_SET_AUTOFILL_SERVICE";
     private static final String SERVICE_INTERFACE = "android.service.autofill.AutofillService";

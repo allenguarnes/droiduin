@@ -30,6 +30,10 @@ import java.util.List;
  * the Hub's page ({@code droiduin.app.HostIntents}).
  */
 public final class CredentialProviders {
+    static {
+        droiduin.Native.bind(CredentialProviders.class);
+    }
+
     private static final String TAG = "CredentialProviders";
     private static final String ACTION = "android.settings.CREDENTIAL_PROVIDER";
     private static final String BIND_PERMISSION =

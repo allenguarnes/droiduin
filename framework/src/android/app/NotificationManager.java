@@ -29,6 +29,10 @@ package android.app;
  * start, as Android allows. Every app may notify; there is no do-not-disturb state.
  */
 public class NotificationManager {
+    static {
+        droiduin.Native.bind(NotificationManager.class);
+    }
+
     public static final String ACTION_APP_BLOCK_STATE_CHANGED = "android.app.action.APP_BLOCK_STATE_CHANGED";
     public static final String ACTION_AUTOMATIC_ZEN_RULE = "android.app.action.AUTOMATIC_ZEN_RULE";
     public static final String ACTION_AUTOMATIC_ZEN_RULE_STATUS_CHANGED = "android.app.action.AUTOMATIC_ZEN_RULE_STATUS_CHANGED";

@@ -23,6 +23,10 @@ import droiduin.view.ViewRoot;
  * back), so a window snapshot composites them ({@link #drawHeadless}).
  */
 public final class Subsurface {
+    static {
+        droiduin.Native.bind(Subsurface.class);
+    }
+
     private Subsurface() {}
 
     /** A surface in the window {@code root} draws into, sized {@code width} x {@code height} px. */

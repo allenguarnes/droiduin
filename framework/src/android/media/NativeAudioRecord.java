@@ -8,6 +8,10 @@ package android.media;
  * blocked reader with {@link #nInterrupt} and wait it out before {@link #nRelease}.
  */
 final class NativeAudioRecord {
+    static {
+        droiduin.Native.bind(NativeAudioRecord.class);
+    }
+
     private NativeAudioRecord() {
     }
 

@@ -32,6 +32,10 @@ import java.util.List;
  * trailing slash, which earlier picks could leave.
  */
 public final class HostDocuments {
+    static {
+        droiduin.Native.bind(HostDocuments.class);
+    }
+
     private static final String TAG = "HostDocuments";
     /** AOSP ExternalStorageProvider's authority. */
     public static final String AUTHORITY = "com.android.externalstorage.documents";

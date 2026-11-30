@@ -10,6 +10,10 @@ import java.nio.ByteBuffer;
  * get created) fail with {@link RSRuntimeException}.
  */
 final class Intrinsics {
+    static {
+        droiduin.Native.bind(Intrinsics.class);
+    }
+
     private Intrinsics() {}
 
     static void forEach(Script s, int slot, Allocation[] ins, Allocation out, int[] limits) {

@@ -57,6 +57,10 @@ public abstract class FileObserver {
 
     /** The process's watcher thread: blocks in inotify's read and dispatches events. */
     private static final class ObserverThread extends Thread {
+        static {
+            droiduin.Native.bind(FileObserver.ObserverThread.class);
+        }
+
         /** One watched inode's observers (an observer listing a file twice is in it twice). */
         private static final class Watch {
             final WeakReference<FileObserver> observer;

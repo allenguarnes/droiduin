@@ -8,6 +8,10 @@ package android.os;
  * implemented.
  */
 public final class Debug {
+    static {
+        droiduin.Native.bind(Debug.class);
+    }
+
     public static final int SHOW_CLASSLOADER = 2;
     public static final int SHOW_FULL_DETAIL = 1;
     public static final int SHOW_INITIALIZED = 4;

@@ -31,6 +31,10 @@ import java.util.Arrays;
  * before {@code onResume}.
  */
 public final class AccountChooser {
+    static {
+        droiduin.Native.bind(AccountChooser.class);
+    }
+
     private static final String TAG = "AccountChooser";
     /** The component {@link AccountManager#newChooseAccountIntent} names. */
     private static final String CLASS = "android.accounts.ChooseTypeAndAccountActivity";

@@ -17,6 +17,10 @@ import java.util.function.Consumer;
  * them, and {@code DROIDUIN_HOST=none} without it means no GeoClue.
  */
 public final class HostLocation {
+    static {
+        droiduin.Native.bind(HostLocation.class);
+    }
+
     /** GeoClue accuracy levels ({@code GClueAccuracyLevel}). */
     public static final int LEVEL_CITY = 4;
     public static final int LEVEL_EXACT = 8;

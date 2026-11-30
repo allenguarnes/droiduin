@@ -100,32 +100,33 @@ fn resolve(name: &CStr) -> *mut c_void {
     super::egl::proc_address(name)
 }
 
-/// Binds the GLES classes present on the classpath.
-pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
-    type Table = fn() -> Vec<NativeMethod>;
-    let classes: [(&str, Table); 9] = [
-        ("android/opengl/GLES10", gles::gles10),
-        ("android/opengl/GLES10Ext", gles::gles10ext),
-        ("android/opengl/GLES11", gles::gles11),
-        ("android/opengl/GLES11Ext", gles::gles11ext),
-        ("android/opengl/GLES20", gles::gles20),
-        ("android/opengl/GLES30", gles::gles30),
-        ("android/opengl/GLES31", gles::gles31),
-        ("android/opengl/GLES32", gles::gles32),
-        ("android/opengl/GLES31Ext", gles::gles31ext),
-    ];
-    for (name, generated) in classes {
-        let class = match env.find_class(name) {
-            Ok(class) => class,
-            Err(jni::errors::Error::JavaException) => {
-                env.exception_clear()?;
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        let mut methods = generated();
-        methods.extend(manual::natives(name));
-        env.register_native_methods(&class, &methods)?;
-    }
+/// The generated natives of each GLES class.
+const CLASSES: [(&str, fn() -> Vec<NativeMethod>); 9] = [
+    ("android.opengl.GLES10", gles::gles10),
+    ("android.opengl.GLES10Ext", gles::gles10ext),
+    ("android.opengl.GLES11", gles::gles11),
+    ("android.opengl.GLES11Ext", gles::gles11ext),
+    ("android.opengl.GLES20", gles::gles20),
+    ("android.opengl.GLES30", gles::gles30),
+    ("android.opengl.GLES31", gles::gles31),
+    ("android.opengl.GLES32", gles::gles32),
+    ("android.opengl.GLES31Ext", gles::gles31ext),
+];
+
+/// Binds GLES class `name` (`Class.getName` form) as it initializes; false if `name` is
+/// none of them.
+pub(super) fn register_class(env: &mut JNIEnv, name: &str) -> jni::errors::Result<bool> {
+    let Some((_, generated)) = CLASSES.iter().find(|(n, _)| *n == name) else {
+        return Ok(false);
+    };
+    let internal = name.replace('.', "/");
+    let mut methods = generated();
+    methods.extend(manual::natives(&internal));
+    env.register_native_methods(internal.as_str(), &methods)?;
+    Ok(true)
+}
+
+/// Binds `GLUtils` as it initializes.
+pub(super) fn register_glutils(env: &mut JNIEnv) -> jni::errors::Result<()> {
     manual::register_glutils(env)
 }

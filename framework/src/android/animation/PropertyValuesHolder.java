@@ -27,6 +27,7 @@ import android.util.Property;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandleInfo;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
@@ -70,6 +71,12 @@ public class PropertyValuesHolder implements Cloneable {
      * The getter is only derived and used if one of the values is null.
      */
     private Method mGetter = null;
+
+    /**
+     * The getter as a handle typed {@code (receiver)value}, found without reflection (see
+     * {@link #findGetter}), else null and {@link #mGetter} is the getter.
+     */
+    private MethodHandle mGetterHandle = null;
 
     /**
      * The type of values supplied. This information is used both in deriving the setter/getter
@@ -804,7 +811,29 @@ public class PropertyValuesHolder implements Cloneable {
      * Utility function to get the getter from targetClass
      */
     private void setupGetter(Class targetClass) {
-        mGetter = setupSetterOrGetter(targetClass, sGetterPropertyMap, "get", null);
+        mGetterHandle = findGetter(targetClass, getMethodName("get", mPropertyName), mValueType);
+        if (mGetterHandle == null) {
+            mGetter = setupSetterOrGetter(targetClass, sGetterPropertyMap, "get", null);
+        }
+    }
+
+    /**
+     * The getter's value for {@code target}, as {@code Method.invoke} gives it: boxed, a
+     * target of another class refused, and what the getter throws wrapped.
+     */
+    private Object getterValue(Object target)
+            throws InvocationTargetException, IllegalAccessException {
+        if (mGetterHandle == null) {
+            return mGetter.invoke(target);
+        }
+        if (!mGetterHandle.type().parameterType(0).isInstance(target)) {
+            throw new IllegalArgumentException("object is not an instance of declaring class");
+        }
+        try {
+            return mGetterHandle.invoke(target);
+        } catch (Throwable t) {
+            throw new InvocationTargetException(t);
+        }
     }
 
     /**
@@ -852,15 +881,15 @@ public class PropertyValuesHolder implements Cloneable {
             for (int i = 0; i < keyframeCount; i++) {
                 Keyframe kf = keyframes.get(i);
                 if (!kf.hasValue() || kf.valueWasSetOnStart()) {
-                    if (mGetter == null) {
+                    if (mGetter == null && mGetterHandle == null) {
                         setupGetter(targetClass);
-                        if (mGetter == null) {
+                        if (mGetter == null && mGetterHandle == null) {
                             // Already logged the error - just return to avoid NPE
                             return;
                         }
                     }
                     try {
-                        Object value = convertBack(mGetter.invoke(target));
+                        Object value = convertBack(getterValue(target));
                         kf.setValue(value);
                         kf.setValueWasSetOnStart(true);
                     } catch (InvocationTargetException e) {
@@ -898,15 +927,15 @@ public class PropertyValuesHolder implements Cloneable {
             kf.setValue(value);
         } else {
             try {
-                if (mGetter == null) {
+                if (mGetter == null && mGetterHandle == null) {
                     Class targetClass = target.getClass();
                     setupGetter(targetClass);
-                    if (mGetter == null) {
+                    if (mGetter == null && mGetterHandle == null) {
                         // Already logged the error - just return to avoid NPE
                         return;
                     }
                 }
-                Object value = convertBack(mGetter.invoke(target));
+                Object value = convertBack(getterValue(target));
                 kf.setValue(value);
             } catch (InvocationTargetException e) {
                 Log.e("PropertyValuesHolder", e.toString());
@@ -1665,7 +1694,59 @@ public class PropertyValuesHolder implements Cloneable {
      * a superclass, of any access as JNI's {@code GetMethodID}, or null. Handles stand in for
      * AOSP's JNI setters: invoked exactly, they pass primitives without boxing.
      */
+    /**
+     * The public no-argument {@code methodName} of {@code targetClass} returning {@code type},
+     * as a handle on its declaring class, or null (the caller then looks it up as AOSP does,
+     * {@code Class.getMethod}, which builds every public method of the class and its
+     * superclasses and so loads all their parameter and return types). Cached per class.
+     */
+    static MethodHandle findGetter(Class<?> targetClass, String methodName, Class<?> type) {
+        if (type == null) {
+            return null;
+        }
+        final String key = methodName + '/' + type.getName();
+        synchronized (sGetterHandles) {
+            HashMap<String, MethodHandle> handles = sGetterHandles.get(targetClass);
+            if (handles != null && handles.containsKey(key)) {
+                return handles.get(key);
+            }
+        }
+        MethodHandle found = null;
+        try {
+            final MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(targetClass, LOOKUP);
+            final MethodType getter = MethodType.methodType(type);
+            final MethodHandle h = lookup.findVirtual(targetClass, methodName, getter);
+            final MethodHandleInfo info = lookup.revealDirect(h);
+            if (java.lang.reflect.Modifier.isPublic(info.getModifiers())) {
+                // On the declaring class, which Method.invoke checks the target against.
+                found = info.getDeclaringClass() == targetClass ? h
+                        : lookup.findVirtual(info.getDeclaringClass(), methodName, getter);
+            }
+        } catch (NoSuchMethodException | IllegalAccessException | RuntimeException e) {
+            // Not found this way.
+        }
+        synchronized (sGetterHandles) {
+            sGetterHandles.computeIfAbsent(targetClass, c -> new HashMap<>()).put(key, found);
+        }
+        return found;
+    }
+
+    /** {@link #findGetter}'s results: class, then method name and type. */
+    private static final HashMap<Class<?>, HashMap<String, MethodHandle>> sGetterHandles =
+            new HashMap<>();
+
     static MethodHandle findSetter(Class targetClass, String methodName, Class<?> type) {
+        // First as AOSP's GetMethodID(name, "(F)V") or "(I)V": the void setter resolved
+        // alone. Reflecting instead (getDeclaredMethod) builds every method of the class and
+        // its superclasses, loading all their parameter and return types: for a View, about
+        // a hundred classes most apps never use, recorded in every app's AOT cache.
+        try {
+            return MethodHandles.privateLookupIn(targetClass, LOOKUP)
+                    .findVirtual(targetClass, methodName, MethodType.methodType(void.class, type))
+                    .asType(MethodType.methodType(void.class, Object.class, type));
+        } catch (NoSuchMethodException | IllegalAccessException | RuntimeException e) {
+            // Not a void instance method this lookup reaches: search the declared methods.
+        }
         final Method m = findMethod(targetClass, methodName, type);
         if (m == null) {
             return null;

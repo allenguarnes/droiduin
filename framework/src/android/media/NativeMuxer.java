@@ -6,6 +6,10 @@ package android.media;
  * calls per handle and frees each handle once.
  */
 final class NativeMuxer {
+    static {
+        droiduin.Native.bind(NativeMuxer.class);
+    }
+
     private NativeMuxer() {
     }
 

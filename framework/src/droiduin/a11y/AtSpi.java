@@ -31,6 +31,10 @@ import java.util.concurrent.TimeoutException;
  * <p>Headless runs connect only when {@code AT_SPI_BUS_ADDRESS} names a bus.
  */
 public final class AtSpi {
+    static {
+        droiduin.Native.bind(AtSpi.class);
+    }
+
     private static final String TAG = "AtSpi";
     private static final boolean ALLOWED = !Boolean.getBoolean("droiduin.headless")
             || System.getenv("AT_SPI_BUS_ADDRESS") != null;

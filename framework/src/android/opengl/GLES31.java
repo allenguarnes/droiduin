@@ -200,6 +200,9 @@ public class GLES31 extends GLES30 {
     public static final int GL_MAX_FRAMEBUFFER_HEIGHT                       = 0x9316;
     public static final int GL_MAX_FRAMEBUFFER_SAMPLES                      = 0x9318;
 
+    static {
+        droiduin.Native.bind(GLES31.class);
+    }
 
     /** @hide */
     GLES31() {}
