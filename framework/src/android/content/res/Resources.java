@@ -593,10 +593,17 @@ public class Resources {
         if (p0 == null) {
             throw new NullPointerException("name is null");
         }
-        try {
-            return Integer.parseInt(p0);
-        } catch (Exception e) {
-            // Ignore
+        // A number is its own id (AOSP parses, and ignores the failure). Only a name starting
+        // with a sign or a digit can parse: others skip the exception and its stack trace.
+        if (!p0.isEmpty()) {
+            final char first = p0.charAt(0);
+            if (first == '-' || first == '+' || Character.digit(first, 10) >= 0) {
+                try {
+                    return Integer.parseInt(p0);
+                } catch (Exception e) {
+                    // Ignore
+                }
+            }
         }
         // [@][package:][type/]entry, defaults from the arguments (AOSP ExtractResourceName).
         String name = p0.startsWith("@") ? p0.substring(1) : p0;

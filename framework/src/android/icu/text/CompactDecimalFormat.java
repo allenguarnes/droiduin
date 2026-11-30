@@ -15,22 +15,65 @@ import java.util.Locale;
  * "millier" and Russian "миллиарда").
  */
 public class CompactDecimalFormat extends android.icu.text.DecimalFormat {
-    private final java.text.NumberFormat mCompact;
+    /**
+     * What every format of one locale and style shares. Building a CompactNumberFormat parses
+     * the locale's compact patterns, and apps make an instance per formatted number (a view
+     * count per list row), so instances are clones of one prototype.
+     */
+    private static final class Shared {
+        /** Prototypes: only ever cloned. */
+        final java.text.NumberFormat compact;
+        final java.text.NumberFormat plain;
+        /**
+         * By integer digits, the power of ten the locale divides by plus one, as an untouched
+         * instance finds it; 0 while unknown.
+         */
+        final byte[] divisorExp = new byte[40];
 
-    private CompactDecimalFormat(Locale locale, CompactStyle style) {
-        super(java.text.NumberFormat.getCompactNumberInstance(locale,
-                style == CompactStyle.LONG ? java.text.NumberFormat.Style.LONG
-                        : java.text.NumberFormat.Style.SHORT), locale);
+        Shared(Locale locale, CompactStyle style) {
+            compact = java.text.NumberFormat.getCompactNumberInstance(locale,
+                    style == CompactStyle.LONG ? java.text.NumberFormat.Style.LONG
+                            : java.text.NumberFormat.Style.SHORT);
+            compact.setRoundingMode(RoundingMode.HALF_EVEN);
+            plain = java.text.NumberFormat.getNumberInstance(locale);
+            plain.setRoundingMode(RoundingMode.HALF_EVEN);
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Locale, Shared> sShort =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Locale, Shared> sLong =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private final java.text.NumberFormat mCompact;
+    private final Shared mShared;
+
+    private CompactDecimalFormat(Locale locale, Shared shared) {
+        super((java.text.NumberFormat) shared.compact.clone(), locale);
+        mShared = shared;
         mCompact = mJdk;
-        mCompact.setRoundingMode(RoundingMode.HALF_EVEN);
+    }
+
+    private static CompactDecimalFormat create(Locale locale, CompactStyle style) {
+        java.util.concurrent.ConcurrentHashMap<Locale, Shared> map =
+                style == CompactStyle.LONG ? sLong : sShort;
+        Shared shared = map.get(locale);
+        if (shared == null) {
+            shared = new Shared(locale, style);
+            Shared raced = map.putIfAbsent(locale, shared);
+            if (raced != null) {
+                shared = raced;
+            }
+        }
+        return new CompactDecimalFormat(locale, shared);
     }
 
     public static android.icu.text.CompactDecimalFormat getInstance(android.icu.util.ULocale p0, android.icu.text.CompactDecimalFormat.CompactStyle p1) {
-        return new CompactDecimalFormat(p0.toLocale(), p1);
+        return create(p0.toLocale(), p1);
     }
 
     public static android.icu.text.CompactDecimalFormat getInstance(java.util.Locale p0, android.icu.text.CompactDecimalFormat.CompactStyle p1) {
-        return new CompactDecimalFormat(p0, p1);
+        return create(p0, p1);
     }
 
     @Override
@@ -67,15 +110,30 @@ public class CompactDecimalFormat extends android.icu.text.DecimalFormat {
         final int digits = integerDigits(value);
         int divisorExp = 0;
         if (digits > 1) {
+            // The same for every instance whose integer digit limits are the prototype's
+            // (nothing else changes how many digits the probe shows).
+            final byte[] known = mShared.divisorExp;
+            final boolean shared = digits < known.length
+                    && mCompact.getMinimumIntegerDigits()
+                            == mShared.compact.getMinimumIntegerDigits()
+                    && mCompact.getMaximumIntegerDigits()
+                            == mShared.compact.getMaximumIntegerDigits();
             mCompact.setMaximumFractionDigits(0);
-            String probe = mCompact.format(BigDecimal.ONE.scaleByPowerOfTen(digits - 1));
-            int shown = 0;
-            for (int i = 0; i < probe.length(); i++) {
-                if (Character.isDigit(probe.charAt(i))) {
-                    shown++;
+            if (shared && known[digits] != 0) {
+                divisorExp = known[digits] - 1;
+            } else {
+                String probe = mCompact.format(BigDecimal.ONE.scaleByPowerOfTen(digits - 1));
+                int shown = 0;
+                for (int i = 0; i < probe.length(); i++) {
+                    if (Character.isDigit(probe.charAt(i))) {
+                        shown++;
+                    }
+                }
+                divisorExp = Math.max(0, digits - shown);
+                if (shared) {
+                    known[digits] = (byte) (divisorExp + 1);
                 }
             }
-            divisorExp = Math.max(0, digits - shown);
         }
         BigDecimal scaled = value.scaleByPowerOfTen(-divisorExp);
         BigDecimal rounded = (integerDigits(scaled) >= 2
@@ -83,8 +141,7 @@ public class CompactDecimalFormat extends android.icu.text.DecimalFormat {
                 : scaled.round(new MathContext(2, RoundingMode.HALF_EVEN))).stripTrailingZeros();
         final int fraction = Math.max(0, rounded.scale());
         if (divisorExp == 0) {
-            java.text.NumberFormat plain = java.text.NumberFormat.getNumberInstance(mLocale);
-            plain.setRoundingMode(RoundingMode.HALF_EVEN);
+            java.text.NumberFormat plain = (java.text.NumberFormat) mShared.plain.clone();
             plain.setMaximumFractionDigits(fraction);
             plain.setGroupingUsed(integerDigits(rounded) >= 5);
             return plain.format(rounded, toAppendTo, pos);

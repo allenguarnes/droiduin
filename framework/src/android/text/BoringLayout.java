@@ -210,19 +210,8 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
                 && sp.getSpans(0, len, android.text.style.ParagraphStyle.class).length > 0) {
             return null;
         }
-        char[] c = new char[Math.min(len, 500)];
-        for (int start = 0; start < len; start += c.length) {
-            int n = Math.min(c.length, len - start);
-            for (int i = 0; i < n; i++) {
-                char ch = text.charAt(start + i);
-                if (ch == '\n' || ch == '\t') {
-                    return null;
-                }
-                c[i] = ch;
-            }
-            if (StaticLayout.couldAffectRtl(c, n)) {
-                return null;
-            }
+        if (hasAnyInterestingChars(text, len)) {
+            return null;
         }
         if (textDir != null && textDir.isRtl(text, 0, len)) {
             return null;
@@ -248,6 +237,30 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
             fm.width = (int) Math.ceil(styledWidth(text, paint, null, fm.mDrawingBounds));
         }
         return fm;
+    }
+
+    /** Whether {@code text} has a line feed, a tab or a character that could be right-to-left. */
+    private static boolean hasAnyInterestingChars(CharSequence text, int len) {
+        // A pooled buffer, as AOSP: this runs for every single-line TextView measure.
+        char[] c = TextUtils.obtain(500);
+        try {
+            for (int start = 0; start < len; start += c.length) {
+                int n = Math.min(c.length, len - start);
+                for (int i = 0; i < n; i++) {
+                    char ch = text.charAt(start + i);
+                    if (ch == '\n' || ch == '\t') {
+                        return true;
+                    }
+                    c[i] = ch;
+                }
+                if (StaticLayout.couldAffectRtl(c, n)) {
+                    return true;
+                }
+            }
+            return false;
+        } finally {
+            TextUtils.recycle(c);
+        }
     }
 
     /**

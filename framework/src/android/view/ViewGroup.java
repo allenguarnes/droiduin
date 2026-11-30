@@ -1591,6 +1591,16 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         }
     }
 
+    // Lazily-created holder for point computations (as AOSP's mTempLocationF).
+    private float[] mTempLocationF;
+
+    private float[] getTempLocationF() {
+        if (mTempLocationF == null) {
+            mTempLocationF = new float[2];
+        }
+        return mTempLocationF;
+    }
+
     /**
      * Hidden AOSP: whether a child contains the point {@code (x, y)} of this view's
      * coordinates once mapped into the child's (scroll, position and inverse matrix).
@@ -1598,7 +1608,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     @droiduin.Internal
     protected boolean isTransformedTouchPointInView(float x, float y, View child,
             android.graphics.PointF outLocalPoint) {
-        final float[] point = {x, y};
+        final float[] point = getTempLocationF();
+        point[0] = x;
+        point[1] = y;
         transformPointToViewLocal(point, child);
         final boolean isInView = child.pointInView(point[0], point[1]);
         if (isInView && outLocalPoint != null) {

@@ -547,7 +547,13 @@ public final class ULocale implements java.lang.Comparable<android.icu.util.ULoc
     }
 
     private static boolean isAlpha(String s) {
-        return s.chars().allMatch(c -> c < 128 && Character.isLetter(c));
+        for (int i = 0; i < s.length(); i++) {
+            final char c = s.charAt(i);
+            if (c >= 128 || !Character.isLetter(c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** The ICU id: {@code language[_Script][_REGION][_VARIANT]}, then the keywords. */

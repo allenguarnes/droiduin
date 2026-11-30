@@ -5,7 +5,9 @@ public class Region implements android.os.Parcelable {
     // top then left, not overlapping, each band's spans disjoint, equal neighboring bands
     // merged. Paths are scan-converted and outlined by Skia (natives/graphics/region.rs).
     /** left, top, right, bottom of each rectangle. */
-    private int[] mRects = new int[0];
+    private static final int[] NO_RECTS = {};
+
+    private int[] mRects = NO_RECTS;
     private int mCount;
     /** Bounds of all rectangles; empty for an empty region. */
     private final Rect mRect = new Rect();
@@ -292,7 +294,7 @@ public class Region implements android.os.Parcelable {
         return setRect(p0, p1, p2, p3);
     }
     public void setEmpty() {
-        mRects = new int[0];
+        mRects = NO_RECTS;
         mCount = 0;
         mRect.setEmpty();
     }
