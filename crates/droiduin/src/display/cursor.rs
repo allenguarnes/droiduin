@@ -202,8 +202,13 @@ impl State {
         let Some(p) = &self.pointer else {
             return;
         };
-        // Window chrome under the pointer shows its own cursor over the app's.
-        let cursor = self.chrome_cursor.map_or(self.cursor, Cursor::Icon);
+        // Window chrome under the pointer shows its own cursor over the app's; a captured
+        // pointer shows none.
+        let cursor = if self.capture.captured().is_some() {
+            Cursor::Hidden
+        } else {
+            self.chrome_cursor.map_or(self.cursor, Cursor::Icon)
+        };
         // Errors: no enter yet (the next enter applies it), or a theme without the cursor.
         let _ = match cursor {
             Cursor::Icon(icon) => p.set_cursor(conn, icon).map_err(drop),

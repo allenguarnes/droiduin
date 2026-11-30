@@ -21,7 +21,8 @@
 //! Droiduin's title bar sends its Back button as `onBack`, its size menu's App info as
 //! `onAppInfo` and its Foldable preview's hinge posture as `onFold`; `nSetCaptionColor` paints the bar in the app's status bar color (and re-reads
 //! the night mode), and `nBackKeys` says which shortcuts work as Back (the Hub's switches).
-//! `nKeyboardLayouts` reads the keyboard's layouts and the active one (any thread);
+//! `nSetPointerCapture` asks for pointer capture, granted or lost through
+//! `onPointerCapture`. `nKeyboardLayouts` reads the keyboard's layouts and the active one (any thread);
 //! `onKeyboardLayout` says they changed.
 
 use std::{
@@ -86,6 +87,7 @@ struct Upcalls {
     frame: JStaticMethodID,
     close: JStaticMethodID,
     focus: JStaticMethodID,
+    pointer_capture: JStaticMethodID,
     visibility: JStaticMethodID,
     pointer: JStaticMethodID,
     scroll: JStaticMethodID,
@@ -127,6 +129,7 @@ impl Upcalls {
             frame: id("onFrame", "(I)V")?,
             close: id("onClose", "(I)V")?,
             focus: id("onFocus", "(IZ)V")?,
+            pointer_capture: id("onPointerCapture", "(IZ)V")?,
             visibility: id("onVisibility", "(IZ)V")?,
             pointer: id("onPointer", "(IIFFIIJ)V")?,
             scroll: id("onScroll", "(IFFFFIIZZIJ)V")?,
@@ -192,6 +195,9 @@ impl Upcalls {
             Event::Focus { window, focused } => {
                 self.call(env, self.focus, &[i(window), z(focused)])
             }
+            Event::PointerCapture { window, captured } => {
+                self.call(env, self.pointer_capture, &[i(window), z(captured)])
+            }
             Event::Visibility { window, visible } => {
                 self.call(env, self.visibility, &[i(window), z(visible)])
             }
@@ -210,6 +216,7 @@ impl Upcalls {
                     PointerKind::Motion => (2, 0),
                     PointerKind::Down { button } => (3, button),
                     PointerKind::Up { button } => (4, button),
+                    PointerKind::Relative => (5, 0),
                     PointerKind::Axis {
                         dx,
                         dy,
@@ -566,6 +573,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nSetDialogInput", "(IZ)V", set_dialog_input as *mut c_void),
             native("nMoveOverlay", "(I)V", move_overlay as *mut c_void),
             native("nSetCursor", "(I)V", set_cursor as *mut c_void),
+            native(
+                "nSetPointerCapture",
+                "(IZ)Z",
+                set_pointer_capture as *mut c_void,
+            ),
             native(
                 "nSetCursorImage",
                 "(I[IIIII)V",
@@ -1041,6 +1053,13 @@ extern "system" fn set_dialog_input(_: JNIEnv, _: JClass, id: jint, input: jbool
 /// Starts the compositor's interactive move of overlay `id` for the latest press.
 extern "system" fn move_overlay(_: JNIEnv, _: JClass, id: jint) {
     with_display(|d| d.move_overlay(id as u32));
+}
+
+/// Asks for pointer capture for window `id` (`on`) or releases it; false: refused.
+extern "system" fn set_pointer_capture(_: JNIEnv, _: JClass, id: jint, on: jboolean) -> jboolean {
+    with_display(|d| Ok(d.set_pointer_capture(id as u32, on != 0)))
+        .unwrap_or(false)
+        .into()
 }
 
 /// Shows `PointerIcon` type `t` as the pointer's cursor.

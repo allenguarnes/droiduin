@@ -4,7 +4,7 @@
 // ANativeActivity callbacks hand commands, the window and the input queue to an app thread
 // with its own ALooper; that thread draws through the library's renderer from
 // AChoreographer frame callbacks. The clear color toggles on each touch down; input events
-// are logged; Back finishes the activity (an unhandled Escape comes back as Back).
+// are logged (captured pointer events with their relative axes); Back finishes the activity (an unhandled Escape comes back as Back).
 #include "native_app.h"
 
 enum { LOOPER_ID_MAIN = 1, LOOPER_ID_INPUT = 2 };
@@ -68,7 +68,12 @@ static void process_input(struct app *app) {
         int handled = 0;
         if (AInputEvent_getType(e) == 2) { // AINPUT_EVENT_TYPE_MOTION
             int action = AMotionEvent_getAction(e) & 0xff;
-            if (action == 0 || action == 1) { // DOWN, UP
+            if (AInputEvent_getSource(e) == 0x20004) { // AINPUT_SOURCE_MOUSE_RELATIVE
+                LOG("captured action=%d x=%d y=%d rx=%d ry=%d buttons=%d", action,
+                    (int)AMotionEvent_getX(e, 0), (int)AMotionEvent_getY(e, 0),
+                    (int)AMotionEvent_getAxisValue(e, 27, 0), // AMOTION_EVENT_AXIS_RELATIVE_X
+                    (int)AMotionEvent_getAxisValue(e, 28, 0), AMotionEvent_getButtonState(e));
+            } else if (action == 0 || action == 1) { // DOWN, UP
                 LOG("motion action=%d x=%d y=%d pointers=%zu time %s", action,
                     (int)AMotionEvent_getX(e, 0), (int)AMotionEvent_getY(e, 0),
                     AMotionEvent_getPointerCount(e), AMotionEvent_getEventTime(e) > 0 ? "ok" : "zero");

@@ -15,6 +15,9 @@
         <activity android:name="android.app.NativeActivity" android:exported="false">
             <meta-data android:name="android.app.lib_name" android:value="nativeactivity" />
         </activity>
+        <activity android:name=".CaptureActivity" android:exported="false">
+            <meta-data android:name="android.app.lib_name" android:value="nativeactivity" />
+        </activity>
         <activity android:name=".VulkanActivity" android:exported="false">
             <meta-data android:name="android.app.lib_name" android:value="nativevulkan" />
         </activity>

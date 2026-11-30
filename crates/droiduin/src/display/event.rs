@@ -63,6 +63,8 @@ pub enum Event {
         modifiers: Modifiers,
         time_ms: u64,
     },
+    /// The window got or lost pointer capture (`capture`).
+    PointerCapture { window: WindowId, captured: bool },
     /// Keyboard focus changed (Android `onWindowFocusChanged`).
     Focus { window: WindowId, focused: bool },
     /// A toplevel was hidden (suspended, or on no output) or shown again (`visibility`).
@@ -112,6 +114,7 @@ impl Event {
             | Event::TouchCancel { window }
             | Event::Key { window, .. }
             | Event::Focus { window, .. }
+            | Event::PointerCapture { window, .. }
             | Event::Visibility { window, .. }
             | Event::TextInput { window, .. }
             | Event::Back { window }
@@ -138,6 +141,9 @@ pub enum PointerKind {
     Up {
         button: u32,
     },
+    /// Captured motion (`capture`): `x`/`y` of the event are the unaccelerated deltas, in
+    /// the device's counts.
+    Relative,
     /// Scroll. `dx`/`dy` are in px; `steps_*` are wheel detents (0 for smooth sources).
     /// `finger`: a touchpad or other continuous source, whose scroll ends with `stop` (the
     /// fingers lift); wheels never stop.

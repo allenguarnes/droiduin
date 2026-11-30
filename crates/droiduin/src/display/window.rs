@@ -355,6 +355,7 @@ impl Display {
         {
             self.state.menu = None;
         }
+        self.state.release_capture(&self.conn, Some(id));
         let s = &mut self.state;
         let Some(mut w) = s.windows.get_mut(id as usize).and_then(Option::take) else {
             return;

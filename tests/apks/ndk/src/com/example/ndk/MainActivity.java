@@ -24,7 +24,8 @@ import java.io.IOException;
  * through the shim's libEGL and GLES 2. Finishes once both are logged, unless
  * -Dndk.live=1 (Escape closes it then). Under -Dndk.native=1 it only starts the
  * android.app.NativeActivity of libnativeactivity.so (EGL), under -Dndk.vulkan=1 the
- * VulkanActivity of libnativevulkan.so, and finishes. Under -Dndk.exit=1 it registers a
+ * VulkanActivity of libnativevulkan.so, under -Dndk.capture=1 the CaptureActivity (the
+ * former asking for pointer capture), and finishes. Under -Dndk.exit=1 it registers a
  * native exit handler and calls System.exit(3); under -Dndk.exit=term it registers one and
  * sends itself SIGTERM; under -Dndk.exit=crash a native faults inside the JVM (GetMethodID on
  * a null class), under -Dndk.exit=fault inside libndktest.so itself (ndk_fault).
@@ -235,9 +236,11 @@ public class MainActivity extends Activity {
             }
             System.exit(3);
         }
-        if (System.getProperty("ndk.native") != null || System.getProperty("ndk.vulkan") != null) {
+        if (System.getProperty("ndk.native") != null || System.getProperty("ndk.vulkan") != null
+                || System.getProperty("ndk.capture") != null) {
             startActivity(new Intent(this, System.getProperty("ndk.vulkan") != null
-                    ? VulkanActivity.class : android.app.NativeActivity.class));
+                    ? VulkanActivity.class : System.getProperty("ndk.capture") != null
+                    ? CaptureActivity.class : android.app.NativeActivity.class));
             finish();
             return;
         }

@@ -70,6 +70,14 @@ import droiduin.view.ViewRoot;
  *       not take the DOWN gets ACTION_SCROLL instead, so views that only handle generic
  *       motion still scroll. A swipe toward the left edge where nothing scrolls further left
  *       is Back instead ({@link BackSwipe}): {@link #scroll} returns true when it ends.
+ *   <li>Captured pointer ({@link ViewRoot#hasPointerCapture}), as Android's cursor input
+ *       mapper in pointer-capture mode: from {@code SOURCE_MOUSE_RELATIVE} with
+ *       {@code TOOL_TYPE_MOUSE}, to the focused view ({@link ViewRoot#dispatchCapturedPointer}).
+ *       Motion is MOVE (held buttons or not) with the device's unaccelerated deltas as X/Y and
+ *       AXIS_RELATIVE_X/Y; a press is DOWN (the first held button) then BUTTON_PRESS, a release
+ *       BUTTON_RELEASE then UP (the last one); the wheel is ACTION_SCROLL at 0, 0. Each motion
+ *       is dispatched as it arrives: games sum the deltas of every event, and few read a
+ *       batch's history. A gesture held when capture begins or ends is cancelled.
  *   <li>Touch: multi-pointer DOWN, POINTER_DOWN, MOVE, POINTER_UP, UP and CANCEL from
  *       {@code SOURCE_TOUCHSCREEN}; Android pointer ids are the lowest free ones.
  * </ul>
@@ -127,6 +135,7 @@ final class Input {
     private float mWheelX;
     private float mWheelY;
     private final float[] mWheelAt = new float[2];
+    private final float[] mScrollAxes = new float[2];
     private final Runnable mWheelEnd = this::endWheel;
 
     // Touch points in down order: Wayland id, Android id, position.
@@ -188,6 +197,25 @@ final class Input {
 
     // ---- pointer ----
 
+    /**
+     * Pointer capture of {@code root} is about to begin or end: a gesture held down is
+     * cancelled (an uncaptured one) or forgotten (a captured one).
+     */
+    void captureChanged(ViewRoot root) {
+        flushMotion();
+        if (mButtons != 0 && !root.hasPointerCapture()) {
+            mEventTime = SystemClock.uptimeMillis();
+            sendPointer(root, MotionEvent.ACTION_CANCEL, mPointerX, mPointerY);
+        }
+        mButtons = 0;
+        mHovering = false;
+        mSwipe = SWIPE_NONE;
+    }
+
+    /**
+     * {@code kind}: 0 enter, 1 leave, 2 motion, 3 button down, 4 button up, 5 captured motion
+     * ({@code x}, {@code y}: deltas).
+     */
     void pointer(ViewRoot root, int kind, float x, float y, int button, int metaState,
             long time) {
         if (kind != 2) {
@@ -198,6 +226,13 @@ final class Input {
         }
         mMetaState = metaState;
         mEventTime = time;
+        if (root.hasPointerCapture()) {
+            captured(root, kind, x, y, button);
+            return;
+        }
+        if (kind == 5) { // from a capture that ended
+            return;
+        }
         if (mSwipe != SWIPE_NONE) {
             endSwipe(root, kind == 1 ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP);
         }
@@ -247,6 +282,63 @@ final class Input {
             }
             default:
                 break;
+        }
+    }
+
+    /** A pointer event of a captured window (class comment). */
+    private void captured(ViewRoot root, int kind, float dx, float dy, int button) {
+        switch (kind) {
+            case 5:
+                sendCaptured(root, MotionEvent.ACTION_MOVE, 0, dx, dy);
+                break;
+            case 3: {
+                final int bit = buttonBit(button);
+                if (bit == 0 || (mButtons & bit) != 0) {
+                    break;
+                }
+                final boolean first = mButtons == 0;
+                mButtons |= bit;
+                if (first) {
+                    mPointerDownTime = mEventTime;
+                    sendCaptured(root, MotionEvent.ACTION_DOWN, 0, 0f, 0f);
+                }
+                sendCaptured(root, MotionEvent.ACTION_BUTTON_PRESS, bit, 0f, 0f);
+                break;
+            }
+            case 4: {
+                final int bit = buttonBit(button);
+                if ((mButtons & bit) == 0) {
+                    break;
+                }
+                mButtons &= ~bit;
+                sendCaptured(root, MotionEvent.ACTION_BUTTON_RELEASE, bit, 0f, 0f);
+                if (mButtons == 0) {
+                    sendCaptured(root, MotionEvent.ACTION_UP, 0, 0f, 0f);
+                }
+                break;
+            }
+            default: // enter, leave, absolute motion: the pointer is locked
+                break;
+        }
+    }
+
+    /** One captured event; {@code dx}/{@code dy} go in X/Y and the relative axes. */
+    private void sendCaptured(ViewRoot root, int action, int actionButton, float dx, float dy) {
+        fillMouse(dx, dy, mButtons != 0 ? 1f : 0f);
+        mCoords[0].setAxisValue(MotionEvent.AXIS_RELATIVE_X, dx);
+        mCoords[0].setAxisValue(MotionEvent.AXIS_RELATIVE_Y, dy);
+        dispatchCaptured(root, action, actionButton);
+    }
+
+    private void dispatchCaptured(ViewRoot root, int action, int actionButton) {
+        MotionEvent ev = MotionEvent.obtain(mPointerDownTime, mEventTime, action, 1, mProps,
+                mCoords, mMetaState, mButtons, 1f, 1f, 0, 0,
+                InputDevice.SOURCE_MOUSE_RELATIVE, 0);
+        ev.setActionButton(actionButton);
+        try {
+            root.dispatchCapturedPointer(ev);
+        } finally {
+            ev.recycle();
         }
     }
 
@@ -327,6 +419,16 @@ final class Input {
         }
         mMetaState = metaState;
         mEventTime = time;
+        if (root.hasPointerCapture()) {
+            final float[] hv = scrollAxes(root, dx, dy, stepsX, stepsY);
+            if (hv[0] != 0f || hv[1] != 0f) {
+                fillMouse(0f, 0f, mButtons != 0 ? 1f : 0f);
+                mCoords[0].setAxisValue(MotionEvent.AXIS_HSCROLL, hv[0]);
+                mCoords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, hv[1]);
+                dispatchCaptured(root, MotionEvent.ACTION_SCROLL, 0);
+            }
+            return false;
+        }
         final boolean touchpad = finger && mButtons == 0;
         if (heldBack() && (stop && dx == 0f && dy == 0f || !touchpad)) {
             // Lifted (or another source took over) while held: Back, or nothing.
@@ -464,9 +566,9 @@ final class Input {
     /** {@code shift}: a vertical-only scroll goes horizontal, without Shift in its meta state. */
     private void genericScroll(ViewRoot root, float x, float y, float dx, float dy, int stepsX,
             int stepsY, boolean shift) {
-        final ViewConfiguration vc = ViewConfiguration.get(root.getView().getContext());
-        float h = stepsX != 0 ? stepsX : dx / vc.getScaledHorizontalScrollFactor();
-        float v = stepsY != 0 ? -stepsY : -dy / vc.getScaledVerticalScrollFactor();
+        final float[] hv = scrollAxes(root, dx, dy, stepsX, stepsY);
+        float h = hv[0];
+        float v = hv[1];
         if (h == 0f && v == 0f) {
             return;
         }
@@ -480,6 +582,17 @@ final class Input {
         mCoords[0].setAxisValue(MotionEvent.AXIS_HSCROLL, h);
         mCoords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, v);
         dispatchGeneric(root, mEventTime, MotionEvent.ACTION_SCROLL, meta);
+    }
+
+    /**
+     * AXIS_HSCROLL and AXIS_VSCROLL (positive: right, up) of a scroll of {@code dx}/{@code dy}
+     * px or wheel detents, in {@link #mScrollAxes}.
+     */
+    private float[] scrollAxes(ViewRoot root, float dx, float dy, int stepsX, int stepsY) {
+        final ViewConfiguration vc = ViewConfiguration.get(root.getView().getContext());
+        mScrollAxes[0] = stepsX != 0 ? stepsX : dx / vc.getScaledHorizontalScrollFactor();
+        mScrollAxes[1] = stepsY != 0 ? -stepsY : -dy / vc.getScaledVerticalScrollFactor();
+        return mScrollAxes;
     }
 
     /** One touchpad scroll frame: {@code dx}/{@code dy} px (positive: right, down). */

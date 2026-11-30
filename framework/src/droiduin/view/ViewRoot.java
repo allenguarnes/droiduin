@@ -469,6 +469,52 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         mAttachInfo.windowTop = top;
     }
 
+    /** Whether the window has pointer capture (AOSP {@code ViewRootImpl.mPointerCapture}). */
+    private boolean mPointerCapture;
+
+    public boolean hasPointerCapture() {
+        return mPointerCapture;
+    }
+
+    /**
+     * AOSP {@code requestPointerCapture}: asks the display, which grants or ends it later
+     * ({@link #pointerCaptureChanged}). As Android's input dispatcher, only a focused window
+     * gets it. A release always goes out: a request not yet granted ends too.
+     */
+    public void requestPointerCapture(boolean enabled) {
+        if (enabled && (mPointerCapture || !mAttachInfo.hasWindowFocus)) {
+            return;
+        }
+        droiduin.display.PointerCapture.request(this, enabled);
+    }
+
+    /** The display granted or ended pointer capture (AOSP handlePointerCaptureChanged). */
+    public void pointerCaptureChanged(boolean hasCapture) {
+        if (mPointerCapture == hasCapture) {
+            return;
+        }
+        mPointerCapture = hasCapture;
+        if (mView != null) {
+            mView.dispatchPointerCaptureChanged(hasCapture);
+        }
+    }
+
+    /**
+     * Delivers a captured pointer event ({@code SOURCE_MOUSE_RELATIVE}) to the focused view,
+     * as AOSP's trackball stage does; nothing reaches the Activity's callbacks.
+     */
+    public boolean dispatchCapturedPointer(MotionEvent event) {
+        if (!mAdded || mFirst || !mPointerCapture) {
+            return false;
+        }
+        final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
+        final boolean handled = mView.dispatchCapturedPointerEvent(event);
+        if (FrameStats.ENABLED) {
+            FrameStats.input(System.nanoTime() - start);
+        }
+        return handled;
+    }
+
     /** Keyboard focus from the compositor; the window manager decides window focus. */
     public void setWindowFocus(boolean hasFocus) {
         mWindowFocusReported = true;
@@ -497,6 +543,10 @@ public final class ViewRoot extends android.view.ViewRootImpl {
             mAttachInfo.keyDispatchState.reset();
         } else {
             cancelHeldKeys();
+            // Capture is the focused window's (the display ends it with the surface's focus).
+            if (mPointerCapture) {
+                requestPointerCapture(false);
+            }
         }
         mView.dispatchWindowFocusChanged(hasFocus);
         ViewAccess.get().dispatchOnWindowFocusChange(mAttachInfo.treeObserver, hasFocus);

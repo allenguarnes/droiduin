@@ -276,6 +276,11 @@ final class Bridge {
         nMoveOverlay(id);
     }
 
+    /** Asks for pointer capture for window {@code id} or releases it; false: refused. */
+    static boolean setPointerCapture(int id, boolean on) {
+        return nSetPointerCapture(id, on);
+    }
+
     /** Shows {@code PointerIcon} type {@code type} as the cursor. */
     static void setCursor(int type) {
         nSetCursor(type);
@@ -479,8 +484,18 @@ final class Bridge {
         }
     }
 
+    /** Window {@code id} got or lost pointer capture ({@link PointerCapture}). */
+    private static void onPointerCapture(int id, boolean captured) {
+        Surface w = window(id);
+        if (w != null && w.root() != null) {
+            w.input().captureChanged(w.root());
+            w.root().pointerCaptureChanged(captured);
+        }
+    }
+
     /**
-     * {@code kind}: 0 enter, 1 leave, 2 motion, 3 button down, 4 button up; {@code metaState}:
+     * {@code kind}: 0 enter, 1 leave, 2 motion, 3 button down, 4 button up, 5 captured motion
+     * ({@code x}, {@code y}: the device's unaccelerated deltas); {@code metaState}:
      * the keyboard's modifiers at the event; {@code time}: when it happened
      * ({@link android.os.SystemClock#uptimeMillis} clock, as for every input upcall).
      */
@@ -735,6 +750,8 @@ final class Bridge {
     private static native void nSetDialogInput(int id, boolean input);
 
     private static native void nMoveOverlay(int id);
+
+    private static native boolean nSetPointerCapture(int id, boolean on);
 
     private static native void nSetCursor(int type);
 

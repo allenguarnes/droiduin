@@ -5852,12 +5852,10 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean hasOverlappingRendering() {
         return true;
     }
-    /**
-     * Pointer capture (Android grants it asynchronously to a focused window) is never granted
-     * here yet: requests are ignored, as Android ignores those it refuses.
-     */
+    /** The window's pointer capture (granted asynchronously to a focused window). */
     public boolean hasPointerCapture() {
-        return false;
+        final droiduin.view.AttachInfo ai = mAttachInfo;
+        return ai != null && ai.root.hasPointerCapture();
     }
     public boolean hasTransientState() {
         return mTransientStateCount > 0;
@@ -6596,8 +6594,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void postInvalidateOnAnimation(int p0, int p1, int p2, int p3) {
         postInvalidateOnAnimation();
     }
-    /** See {@link #hasPointerCapture()}: nothing to release. */
     public void releasePointerCapture() {
+        final droiduin.view.AttachInfo ai = mAttachInfo;
+        if (ai != null) {
+            ai.root.requestPointerCapture(false);
+        }
     }
     public void removeOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener p0) {
     }
@@ -6620,8 +6621,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         return requestFocus(View.FOCUS_DOWN);
     }
-    /** See {@link #hasPointerCapture()}: not granted. */
     public void requestPointerCapture() {
+        final droiduin.view.AttachInfo ai = mAttachInfo;
+        if (ai != null) {
+            ai.root.requestPointerCapture(true);
+        }
     }
     public boolean requestRectangleOnScreen(android.graphics.Rect p0) {
         return requestRectangleOnScreen(p0, false);

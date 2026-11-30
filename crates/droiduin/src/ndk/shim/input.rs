@@ -37,8 +37,9 @@ const CONTENT_VIEW: &str = "droiduin/ndk/NativeContentView";
 
 const TYPE_KEY: i32 = 1;
 const TYPE_MOTION: i32 = 2;
-/// Axes per pointer from Java: `AXIS_X` (0) through `AXIS_HSCROLL` (10), by axis id.
-const AXES: usize = 11;
+/// Axes per pointer from Java: `AXIS_X` (0) through `AXIS_RELATIVE_Y` (28, a captured
+/// pointer's delta), by axis id.
+const AXES: usize = 29;
 
 pub(super) fn lookup(name: &[u8]) -> Option<usize> {
     Some(match name {
