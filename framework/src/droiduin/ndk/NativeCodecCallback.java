@@ -12,6 +12,10 @@ import android.os.HandlerThread;
  * {@code AMediaCodec_delete}) waits for a callback in progress and stops later ones.
  */
 public final class NativeCodecCallback extends MediaCodec.Callback {
+    static {
+        droiduin.Native.bind(NativeCodecCallback.class);
+    }
+
     /** The {@code AMediaCodec*}, 0 once detached. Guarded by {@code this}. */
     private long mHandle;
     private final HandlerThread mThread;

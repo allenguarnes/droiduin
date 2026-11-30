@@ -58,22 +58,23 @@ pub(crate) fn surface_props() -> SurfaceProps {
 const PAINT: &str = "android/graphics/Paint";
 const IAE: &str = "java/lang/IllegalArgumentException";
 
-/// Binds the graphics natives. A classpath without the framework has no `Paint`; registration
+macro_rules! m {
+    ($name:literal, $sig:literal, $f:expr) => {
+        NativeMethod {
+            name: $name.into(),
+            sig: $sig.into(),
+            fn_ptr: $f as *mut c_void,
+        }
+    };
+}
+
+/// Binds the graphics natives every app uses. A classpath without the framework has no `Paint`; registration
 /// is then skipped.
 pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     match env.find_class(PAINT) {
         Ok(_) => {}
         Err(jni::errors::Error::JavaException) => return env.exception_clear(),
         Err(e) => return Err(e),
-    }
-    macro_rules! m {
-        ($name:literal, $sig:literal, $f:expr) => {
-            NativeMethod {
-                name: $name.into(),
-                sig: $sig.into(),
-                fn_ptr: $f as *mut c_void,
-            }
-        };
     }
     text::init_fonts_dir(env)?;
     text::register(env)?;
@@ -164,34 +165,6 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         )],
     )?;
     env.register_native_methods(
-        "android/graphics/Movie",
-        &[m!("nDecode", "([BII[I)[J", movie::decode)],
-    )?;
-    env.register_native_methods(
-        "android/graphics/drawable/AnimatedImageDrawable",
-        &[
-            m!("nOpen", "([BII[I)J", movie::open),
-            m!("nDurations", "(J)[I", movie::durations),
-            m!("nSeek", "(JJI)Z", movie::seek),
-            m!("nFree", "(J)V", movie::free),
-        ],
-    )?;
-    env.register_native_methods(
-        "android/graphics/pdf/PdfDocument",
-        &[m!("nWrite", "([J[I)[B", pdf::write)],
-    )?;
-    env.register_native_methods(
-        "android/graphics/pdf/NativePdf",
-        &[
-            m!("nOpen", "(ILjava/lang/String;)J", pdf_renderer::open),
-            m!("nClose", "(J)V", pdf_renderer::close),
-            m!("nInfo", "(J[I)V", pdf_renderer::info),
-            m!("nPageSize", "(JI[I)V", pdf_renderer::page_size),
-            m!("nRender", "(JIII[FZZ)J", pdf_renderer::render),
-            m!("nComposite", "(JJII)V", pdf_renderer::composite),
-        ],
-    )?;
-    env.register_native_methods(
         "android/graphics/Region",
         &[
             m!(
@@ -234,6 +207,44 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nFree", "(J)V", region_decoder::free),
         ],
     )
+}
+
+/// Binds graphics class `name` (`Class.getName` form) as it initializes
+/// (`droiduin.Native.bind`): the ones most apps never use. False if `name` is none of them.
+pub(super) fn bind(env: &mut JNIEnv, name: &str) -> jni::errors::Result<bool> {
+    let (class, methods) = match name {
+        "android.graphics.Movie" => (
+            "android/graphics/Movie",
+            vec![m!("nDecode", "([BII[I)[J", movie::decode)],
+        ),
+        "android.graphics.drawable.AnimatedImageDrawable" => (
+            "android/graphics/drawable/AnimatedImageDrawable",
+            vec![
+                m!("nOpen", "([BII[I)J", movie::open),
+                m!("nDurations", "(J)[I", movie::durations),
+                m!("nSeek", "(JJI)Z", movie::seek),
+                m!("nFree", "(J)V", movie::free),
+            ],
+        ),
+        "android.graphics.pdf.PdfDocument" => (
+            "android/graphics/pdf/PdfDocument",
+            vec![m!("nWrite", "([J[I)[B", pdf::write)],
+        ),
+        "android.graphics.pdf.NativePdf" => (
+            "android/graphics/pdf/NativePdf",
+            vec![
+                m!("nOpen", "(ILjava/lang/String;)J", pdf_renderer::open),
+                m!("nClose", "(J)V", pdf_renderer::close),
+                m!("nInfo", "(J[I)V", pdf_renderer::info),
+                m!("nPageSize", "(JI[I)V", pdf_renderer::page_size),
+                m!("nRender", "(JIII[FZZ)J", pdf_renderer::render),
+                m!("nComposite", "(JJII)V", pdf_renderer::composite),
+            ],
+        ),
+        _ => return Ok(false),
+    };
+    env.register_native_methods(class, &methods)?;
+    Ok(true)
 }
 
 /// Replays the frame `a` into `canvas`; `Err` carries the message of a malformed frame, or

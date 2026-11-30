@@ -14,6 +14,10 @@ import java.io.IOException;
  * and exceptions are AOSP's: one open page at a time, {@link IllegalStateException} after close.
  */
 final class NativePdf {
+    static {
+        droiduin.Native.bind(NativePdf.class);
+    }
+
     /** The native document; freed once, on close or after the renderer is collected. */
     private static final class Handle implements Runnable {
         long value;

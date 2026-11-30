@@ -22,6 +22,10 @@ import java.util.ArrayList;
  * the last frame stays and {@code onAnimationEnd} is posted.
  */
 public class AnimatedImageDrawable extends Drawable implements Animatable2 {
+    static {
+        droiduin.Native.bind(AnimatedImageDrawable.class);
+    }
+
     public static final int REPEAT_INFINITE = -1;
 
     private static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();

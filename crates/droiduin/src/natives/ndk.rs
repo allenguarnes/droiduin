@@ -91,6 +91,13 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             },
         ],
     )?;
+    ndk::shim::init();
+    let trampoline = env.find_class(JNI_ON_LOAD)?;
+    register_trampoline(env, &trampoline)
+}
+
+/// Binds `NativeActivity` as it initializes: its `nLoad` and the glue's natives.
+pub(super) fn register_native_activity(env: &mut JNIEnv) -> jni::errors::Result<()> {
     env.register_native_methods(
         NATIVE_ACTIVITY,
         &[NativeMethod {
@@ -99,9 +106,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             fn_ptr: activity_load as *mut c_void,
         }],
     )?;
-    ndk::shim::register(env)?;
-    let trampoline = env.find_class(JNI_ON_LOAD)?;
-    register_trampoline(env, &trampoline)
+    ndk::shim::bind(env, "android.app.NativeActivity").map(drop)
 }
 
 /// Runs `f` on the calling thread's `MessageQueue` loop whenever `fd` is readable.

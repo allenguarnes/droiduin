@@ -127,17 +127,25 @@ fn platform() -> Option<&'static Platform> {
     PLATFORM.get()
 }
 
-/// Binds the natives of the framework classes the native glue calls into, points native
-/// logging at its own copy of stderr ([`log::init`]) and keeps a pthread key for Go runtimes
-/// ([`go::reserve_key`]).
-pub(crate) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
+/// Points native logging at its own copy of stderr ([`log::init`]) and keeps a pthread key
+/// for Go runtimes ([`go::reserve_key`]).
+pub(crate) fn init() {
     log::init();
     go::reserve_key();
-    activity::register(env)?;
-    hardware_buffer::register(env)?;
-    input::register(env)?;
-    media::register(env)?;
-    choreographer::register(env)
+}
+
+/// Binds the natives of framework class `name` (`Class.getName` form) that the native glue
+/// calls into, as it initializes (`droiduin.Native.bind`); false if `name` is none of them.
+pub(crate) fn bind(env: &mut JNIEnv, name: &str) -> jni::errors::Result<bool> {
+    match name {
+        "android.app.NativeActivity" => activity::register(env)?,
+        "android.hardware.HardwareBuffer" => hardware_buffer::register(env)?,
+        "droiduin.ndk.NativeContentView" => input::register(env)?,
+        "droiduin.ndk.NativeCodecCallback" => media::register(env)?,
+        "droiduin.ndk.NativeFrames" => choreographer::register(env)?,
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
 
 /// A bionic system library, and the host library that implements its ABI, if any.

@@ -49,6 +49,10 @@ import java.io.File;
  */
 public class NativeActivity extends Activity implements SurfaceHolder.Callback2,
         InputQueue.Callback, OnGlobalLayoutListener {
+    static {
+        droiduin.Native.bind(NativeActivity.class);
+    }
+
     public static final String META_DATA_LIB_NAME = "android.app.lib_name";
     public static final String META_DATA_FUNC_NAME = "android.app.func_name";
 

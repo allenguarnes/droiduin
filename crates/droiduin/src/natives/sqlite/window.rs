@@ -226,9 +226,13 @@ struct WindowFields {
 
 static FIELDS: OnceLock<WindowFields> = OnceLock::new();
 
-/// Looks up the window's fields; called once from registration.
-pub(super) fn init(env: &mut JNIEnv) -> jni::errors::Result<()> {
-    let class = env.find_class("android/database/CursorWindow")?;
+/// The window's field ids, looked up from its class on first use: finding `CursorWindow`
+/// while `SQLiteConnection` initializes (where its natives are bound) would initialize it.
+fn fields(env: &mut JNIEnv, window: &JObject) -> jni::errors::Result<&'static WindowFields> {
+    if let Some(f) = FIELDS.get() {
+        return Ok(f);
+    }
+    let class = env.get_object_class(window)?;
     let fields = WindowFields {
         types: env.get_field_id(&class, "mTypes", "[B")?,
         values: env.get_field_id(&class, "mValues", "[J")?,
@@ -238,21 +242,14 @@ pub(super) fn init(env: &mut JNIEnv) -> jni::errors::Result<()> {
         heap_size: env.get_field_id(&class, "mHeapSize", "I")?,
         capacity: env.get_field_id(&class, "mWindowSizeBytes", "I")?,
     };
-    let _ = FIELDS.set(fields);
-    Ok(())
-}
-
-fn fields() -> &'static WindowFields {
-    FIELDS.get().expect("sqlite natives registered")
+    env.delete_local_ref(class)?;
+    Ok(FIELDS.get_or_init(|| fields))
 }
 
 /// The window's size limit in bytes.
 pub(super) fn capacity(env: &mut JNIEnv, window: &JObject) -> jni::errors::Result<usize> {
-    let v = env.get_field_unchecked(
-        window,
-        fields().capacity,
-        ReturnType::Primitive(Primitive::Int),
-    )?;
+    let capacity = fields(env, window)?.capacity;
+    let v = env.get_field_unchecked(window, capacity, ReturnType::Primitive(Primitive::Int))?;
     Ok(v.i()?.max(0) as usize)
 }
 
@@ -264,7 +261,7 @@ pub(super) fn store(
     rows: &Rows,
     columns: i32,
 ) -> jni::errors::Result<()> {
-    let f = fields();
+    let f = fields(env, window)?;
     let types = JByteArray::from(ensure_array(
         env,
         window,
