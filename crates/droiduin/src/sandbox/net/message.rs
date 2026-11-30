@@ -95,9 +95,10 @@ pub(super) fn read(memory: &Memory, header: &Header, max_data: usize) -> Result<
     }
     let mut parts = Vec::with_capacity(iovlen);
     let mut total = 0usize;
-    for v in vectors.chunks_exact(16) {
-        let at = u64::from_ne_bytes(v[..8].try_into().unwrap_or_default());
-        let len = u64::from_ne_bytes(v[8..].try_into().unwrap_or_default()) as usize;
+    for v in vectors.as_chunks::<16>().0 {
+        let (at, len) = v.split_at(8);
+        let at = u64::from_ne_bytes(at.try_into().unwrap_or_default());
+        let len = u64::from_ne_bytes(len.try_into().unwrap_or_default()) as usize;
         total = total.saturating_add(len);
         if total > max_data {
             return Err(libc::EMSGSIZE);
