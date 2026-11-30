@@ -123,7 +123,7 @@ public class PathParser {
                 }
                 final float value;
                 try {
-                    value = Float.parseFloat(s.substring(p, numEnd));
+                    value = parseFloat(s, p, numEnd);
                 } catch (NumberFormatException e) {
                     throw new IllegalArgumentException("Float format error when parsing: "
                             + s.substring(p, numEnd) + " Failure occurred at position " + start
@@ -140,6 +140,55 @@ public class PathParser {
             throw new IllegalArgumentException("No verbs found in the string for pathData: " + s);
         }
         return out;
+    }
+
+    /** Powers of ten a float holds exactly. */
+    private static final float[] POW10 = {
+        1f, 1e1f, 1e2f, 1e3f, 1e4f, 1e5f, 1e6f, 1e7f, 1e8f, 1e9f, 1e10f,
+    };
+
+    /**
+     * {@code Float.parseFloat(s.substring(from, to))}. Plain decimals whose digits fit a
+     * float's mantissa (nearly every number of a vector drawable's path) are computed here
+     * without a substring or the JDK's decimal parser: the digits as an integer up to 2^24 and
+     * a power of ten up to 10^10 are both exact floats, so their one division rounds exactly
+     * as parsing the decimal does.
+     */
+    static float parseFloat(String s, int from, int to) {
+        int i = from;
+        boolean negative = false;
+        if (i < to) {
+            char c = s.charAt(i);
+            if (c == '-' || c == '+') {
+                negative = c == '-';
+                i++;
+            }
+        }
+        int mantissa = 0;
+        int digits = 0;
+        int fraction = -1;
+        for (; i < to; i++) {
+            char c = s.charAt(i);
+            if (c >= '0' && c <= '9') {
+                mantissa = mantissa * 10 + (c - '0');
+                if (mantissa > 1 << 24) {
+                    return Float.parseFloat(s.substring(from, to));
+                }
+                digits++;
+                if (fraction >= 0) {
+                    fraction++;
+                }
+            } else if (c == '.' && fraction < 0) {
+                fraction = 0;
+            } else {
+                return Float.parseFloat(s.substring(from, to));
+            }
+        }
+        if (digits == 0 || fraction >= POW10.length) {
+            return Float.parseFloat(s.substring(from, to));
+        }
+        float value = fraction > 0 ? mantissa / POW10[fraction] : mantissa;
+        return negative ? -value : value;
     }
 
     /** Resolvers, reused so per-frame morphing does not allocate. */
