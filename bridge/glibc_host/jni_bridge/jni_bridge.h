@@ -86,6 +86,12 @@ const void* droiduin_bridge_jni_function(uint64_t pc,
 __attribute__((visibility("default")))
 const void* droiduin_bridge_jni_on_load(uint64_t pc);
 
+// Host code calling the guest ANativeActivity_onCreate (or the function a NativeActivity names)
+// at pc, as void (*)(ANativeActivity*, void*, size_t): the guest gets its own ANativeActivity,
+// and the callbacks it sets are wrapped into the host one's.
+__attribute__((visibility("default")))
+const void* droiduin_bridge_native_activity_on_create(uint64_t pc);
+
 }  // extern "C"
 
 #endif  // DROIDUIN_GLIBC_HOST_JNI_BRIDGE_H_

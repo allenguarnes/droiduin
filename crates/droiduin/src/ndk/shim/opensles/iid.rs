@@ -11,7 +11,7 @@ use std::{ffi::c_void, ptr};
 
 /// Every `SL_IID_*` Android's libOpenSLES exports, then every `XA_IID_*` of its
 /// libOpenMAXAL that has an id of its own.
-const NAMES: [&[u8]; 89] = [
+const NAMES: [&[u8]; 92] = [
     b"SL_IID_NULL",
     b"SL_IID_OBJECT",
     b"SL_IID_3DCOMMIT",
@@ -62,6 +62,9 @@ const NAMES: [&[u8]; 89] = [
     b"SL_IID_ANDROIDCONFIGURATION",
     b"SL_IID_ANDROIDSIMPLEBUFFERQUEUE",
     b"SL_IID_ANDROIDBUFFERQUEUESOURCE",
+    b"SL_IID_ANDROIDACOUSTICECHOCANCELLATION",
+    b"SL_IID_ANDROIDAUTOMATICGAINCONTROL",
+    b"SL_IID_ANDROIDNOISESUPPRESSION",
     b"XA_IID_AUDIODECODERCAPABILITIES",
     b"XA_IID_AUDIOENCODER",
     b"XA_IID_AUDIOENCODERCAPABILITIES",
@@ -231,6 +234,9 @@ mod tests {
 
     #[test]
     fn exports_every_name_of_the_ndk_map() {
+        // libOpenSLES.map.txt: 53 SL_IID_ variables (a proxy for ARM code compares ids with
+        // each of them).
+        assert_eq!(NAMES.iter().filter(|n| n.starts_with(b"SL_")).count(), 53);
         // libOpenMAXAL.map.txt: 41 XA_IID_ variables.
         let xa = NAMES.iter().filter(|n| n.starts_with(b"XA_")).count() + SHARED.len();
         assert_eq!(xa, 41);

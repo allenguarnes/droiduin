@@ -172,7 +172,7 @@ package android.app;
         return false;
     }
     @Deprecated public final boolean isHidden() {
-        return false;
+        return mHidden;
     }
     @Deprecated public final boolean isInLayout() {
         return false;
@@ -249,7 +249,6 @@ package android.app;
         return mActivity.getLayoutInflater();
     }
     @Deprecated public void onHiddenChanged(boolean p0) {
-        throw new droiduin.NotImplemented("android.app.Fragment#onHiddenChanged(boolean)");
     }
     @Deprecated public void onInflate(android.util.AttributeSet p0, android.os.Bundle p1) {
         mCalled = true;
@@ -461,6 +460,7 @@ package android.app;
     private android.view.ViewGroup mContainer;
     private android.view.LayoutInflater mLayoutInflater;
     private boolean mRemoving;
+    private boolean mHidden;
     /** Created by a {@code <fragment>} tag: its view belongs to the inflated layout. */
     private boolean mFromLayout;
     private Fragment mTarget;
@@ -510,6 +510,9 @@ package android.app;
         mContainer = container;
         mView = onCreateView(getLayoutInflater(), container, null);
         if (mView != null) {
+            if (mHidden) {
+                mView.setVisibility(android.view.View.GONE);
+            }
             if (container != null) {
                 container.addView(mView);
             }
@@ -517,6 +520,22 @@ package android.app;
             ((FragmentManagerImpl) mFragmentManager).dispatchLifecycle(this,
                     FragmentManagerImpl.Event.VIEW_CREATED);
         }
+    }
+
+    /**
+     * Hides or shows the fragment ({@code FragmentTransaction.hide}/{@code show}): its view
+     * goes or comes back, then {@link #onHiddenChanged}, as AOSP's FragmentManager does
+     * (without animations).
+     */
+    void setHidden(boolean hidden) {
+        if (mHidden == hidden) {
+            return;
+        }
+        mHidden = hidden;
+        if (mView != null) {
+            mView.setVisibility(hidden ? android.view.View.GONE : android.view.View.VISIBLE);
+        }
+        onHiddenChanged(hidden);
     }
 
     /** Takes the view down: {@link #onDestroyView}, then out of its container. */

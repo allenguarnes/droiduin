@@ -62,5 +62,6 @@ droiduin_shared {
         "libberberis_proxy_libaaudio_glibc",
         "libberberis_proxy_libOpenSLES_glibc",
         "libberberis_proxy_libmediandk_glibc",
+        "libberberis_proxy_libvulkan_glibc",
     ],
 }

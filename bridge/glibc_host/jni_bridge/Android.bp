@@ -1,5 +1,6 @@
 // Droiduin's entry points into the bridge for a JVM host (jni_bridge.h), with Berberis' JNI
-// trampolines (guest JNIEnv/JavaVM, wrappers for guest JNI functions).
+// trampolines (guest JNIEnv/JavaVM, wrappers for guest JNI functions) and its guest
+// ANativeActivity (a NativeActivity's guest ANativeActivity_onCreate and callbacks).
 
 cc_library_shared {
     name: "libdroiduin_arm64_bridge",
@@ -7,9 +8,11 @@ cc_library_shared {
     srcs: [
         "jni_bridge.cc",
         ":_libberberis_jni_srcs",
+        ":_libberberis_native_activity_srcs",
     ],
     generated_headers: ["libberberis_jni_gen_headers"],
     header_libs: [
+        "droiduin_ndk_api_headers",
         "jni_headers",
         "libberberis_base_headers",
         "libberberis_guest_abi_arm64_headers",
@@ -18,6 +21,7 @@ cc_library_shared {
         "libberberis_guest_os_primitives_headers",
         "libberberis_guest_state_headers",
         "libberberis_jni_headers",
+        "libberberis_native_activity_headers",
         "libberberis_native_bridge_headers",
         "libberberis_proxy_loader_headers",
         "libberberis_runtime_headers",

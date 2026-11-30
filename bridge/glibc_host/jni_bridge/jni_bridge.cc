@@ -22,9 +22,11 @@
 
 #include "jni_bridge.h"
 
+#include <android/log.h>
 #include <dlfcn.h>
 
 #include <atomic>
+#include <mutex>
 #include <string>
 
 #include "berberis/base/host_signal.h"
@@ -36,6 +38,7 @@
 #include "berberis/guest_os_primitives/guest_signal.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/jni/jni_trampolines.h"
+#include "berberis/native_activity/native_activity_wrapper.h"
 #include "berberis/native_bridge/jmethod_shorty.h"
 #include "berberis/proxy_loader/proxy_library_builder.h"
 #include "berberis/runtime/berberis.h"
@@ -45,6 +48,14 @@ namespace {
 
 berberis::GuestLoader* g_loader = nullptr;
 droiduin_bridge_method_shorty_fn g_method_shorty = nullptr;
+
+// The guest linker namespace of the app's libraries, made on the first load (AppNamespace).
+android_namespace_t* g_app_namespace = nullptr;
+std::mutex g_app_namespace_lock;
+
+// <android/dlext.h> and <android/dlfcn.h> values, which a glibc build has no header for.
+constexpr uint64_t kDlextUseNamespace = 0x200;   // ANDROID_DLEXT_USE_NAMESPACE
+constexpr uint64_t kNamespaceTypeShared = 2;     // ANDROID_NAMESPACE_TYPE_SHARED
 
 // The last error of the calling thread, kept for the returned pointer's sake.
 thread_local std::string g_error;
@@ -83,6 +94,23 @@ void SetGuestLogger(void* handle) {
                               "__android_log_set_logger")(reinterpret_cast<void*>(g_host_logger));
 }
 
+// The namespace an app's libraries load in, as libnativeloader makes the classloader namespace
+// on Android: the app's library directory (that of the first library loaded, `path`) is
+// searched first, then the default namespace's paths, whose loaded libraries it shares. A
+// library the app's ones need, or one they dlopen by name, is found in it: the linker looks
+// a name up by path, and a library without DT_SONAME is not found among the loaded ones by
+// its name alone (targetSdk >= 23).
+android_namespace_t* AppNamespace(const char* path) {
+  std::lock_guard<std::mutex> lock(g_app_namespace_lock);
+  if (g_app_namespace == nullptr) {
+    std::string dir(path);
+    dir.resize(dir.rfind('/') == std::string::npos ? 0 : dir.rfind('/'));
+    g_app_namespace = g_loader->CreateNamespace(
+        "classloader-namespace", dir.c_str(), "", kNamespaceTypeShared, "", nullptr);
+  }
+  return g_app_namespace;
+}
+
 }  // namespace
 
 namespace berberis {
@@ -107,6 +135,11 @@ const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty,
   berberis::SetProxyHostSymbolResolver(host_symbol);
   g_host_logger =
       reinterpret_cast<LoggerFn>(host_symbol("liblog.so", "__android_log_write_log_message"));
+  // The runtime's own messages (its fatal errors among them) go to the process's log, not to
+  // logd, which a glibc host has not, nor to descriptor 2, which apps may point elsewhere.
+  if (g_host_logger != nullptr) {
+    __android_log_set_logger(reinterpret_cast<__android_logger_function>(g_host_logger));
+  }
   berberis::SetHostSignalChain(host_sigaction, unblockable);
   berberis::InitBerberis();
   g_loader = berberis::GuestLoader::StartAppProcessInNewThread(&g_error);
@@ -118,7 +151,13 @@ const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty,
 }
 
 void* droiduin_bridge_load(const char* path, const char** error) {
-  void* handle = g_loader->DlOpen(path, RTLD_NOW);
+  android_dlextinfo info{};
+  info.library_namespace = AppNamespace(path);
+  void* handle = nullptr;
+  if (info.library_namespace != nullptr) {
+    info.flags = kDlextUseNamespace;
+    handle = g_loader->DlOpenExt(path, RTLD_NOW, &info);
+  }
   if (handle == nullptr) {
     const char* e = g_loader->DlError();
     g_error = e != nullptr ? e : "unknown error";
@@ -150,6 +189,10 @@ const void* droiduin_bridge_jni_function(uint64_t pc,
 
 const void* droiduin_bridge_jni_on_load(uint64_t pc) {
   return berberis::WrapKnownGuestFunction(pc, "JNI_OnLoad");
+}
+
+const void* droiduin_bridge_native_activity_on_create(uint64_t pc) {
+  return berberis::WrapGuestNativeActivityOnCreate(pc);
 }
 
 }  // extern "C"

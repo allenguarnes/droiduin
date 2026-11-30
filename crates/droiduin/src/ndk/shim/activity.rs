@@ -232,14 +232,23 @@ extern "system" fn create<'l>(
         Ok(s) => s.into(),
         Err(_) => return 0,
     };
-    // SAFETY: `nLoad` returned this library, and libraries are never unloaded.
-    let lib = unsafe { &*(lib as *const crate::ndk::Library) };
-    let Some(on_create) = crate::ndk::lookup_from(lib, func.as_bytes()) else {
-        let _ = env.throw_new(
-            "java/lang/UnsatisfiedLinkError",
-            format!("{}: {func} not found", lib.file_name),
-        );
-        return 0;
+    let on_create = if crate::arm64_bridge::is_activity_handle(lib) {
+        // An arm64 library: host code that runs the guest's function.
+        crate::arm64_bridge::activity_on_create(lib, &func).ok_or("the ARM library")
+    } else {
+        // SAFETY: `nLoad` returned this library, and libraries are never unloaded.
+        let lib = unsafe { &*(lib as *const crate::ndk::Library) };
+        crate::ndk::lookup_from(lib, func.as_bytes()).ok_or(&*lib.file_name)
+    };
+    let on_create = match on_create {
+        Ok(f) => f,
+        Err(file) => {
+            let _ = env.throw_new(
+                "java/lang/UnsatisfiedLinkError",
+                format!("{file}: {func} not found"),
+            );
+            return 0;
+        }
     };
     // The main thread's looper, watched by the main MessageQueue, for the activity's
     // input queue and the app's own fds.
