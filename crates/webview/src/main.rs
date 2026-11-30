@@ -21,8 +21,11 @@
 //! compositor; passwords use the basic store; `DROIDUIN_AUDIO=null` mutes audio;
 //! `webview::PROXY_ENV` names the HTTP proxy (`--proxy-server`, with `PROXY_BYPASS_ENV` as
 //! `--proxy-bypass-list`), as Android's WebView follows the system's; pages capture from
-//! the app's camera file (`webview::CAMERA_ENV`) and silence (`capture`). The helper
-//! exits when the app closes the socket, and with the app (`PR_SET_PDEATHSIG`).
+//! the app's camera file (`webview::CAMERA_ENV`, `capture`). Sound plays and records through
+//! the app's audio endpoint (`PULSE_SERVER`, set by the app), which Chromium's audio service
+//! reaches from this process (not a utility process of its own, which would not inherit the
+//! descriptor the endpoint's path goes through); its ALSA fallback gets the null device. The
+//! helper exits when the app closes the socket, and with the app (`PR_SET_PDEATHSIG`).
 
 mod browser;
 mod capture;
@@ -170,7 +173,6 @@ fn initialize(data_dir: &Path) -> Result<(), String> {
     let dir = cef_dir()?;
     let cef = cef::load(&dir)?;
     std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
-    capture::prepare(data_dir);
     // Before CEF reads the command line: the switches depend on it.
     let sandboxed = match sandbox::detect() {
         Ok(()) => {
@@ -271,7 +273,8 @@ unsafe extern "C" fn on_before_command_line_processing(
     if std::env::var_os("DROIDUIN_AUDIO").is_some_and(|a| a == "null") {
         switches.push(("mute-audio", ""));
     }
-    if cef::string(process_type).is_empty() {
+    let process_type = cef::string(process_type);
+    if process_type.is_empty() {
         // Android's WebView runs no extensions and has no browser sign-in. Chrome's would
         // reach pages: extensions the system installs for every Chromium (from
         // /usr/share/chromium/extensions, such as a desktop's browser integration, whose
@@ -283,8 +286,16 @@ unsafe extern "C" fn on_before_command_line_processing(
             ("disable-default-apps", ""),
             ("allow-browser-signin", "false"),
             // Nor FedCM (`IdentityCredential`): with no account chooser to show, a page's
-            // `navigator.credentials.get({identity})` could wait forever.
-            ("disable-features", "FedCm"),
+            // `navigator.credentials.get({identity})` could wait forever. Audio in this
+            // process (see the module docs); video capture in its own, where `capture` puts
+            // the camera file (in this process its switch would fake the microphone too).
+            (
+                "disable-features",
+                "FedCm,AudioServiceOutOfProcess,RunVideoCaptureServiceInBrowserProcess",
+            ),
+            // Should the app's endpoint be missing, no sound card either.
+            ("alsa-input-device", "null"),
+            ("alsa-output-device", "null"),
             // No scrollbars of Chromium's own, as in Android's WebView: Chromium's classic
             // desktop ones would take 15 px of the page's width.
             ("hide-scrollbars", ""),
@@ -302,8 +313,9 @@ unsafe extern "C" fn on_before_command_line_processing(
         if !sandbox::remote_allowed() {
             switches.push(("host-resolver-rules", "MAP * ~NOTFOUND"));
         }
-        switches.extend(capture::switches().iter().map(|(n, v)| (*n, v.as_str())));
     }
+    let capture = capture::switches(&process_type, command_line);
+    switches.extend(capture.iter().map(|(n, v)| (*n, v.as_str())));
     for (name, value) in switches {
         let name = CefStr::new(name);
         if value.is_empty() {

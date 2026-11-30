@@ -63,6 +63,9 @@
 #    onPermissionRequest decides, the page's <video> shows the app's (placeholder) camera on
 #    pixman and on a GPU cage, a client without the override denies, and an app without
 #    CAMERA cannot grant it (see there).
+#    The sound runs (MainActivity -> Sound) play a page's tone and record its microphone
+#    through the app's own audio, on a private PipeWire (see there; skipped without
+#    pipewire, its tools or python3).
 #    The cookies run (MainActivity -> Cookies, headless) starts its helper 4 s late:
 #    CookieManager calls made meanwhile still apply in call order, each seen by the next
 #    (set then get, removeAllCookies then hasCookies, a removeAllCookies callback after it);
@@ -1143,3 +1146,183 @@ if grep -q '^webview: page camera started' "$log"; then
 fi
 rm "$prefix/data/system/permissions.toml"
 echo "ok: webview camera without the app's CAMERA permission"
+
+# Sound (MainActivity.Sound): a page's sound plays and records through the app's audio, on a
+# private PipeWire the test starts (its own socket and config, never the desktop's): a test
+# tone as the only source, a null sink whose monitor a recorder takes, and a dummy driver.
+# With nothing else to link streams, the test does a session manager's job: every app output
+# stream (the page's, which the app's sandboxed connection may link only to sinks) goes to
+# the sink, the tone into every app capture stream. The page's 440 Hz sine at gain 0.5 must
+# reach the sink (the recorder's loudest second: RMS of a 0.5 sine, 440 Hz); its granted
+# microphone must hear the tone with the app's microphone answer Allow (an AnalyserNode's
+# RMS), silence with Allow privately (and no capture stream on the daemon), and nothing
+# without RECORD_AUDIO (NotAllowedError, no microphone opened).
+if ! command -v pipewire > /dev/null || ! command -v pw-record > /dev/null ||
+    ! command -v pw-dump > /dev/null || ! command -v python3 > /dev/null; then
+    echo "skip: webview sound (no pipewire, its tools or python3)"
+    exit 0
+fi
+ulimit -c 0
+pw=$(mktemp -d "${TMPDIR:-/tmp}/droiduin-pw.XXXXXX")
+trap 'kill $pids 2> /dev/null || true; kill -CONT $pids 2> /dev/null || true; rm -rf "$pw"' EXIT
+cat > "$pw/test.conf" <<'CONF'
+context.properties = { support.dbus = false core.daemon = true core.name = pipewire-0 }
+context.spa-libs = {
+    audio.convert.* = audioconvert/libspa-audioconvert
+    audiotestsrc = audiotestsrc/libspa-audiotestsrc
+    support.* = support/libspa-support
+}
+context.modules = [
+    { name = libpipewire-module-protocol-native }
+    { name = libpipewire-module-access }
+    { name = libpipewire-module-metadata }
+    { name = libpipewire-module-client-node }
+    { name = libpipewire-module-adapter }
+    { name = libpipewire-module-spa-node-factory }
+    { name = libpipewire-module-link-factory }
+]
+context.objects = [
+    { factory = spa-node-factory args = {
+        factory.name = support.node.driver node.name = test-driver priority.driver = 1 } }
+    { factory = spa-node-factory args = {
+        factory.name = audiotestsrc node.name = test-tone media.class = Audio/Source
+        node.driver = true live = true } }
+    { factory = adapter args = {
+        factory.name = support.null-audio-sink node.name = test-sink media.class = Audio/Sink
+        audio.position = [ MONO ]
+        adapter.auto-port-config = { mode = dsp monitor = true position = preserve } } }
+]
+CONF
+env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$pw" PIPEWIRE_RUNTIME_DIR="$pw" \
+    pipewire -c "$pw/test.conf" > "$pw/daemon.log" 2>&1 &
+pids="$pids $!"
+pwenv="env PIPEWIRE_RUNTIME_DIR=$pw timeout 5"
+# droiduin_nodes <media class>: the ids of the app's stream nodes of that class.
+droiduin_nodes() {
+    $pwenv pw-dump 2> /dev/null | python3 -I -c '
+import json, sys
+for o in json.load(sys.stdin):
+    p = (o.get("info") or {}).get("props", {})
+    if o["type"].endswith("Node") and p.get("node.name") == "droiduin" and p.get("media.class") == sys.argv[1]:
+        print(o["id"])' "$1"
+}
+# droiduin_ports <media class>: "<id> <name>" of their ports.
+droiduin_ports() {
+    $pwenv pw-dump 2> /dev/null | python3 -I -c '
+import json, sys
+objs = json.load(sys.stdin)
+props = lambda o: (o.get("info") or {}).get("props", {})
+nodes = {o["id"] for o in objs if o["type"].endswith("Node") and props(o).get("node.name") == "droiduin" and props(o).get("media.class") == sys.argv[1]}
+for o in objs:
+    if o["type"].endswith("Port") and props(o).get("node.id") in nodes:
+        print(o["id"], props(o).get("port.name"))' "$1"
+}
+# dsp <direction> <channels> <positions>: a PortConfig of planar float ports, as the sink's.
+dsp() {
+    echo "{ direction: $1, mode: dsp, format: { mediaType: audio, mediaSubtype: raw, format: F32P, rate: 48000, channels: $2, position: [ $3 ] } }"
+}
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: sound ready" 60000
+wait-log "^I/WebView: Frame " 30000
+wait 500
+click 300 300
+wait-log "^D/WebTest: sound mic (rms|failed)" 40000
+wait 300
+key Escape
+wait-exit 15000
+EOF
+# sound <microphone answer>: runs the page (log $root/sound-<answer>.log, what the test
+# linked .links, what reached the sink .wav).
+sound() {
+    log=$root/sound-$1.log links=$root/sound-$1.links wav=$root/sound-$1.wav
+    answers allow "$1"
+    env PIPEWIRE_RUNTIME_DIR="$pw" pw-record -P '{ node.name = test-rec }' --rate 48000 \
+        --channels 1 --format s16 "$wav" &
+    rec=$!
+    pids="$pids $rec"
+    i=0
+    until $pwenv pw-link test-sink:monitor_MONO test-rec:input_MONO > /dev/null 2>&1; do
+        i=$((i + 1))
+        [ $i -le 100 ] || fail "no recorder on the private PipeWire" "$pw/daemon.log"
+        sleep 0.05
+        id=$($pwenv pw-cli ls Node | awk '/^\tid /{id=$2} /node.name = "test-rec"/{print id}' | tr -d ,)
+        [ -z "$id" ] || $pwenv pw-cli s "$id" PortConfig "$(dsp Input 1 MONO)" > /dev/null 2>&1 || true
+    done
+    env -u DROIDUIN_AUDIO -u PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR="$pw" \
+        target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+        env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+        target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+        -J-Dwebtest.mode=sound "$apk" &
+    app=$!
+    configured=" "
+    : > "$links"
+    while kill -0 "$app" 2> /dev/null; do
+        for n in $(droiduin_nodes Stream/Output/Audio); do
+            case $configured in *" $n "*) continue ;; esac
+            $pwenv pw-cli s "$n" PortConfig "$(dsp Output 2 'FL, FR')" > /dev/null 2>&1 &&
+                configured="$configured$n "
+        done
+        for n in $(droiduin_nodes Stream/Input/Audio); do
+            case $configured in *" $n "*) continue ;; esac
+            $pwenv pw-cli s "$n" PortConfig '{ direction: Input, mode: convert }' \
+                > /dev/null 2>&1 && configured="$configured$n "
+        done
+        for p in $(droiduin_ports Stream/Output/Audio | awk '$2 == "output_FL" {print $1}'); do
+            $pwenv pw-link "$p" test-sink:playback_MONO > /dev/null 2>&1 &&
+                echo "output $p" >> "$links"
+        done
+        for p in $(droiduin_ports Stream/Input/Audio | awk '{print $1}'); do
+            $pwenv pw-link test-tone:capture_1 "$p" > /dev/null 2>&1 && echo "input $p" >> "$links"
+        done
+        sleep 0.1
+    done
+    wait "$app" || fail "wl-inject failed (sound, $1)" "$log"
+    kill -INT "$rec"
+    wait "$rec" || true
+}
+# loudest <wav>: "<rms> <hz>" of its loudest second, in 1/4 s steps.
+loudest() {
+    python3 -I -c '
+import math, struct, sys, wave
+w = wave.open(sys.argv[1]); n = w.getnframes(); d = struct.unpack("<%dh" % n, w.readframes(n))
+best = (0.0, 0.0)
+for s in range(0, max(n - 48000, 1), 12000):
+    c = d[s:s + 48000]
+    rms = math.sqrt(sum(x * x for x in c) / max(len(c), 1)) / 32768
+    if rms > best[0]:
+        crossings = sum(1 for a, b in zip(c, c[1:]) if (a < 0) != (b < 0))
+        best = (rms, crossings / 2 / (len(c) / 48000))
+print("%.3f %.0f" % best)' "$1"
+}
+# mic_rms <log>: the RMS the page's microphone heard.
+mic_rms() {
+    sed -n 's/^D\/WebTest: sound mic rms //p' "$1"
+}
+
+sound allow
+check "$log" "tone" '^D/WebTest: sound tone playing running 48000$'
+check "$log" "microphone" '^webview: page microphone opened (microphone answer Allow)$'
+set -- $(loudest "$wav")
+python3 -I -c 'import sys; sys.exit(not (0.30 < float(sys.argv[1]) < 0.40 and 430 <= float(sys.argv[2]) <= 450))' "$1" "$2" ||
+    fail "the sink got rms $1 at $2 Hz, not the page's 440 Hz sine at gain 0.5" "$log"
+rms=$(mic_rms "$log")
+python3 -I -c 'import sys; sys.exit(not float(sys.argv[1]) > 0.3)' "${rms:-0}" ||
+    fail "the page's microphone heard rms ${rms:-nothing}, not the test tone" "$log"
+grep -q '^input ' "$links" || fail "no capture stream for the page's microphone" "$log"
+echo "ok: webview sound out (sink rms $1 at $2 Hz) and in (microphone rms $rms)"
+
+sound private
+check "$log" "private microphone" '^webview: page microphone opened (silence)$'
+[ "$(mic_rms "$log")" = 0.000 ] || fail "Allow privately heard something" "$log"
+if grep -q '^input ' "$links"; then
+    fail "Allow privately opened a capture stream" "$log"
+fi
+echo "ok: webview microphone allowed privately records silence"
+
+sound deny
+check "$log" "no RECORD_AUDIO" '^D/WebTest: sound mic failed NotAllowedError$'
+if grep -q '^webview: page microphone opened' "$log"; then
+    fail "a microphone opened for an app without RECORD_AUDIO" "$log"
+fi
+rm "$prefix/data/system/permissions.toml"
+echo "ok: webview microphone without the app's RECORD_AUDIO"

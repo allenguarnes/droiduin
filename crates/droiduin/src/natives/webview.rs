@@ -194,7 +194,7 @@ extern "system" fn start(
 ) -> jstring {
     let dir = string(&mut env, &data_dir);
     let package = string(&mut env, &package);
-    match webview::start(std::path::Path::new(&dir), &package, deliver) {
+    match webview::start(std::path::Path::new(&dir), &package, deliver, microphone) {
         Ok(()) => std::ptr::null_mut(),
         Err(e) => new_string(&mut env, &e),
     }
@@ -620,6 +620,48 @@ extern "system" fn permission_reply(_: JNIEnv, _: JClass, id: jint, granted: jbo
 /// Feeds the pages' camera while `on`, from the real camera with `real`.
 extern "system" fn camera_capture(_: JNIEnv, _: JClass, on: jboolean, real: jboolean) {
     webview::capture(on != 0, real != 0);
+}
+
+/// What a page's microphone records, decided as for the app's AudioRecord
+/// (`WebViewHost.microphone`); the real microphone counts as a microphone access, as
+/// `AudioRecord.startRecording` records one.
+fn microphone() -> webview::Microphone {
+    let Some(vm) = VM.get() else {
+        return webview::Microphone::Denied;
+    };
+    let Ok(mut env) = vm.attach_current_thread_permanently() else {
+        return webview::Microphone::Denied;
+    };
+    let result = (|| -> jni::errors::Result<webview::Microphone> {
+        let answer = env
+            .call_static_method(CLASS, "microphone", "()I", &[])?
+            .i()?;
+        Ok(match answer {
+            2 if crate::audio::can_capture() => {
+                env.with_local_frame(2, |env| -> jni::errors::Result<()> {
+                    let group = env.new_string("microphone")?;
+                    env.call_static_method(
+                        "droiduin/app/Permissions",
+                        "recordAccess",
+                        "(Ljava/lang/String;)V",
+                        &[JValue::Object(&group)],
+                    )?;
+                    Ok(())
+                })?;
+                webview::Microphone::Live
+            }
+            1 | 2 => webview::Microphone::Silence,
+            _ => webview::Microphone::Denied,
+        })
+    })();
+    result.unwrap_or_else(|_| {
+        if env.exception_check().unwrap_or(false) {
+            _ = env.exception_describe();
+            _ = env.exception_clear();
+        }
+        eprintln!("webview: asking for the microphone answer failed");
+        webview::Microphone::Denied
+    })
 }
 
 /// A null `username` cancels.

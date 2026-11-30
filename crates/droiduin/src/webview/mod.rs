@@ -37,16 +37,19 @@
 //! Each view's bridge key ([`bridge_keys`]) is issued at its creation and revoked at its close.
 //!
 //! Pages capture the app's camera through a file the helper's Chromium reads ([`camera`]),
-//! named to it once per start.
+//! named to it once per start. Their sound plays and records through the app's audio, at a
+//! PulseAudio endpoint the helper's Chromium connects to ([`pulse`], listening from the first
+//! start on, as the bridge).
 
 mod camera;
 pub mod frames;
+mod pulse;
 
 pub(crate) use camera::capture;
+pub(crate) use pulse::Microphone;
 
 use std::{
     collections::HashMap,
-    io,
     os::{
         fd::AsRawFd,
         unix::{
@@ -109,6 +112,8 @@ static BRIDGE: Mutex<Option<Server>> = Mutex::new(None);
 /// The bridge socket's path, once listening (`None` if that failed).
 static BRIDGE_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 static BRIDGE_KEYS: OnceLock<Keys> = OnceLock::new();
+/// The audio endpoint, once listening (`None` if that failed).
+static PULSE: OnceLock<Option<pulse::Endpoint>> = OnceLock::new();
 
 /// The views' JavaScript bridge keys, which the bridge checks renderers against.
 pub fn bridge_keys() -> &'static Keys {
@@ -124,8 +129,14 @@ fn cookie_waiters() -> &'static Mutex<Waiters> {
 }
 
 /// Starts the helper for app `package` unless it runs; `deliver` gets every event Java
-/// handles (on the reader thread). Its profile goes to `data_dir`.
-pub fn start(data_dir: &Path, package: &str, deliver: fn(Event)) -> Result<(), String> {
+/// handles (on the reader thread), `microphone` decides what pages' microphone records (on
+/// a thread of the audio endpoint, when a page opens it). Its profile goes to `data_dir`.
+pub fn start(
+    data_dir: &Path,
+    package: &str,
+    deliver: fn(Event),
+    microphone: fn() -> Microphone,
+) -> Result<(), String> {
     let mut connection = CONNECTION.lock().unwrap_or_else(|e| e.into_inner());
     if connection.is_some() {
         return Ok(());
@@ -165,6 +176,22 @@ pub fn start(data_dir: &Path, package: &str, deliver: fn(Event)) -> Result<(), S
     if let Some(camera) = camera::file(data_dir) {
         command.env(::webview::CAMERA_ENV, camera);
     }
+    // Without the endpoint pages play and record nothing; never the desktop's sound server.
+    let pulse = PULSE.get_or_init(|| {
+        pulse::start(data_dir, microphone)
+            .inspect_err(|e| eprintln!("webview: no page audio: {}: {e}", data_dir.display()))
+            .ok()
+    });
+    let pulse_dir = match pulse {
+        Some(pulse) => {
+            command.envs(pulse.env());
+            Some(pulse.dir_fd())
+        }
+        None => {
+            command.env("PULSE_SERVER", "unix:/dev/null");
+            None
+        }
+    };
     let proxy = crate::live_settings::with(|s| {
         let p = &s.permissions.proxy;
         let server = p.http.as_ref()?;
@@ -179,14 +206,17 @@ pub fn start(data_dir: &Path, package: &str, deliver: fn(Event)) -> Result<(), S
     if let Some(fonts) = crate::natives::graphics::text::fonts_dir() {
         command.env("DROIDUIN_FONTS_DIR", fonts);
     }
-    // SAFETY: only an async-signal-safe fcntl between fork and exec.
+    // SAFETY: only async-signal-safe fcntls between fork and exec, on descriptors this
+    // process keeps open.
     unsafe {
         command.pre_exec(move || {
-            rustix::io::fcntl_setfd(
-                rustix::fd::BorrowedFd::borrow_raw(fd),
-                rustix::io::FdFlags::empty(),
-            )
-            .map_err(io::Error::from)
+            for fd in std::iter::once(fd).chain(pulse_dir) {
+                rustix::io::fcntl_setfd(
+                    rustix::fd::BorrowedFd::borrow_raw(fd),
+                    rustix::io::FdFlags::empty(),
+                )?;
+            }
+            Ok(())
         });
     }
     let (releases, helper_releases) = UnixDatagram::pair().map_err(|e| e.to_string())?;
