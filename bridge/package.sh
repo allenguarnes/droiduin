@@ -5,8 +5,8 @@
 #                                  $W/component/droiduin-arm64-bridge-<version>-x86_64.tar.zst (+ .sha256)
 # Contents:
 #   lib/      the host runtime (x86_64, glibc): libberberis_arm64.so, its proxy libraries (libc,
-#             libm, and the NDK libraries Droiduin's NDK shim serves, with their forwarding
-#             library libdroiduin_ndk_forward.so), and Droiduin's entry library
+#             libm, and the NDK libraries Droiduin's NDK shim serves, libvulkan among them, with
+#             their forwarding library libdroiduin_ndk_forward.so), and Droiduin's entry library
 #             libdroiduin_arm64_bridge.so, without debug info
 #   system/   the guest's arm64 bionic system, shown at /system in a bridged app's sandbox
 #             (bin/arm64, lib64/arm64, etc/ld.config.arm64.txt): Digitalis' prebuilts for the
@@ -20,7 +20,7 @@ set -eu
 B=$(cd "$(dirname "$0")" && pwd)
 W=${DROIDUIN_BRIDGE_DIR:-$(dirname "$B")/target/bridge}
 # Bump with every change to what the component contains (build.sh's pins, patches/, glibc_host/).
-VERSION=0.3.1+digitalis.5d66dd11
+VERSION=0.4.0+digitalis.5d66dd11
 OUT=$W/out; GSYS=$W/guest_system
 [ -f "$OUT/lib/libdroiduin_arm64_bridge.so" ] && [ -f "$GSYS/.done" ] || { echo "package: run bridge/build.sh first" >&2; exit 1; }
 C=$W/component; D=$C/$VERSION
@@ -41,6 +41,9 @@ lib/: built by Droiduin (bridge/build.sh) from
 - libc++ and libc++abi (LLVM Project), linked statically. Apache License 2.0 with LLVM
   Exceptions.
 - {fmt}. Copyright Victor Zverovich and {fmt} contributors. MIT License.
+- The Vulkan proxy's type descriptions, generated from the Khronos Vulkan registry (vk.xml,
+  as AOSP's external/vulkan-headers has it). Copyright The Khronos Group Inc. Apache
+  License 2.0 or MIT License.
 
 system/: the guest libraries of the Digitalis project's prebuilts (MANIFEST.txt,
 SOURCES.json), built from the Android Open Source Project. Apache License 2.0 and the

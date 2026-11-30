@@ -108,6 +108,10 @@ pub(crate) const UNAVAILABLE: &str = "the app has native code for ARM (arm64-v8a
     through ARM translation, which is not available: turn it on in the Hub (Developer → \
     Experimental → ARM translation) and install its component (Components → ARM translation)";
 
+/// Why a component older than this Droiduin's bridge interface is not used.
+const TOO_OLD: &str = "the ARM translation component is older than this Droiduin needs (0.4.0): \
+    build it again (sh bridge/build.sh && sh bridge/package.sh) and install it";
+
 /// The component's entry library, in its `lib/`.
 const ENTRY: &str = "lib/libdroiduin_arm64_bridge.so";
 
@@ -444,9 +448,11 @@ fn start(vm: *mut JavaVM) -> Result<Api, String> {
             jni_on_load: std::mem::transmute::<*mut c_void, JniOnLoad>(sym(
                 c"droiduin_bridge_jni_on_load",
             )?),
-            activity_on_create: std::mem::transmute::<*mut c_void, ActivityOnCreate>(sym(
-                c"droiduin_bridge_native_activity_on_create",
-            )?),
+            // New in 0.4.0, whose libraries also load in the app's namespace: an older
+            // component is refused whole.
+            activity_on_create: std::mem::transmute::<*mut c_void, ActivityOnCreate>(
+                sym(c"droiduin_bridge_native_activity_on_create").map_err(|_| TOO_OLD)?,
+            ),
         };
         let is_guest_fault = sym(c"droiduin_bridge_is_guest_fault")?;
         IS_GUEST_FAULT.store(is_guest_fault as usize, Ordering::Release);
