@@ -89,9 +89,11 @@ pub(crate) fn system_binds(dir: &Path) -> impl Iterator<Item = (PathBuf, PathBuf
         .into_iter()
 }
 
-/// Whether the library at `path` is arm64 code.
+/// Whether the library at `path` is arm64 code. Without a usable bridge this reads nothing,
+/// so apps with native code for this device pay no file read per library.
 pub(crate) fn is_guest(path: &Path) -> bool {
-    guest_elf::is_arm64(path)
+    static USABLE: OnceLock<bool> = OnceLock::new();
+    *USABLE.get_or_init(|| installed().is_some()) && guest_elf::is_arm64(path)
 }
 
 type IsGuestCode = unsafe extern "C" fn(u64) -> bool;
