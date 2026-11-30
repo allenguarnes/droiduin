@@ -18,17 +18,12 @@
 
 package com.android.providers.calendar;
 
-import android.app.AlarmManager;
-import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.os.PowerManager;
-import android.os.SystemProperties;
 import android.util.Log;
-
-import java.util.concurrent.TimeUnit;
 
 /**
  * This IntentReceiver executes when the boot completes and ensures that
@@ -39,10 +34,6 @@ import java.util.concurrent.TimeUnit;
  */
 public class CalendarReceiver extends BroadcastReceiver {
     private static final String TAG = CalendarProvider2.TAG;
-
-    private static final long NEXT_EVENT_CHECK_INTERVAL =
-            SystemProperties.getLong("debug.calendar.check_interval", TimeUnit.HOURS.toMillis(6));
-    private static final int NEXT_EVENT_CHECK_PENDING_CODE = 100;
 
     private PowerManager.WakeLock mWakeLock;
 
@@ -69,7 +60,8 @@ public class CalendarReceiver extends BroadcastReceiver {
         final PendingResult result = goAsync();
 
         new Thread(() -> {
-            setCalendarCheckAlarm(context);
+            // Droiduin: no repeating check (AOSP sets one every 6 hours here): the pass this
+            // starts sets an alarm only for a reminder ahead (CalendarAlarmManager).
             removeScheduledAlarms(cr);
             result.finish();
             mWakeLock.release();
@@ -90,17 +82,5 @@ public class CalendarReceiver extends BroadcastReceiver {
     private void removeScheduledAlarms(ContentResolver resolver) {
         resolver.update(CalendarAlarmManager.SCHEDULE_ALARM_REMOVE_URI, null /* values */,
                 null /* where */, null /* selectionArgs */);
-    }
-
-    private static void setCalendarCheckAlarm(Context context) {
-        final PendingIntent checkIntent = PendingIntent.getBroadcast(context,
-                NEXT_EVENT_CHECK_PENDING_CODE,
-                CalendarAlarmManager.getCheckNextAlarmIntentForBroadcast(context),
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-
-        final AlarmManager am = context.getSystemService(AlarmManager.class);
-
-        am.setRepeating(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                NEXT_EVENT_CHECK_INTERVAL, NEXT_EVENT_CHECK_INTERVAL, checkIntent);
     }
 }

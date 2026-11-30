@@ -37,7 +37,12 @@ public class CalendarProviderBroadcastReceiver extends BroadcastReceiver {
         String action = intent.getAction();
         if (action == null ||
                 (!CalendarAlarmManager.ACTION_CHECK_NEXT_ALARM.equals(action)
-                    && !CalendarContract.ACTION_EVENT_REMINDER.equals(action))) {
+                    && !CalendarContract.ACTION_EVENT_REMINDER.equals(action)
+                    // Droiduin: a clock or time zone change looks again for the next reminder
+                    // when Calendar Storage doesn't run (AOSP hears them only while it runs,
+                    // and relies on its repeating check otherwise).
+                    && !Intent.ACTION_TIME_CHANGED.equals(action)
+                    && !Intent.ACTION_TIMEZONE_CHANGED.equals(action))) {
             Log.e(TAG, "Received invalid intent: " + intent);
             setResultCode(Activity.RESULT_CANCELED);
             return;

@@ -60,6 +60,12 @@
                 <action android:name="android.intent.action.EVENT_REMINDER"/>
                 <data android:scheme="content" />
             </intent-filter>
+            <!-- Droiduin: in place of AOSP's repeating check, a clock or time zone change looks
+                 again for the next reminder. -->
+            <intent-filter>
+                <action android:name="android.intent.action.TIME_SET"/>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+            </intent-filter>
         </receiver>
 
         <service android:name="CalendarProviderJobService"

@@ -17,10 +17,14 @@
 #   (PHONE_NUMBERS_EQUAL), an email lookup, a name filter (the search index), the address book
 #   index labels, the display photo (a file of the photo store) and the thumbnail, and the call;
 # - with its contacts permission denied, contacts-b is refused reads;
-# - the databases and the photo store are the provider's own, under the prefix.
+# - the databases and the photo store are the provider's own, under the prefix;
+# - Contacts Storage set no alarm (no periodic job): once the apps and it exited idle, the
+#   broker exits too (it stays while any alarm is set).
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
+# Detailed logs: the broker logs the alarms it is given.
+export DROIDUIN_VERBOSE=1
 # Apps the broker starts inherit its environment: never a window on the desktop.
 unset WAYLAND_DISPLAY DISPLAY
 [ -f target/framework/framework.jar ] || sh framework/build.sh
@@ -111,7 +115,25 @@ done
 [ -n "$(find "$data/files/photos" -type f 2> /dev/null)" ] ||
     { echo "FAIL: no display photo in $data/files/photos" >&2; fail=1; }
 
-$d stop com.android.providers.contacts > /dev/null 2>&1 || true
+# The pid of this prefix's broker, if it runs.
+broker() {
+    for p in /proc/[0-9]*; do
+        [ "$(cat "$p/comm" 2> /dev/null)" = droiduin-system ] &&
+            tr '\0' '\n' < "$p/environ" 2> /dev/null | grep -qxF "DROIDUIN_ROOT=$DROIDUIN_ROOT" &&
+            echo "${p#/proc/}"
+    done
+    return 0
+}
+for _ in $(seq 180); do
+    [ -n "$(broker)" ] || break
+    sleep 0.5
+done
+if [ -n "$(broker)" ]; then
+    echo "FAIL: droiduin-system still runs after Contacts Storage's use" >&2
+    fail=1
+    $d stop com.android.providers.contacts > /dev/null 2>&1 || true
+fi
+check "no alarm" "" "$(grep 'sets an alarm' "$DROIDUIN_ROOT/log/droiduin-system.log")"
 
 if [ $fail -ne 0 ]; then
     for f in "$t"/*.log "$DROIDUIN_ROOT"/log/*.log*; do
