@@ -26,6 +26,13 @@
 //! does that for its native bridge, HotSpot knows none. Methods the guest calls with a `va_list` need the shorty of
 //! a `jmethodID`, which JVMTI's `GetMethodName` gives ([`method_shorty`]).
 //!
+//! **Signals.** The runtime emulates guest signals with host handlers, which must not take
+//! the JVM's place (implicit null checks, safepoint polls and stack banging fault on purpose):
+//! it sets every host action through the NDK shim's JVM signal chaining
+//! (`ndk::shim::bridge_sigaction`), so the JVM's handler sees its own faults first and the
+//! runtime's handler gets those the runtime claims ([`is_guest_fault`]) and those sent by a
+//! process or thread, and the guest can't block the JVM's signals.
+//!
 //! A bridged process reserves tens of GB of address space, which makes a core dump take
 //! many seconds: its core size limit is set to 0 when the runtime starts.
 
@@ -37,7 +44,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     ptr,
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use jni::sys::{JNIEnv, JavaVM, jint, jmethodID};
@@ -97,6 +107,7 @@ pub(crate) fn is_guest(path: &Path) -> bool {
 }
 
 type IsGuestCode = unsafe extern "C" fn(u64) -> bool;
+type IsGuestFault = unsafe extern "C" fn(u64) -> bool;
 type Load = unsafe extern "C" fn(*const c_char, *mut *const c_char) -> *mut c_void;
 type Symbol = unsafe extern "C" fn(*mut c_void, *const c_char) -> u64;
 type JniFunction = unsafe extern "C" fn(u64, *const c_char, *const c_char, bool) -> *const c_void;
@@ -112,7 +123,13 @@ struct Api {
 }
 
 type MethodShorty = unsafe extern "C" fn(*mut JNIEnv, jmethodID) -> *const c_char;
-type Init = unsafe extern "C" fn(MethodShorty) -> *const c_char;
+type HostSigaction =
+    unsafe extern "C" fn(libc::c_int, *const libc::sigaction, *mut libc::sigaction) -> libc::c_int;
+type Init = unsafe extern "C" fn(MethodShorty, HostSigaction, u64) -> *const c_char;
+
+/// The runtime's `droiduin_bridge_is_guest_fault` ([`IsGuestFault`]), set before the runtime
+/// starts (its handlers are in place from then on); 0 in every process without the runtime.
+static IS_GUEST_FAULT: AtomicUsize = AtomicUsize::new(0);
 
 /// The runtime, once started in this process (or why it could not be).
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
@@ -192,6 +209,19 @@ pub(crate) fn is_guest_code(addr: usize) -> bool {
     matches!(API.get(), Some(Ok(api)) if unsafe { (api.is_guest_code)(addr as u64) })
 }
 
+/// Whether a fault at `pc` on the calling thread is the guest's: for the JVM signal chaining's
+/// handler. False in every process that loaded no arm64 library. Async-signal-safe.
+pub(crate) fn is_guest_fault(pc: usize) -> bool {
+    match IS_GUEST_FAULT.load(Ordering::Acquire) {
+        0 => false,
+        f => {
+            // SAFETY: `f` is the runtime's droiduin_bridge_is_guest_fault, which takes any
+            // address.
+            unsafe { std::mem::transmute::<usize, IsGuestFault>(f)(pc as u64) }
+        }
+    }
+}
+
 /// Host code for `RegisterNatives` calling the guest JNI function at `addr`
 /// ([`is_guest_code`]) of the method `name` with descriptor `desc`; `jni_args` unless the
 /// function takes no `JNIEnv*` and class (a `@CriticalNative` method's). `None` for a
@@ -249,7 +279,13 @@ fn start(vm: *mut JavaVM) -> Result<Api, String> {
                 c"droiduin_bridge_jni_on_load",
             )?),
         };
-        let error = init(method_shorty);
+        let is_guest_fault = sym(c"droiduin_bridge_is_guest_fault")?;
+        IS_GUEST_FAULT.store(is_guest_fault as usize, Ordering::Release);
+        let error = init(
+            method_shorty,
+            crate::ndk::shim::bridge_sigaction,
+            crate::ndk::shim::jvm_claimed_signals(),
+        );
         if !error.is_null() {
             return Err(CStr::from_ptr(error).to_string_lossy().into_owned());
         }

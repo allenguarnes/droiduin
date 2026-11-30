@@ -20,6 +20,7 @@
 #ifndef DROIDUIN_GLIBC_HOST_JNI_BRIDGE_H_
 #define DROIDUIN_GLIBC_HOST_JNI_BRIDGE_H_
 
+#include <signal.h>
 #include <stdint.h>
 
 #include <jni.h>
@@ -30,10 +31,23 @@ extern "C" {
 // next call on the same thread.
 typedef const char* (*droiduin_bridge_method_shorty_fn)(JNIEnv* env, jmethodID mid);
 
+// The host's sigaction (glibc structs), which chains an action behind the JVM's handlers.
+typedef int (*droiduin_bridge_sigaction_fn)(int sig,
+                                            const struct sigaction* act,
+                                            struct sigaction* old);
+
 // Starts the runtime and the guest linker (/system/bin/arm64/app_process64 and linker64). Once
-// per process; null, or why it failed.
+// per process; null, or why it failed. Every host signal action the runtime sets goes through
+// host_sigaction, and the guest may not block the signals in unblockable (bit n-1 for signal n).
 __attribute__((visibility("default")))
-const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty);
+const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty,
+                                 droiduin_bridge_sigaction_fn host_sigaction,
+                                 uint64_t unblockable);
+
+// Whether a fault (si_code > 0) at host pc on the calling thread is the guest's, for the host's
+// signal handler: the runtime's handler takes it, not the JVM's. Async-signal-safe.
+__attribute__((visibility("default")))
+bool droiduin_bridge_is_guest_fault(uint64_t pc);
 
 // Loads a guest library with the guest linker (dlopen). Null with *error set (valid until the
 // calling thread's next call) on failure.

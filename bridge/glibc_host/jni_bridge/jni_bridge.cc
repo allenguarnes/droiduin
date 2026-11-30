@@ -26,8 +26,10 @@
 
 #include <string>
 
+#include "berberis/base/host_signal.h"
 #include "berberis/guest_loader/guest_loader.h"
 #include "berberis/guest_os_primitives/guest_map_shadow.h"
+#include "berberis/guest_os_primitives/guest_signal.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/jni/jni_trampolines.h"
 #include "berberis/native_bridge/jmethod_shorty.h"
@@ -55,11 +57,14 @@ const char* GetJMethodShorty(JNIEnv* env, jmethodID mid) {
 
 extern "C" {
 
-const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty) {
+const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty,
+                                 droiduin_bridge_sigaction_fn host_sigaction,
+                                 uint64_t unblockable) {
   if (g_loader != nullptr) {
     return nullptr;
   }
   g_method_shorty = method_shorty;
+  berberis::SetHostSignalChain(host_sigaction, unblockable);
   berberis::InitBerberis();
   g_loader = berberis::GuestLoader::StartAppProcessInNewThread(&g_error);
   if (g_loader == nullptr) {
@@ -81,6 +86,10 @@ void* droiduin_bridge_load(const char* path, const char** error) {
 
 uint64_t droiduin_bridge_symbol(void* handle, const char* name) {
   return g_loader->DlSym(handle, name);
+}
+
+bool droiduin_bridge_is_guest_fault(uint64_t pc) {
+  return berberis::IsGuestFault(pc);
 }
 
 bool droiduin_bridge_is_guest_code(uint64_t addr) {
