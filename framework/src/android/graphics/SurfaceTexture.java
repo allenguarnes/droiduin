@@ -22,6 +22,10 @@ import java.util.ArrayList;
  * matrix then flips rows, since frames are stored top row first.
  */
 public class SurfaceTexture {
+    static {
+        droiduin.Native.bind(SurfaceTexture.class);
+    }
+
     /** Live instances, for frame callbacks by native handle (few at a time). */
     private static final ArrayList<SurfaceTexture> sLive = new ArrayList<>();
 

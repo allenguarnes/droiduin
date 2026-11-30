@@ -146,6 +146,9 @@ public class GLES11 extends GLES10 {
     public static final int GL_VIEWPORT                                = 0x0BA2;
     public static final int GL_WRITE_ONLY                              = 0x88B9;
 
+    static {
+        droiduin.Native.bind(GLES11.class);
+    }
 
     private static Buffer _pointSizePointerOES;
     // C function void glBindBuffer ( GLenum target, GLuint buffer )

@@ -261,6 +261,9 @@ public class GLES10 {
     public static final int GL_XOR                                   = 0x1506;
     public static final int GL_ZERO                                  = 0;
 
+    static {
+        droiduin.Native.bind(GLES10.class);
+    }
 
     private static Buffer _colorPointer;
     private static Buffer _normalPointer;

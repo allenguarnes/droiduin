@@ -57,66 +57,108 @@ use std::{ffi::c_void, ptr};
 
 use jni::{JNIEnv, NativeMethod, objects::JClass, sys};
 
-/// Binds the `native` methods of each area and of `droiduin.Native` (framework/src).
+/// Binds the `native` methods of the areas every app uses, and of `droiduin.Native`
+/// (framework/src), whose `bind` binds the others' as their class initializes ([`bind`]).
 pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
-    a11y::register(env)?;
-    audio::register(env)?;
-    audio_fx::register(env)?;
-    audio_record::register(env)?;
     binder::register(env)?;
-    camera::register(env)?;
-    clipboard::register(env)?;
-    codec::register(env)?;
-    encoder::register(env)?;
-    muxer::register(env)?;
-    debug::register(env)?;
     native_stats::register(env)?;
     dex_loader::register(env)?;
     direct_buffers::register(env)?;
     display::register(env)?;
-    documents::register(env)?;
-    egl::register(env)?;
-    file_observer::register(env)?;
-    geoclue::register(env)?;
-    gl::register(env)?;
     graphics::register(env)?;
     host_intents::register(env)?;
     jdk_files::register(env)?;
     logcat::register(env)?;
     message_queue::register(env)?;
-    mpris::register(env)?;
     ndk::register(env)?;
     network::register(env)?;
-    notifications::register(env)?;
     os::register(env)?;
     packages::register(env)?;
     permissions::register(env)?;
-    account_chooser::register(env)?;
-    pinned_shortcuts::register(env)?;
-    autofill::register(env)?;
-    credentials::register(env)?;
-    playback::register(env)?;
-    print::register(env)?;
     processes::register(env)?;
-    renderscript::register(env)?;
-    vpn::register(env)?;
-    vulkan_features::register(env)?;
     resources::register(env)?;
     class_jar::register(env)?;
     settings::register(env)?;
-    speech::register(env)?;
     sqlite::register(env)?;
-    surface::register(env)?;
     system_properties::register(env)?;
-    webview::register(env)?;
     env.register_native_methods(
         "droiduin/Native",
-        &[NativeMethod {
-            name: "hello".into(),
-            sig: "()Ljava/lang/String;".into(),
-            fn_ptr: native_hello as *mut c_void,
-        }],
+        &[
+            NativeMethod {
+                name: "hello".into(),
+                sig: "()Ljava/lang/String;".into(),
+                fn_ptr: native_hello as *mut c_void,
+            },
+            NativeMethod {
+                name: "bind".into(),
+                sig: "(Ljava/lang/Class;)V".into(),
+                fn_ptr: native_bind as *mut c_void,
+            },
+        ],
     )
+}
+
+/// Binds the natives of the class named `name` (`java.lang.Class.getName` form), if it is
+/// one whose natives [`register`] leaves to its own initialization: a feature class most apps
+/// never use. Finding these at startup would load, link and initialize each of them (and the
+/// classes its verification loads) in every app, and record them all in its AOT cache. Each
+/// call binds that one class only: finding another class from a static initializer could
+/// deadlock with a thread initializing that one. False for any other class.
+fn bind(env: &mut JNIEnv, name: &str) -> jni::errors::Result<bool> {
+    match name {
+        "droiduin.a11y.AtSpi" => a11y::register(env)?,
+        "droiduin.app.AccountChooser" => account_chooser::register(env)?,
+        "android.media.NativeAudio" => audio::register(env)?,
+        "android.media.audiofx.NativeEffects" => audio_fx::register(env)?,
+        "android.media.NativeAudioRecord" => audio_record::register(env)?,
+        "droiduin.app.AutofillServices" => autofill::register(env)?,
+        "android.hardware.camera2.impl.CameraNative" => camera::register(env)?,
+        "droiduin.display.Clipboard" => clipboard::register(env)?,
+        "android.media.NativeCodec" => codec::register(env)?,
+        "droiduin.credentials.CredentialProviders" => credentials::register(env)?,
+        "android.os.Debug" => debug::register(env)?,
+        "droiduin.app.HostDocuments" => documents::register(env)?,
+        "android.opengl.EGL14" => egl::register(env)?,
+        "android.graphics.SurfaceTexture" => egl::register_surface_texture(env)?,
+        "android.media.NativeEncoder" => encoder::register(env)?,
+        "android.os.FileObserver$ObserverThread" => file_observer::register(env)?,
+        "droiduin.location.HostLocation" => geoclue::register(env)?,
+        "android.opengl.GLUtils" => gl::register_glutils(env)?,
+        "droiduin.media.Mpris" => mpris::register(env)?,
+        "android.media.NativeMuxer" => muxer::register(env)?,
+        "android.app.NotificationManager" => notifications::register(env)?,
+        "droiduin.app.PinnedShortcuts" => pinned_shortcuts::register(env)?,
+        "droiduin.media.Playback" => playback::register(env)?,
+        "android.print.PrintSpooler" => print::register(env)?,
+        "android.renderscript.Intrinsics" => renderscript::register(env)?,
+        "droiduin.speech.SpeechConnection" => speech::register(env)?,
+        "droiduin.display.Subsurface" => surface::register(env)?,
+        "android.net.VpnService" => vpn::register(env)?,
+        "droiduin.app.VulkanFeatures" => vulkan_features::register(env)?,
+        "android.webkit.WebViewHost" => webview::register(env)?,
+        _ => return gl::register_class(env, name),
+    }
+    Ok(true)
+}
+
+/// `droiduin.Native.bind(Class)`, from the static initializer of a class [`bind`] knows:
+/// binds its natives, or throws `UnsatisfiedLinkError` (failing its initialization).
+extern "system" fn native_bind<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, class: JClass<'l>) {
+    let name = match env
+        .call_method(&class, "getName", "()Ljava/lang/String;", &[])
+        .and_then(|v| v.l())
+        .and_then(|s| env.get_string(&s.into()).map(String::from))
+    {
+        Ok(name) => name,
+        Err(_) => return, // Its exception is pending.
+    };
+    let message = match bind(&mut env, &name) {
+        Ok(true) => return,
+        Ok(false) => format!("no natives to bind for {name}"),
+        Err(jni::errors::Error::JavaException) => return,
+        Err(e) => format!("binding the natives of {name}: {e}"),
+    };
+    let _ = env.throw_new("java/lang/UnsatisfiedLinkError", message);
 }
 
 extern "system" fn native_hello<'l>(env: JNIEnv<'l>, _: JClass<'l>) -> sys::jstring {

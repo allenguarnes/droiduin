@@ -7,6 +7,10 @@ package android.media;
  * blocked writer with {@link #nInterrupt} and wait it out before {@link #nRelease}.
  */
 final class NativeAudio {
+    static {
+        droiduin.Native.bind(NativeAudio.class);
+    }
+
     private NativeAudio() {
     }
 

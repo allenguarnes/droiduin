@@ -28,6 +28,10 @@ import android.view.SurfaceView;
  *
  */
 public class EGL14 {
+    static {
+        droiduin.Native.bind(EGL14.class);
+    }
+
 
 public static final int EGL_DEFAULT_DISPLAY            = 0;
 public static EGLContext EGL_NO_CONTEXT                = null;

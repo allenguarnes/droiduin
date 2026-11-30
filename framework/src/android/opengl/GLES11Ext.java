@@ -131,6 +131,9 @@ public class GLES11Ext {
     public static final int GL_TEXTURE_BINDING_EXTERNAL_OES                         = 0x8D67;
     public static final int GL_REQUIRED_TEXTURE_IMAGE_UNITS_OES                     = 0x8D68;
 
+    static {
+        droiduin.Native.bind(GLES11Ext.class);
+    }
     
     private static final int GL_BYTE = GLES10.GL_BYTE;
     private static final int GL_FIXED = GLES10.GL_FIXED;

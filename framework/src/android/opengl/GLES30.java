@@ -331,6 +331,9 @@ public class GLES30 extends GLES20 {
     public static final int GL_NUM_SAMPLE_COUNTS                       = 0x9380;
     public static final int GL_TEXTURE_IMMUTABLE_LEVELS                = 0x82DF;
 
+    static {
+        droiduin.Native.bind(GLES30.class);
+    }
 
     // C function void glReadBuffer ( GLenum mode )
 

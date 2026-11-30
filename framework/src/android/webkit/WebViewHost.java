@@ -38,6 +38,10 @@ import java.util.Map;
  * {@code natives/webview.rs} checks them.
  */
 final class WebViewHost {
+    static {
+        droiduin.Native.bind(WebViewHost.class);
+    }
+
     private static final String TAG = "WebView";
 
     // Event kinds (webview::protocol::Event::kind).

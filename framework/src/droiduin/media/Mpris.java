@@ -22,6 +22,10 @@ import java.util.ArrayList;
  * <p>Headless runs export nothing unless {@code DROIDUIN_MPRIS_BUS} names a bus.
  */
 public final class Mpris {
+    static {
+        droiduin.Native.bind(Mpris.class);
+    }
+
     private static final boolean ENABLED =
             !Boolean.getBoolean("droiduin.headless") || System.getenv("DROIDUIN_MPRIS_BUS") != null;
     /** Largest art edge sent, in pixels: enough for shell media widgets. */

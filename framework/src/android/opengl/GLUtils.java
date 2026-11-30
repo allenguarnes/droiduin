@@ -29,6 +29,10 @@ import javax.microedition.khronos.egl.EGL11;
  */
 
 public final class GLUtils {
+    static {
+        droiduin.Native.bind(GLUtils.class);
+    }
+
 
     private GLUtils() {
     }

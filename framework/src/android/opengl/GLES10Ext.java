@@ -21,6 +21,9 @@
 package android.opengl;
 
 public class GLES10Ext {
+    static {
+        droiduin.Native.bind(GLES10Ext.class);
+    }
     
     // C function GLbitfield glQueryMatrixxOES ( GLfixed *mantissa, GLint *exponent )
 

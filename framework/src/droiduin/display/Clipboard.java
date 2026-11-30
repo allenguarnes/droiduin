@@ -11,6 +11,10 @@ import android.os.Looper;
  * reports {@link #HEADLESS} and the clipboard stays in-process.
  */
 public final class Clipboard {
+    static {
+        droiduin.Native.bind(Clipboard.class);
+    }
+
     /** No display: the in-process clipboard is all there is. */
     public static final int HEADLESS = -1;
     /** No selection known (none set, or this window never had keyboard focus). */

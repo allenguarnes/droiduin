@@ -249,6 +249,9 @@ public class GLES31Ext {
     public static final int GL_DECODE_EXT                                           = 0x8A49;
     public static final int GL_SKIP_DECODE_EXT                                      = 0x8A4A;
 
+    static {
+        droiduin.Native.bind(GLES31Ext.class);
+    }
 
     private GLES31Ext() {}
     // C function void glBlendBarrierKHR ( void )

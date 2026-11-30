@@ -10,6 +10,10 @@ import android.content.pm.PackageManager;
  * Probed once per process, when first asked.
  */
 final class VulkanFeatures {
+    static {
+        droiduin.Native.bind(VulkanFeatures.class);
+    }
+
     private VulkanFeatures() {}
 
     /** {level, version, compute (-1: none)}, or null; probed on first use. */

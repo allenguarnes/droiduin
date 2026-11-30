@@ -23,6 +23,10 @@ import java.util.Set;
  * Also the legacy {@code INSTALL_SHORTCUT} broadcast, which asks the same way.
  */
 public final class PinnedShortcuts {
+    static {
+        droiduin.Native.bind(PinnedShortcuts.class);
+    }
+
     private static final String TAG = "ShortcutManager";
     /** The launcher's broadcast apps sent before {@code requestPinShortcut}. */
     public static final String ACTION_INSTALL_SHORTCUT =

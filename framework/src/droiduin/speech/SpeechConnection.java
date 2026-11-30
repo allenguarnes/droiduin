@@ -21,6 +21,10 @@ import java.util.Set;
  * the kinds below; {@link #CLOSED} once the helper is gone.
  */
 public final class SpeechConnection {
+    static {
+        droiduin.Native.bind(SpeechConnection.class);
+    }
+
     /** The connection ended. */
     public static final int CLOSED = 0;
     /** The utterance began (sound for an engine that plays itself, synthesis otherwise). */

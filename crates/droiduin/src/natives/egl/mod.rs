@@ -101,8 +101,13 @@ const BAD_ALLOC: i32 = 0x3003;
 const BAD_CONFIG: i32 = 0x3005;
 const BAD_MATCH: i32 = 0x3009;
 
+/// Binds `SurfaceTexture` as it initializes.
+pub(super) fn register_surface_texture(env: &mut JNIEnv) -> jni::errors::Result<()> {
+    texture::register(env)
+}
+
+/// Binds `EGL14` as it initializes.
 pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
-    texture::register(env)?;
     let class = match env.find_class(CLASS) {
         Ok(class) => class,
         Err(jni::errors::Error::JavaException) => return env.exception_clear(),
