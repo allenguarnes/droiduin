@@ -71,7 +71,9 @@ check "not microG's certificate" \
 check "component installer for another package" \
     "droiduin: com.example.spoofer: installer droiduin-component is only for Google Play services (microG)" \
     "$(install --installer droiduin-component $b/spoofer.apk)"
-check "nothing installed" "" "$(cat "$list" 2> /dev/null || true)"
+# Only what every prefix has: Droiduin's preinstalled Calendar Storage.
+check "nothing installed" "$(printf 'com.android.providers.calendar\tdroiduin-preinstalled')" \
+    "$(cut -f1,7 "$list" 2> /dev/null || true)"
 
 export DROIDUIN_MICROG_CERT_PIN="$pin"
 check "component install" ok "$(install --installer droiduin-component $b/gms.apk)"

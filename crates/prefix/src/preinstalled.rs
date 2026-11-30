@@ -16,6 +16,14 @@ pub const PACKAGES: [(&str, &str); 1] = [(
     "priv-app/CalendarProvider.apk",
 )];
 
+/// The jar holding `package`'s code, relative to the framework directory, if it is a
+/// preinstalled package: beside its APK, which has no dex (`framework/build.sh`). No shared
+/// library, so no other app can load it.
+pub fn code_jar(package: &str) -> Option<String> {
+    let (_, apk) = PACKAGES.iter().find(|(p, _)| *p == package)?;
+    Some(format!("{}.jar", apk.strip_suffix(".apk").unwrap_or(apk)))
+}
+
 /// The installer `packages.list` records for a preinstalled package. Not a package name (it
 /// has no dot), so no app can be it.
 pub const INSTALLER: &str = "droiduin-preinstalled";
@@ -41,5 +49,10 @@ mod tests {
         assert!(!is("com.example.app", Some(INSTALLER)));
         assert!(!INSTALLER.contains('.'));
         assert!(!is_reserved("com.android.providers.calendar.extra"));
+        assert_eq!(
+            code_jar("com.android.providers.calendar").as_deref(),
+            Some("priv-app/CalendarProvider.jar")
+        );
+        assert_eq!(code_jar("com.example.app"), None);
     }
 }

@@ -406,12 +406,16 @@ impl Manifest {
     /// library is `<name>.jar` beside framework.jar. Those its `<uses-library>` name, and
     /// org.apache.http.legacy for an app targeting API < 28 (Android had it on the boot class
     /// path then). An optional library we lack is left out; a required one fails, as Android's
-    /// INSTALL_FAILED_MISSING_SHARED_LIBRARY.
+    /// INSTALL_FAILED_MISSING_SHARED_LIBRARY. A preinstalled package's own code comes first:
+    /// its APK has no dex ([`prefix::preinstalled::code_jar`]).
     pub fn library_jars(&self, framework: &Path) -> Result<Vec<PathBuf>> {
         let implicit =
             (self.target_sdk < APACHE_HTTP_BOOT_BEFORE_SDK).then_some((APACHE_HTTP, false));
         let names = self.libraries.iter().map(|(n, r)| (n.as_str(), *r));
-        let mut jars: Vec<PathBuf> = Vec::new();
+        let mut jars: Vec<PathBuf> = prefix::preinstalled::code_jar(&self.package)
+            .map(|jar| framework.join(jar))
+            .into_iter()
+            .collect();
         for (name, required) in names.chain(implicit) {
             // A package-like name only, so it never reaches outside `framework`.
             let jar = framework.join(format!("{name}.jar"));

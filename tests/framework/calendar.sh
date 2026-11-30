@@ -27,7 +27,7 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 # Apps the broker starts inherit its environment: never a window on the desktop.
 unset WAYLAND_DISPLAY DISPLAY
 [ -f target/framework/framework.jar ] || sh framework/build.sh
-[ -f target/framework/com.android.providers.calendar.jar ] || sh framework/build.sh
+[ -f target/framework/priv-app/CalendarProvider.jar ] || sh framework/build.sh
 [ -f target/framework/priv-app/CalendarProvider.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/calendar-a/build.sh > /dev/null
 sh tests/apks/calendar-b/build.sh > /dev/null

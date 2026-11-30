@@ -14,8 +14,8 @@
      limitations under the License.
 -->
 <!-- Derived from AOSP packages/providers/CalendarProvider/AndroidManifest.xml @ android-15.0.0_r36.
-     Droiduin's Calendar Storage, preinstalled in every prefix: its code is the library jar of
-     the same name beside framework.jar (uses-library), so the APK holds no dex. Left out:
+     Droiduin's Calendar Storage, preinstalled in every prefix: its code is
+     priv-app/CalendarProvider.jar beside this APK (framework/build.sh), so the APK holds no dex. Left out:
      the debug activities and receiver (they copy the database to shared storage and mail it)
      and the OTA upgrade receiver (the database helper upgrades on open). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
@@ -35,8 +35,6 @@
                  android:icon="@drawable/app_icon"
                  android:forceQueryable="true"
                  android:usesCleartextTraffic="false">
-
-        <uses-library android:name="com.android.providers.calendar" />
 
         <provider android:name="CalendarProvider2" android:authorities="com.android.calendar"
                 android:label="@string/provider_label"

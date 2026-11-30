@@ -65,8 +65,17 @@ public final class InstalledPackages {
      */
     static String installer(String packageName) {
         String installer = nativeInstaller(packageName);
-        return "droiduin-component".equals(installer) ? null : installer;
+        return "droiduin-component".equals(installer) || PREINSTALLED.equals(installer)
+                ? null : installer;
     }
+
+    /** Whether {@code packageName} is one of Droiduin's preinstalled system packages. */
+    static boolean preinstalled(String packageName) {
+        return PREINSTALLED.equals(nativeInstaller(packageName));
+    }
+
+    /** The installer packages.list records for them (crates/prefix/src/preinstalled.rs). */
+    private static final String PREINSTALLED = "droiduin-preinstalled";
 
     /**
      * For one of microG's packages that Droiduin Hub's Components page installed, the

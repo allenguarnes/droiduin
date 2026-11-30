@@ -851,7 +851,12 @@ pub fn list(args: &[String]) -> Result<()> {
     if !args.is_empty() {
         return Err(USAGE.into());
     }
-    for p in packages::read(&Prefix::from_env()?.packages_list())? {
+    // The user's apps: Droiduin's preinstalled system packages are no app of theirs.
+    let packages = packages::read(&Prefix::from_env()?.packages_list())?;
+    for p in packages
+        .iter()
+        .filter(|p| !prefix::preinstalled::is(&p.name, p.installer.as_deref()))
+    {
         println!(
             "{}\t{} ({})\t{}",
             p.name, p.version_name, p.version_code, p.label

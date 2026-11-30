@@ -162,7 +162,7 @@ echo "wrote $OUT"
 # ------------------------------------------------------ preinstalled packages
 # Calendar Storage (framework/calendar-provider): AOSP's CalendarProvider package with
 # Droiduin's manifest, linked against the framework-res just built. It has no dex: its code is
-# the com.android.providers.calendar library jar framework/build.sh builds. Every prefix gets
+# priv-app/CalendarProvider.jar beside it, which framework/build.sh builds. Every prefix gets
 # it preinstalled (crates/droiduin/src/preinstalled.rs).
 CAL_SRC=$ROOT/framework/calendar-provider
 CAL_WORK=$WORK/calendar-provider
