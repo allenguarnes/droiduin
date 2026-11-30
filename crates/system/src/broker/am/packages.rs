@@ -439,10 +439,21 @@ impl Packages {
                     settings::Permissions::load(&settings::permissions_path(&p.root)).ok()
                 })
                 .unwrap_or_default();
+            // Allow privately gives a group with a store of Droiduin's own (the calendar)
+            // the app's own store, in its process: the shared one only with Allow, or while
+            // `droiduin calendar move` moves its calendars.
+            if group.has_private_store()
+                && user
+                    .apps
+                    .get(&caller.name)
+                    .is_some_and(|a| a.moving_calendars)
+            {
+                return true;
+            }
             return user
                 .grant(&caller.name, group)
                 .or_else(|| group.unasked_grant(user.new_requests, target_sdk))
-                .is_some_and(|g| match real {
+                .is_some_and(|g| match real || group.has_private_store() {
                     true => g == Grant::Allow,
                     false => g.is_granted(),
                 });
@@ -576,6 +587,7 @@ mod tests {
                 "android.permission.INSTALL_PACKAGES".into(),
                 "android.permission.WRITE_SETTINGS".into(),
                 "android.permission.CAMERA".into(),
+                "android.permission.READ_CALENDAR".into(),
                 "android.permission.X".into(),
             ],
             ..Index::default()
@@ -613,6 +625,10 @@ mod tests {
         assert!(!p.holds(10001, Some("android.permission.X"), None));
         // Not answered yet: the default "new requests" answer (Allow privately) grants it.
         assert!(p.holds(10001, Some("android.permission.CAMERA"), None));
+        // But for the calendar, Allow privately is the app's own store, in its process: it
+        // doesn't reach the shared one (Calendar Storage, which holds it).
+        assert!(!p.holds(10001, Some("android.permission.READ_CALENDAR"), None));
+        assert!(p.holds(10003, Some("android.permission.READ_CALENDAR"), None));
         // A preinstalled package holds what it requests, signature permissions and real data
         // included, but nothing else.
         assert!(p.holds(10003, Some("android.permission.INSTALL_PACKAGES"), None));

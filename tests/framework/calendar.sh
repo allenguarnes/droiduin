@@ -3,9 +3,10 @@
 # preinstalled package com.android.providers.calendar serves com.android.calendar to every
 # app from one database in its own process, through droiduin-system. Installs calendar-a (a
 # calendar app writing as the sync adapter of its local calendar) and calendar-b (another
-# app holding READ_CALENDAR only) into a fresh prefix, which gets Calendar Storage
-# installed with the first of them (an app needing no calendar never gets it, and an empty one
-# goes with the last app needing it), then:
+# app holding READ_CALENDAR only) into a fresh prefix, which gets no Calendar Storage while
+# they aren't allowed their calendar (allowed privately, each has a store of its own,
+# tests/framework/private-calendar.sh), then both allowed (Allow: the shared store), which
+# installs it at calendar-b's start, then:
 # - calendar-b, sandboxed, starts first: the package is installed and enabled as on a phone
 #   (what Business Calendar checks) and a privileged system app (FLAG_SYSTEM, privateFlags'
 #   PRIVATE_FLAG_PRIVILEGED; calendar-b itself is not), the provider resolves to it with its
@@ -111,6 +112,10 @@ check_no_alarm() {
     fail=1
 }
 
+# allow <package>: the user allows it its calendar (the shared store).
+allow() {
+    printf '[app."%s"]\ncalendar = "allow"\n' "$1" >> "$DROIDUIN_ROOT/data/system/permissions.toml"
+}
 storages() {
     cut -f1,7 "$DROIDUIN_ROOT/data/system/packages.list" 2> /dev/null | grep '^com.android.providers' || true
 }
@@ -127,18 +132,17 @@ reminder_flow() {
         > "$DROIDUIN_ROOT/data/system/settings.toml"
     [ "$caching" = off ] \
         || echo 'background_caching = "on"' >> "$DROIDUIN_ROOT/data/system/settings.toml"
-    # Installed with the app that needs it, and gone with it while it holds nothing.
+    # Not allowed yet (new requests get Allow privately: a store of the app's own), an app
+    # brings no Calendar Storage.
     $d install --framework target/framework tests/apks/calendar-b/build/calendar-b.apk > /dev/null 2>&1
-    # Only Calendar Storage: no app here needs contacts.
-    check "$caching: preinstalled" "com.android.providers.calendar	droiduin-preinstalled" "$(storages)"
-    uninstalled=$($d uninstall com.example.calendar.b < /dev/null 2>&1)
-    check "$caching: empty storage removed" "Uninstalled com.example.calendar.b
-Removed Calendar Storage: no app uses it and it held no data
---" "$uninstalled
---$(storages)"
+    check "$caching: not allowed: no storage" "" "$(storages)"
+    $d uninstall com.example.calendar.b < /dev/null > /dev/null 2>&1
     $d install --framework target/framework tests/apks/calendar-a/build/calendar-a.apk > /dev/null 2>&1
     $d install --framework target/framework tests/apks/calendar-b/build/calendar-b.apk > /dev/null 2>&1
-    check "$caching: preinstalled again" "com.android.providers.calendar	droiduin-preinstalled" "$(storages)"
+    # Allowed, the first one's start installs it (only Calendar Storage: no app here needs
+    # contacts).
+    allow com.example.calendar.a
+    allow com.example.calendar.b
 
     timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
         com.example.calendar.b > "$t/b-$caching.log" 2>&1 &
@@ -148,6 +152,7 @@ Removed Calendar Storage: no app uses it and it held no data
         kill -0 "$bpid" 2> /dev/null || break
         sleep 0.5
     done
+    check "$caching: preinstalled" "com.android.providers.calendar	droiduin-preinstalled" "$(storages)"
     check "$caching: calendar-b ready" "D/CalB: storage enabled=true system=true privileged=true own=false provider=com.android.providers.calendar,android.permission.READ_CALENDAR calendars=0 write=SecurityException type=vnd.android.cursor.dir/event db=false
 D/CalB: ready" "$(grep -e '^D/CalB: storage' -e '^D/CalB: ready' "$t/b-$caching.log")"
 
@@ -208,6 +213,7 @@ timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
     com.example.calendar.b > "$t/b-denied.log" 2>&1 || true
 check "denied" "D/CalB: storage enabled=true system=true privileged=true own=false read=SecurityException" \
     "$(grep '^D/CalB: ' "$t/b-denied.log")"
+allow com.example.calendar.b
 
 # The reminder deleted: its next alarm goes with it.
 timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \

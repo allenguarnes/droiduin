@@ -39,6 +39,7 @@ mod ago;
 mod app_list;
 mod apps;
 mod brand;
+mod calendar_move;
 mod components;
 mod device;
 mod diagnostics;

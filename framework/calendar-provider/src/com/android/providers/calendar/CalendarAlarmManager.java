@@ -499,8 +499,9 @@ public class CalendarAlarmManager {
      * {@code alarmTime}, if one is set.
      */
     private void cancelReminderAlarm(long alarmTime) {
-        Intent intent = new Intent(CalendarContract.ACTION_EVENT_REMINDER);
-        intent.setData(ContentUris.withAppendedId(CalendarContract.CONTENT_URI, alarmTime));
+        // The intent CalendarAlerts.scheduleAlarm set it with (an app's private store's aims
+        // at its own receiver).
+        Intent intent = droiduin.app.PrivateCalendar.reminderIntent(mContext, alarmTime);
         PendingIntent pending = PendingIntent.getBroadcast(mContext, 0, intent,
                 PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
         if (pending != null) {

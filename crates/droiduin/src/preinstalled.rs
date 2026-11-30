@@ -1,6 +1,8 @@
 //! Installs and removes Droiduin's preinstalled system packages (`prefix::preinstalled`,
 //! Calendar and Contacts Storage) in the prefix, only while an installed app needs them
-//! (`prefix::preinstalled::needed`): each APK the framework directory ships (`priv-app/`,
+//! (`prefix::preinstalled::needed`, counting only the permissions that reach a shared store:
+//! an app allowed its calendar privately has a store of its own, `framework/calendar-provider`'s
+//! `PrivateStore`, and needs no Calendar Storage): each APK the framework directory ships (`priv-app/`,
 //! built by `framework/res/build.sh`), installed by Droiduin's own installer when an app
 //! needs it and it isn't installed or the installed copy differs (Droiduin was updated).
 //! `install`, `run` and `setup` call [`ensure`]; one no app needs is removed there only while
@@ -9,10 +11,8 @@
 //! whether to keep it. A framework directory without them (an older build) installs nothing.
 
 use std::{
-    ffi::CString,
     fs,
     io::{BufRead as _, IsTerminal as _, Write as _},
-    os::unix::ffi::OsStrExt as _,
     path::Path,
 };
 
@@ -22,7 +22,7 @@ use prefix::{
     preinstalled,
 };
 
-use crate::Result;
+use crate::{Result, provider_db::Db};
 
 /// The databases and tables holding the user's data in each preinstalled package's
 /// `databases/` dir.
@@ -41,19 +41,20 @@ const DATA: [(&str, &[(&str, &str)]); 2] = [
     ),
 ];
 
-/// Installs the preinstalled packages an installed app (or the app about to run, which
-/// requests `also`) needs and `prefix` lacks or has older copies of, from `framework`;
+/// Installs the preinstalled packages an installed app (or the app about to run, whose
+/// permissions reaching a shared store are `also`, [`shared_uses`]) needs and `prefix` lacks or has older copies of, from `framework`;
 /// removes those no app needs that hold no data; then enables the login unit only while an
 /// installed package receives `BOOT_COMPLETED` (`setup::sync_boot_unit`). Failures are
 /// warnings: an app's start or install goes on without them.
 pub(crate) fn ensure(prefix: &Prefix, framework: &Path, also: &[String]) {
     let installed = packages::read(&prefix.packages_list()).unwrap_or_default();
+    let permissions = user_permissions(prefix);
     for (package, apk) in preinstalled::PACKAGES {
         let present = installed
             .iter()
             .any(|p| p.name == package && preinstalled::is(&p.name, p.installer.as_deref()));
         let needed = preinstalled::needed_by(package, also)
-            || preinstalled::needed(package, &installed, |p| uses(prefix, p));
+            || preinstalled::needed(package, &installed, |p| uses(prefix, &permissions, p));
         if !needed && (!present || holds_data(prefix, package)) {
             continue;
         }
@@ -71,39 +72,59 @@ pub(crate) fn ensure(prefix: &Prefix, framework: &Path, also: &[String]) {
             }
             continue;
         }
-        let source = framework.join(apk);
-        let Ok(new) = fs::read(&source) else {
-            continue;
-        };
-        if current(prefix, package, &new) {
-            continue;
-        }
-        let (framework, source) = (framework.to_string_lossy(), source.to_string_lossy());
-        let args = [
-            "install",
-            "--installer",
-            preinstalled::INSTALLER,
-            "--framework",
-            &framework,
-            &source,
-        ];
-        if let Err(e) = crate::install::cli(&args) {
+        if let Err(e) = install(prefix, framework, package, apk) {
             eprintln!("W/droiduin: {package} not installed: {e}");
         }
     }
     crate::setup::sync_boot_unit(prefix);
 }
 
-/// After the uninstall of an app that requested `app_uses`: each installed preinstalled
-/// package it needed that no installed app needs now is removed when it holds no data; one
+/// Installs preinstalled package `package` from `framework` (its APK there `apk`) unless the
+/// prefix has this copy already; a framework directory without it installs nothing.
+fn install(prefix: &Prefix, framework: &Path, package: &str, apk: &str) -> Result<()> {
+    let source = framework.join(apk);
+    let Ok(new) = fs::read(&source) else {
+        return Ok(());
+    };
+    if current(prefix, package, &new) {
+        return Ok(());
+    }
+    let (framework, source) = (framework.to_string_lossy(), source.to_string_lossy());
+    let args = [
+        "install",
+        "--installer",
+        preinstalled::INSTALLER,
+        "--framework",
+        &framework,
+        &source,
+    ];
+    crate::install::cli(&args)
+}
+
+/// Installs Calendar Storage now, whether an app is allowed it yet or not: moving an app's
+/// calendars into it (`crate::calendar_stores`). Then `ensure` keeps it while it holds them.
+pub(crate) fn install_calendar_storage(prefix: &Prefix, framework: &Path) -> Result<()> {
+    let (package, apk) = preinstalled::PACKAGES[0];
+    let _lock = lock(prefix)?;
+    install(prefix, framework, package, apk)?;
+    match current(prefix, package, &fs::read(framework.join(apk))?) {
+        true => Ok(()),
+        false => Err(format!("{package} is not installed").into()),
+    }
+}
+
+/// After the uninstall of an app whose permissions reaching a shared store were `app_uses`
+/// ([`shared_uses`], taken before its answers went): each installed preinstalled package it
+/// needed that no installed app needs now is removed when it holds no data; one
 /// that holds data is kept or removed (with its data) as the user answers when stdin is a
 /// terminal, else kept, with how to remove it (the hub asks in its own window).
 pub(crate) fn released(prefix: &Prefix, app_uses: &[String]) -> Result<()> {
     let installed = packages::read(&prefix.packages_list())?;
+    let permissions = user_permissions(prefix);
     let unneeded = installed.iter().filter(|p| {
         preinstalled::is(&p.name, p.installer.as_deref())
             && preinstalled::needed_by(&p.name, app_uses)
-            && !preinstalled::needed(&p.name, &installed, |p| uses(prefix, p))
+            && !preinstalled::needed(&p.name, &installed, |p| uses(prefix, &permissions, p))
     });
     for p in unneeded {
         if !holds_data(prefix, &p.name) {
@@ -140,8 +161,9 @@ pub(crate) fn released(prefix: &Prefix, app_uses: &[String]) -> Result<()> {
 /// then).
 pub(crate) fn needed(prefix: &Prefix, package: &str) -> Result<bool> {
     let installed = packages::read(&prefix.packages_list())?;
+    let permissions = user_permissions(prefix);
     Ok(preinstalled::needed(package, &installed, |p| {
-        uses(prefix, p)
+        uses(prefix, &permissions, p)
     }))
 }
 
@@ -151,9 +173,24 @@ fn remove(package: &str) -> Result<()> {
     crate::install::cli(&["uninstall", package])
 }
 
-/// The permissions installed package `p` requests (its component index).
-fn uses(prefix: &Prefix, p: &Package) -> Vec<String> {
-    system::index::Index::read(&prefix.app_dir(&p.name)).uses
+/// The permissions installed package `p` requests (its component index) that reach a shared
+/// store, as the user's `permissions` answer.
+fn uses(prefix: &Prefix, permissions: &settings::Permissions, p: &Package) -> Vec<String> {
+    permissions.shared_store_uses(
+        &p.name,
+        system::index::Index::read(&prefix.app_dir(&p.name)).uses,
+    )
+}
+
+/// Of the permissions `uses` that `package` requests, those reaching a shared store, as the
+/// user answers now (`Permissions::shared_store_uses`).
+pub(crate) fn shared_uses(prefix: &Prefix, package: &str, uses: Vec<String>) -> Vec<String> {
+    user_permissions(prefix).shared_store_uses(package, uses)
+}
+
+/// The prefix's permission answers (none when unreadable).
+fn user_permissions(prefix: &Prefix) -> settings::Permissions {
+    settings::Permissions::load(&settings::permissions_path(&prefix.root)).unwrap_or_default()
 }
 
 /// The lock that keeps installs and removals of preinstalled packages one at a time.
@@ -187,89 +224,24 @@ fn holds_data(prefix: &Prefix, package: &str) -> bool {
 /// Whether table `table` of database `db` has a row: `Some(false)` also without the file or
 /// the table, `None` when it can't be read.
 fn has_rows(db: &Path, table: &str) -> Option<bool> {
-    use libsqlite3_sys as ffi;
     if !db.exists() {
         return Some(false);
     }
-    let path = CString::new(db.as_os_str().as_bytes()).ok()?;
-    let mut conn = std::ptr::null_mut();
-    // SAFETY: `path` is a valid C string and `conn` an out-pointer; the connection, even a
-    // failed open's, is closed below.
-    let opened = unsafe {
-        ffi::sqlite3_open_v2(
-            path.as_ptr(),
-            &mut conn,
-            ffi::SQLITE_OPEN_READONLY,
-            std::ptr::null(),
-        )
-    };
-    let found = (opened == ffi::SQLITE_OK)
-        .then(|| {
-            // The table is one of [`DATA`]'s names: no quoting needed.
-            let exists =
-                format!("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '{table}'");
-            match row(conn, &exists)? {
-                false => Some(false),
-                true => row(conn, &format!("SELECT 1 FROM {table} LIMIT 1")),
-            }
-        })
-        .flatten();
-    // SAFETY: `conn` came from sqlite3_open_v2 (null is a no-op) and is closed once.
-    unsafe { ffi::sqlite3_close(conn) };
-    found
-}
-
-/// Whether query `sql` on `conn` returns a row; `None` on an error.
-fn row(conn: *mut libsqlite3_sys::sqlite3, sql: &str) -> Option<bool> {
-    use libsqlite3_sys as ffi;
-    let sql = CString::new(sql).ok()?;
-    let mut stmt = std::ptr::null_mut();
-    // SAFETY: `conn` is an open connection, `sql` a valid C string and `stmt` an out-pointer;
-    // the statement is finalized below.
-    unsafe {
-        if ffi::sqlite3_prepare_v2(conn, sql.as_ptr(), -1, &mut stmt, std::ptr::null_mut())
-            != ffi::SQLITE_OK
-        {
-            ffi::sqlite3_finalize(stmt);
-            return None;
-        }
-        let rc = ffi::sqlite3_step(stmt);
-        ffi::sqlite3_finalize(stmt);
-        match rc {
-            ffi::SQLITE_ROW => Some(true),
-            ffi::SQLITE_DONE => Some(false),
-            _ => None,
-        }
+    let db = Db::open(db)?;
+    if !db.has_table(table)? {
+        return Some(false);
     }
+    // The table is one of [`DATA`]'s names: no quoting needed.
+    Some(
+        db.first(&format!("SELECT 1 FROM {table} LIMIT 1"), &[])?
+            .is_some(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Runs `sql` on database `db`, created if missing.
-    fn exec(db: &Path, sql: &std::ffi::CStr) {
-        use libsqlite3_sys as ffi;
-        let path = CString::new(db.as_os_str().as_bytes()).unwrap();
-        let mut conn = std::ptr::null_mut();
-        // SAFETY: valid C strings and out-pointer; the connection is closed.
-        unsafe {
-            let flags = ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE;
-            assert_eq!(
-                ffi::sqlite3_open_v2(path.as_ptr(), &mut conn, flags, std::ptr::null()),
-                ffi::SQLITE_OK
-            );
-            let rc = ffi::sqlite3_exec(
-                conn,
-                sql.as_ptr(),
-                None,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-            ffi::sqlite3_close(conn);
-            assert_eq!(rc, ffi::SQLITE_OK);
-        }
-    }
+    use crate::provider_db::tests::exec;
 
     #[test]
     fn holds_data_only_with_rows() {
@@ -284,11 +256,11 @@ mod tests {
         let dbs = prefix.data_dir(calendar).join("databases");
         fs::create_dir_all(&dbs).unwrap();
         let db = dbs.join("calendar.db");
-        exec(&db, c"CREATE TABLE Calendars (_id INTEGER)");
+        exec(&db, "CREATE TABLE Calendars (_id INTEGER)");
         assert!(!holds_data(&prefix, calendar), "no Events table");
-        exec(&db, c"CREATE TABLE Events (_id INTEGER)");
+        exec(&db, "CREATE TABLE Events (_id INTEGER)");
         assert!(!holds_data(&prefix, calendar), "empty tables");
-        exec(&db, c"INSERT INTO Events VALUES (1)");
+        exec(&db, "INSERT INTO Events VALUES (1)");
         assert!(holds_data(&prefix, calendar), "an event");
         fs::write(&db, b"not a database").unwrap();
         assert!(holds_data(&prefix, calendar), "unreadable: kept");

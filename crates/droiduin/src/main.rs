@@ -25,6 +25,7 @@ mod audio;
 mod broker;
 mod bundle;
 mod bus_thread;
+mod calendar_stores;
 mod camera;
 mod cds;
 mod components;
@@ -61,6 +62,7 @@ mod playback;
 mod preinstalled;
 mod print;
 mod proc_view;
+mod provider_db;
 mod redact;
 mod run;
 mod sandbox;
@@ -93,6 +95,8 @@ fn self_exe() -> std::io::Result<std::path::PathBuf> {
 const USAGE: &str = "usage:
   droiduin --version | -V
   droiduin accounts [list | remove <type> <name>]
+  droiduin calendar <package>
+  droiduin calendar move [--framework <dir>] <package> private|shared
   droiduin clear-data <package>
   droiduin demo-window
   droiduin doctor [--fix] [--json]
@@ -124,6 +128,13 @@ that start is for, in place of the main one.
 
 accounts lists the accounts apps added (type, a tab, name; one per line), or removes one,
 through droiduin-system's account manager (secrets included).
+
+calendar prints how many calendars and events of an app are in the shared calendar store
+(Calendar Storage, which every app allowed its calendar sees; the line shared <calendars>
+<events>) and in its private one, the store it has when allowed its calendar privately
+(private <calendars> <events>). Changing the app's answer switches which one it sees;
+calendar move moves its calendars, with their events, into the other one, stopping the app
+first.
 
 microg device-check turns microG's Google device check on or off, or prints which it is: on,
 microG downloads and runs Google's device-checking code (DroidGuard, SafetyNet) and registers
@@ -187,6 +198,7 @@ fn main() {
             Ok(())
         }
         Some("accounts") => accounts::run(&args[1..]),
+        Some("calendar") => calendar_stores::run(&args[1..]),
         // Internal: `run` starts it in the background.
         Some("aot-cache") => cds::create(&args[1..]),
         // Internal: `setup` and `run` start it in the background.

@@ -102,7 +102,7 @@ pub(crate) fn ask_permission(
         .collect();
     let message = format!("Allow {app} to {}?", action(group));
     let hint = if choices.contains(&Grant::Private) {
-        private_hint(group)
+        hint(group)
     } else {
         ""
     };
@@ -122,6 +122,14 @@ pub(crate) fn ask_permission(
         _ => answer,
     };
     settings::update_permissions(&path, |p| p.set_grant(package, group, Some(stored)))?;
+    if stored == Grant::Allow && group.has_private_store() {
+        // The shared store is installed only while an app is allowed it: the app uses it now.
+        let framework = std::env::var_os(crate::install::FRAMEWORK_ENV);
+        match prefix.framework_dir(framework.as_deref().map(Path::new)) {
+            Ok(framework) => crate::preinstalled::ensure(prefix, &framework, &[]),
+            Err(e) => eprintln!("W/droiduin: {e}"),
+        }
+    }
     Ok(Some(stored))
 }
 
@@ -756,9 +764,14 @@ fn action(group: Group) -> &'static str {
     }
 }
 
-/// What "Allow privately" gives the app, under the message.
-fn private_hint(group: Group) -> &'static str {
+/// What "Allow privately" (and, for a group with a store of Droiduin's own, "Allow") gives
+/// the app, under the message.
+fn hint(group: Group) -> &'static str {
     match group {
+        Group::Calendar => {
+            "Allow: it shares Droiduin’s calendar with your other allowed apps, never your \
+             desktop’s.\nAllow privately: a calendar of its own that no other app sees."
+        }
         Group::Location => {
             "Allow privately: the app sees a place you pick in Droiduin Hub, not where you are."
         }

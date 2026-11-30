@@ -288,14 +288,15 @@ pub(crate) fn record_access(group: Group) -> io::Result<()> {
     settings::AccessLog::record(&path, package, group, ms)
 }
 
-/// The groups the app held in `prev` and no longer holds in `next`. Storage and location
-/// that go from Allow to Allow privately count too: the sandbox opened for them at launch.
-fn revoked(prev: &Permissions, next: &Permissions) -> Vec<Group> {
-    let Some(package) = package() else {
-        return Vec::new();
-    };
+/// The groups app `package` held in `prev` and no longer holds in `next`. Storage and location
+/// that go from Allow to Allow privately count too: the sandbox opened for them at launch;
+/// and a group with a private store (the calendar) going between Allow and Allow privately
+/// either way: the app sees the other store from its next start, as Android kills an app
+/// whose permission is revoked.
+fn revoked(package: &str, prev: &Permissions, next: &Permissions) -> Vec<Group> {
     let held = |p: &Permissions, g| p.grant(package, g).is_some_and(Grant::is_granted);
     let allowed = |p: &Permissions, g| p.grant(package, g) == Some(Grant::Allow);
+    let private = |p: &Permissions, g| p.grant(package, g) == Some(Grant::Private);
     Group::ALL
         .into_iter()
         .filter(|&g| {
@@ -304,6 +305,10 @@ fn revoked(prev: &Permissions, next: &Permissions) -> Vec<Group> {
                 || (g.choices().contains(&Grant::Private)
                     && allowed(prev, g)
                     && !allowed(next, g))
+                // Allow privately -> Allow swaps the app's own store for the shared one.
+                || (g.has_private_store()
+                    && private(prev, g)
+                    && allowed(next, g))
         })
         .collect()
 }
@@ -336,7 +341,9 @@ fn on_change(next: &Snapshot) {
                         .is_some_and(|p| prev.permissions.locales(p) != next.permissions.locales(p))
                         .then(Vec::new)
                 },
-                revoked(&prev.permissions, &next.permissions),
+                package().map_or_else(Vec::new, |p| {
+                    revoked(p, &prev.permissions, &next.permissions)
+                }),
                 package().is_some_and(|p| prev.permissions.device(p) != next.permissions.device(p)),
                 http_proxy_changed(&prev.permissions, &next.permissions),
             ),
@@ -439,4 +446,33 @@ fn notify(vm: &JavaVM, changed: &[(Namespace, String)]) -> jni::errors::Result<(
         env.exception_clear()?;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_calendar_stores_restarts_the_app() {
+        let with = |calendar: Option<Grant>, location: Option<Grant>| {
+            let mut p = Permissions::default();
+            p.set_grant("a.b", Group::Calendar, calendar);
+            p.set_grant("a.b", Group::Location, location);
+            p
+        };
+        let (allow, private) = (Some(Grant::Allow), Some(Grant::Private));
+        // Either way between the shared and the private calendar store.
+        assert_eq!(
+            revoked("a.b", &with(private, None), &with(allow, None)),
+            [Group::Calendar]
+        );
+        assert_eq!(
+            revoked("a.b", &with(allow, None), &with(private, None)),
+            [Group::Calendar]
+        );
+        // Allow privately to Allow is no revocation for a group with stand-in data.
+        assert!(revoked("a.b", &with(None, private), &with(None, allow)).is_empty());
+        // A first answer takes nothing back.
+        assert!(revoked("a.b", &with(None, None), &with(allow, None)).is_empty());
+    }
 }

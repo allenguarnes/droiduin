@@ -2,8 +2,9 @@
 //! that apps expect to find, built with the framework (`framework/res/build.sh`) and
 //! installed by `droiduin` itself (`crates/droiduin/src/preinstalled.rs`) once an installed app
 //! needs them ([`needed`]), not in every prefix.
-//! Calendar Storage, which serves `com.android.calendar` to every app from one database of
-//! its own, and Contacts Storage, which serves `com.android.contacts` (and the legacy
+//! Calendar Storage, which serves `com.android.calendar` to every app allowed the calendar
+//! from one database of its own (an app allowed it privately has a store of its own
+//! instead), and Contacts Storage, which serves `com.android.contacts` (and the legacy
 //! `contacts`) and `call_log` the same way.
 //!
 //! Like microG's packages (`crate::microg`), their names are reserved: only the installer
@@ -84,7 +85,8 @@ pub fn kept(prefix: &crate::Prefix, package: &str, label: &str) -> String {
 
 /// The jar holding `package`'s code, relative to the framework directory, if it is a
 /// preinstalled package: beside its APK, which has no dex (`framework/build.sh`). No shared
-/// library, so no other app can load it.
+/// library: no app has it on its class path. (The framework loads Calendar Storage's into an
+/// app allowed its calendar privately, as that app's own store: `droiduin.app.PrivateCalendar`.)
 pub fn code_jar(package: &str) -> Option<String> {
     let (_, apk) = PACKAGES.iter().find(|(p, _)| *p == package)?;
     Some(format!("{}.jar", apk.strip_suffix(".apk").unwrap_or(apk)))

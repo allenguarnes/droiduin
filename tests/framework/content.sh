@@ -17,9 +17,9 @@
 # Intent.resolveType through the app's provider, recent search suggestions (a
 # SearchRecentSuggestionsProvider of the app: saved, suggested, cleared), Android's built-in providers (contract URIs;
 # empty cursors with the default or requested columns; contract MIME types; writes dropped;
-# files never found; Calendar Storage and Contacts Storage, real providers in their own
-# processes, refuse the app's calendar reads with its calendar permission denied and its call
-# log reads without the permission, and give its empty contacts), DocumentsContract URI helpers, Parcel round trips (ComponentName, Intent
+# files never found; Contacts Storage, a real provider in its own process, refuses the app's
+# call log reads without the permission and gives its empty contacts; with its calendar denied
+# and no app allowed it, there is no Calendar Storage: no calendar provider at all), DocumentsContract URI helpers, Parcel round trips (ComponentName, Intent
 # with extras, ActivityInfo), PackageItemInfo labels and icons, UrlQuerySanitizer, CursorWindow's
 # hidden sCursorWindowSize raised by reflection, IntentFilter matching and in-process
 # broadcasts (normal, ordered with priorities one after the other in send order, abort, result
@@ -84,8 +84,8 @@ D/Content: fillIn plain=311 act x:/y [C] pkg=p cmp=null id=id bounds=[1,2][3,4] 
 D/Content: type content=vnd.content/item explicit=text/plain file=null ifNeeded=vnd.content/item,null
 D/Content: recentSuggestions suggested=lofi beats cleared=true
 D/Content: providers uris unset=0 content://com.android.contacts/contacts content://com.android.contacts/data/phones content://call_log/calls?allow_voicemails=true content://media/external/images/media content://media/external/file/3 content://media/external/audio/playlists/2/members internal content://com.android.calendar/instances/when content://sms/inbox content://com.android.contacts/contacts/lookup/key/4
-D/Content: providers query contacts=0,true phones=0,true lookup=0,true calls=SecurityException images=0,true words=0,true events=SecurityException blocked=0,true sms=0,true
-D/Content: providers projection=[_id, word, custom] first=false types=vnd.android.cursor.dir/contact,vnd.android.cursor.item/contact,vnd.android.cursor.item/calls,vnd.android.cursor.dir/phone_v2,vnd.android.cursor.dir/image,vnd.android-dir/sms,vnd.android.cursor.dir/event insert=null update=0 delete=0 bulk=0 file=FileNotFound unknown=null blockedOk=false
+D/Content: providers query contacts=0,true phones=0,true lookup=0,true calls=SecurityException images=0,true words=0,true events=null blocked=0,true sms=0,true
+D/Content: providers projection=[_id, word, custom] first=false types=vnd.android.cursor.dir/contact,vnd.android.cursor.item/contact,vnd.android.cursor.item/calls,vnd.android.cursor.dir/phone_v2,vnd.android.cursor.dir/image,vnd.android-dir/sms,null insert=null update=0 delete=0 bulk=0 file=FileNotFound unknown=null blockedOk=false
 D/Content: documents doc=content://com.x.docs/document/root%3Aa%20b id=root:a b tree=content://com.x.docs/tree/root%3A/document/root%3Ac treeId=root:,root:c isTree=true,false children=content://com.x.docs/document/d/children search=q x root=r isDocument=false bad=IllegalArgument
 D/Content: parcels cn=true null=null intent=true act.X x://y/z [cat.A] flags=10000000 extras=str,7,true selector=act.SEL activity=com.example.content.MainActivity,true,-1 left=0
 D/Content: labels app=Content activity=Content bare=com.example.content icon=true,true logo=null

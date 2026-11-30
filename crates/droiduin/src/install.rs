@@ -654,8 +654,12 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     // Android kills the app and drops its alarms and PendingIntents with it; this also frees
     // its uid for the next install.
     crate::stop::force_stop(&prefix, package)?;
-    // For the storages it alone needed (`preinstalled::released`).
-    let uses = system::index::Index::read(&app_dir).uses;
+    // For the storages it alone needed (`preinstalled::released`), while its answers stand.
+    let uses = crate::preinstalled::shared_uses(
+        &prefix,
+        package,
+        system::index::Index::read(&app_dir).uses,
+    );
     let listed = packages::update(&prefix.packages_list(), |installed| {
         let before = installed.len();
         installed.retain(|p| &p.name != package);
