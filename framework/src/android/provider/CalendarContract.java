@@ -2603,8 +2603,9 @@ public final class CalendarContract {
                 manager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
             }
 
-            Intent intent = new Intent(ACTION_EVENT_REMINDER);
-            intent.setData(ContentUris.withAppendedId(CalendarContract.CONTENT_URI, alarmTime));
+            // Droiduin: in an app allowed its calendar privately, its own store's receiver
+            // gets it and passes it on to the app (droiduin.app.PrivateCalendar).
+            Intent intent = droiduin.app.PrivateCalendar.reminderIntent(context, alarmTime);
             intent.putExtra(ALARM_TIME, alarmTime);
             intent.setFlags(Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND);
 

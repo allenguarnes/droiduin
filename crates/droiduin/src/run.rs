@@ -126,6 +126,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let (mut log, mut detailed, mut background, mut args) = (false, false, false, args);
     let mut process = None;
     let mut isolated = None;
+    let mut calendar_move = None;
     while let [flag, rest @ ..] = args {
         match (flag.as_str(), rest) {
             ("--isolated", [uid, name, rest @ ..]) => {
@@ -142,6 +143,13 @@ pub fn run(args: &[String]) -> Result<()> {
             ("--background", _) => background = true,
             ("--process", [name, rest @ ..]) => {
                 process = Some(name.clone());
+                args = rest;
+                continue;
+            }
+            // Internal (`droiduin calendar move`): no window, none of the app's code.
+            ("--calendar-move", [to, rest @ ..]) => {
+                calendar_move = Some(to.clone());
+                background = true;
                 args = rest;
                 continue;
             }
@@ -166,6 +174,9 @@ pub fn run(args: &[String]) -> Result<()> {
         if let Some(i) = &isolated {
             let opts = ["--isolated".to_owned(), i.uid.to_string(), i.name.clone()];
             intent.args.extend(opts);
+        }
+        if let Some(to) = calendar_move {
+            intent.args = vec!["--calendar-move".to_owned(), to];
         }
     }
     let mut prefix = Prefix::from_env()?;
@@ -202,7 +213,12 @@ pub fn run(args: &[String]) -> Result<()> {
     if !prefix::preinstalled::is_reserved(&manifest.package)
         && let Ok(framework) = prefix.framework_dir(vm_args.framework.as_deref())
     {
-        crate::preinstalled::ensure(&prefix, &framework, &manifest.permissions);
+        let uses = crate::preinstalled::shared_uses(
+            &prefix,
+            &manifest.package,
+            manifest.permissions.clone(),
+        );
+        crate::preinstalled::ensure(&prefix, &framework, &uses);
     }
     let activity = match (manifest.activity.clone(), background) {
         (Some(activity), _) => activity,

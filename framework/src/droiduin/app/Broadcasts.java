@@ -16,7 +16,8 @@ import java.util.ArrayList;
  * a time by descending filter priority, carry the result along, stop on abort, and end at the
  * result receiver. The app's enabled manifest {@code <receiver>}s take part too: a new
  * instance per delivery, given the Application as context, as Android starts them. An
- * explicit intent (with a component) reaches only that manifest receiver. The only system
+ * explicit intent (with a component) reaches only that manifest receiver, or the alarm
+ * receiver of the app's private calendar ({@link PrivateCalendar}). The only system
  * senders are the framework's own services (network, Wi-Fi); broadcasts such as
  * {@code BOOT_COMPLETED} never arrive.
  *
@@ -43,6 +44,9 @@ public final class Broadcasts {
             if (receiver != null) {
                 return receiver;
             }
+            if (sCalendarAlarms && PrivateCalendar.RECEIVER.equals(manifest)) {
+                return new PrivateCalendar.AlarmReceiver();
+            }
             try {
                 return AppFactory.receiver(context.getClassLoader(), manifest, intent);
             } catch (ReflectiveOperationException e) {
@@ -56,6 +60,8 @@ public final class Broadcasts {
     /** The manifest receivers: one registration per intent filter (or none, if explicit only). */
     private static final ArrayList<Registration> sManifest = new ArrayList<>();
     private static final ArrayList<Registration> sExplicit = new ArrayList<>();
+    /** The private calendar's alarm receiver takes part ({@link #registerManifest}). */
+    private static volatile boolean sCalendarAlarms;
     /** The sticky intents, in the order first sent. */
     private static final ArrayList<Intent> sSticky = new ArrayList<>();
 
@@ -72,12 +78,20 @@ public final class Broadcasts {
                     sManifest.add(new Registration(null, f, app, main, e.info.name));
                 }
             }
+            // The alarms of the app's private calendar, which name Calendar Storage's receiver
+            // in the app's package (PrivateCalendar); not in Calendar Storage, whose own it is.
+            if (PrivateCalendar.requested() && sExplicit.stream()
+                    .noneMatch(r -> PrivateCalendar.RECEIVER.equals(r.manifest))) {
+                sExplicit.add(new Registration(null, null, app, main, PrivateCalendar.RECEIVER));
+                sCalendarAlarms = true;
+            }
         }
     }
 
     /** Whether manifest receiver {@code r} is enabled now (the package manager can change it). */
     private static boolean enabled(Registration r) {
-        if (r.manifest == null) {
+        if (r.manifest == null
+                || sCalendarAlarms && PrivateCalendar.RECEIVER.equals(r.manifest)) {
             return true;
         }
         try {

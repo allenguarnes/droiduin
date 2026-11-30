@@ -111,6 +111,11 @@ public final class Launcher {
 
     /** The launch option of a start in the background ({@code droiduin run --background}). */
     private static final String BACKGROUND = "--background";
+    /**
+     * The launch option of {@code droiduin calendar move} ({@code droiduin run
+     * --calendar-move private|shared}): the app's calendars move, then the process ends.
+     */
+    private static final String CALENDAR_MOVE = "--calendar-move";
 
     /** What a later task needs (the process's first one may end; see {@link #openTask}). */
     private record AppState(AppAccess access, String packageName, String apkPath, File dataDir,
@@ -874,6 +879,20 @@ public final class Launcher {
         }
     }
 
+    /**
+     * Moves the app's calendars to its private store ({@code private}) or the shared one
+     * ({@code shared}), printing what moved; a failure ends the process with status 1.
+     */
+    private static void moveCalendars(android.content.Context context, String to) {
+        try {
+            System.out.println(PrivateCalendar.move(context, "private".equals(to)));
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Moving the calendars failed", e);
+            System.out.println("Moving the calendars failed: " + e.getMessage());
+            Processes.end(1);
+        }
+    }
+
     private static void start(String[] args, long start)
             throws ReflectiveOperationException, java.io.IOException {
         final String packageName = args[0];
@@ -921,6 +940,12 @@ public final class Launcher {
                         return resources.loadSystem();
                     }
                 });
+        if (args.length > 9 && CALENDAR_MOVE.equals(args[8])) {
+            // Before the app's class loader is made: none of its code runs.
+            moveCalendars(new ContextImpl(packageName, apkPath, dataDir, ownLoader, mainLooper,
+                    resources), args[9]);
+            return;
+        }
         // The window comes first: its configure sets the density that inflation uses.
         droiduin.display.Window window = headless || background ? null
                 : droiduin.display.Window.open(title(label, packageName, resources),

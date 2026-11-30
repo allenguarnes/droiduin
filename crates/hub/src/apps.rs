@@ -61,7 +61,7 @@ use prefix::{
 
 use crate::{
     app_list::{self, Choice, Filter, Sort, View},
-    documents,
+    calendar_move, documents,
     install_prompt::{self, Prompt},
     paths,
     prefs::Prefs,
@@ -155,6 +155,8 @@ pub struct AppsPage {
     /// Storages (Calendar, Contacts) holding data that no app uses since an uninstall, which the
     /// user is asked to keep or remove: package, label and what it keeps.
     released: Vec<(String, SharedString, SharedString)>,
+    /// The open app's calendars in each of its stores, once read (apps using the calendar).
+    calendars: Option<(String, calendar_move::Stores)>,
 }
 
 /// How wide an app's card is in the grid view.
@@ -217,6 +219,7 @@ impl AppsPage {
             output: None,
             uninstalling: None,
             released: Vec::new(),
+            calendars: None,
             window_size,
             ram_mb: settings::heap::ram_mb(),
             listed: RefCell::default(),
@@ -277,7 +280,62 @@ impl AppsPage {
         self.read_links(package);
         self.files = crate::open_by_default::Files::read(package, None);
         self.pinned = crate::pinned_shortcuts::read(package);
+        self.calendars = None;
+        self.read_calendars(package, cx);
         cx.notify();
+    }
+
+    /// Reads `package`'s calendar stores in the background, when it uses the calendar.
+    fn read_calendars(&mut self, package: &str, cx: &mut Context<Self>) {
+        let declared = self
+            .prefs
+            .read(cx)
+            .permissions()
+            .apps
+            .get(package)
+            .is_some_and(|a| a.declared.contains(&settings::Group::Calendar));
+        if !declared {
+            return;
+        }
+        let package = package.to_owned();
+        cx.spawn(async move |this, cx| {
+            let read = package.clone();
+            let stores = cx
+                .background_executor()
+                .spawn(async move { calendar_move::Stores::read(&read) })
+                .await;
+            _ = this.update(cx, |p, cx| {
+                if p.selected.as_deref() == Some(&package)
+                    && let Some(stores) = stores
+                {
+                    p.calendars = Some((package, stores));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Asks, then moves `p`'s calendars into its private store (`to_private`) or the shared one.
+    fn confirm_calendar_move(
+        &mut self,
+        p: &Package,
+        to_private: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, stores)) = self.calendars.as_ref().filter(|(n, _)| *n == p.name) else {
+            return;
+        };
+        let this = cx.entity();
+        let (name, label) = (p.name.clone(), p.label.clone());
+        calendar_move::confirm(&p.label, stores, to_private, window, cx, move |cx| {
+            eprintln!("hub: moving {name}'s calendars (to private: {to_private})");
+            let title = format!("Moving {label}'s calendars…");
+            let to = if to_private { "private" } else { "shared" };
+            let args = vec!["calendar".into(), "move".into(), name.clone(), to.into()];
+            this.update(cx, |p, cx| p.run_cli(title, args, cx));
+        });
     }
 
     /// The Remove of `package`'s pinned shortcut `shortcut`.
@@ -476,6 +534,7 @@ impl AppsPage {
                 if let Some(package) = p.selected.clone() {
                     p.read_links(&package);
                     p.pinned = crate::pinned_shortcuts::read(&package);
+                    p.read_calendars(&package, cx);
                 }
                 if let Some(uses) = p.uninstalling.take()
                     && outcome == Outcome::Done
@@ -606,7 +665,11 @@ impl AppsPage {
             true => "Removes the add-on.",
             false => "Removes the app and its entry in your app menu.",
         };
-        let uses = system::index::Index::read(&self.prefix.app_dir(&p.name)).uses;
+        // Taken while its answers stand: the uninstall forgets them.
+        let uses = self.prefs.read(cx).permissions().shared_store_uses(
+            &p.name,
+            system::index::Index::read(&self.prefix.app_dir(&p.name)).uses,
+        );
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, keep_data, name) = (this.clone(), keep_data.clone(), name.clone());
             let (label, uses) = (label.clone(), uses.clone());
@@ -1371,13 +1434,26 @@ impl AppsPage {
                     .control(privacy::grant_choice(&self.prefs, &p.name, group, grant))
             }))
         };
+        let moves = self
+            .calendars
+            .as_ref()
+            .filter(|(name, _)| *name == p.name)
+            .and_then(|(_, stores)| {
+                let (this, package) = (cx.entity(), p.clone());
+                calendar_move::card(&p.name, stores, move |to_private, window, cx| {
+                    this.update(cx, |page, cx| {
+                        page.confirm_calendar_move(&package, to_private, window, cx)
+                    })
+                })
+            });
         Some(
             ui::section(
                 "Permissions",
                 "What the app may use. Allowed privately, it sees made-up data instead of yours.",
                 cx,
             )
-            .child(card),
+            .child(card)
+            .children(moves),
         )
     }
 
@@ -1535,7 +1611,12 @@ impl AppsPage {
 fn released(prefix: &Prefix, uses: &[String]) -> Vec<(String, SharedString, SharedString)> {
     use prefix::preinstalled;
     let installed = packages::read(&prefix.packages_list()).unwrap_or_default();
-    let needs = |p: &Package| system::index::Index::read(&prefix.app_dir(&p.name)).uses;
+    let permissions =
+        settings::Permissions::load(&settings::permissions_path(&prefix.root)).unwrap_or_default();
+    let needs = |p: &Package| {
+        let uses = system::index::Index::read(&prefix.app_dir(&p.name)).uses;
+        permissions.shared_store_uses(&p.name, uses)
+    };
     installed
         .iter()
         .filter(|p| {

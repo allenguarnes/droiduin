@@ -516,6 +516,8 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
 
         mDbHelper = (CalendarDatabaseHelper)getDatabaseHelper();
         mDb = mDbHelper.getWritableDatabase();
+        // Droiduin: which app each account's calendars belong to (AccountOwners).
+        AccountOwners.createTable(mDb);
 
         mMetaData = new MetaData(mDbHelper);
         mInstancesHelper = new CalendarInstancesHelper(mDbHelper, mMetaData);
@@ -566,6 +568,10 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
 
             verifyAccounts();
+            // Droiduin: owners for the accounts of the shared store that have none recorded.
+            if (!PrivateStore.isPrivate(mContext)) {
+                AccountOwners.backfill(mDbHelper.getWritableDatabase(), mContext);
+            }
 
             try {
                 doUpdateTimezoneDependentFields();
@@ -2367,6 +2373,9 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
                     values.put(Calendars.CALENDAR_COLOR, color);
                 }
                 id = mDbHelper.calendarsInsert(values);
+                // Droiduin: the account's first calendar makes the caller its owner.
+                AccountOwners.record(mDb, values.getAsString(Calendars.ACCOUNT_NAME),
+                        values.getAsString(Calendars.ACCOUNT_TYPE), getCallingPackage());
                 sendUpdateNotification(id, callerIsSyncAdapter);
                 break;
             case COLORS:
@@ -5168,6 +5177,18 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
         for (Account account : accounts) {
             validAccounts.add(new Account(account.name, account.type));
         }
+        // Droiduin: an app's private store (PrivateStore) sees the app's accounts only: an
+        // account of a type its own authenticators don't manage may just be out of its sight.
+        HashSet<String> ownTypes = null;
+        if (PrivateStore.isPrivate(mContext)) {
+            ownTypes = new HashSet<String>();
+            for (android.accounts.AuthenticatorDescription d
+                    : AccountManager.get(mContext).getAuthenticatorTypes()) {
+                if (mContext.getPackageName().equals(d.packageName)) {
+                    ownTypes.add(d.type);
+                }
+            }
+        }
         ArrayList<Account> accountsToDelete = new ArrayList<Account>();
 
         mDb.beginTransaction();
@@ -5192,7 +5213,9 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
                             && !TextUtils.equals(c.getString(1),
                                     CalendarContract.ACCOUNT_TYPE_LOCAL)) {
                         Account currAccount = new Account(c.getString(0), c.getString(1));
-                        if (!validAccounts.contains(currAccount)) {
+                        if (ownTypes != null && !ownTypes.contains(currAccount.type)) {
+                            validAccounts.add(currAccount);
+                        } else if (!validAccounts.contains(currAccount)) {
                             accountsToDelete.add(currAccount);
                         }
                     }
@@ -5210,7 +5233,8 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
                 // This will be a no-op for accounts without a color palette.
                 mDb.execSQL(SQL_DELETE_FROM_COLORS, params);
             }
-            mDbHelper.getSyncState().onAccountsChanged(mDb, accounts);
+            mDbHelper.getSyncState().onAccountsChanged(mDb,
+                    validAccounts.toArray(new Account[0]));
             mDb.setTransactionSuccessful();
         } finally {
             if (c != null) {
@@ -5246,6 +5270,16 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
     }
 
     
+    /** Droiduin: {@link AccountOwners#OWNED}, the calling app's accounts. */
+    @Override
+    public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+        if (AccountOwners.OWNED.equals(method)) {
+            return AccountOwners.owned(mDbHelper.getWritableDatabase(), mContext,
+                    getCallingPackage(), arg);
+        }
+        return super.call(method, arg, extras);
+    }
+
     protected String getCallingPackageName() {
         if (getCachedCallingPackage() != null) {
             // If the calling package is null, use the best available as a fallback.

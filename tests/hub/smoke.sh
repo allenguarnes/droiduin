@@ -64,6 +64,7 @@
 # and off. `--page play-services` opens the page, and Components at microG's entry once
 # microG is removed.
 # Screenshots: microg*.png, play-services*.png.
+# Run 11 (last): an app's calendar stores; see it below.
 # Run 5: links, in a prefix of its own: two apps whose desktop entries claim
 # examplescheme:, the first the default in mimeapps.list. Make default on the
 # second's page writes it to $XDG_CONFIG_HOME/mimeapps.list, and the Links page
@@ -737,4 +738,41 @@ x-scheme-handler/examplescheme=droiduin-org.example.linkB.desktop"
     cat "$links/config/mimeapps.list" >&2
     exit 1
 }
+# Run 11: an app's calendar stores, in a prefix of its own: org.example.cal, allowed its
+# calendar privately, with a private store holding a calendar and two events (its
+# droiduin-calendar/calendar.db, made here). Its page offers "Move this app's calendars to
+# shared" (counted by `droiduin calendar`), whose Move… is at (973,434); the confirmation's
+# Move at (728,189) runs `droiduin calendar move`, which fails here (the stand-in app has no
+# APK to run; tests/framework/private-calendar.sh moves real ones) and leaves no moving mark.
+cal=$root/calendar
+mkdir -p "$cal/prefix/data/system" "$cal/prefix/data/app/org.example.cal" "$cal/prefix/system" \
+    "$cal/prefix/data/data/org.example.cal/droiduin-calendar" "$cal/xdg"
+printf 'org.example.cal\t1\t1.0\tCal\t/nonexistent.apk\t1\n' > "$cal/prefix/data/system/packages.list"
+printf 'droiduin-components 5\nuses\tandroid.permission.READ_CALENDAR\n' \
+    > "$cal/prefix/data/app/org.example.cal/components"
+printf '[default]\nversion = "2"\n[app."org.example.cal"]\ndeclared = "calendar"\ncalendar = "private"\n' \
+    > "$cal/prefix/data/system/permissions.toml"
+python3 -I -c 'import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.executescript("CREATE TABLE Calendars (_id INTEGER PRIMARY KEY);"
+    "CREATE TABLE Events (_id INTEGER PRIMARY KEY, calendar_id INTEGER, deleted INTEGER);"
+    "INSERT INTO Calendars VALUES (1); INSERT INTO Events VALUES (1, 1, 0), (2, 1, 0);")
+db.commit()' "$cal/prefix/data/data/org.example.cal/droiduin-calendar/calendar.db"
+ln -s "$PWD/target/framework" "$cal/prefix/system/framework"
+cat > "$root/calendar.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: app page org.example.cal"
+wait 2000
+screenshot $root/calendar.png
+click 973 434
+wait 600
+screenshot $root/calendar-move.png
+click 728 189
+wait-log "^hub: moving org.example.cal's calendars .to private: false."
+wait-log "^hub: droiduin calendar: failed" 60000
+EOF
+hub_env="$hub_env DROIDUIN_ROOT=$cal/prefix XDG_DATA_HOME=$cal/xdg"
+run_hub calendar --page app:org.example.cal
+! grep -q moving_calendars "$cal/prefix/data/system/permissions.toml" ||
+    { echo "FAIL: the moving mark stayed" >&2; exit 1; }
 echo "ok: hub smoke"

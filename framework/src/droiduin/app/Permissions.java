@@ -38,6 +38,7 @@ import java.util.Set;
  */
 public final class Permissions {
     private static final String TAG = "Permissions";
+    public static final String CALENDAR = "calendar";
     public static final String CAMERA = "camera";
     public static final String LOCATION = "location";
     public static final String MICROPHONE = "microphone";
