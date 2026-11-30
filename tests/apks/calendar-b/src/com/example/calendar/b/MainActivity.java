@@ -48,8 +48,17 @@ public class MainActivity extends Activity {
         ContentResolver cr = getContentResolver();
         String enabled;
         try {
-            enabled = String.valueOf(getPackageManager()
-                    .getApplicationInfo("com.android.providers.calendar", 0).enabled);
+            android.content.pm.ApplicationInfo info = getPackageManager()
+                    .getApplicationInfo("com.android.providers.calendar", 0);
+            // privateFlags is hidden: apps read it by reflection. 8: PRIVATE_FLAG_PRIVILEGED.
+            int privateFlags = android.content.pm.ApplicationInfo.class
+                    .getField("privateFlags").getInt(info);
+            enabled = info.enabled + " system="
+                    + ((info.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0)
+                    + " privileged=" + ((privateFlags & 8) != 0) + " own=" + ((getApplicationInfo()
+                    .flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0);
+        } catch (ReflectiveOperationException e) {
+            enabled = e.toString();
         } catch (android.content.pm.PackageManager.NameNotFoundException e) {
             enabled = "NameNotFound";
         }

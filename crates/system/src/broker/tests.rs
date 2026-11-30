@@ -858,6 +858,38 @@ fn provider_references_keep_the_providers_process() {
 }
 
 #[test]
+fn a_provider_whose_process_exits_waits_for_the_next_process() {
+    let (mut b, host, client) = provider_apps();
+    get_provider(&mut b, &client);
+    let (_, _, data) = take(&host);
+    publish_provider(&mut b, &host, &data);
+    assert_eq!(take(&client).0.kind, protocol::REPLIED);
+    b.close(client.conn);
+    assert_eq!(take(&host).0.code, 10, "SCHEDULE_PROVIDERS_RELEASED");
+    assert!(detach(&mut b, &host));
+    // The process exits: a new ask never gets its dying binder, but waits for the next one.
+    let client = app(&mut b, 10_002, "com.c");
+    get_provider(&mut b, &client);
+    assert!(try_take(&client).is_none());
+    assert!(try_take(&host).is_none());
+    let next = app(&mut b, 10_001, "com.p");
+    let attach = Header {
+        kind: protocol::TRANSACT,
+        code: am::ATTACH,
+        txn: 9,
+        ..Header::default()
+    };
+    let data = Data::default().int(0).string(None);
+    pump(&mut b, &next, attach, &[binder(2)], &data.0);
+    // The queued ask goes to it as it attaches.
+    let (h, _, data) = take(&next);
+    assert_eq!(h.code, 6, "SCHEDULE_GET_PROVIDER");
+    assert_eq!(take(&next).0.kind, protocol::REPLIED);
+    publish_provider(&mut b, &next, &data);
+    assert_eq!(take(&client).0.kind, protocol::REPLIED);
+}
+
+#[test]
 fn a_closed_client_gives_back_its_provider_references() {
     let (mut b, host, client) = provider_apps();
     get_provider(&mut b, &client);

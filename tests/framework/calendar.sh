@@ -6,8 +6,9 @@
 # app holding READ_CALENDAR only) into a fresh prefix, which gets Calendar Storage
 # preinstalled, then:
 # - calendar-b, sandboxed, starts first: the package is installed and enabled as on a phone
-#   (what Business Calendar checks), the provider resolves to it with its read permission,
-#   writes are refused (no WRITE_CALENDAR), the database file is out of its reach, and it
+#   (what Business Calendar checks) and a privileged system app (FLAG_SYSTEM, privateFlags'
+#   PRIVATE_FLAG_PRIVILEGED; calendar-b itself is not), the provider resolves to it with its
+#   read permission, writes are refused (no WRITE_CALENDAR), the database file is out of its reach, and it
 #   observes the events URI;
 # - calendar-a creates its local calendar as sync adapter, a daily event with an exception
 #   date, an event due in 80 s with a one-minute reminder (hasAlarm set), an extended
@@ -84,7 +85,7 @@ for _ in $(seq 120); do
     kill -0 "$bpid" 2> /dev/null || break
     sleep 0.5
 done
-check "calendar-b ready" "D/CalB: storage enabled=true provider=com.android.providers.calendar,android.permission.READ_CALENDAR calendars=0 write=SecurityException type=vnd.android.cursor.dir/event db=false
+check "calendar-b ready" "D/CalB: storage enabled=true system=true privileged=true own=false provider=com.android.providers.calendar,android.permission.READ_CALENDAR calendars=0 write=SecurityException type=vnd.android.cursor.dir/event db=false
 D/CalB: ready" "$(grep -e '^D/CalB: storage' -e '^D/CalB: ready' "$t/b.log")"
 
 timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
@@ -126,7 +127,7 @@ check "calendar-a woken" "D/CalA: reminder android.intent.action.EVENT_REMINDER 
 printf '[app."com.example.calendar.b"]\ncalendar = "deny"\n' >> "$DROIDUIN_ROOT/data/system/permissions.toml"
 timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
     com.example.calendar.b > "$t/b-denied.log" 2>&1 || true
-check "denied" "D/CalB: storage enabled=true read=SecurityException" \
+check "denied" "D/CalB: storage enabled=true system=true privileged=true own=false read=SecurityException" \
     "$(grep '^D/CalB: ' "$t/b-denied.log")"
 
 db=$DROIDUIN_ROOT/data/data/com.android.providers.calendar/databases/calendar.db

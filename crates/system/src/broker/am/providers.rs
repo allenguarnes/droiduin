@@ -130,8 +130,9 @@ impl Broker {
             }
         }
         self.am.packages.interacted(&package, &caller.package);
+        // A process granted its exit gets no new references: the ask waits for the next one.
         let cached = self.am.procs.get(&proc).and_then(|p| {
-            p.conn?;
+            p.conn.filter(|_| !p.detaching)?;
             p.providers.get(&authority).copied()
         });
         if let Some(node) = cached {

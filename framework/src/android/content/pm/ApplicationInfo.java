@@ -92,6 +92,15 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
      */
     @droiduin.Internal
     public int networkSecurityConfigRes;
+    /**
+     * AOSP's hidden field: {@code PRIVATE_FLAG_*} bits, of which {@link #PRIVATE_FLAG_PRIVILEGED}
+     * is set (apps read it by reflection to tell privileged system apps).
+     */
+    @droiduin.Internal
+    public int privateFlags;
+    /** AOSP's hidden flag: a privileged system app ({@code /system/priv-app}). */
+    @droiduin.Internal
+    public static final int PRIVATE_FLAG_PRIVILEGED = 1 << 3;
     public String permission;
     public String processName;
     public String publicSourceDir;
@@ -123,6 +132,7 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
         deviceProtectedDataDir = p0.deviceProtectedDataDir;
         enabled = p0.enabled;
         flags = p0.flags;
+        privateFlags = p0.privateFlags;
         largestWidthLimitDp = p0.largestWidthLimitDp;
         manageSpaceActivityName = p0.manageSpaceActivityName;
         minSdkVersion = p0.minSdkVersion;

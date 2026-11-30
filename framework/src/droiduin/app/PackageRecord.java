@@ -145,7 +145,9 @@ final class PackageRecord {
                     : manifest() != null ? resources.applicationInfo(packageName, mDataDir)
                     : unreadableApp();
             if (kind == Kind.ARCHIVE) {
-                mApp.flags &= ~ApplicationInfo.FLAG_INSTALLED;
+                // An APK file is no system package, whatever its name.
+                mApp.flags &= ~(ApplicationInfo.FLAG_INSTALLED | ApplicationInfo.FLAG_SYSTEM);
+                mApp.privateFlags &= ~ApplicationInfo.PRIVATE_FLAG_PRIVILEGED;
             }
             if (kind == Kind.INSTALLED) {
                 mApp.uid = InstalledPackages.uid(packageName);

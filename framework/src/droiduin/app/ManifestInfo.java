@@ -115,6 +115,11 @@ public final class ManifestInfo {
         info.uid = android.os.Process.myUid(); // another package's: PackageRecord.app()
         info.flags = ApplicationInfo.FLAG_HAS_CODE | ApplicationInfo.FLAG_ALLOW_BACKUP
                 | ApplicationInfo.FLAG_INSTALLED;
+        // Preinstalled packages are a phone's priv-apps (crates/prefix/src/preinstalled.rs).
+        if (InstalledPackages.preinstalled(packageName)) {
+            info.flags |= ApplicationInfo.FLAG_SYSTEM;
+            info.privateFlags |= ApplicationInfo.PRIVATE_FLAG_PRIVILEGED;
+        }
         info.minSdkVersion = 1;
         info.targetSdkVersion = 0; // set from <uses-sdk>; 0 if absent, as Android reads it
         Boolean cleartext = null;
