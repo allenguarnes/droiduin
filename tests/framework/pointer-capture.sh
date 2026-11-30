@@ -9,7 +9,8 @@
 # releases it without reaching the app; capture ends with window focus and is not granted
 # again until asked; and the app's own release ends it. A NativeActivity (the ndk sample,
 # when clang is installed) gets captured events in its AInputQueue with AXIS_RELATIVE_X/Y. Then, in cage (tools/wl-inject),
-# which lacks pointer constraints: the request is refused.
+# which lacks pointer constraints: the request is refused, and an uncaptured click is DOWN,
+# BUTTON_PRESS, BUTTON_RELEASE, UP.
 # Skipped when kwin_wayland is not installed.
 #
 # Isolation: as tests/framework/parent-windows.sh (KWin's own runtime dir, private bus, HOME
@@ -191,10 +192,18 @@ clog=$t/cage.log
 target/debug/wl-inject --size 1280x720 --log "$clog" \
     --step 'wait-log "^D/Capture: focus true" 60000' \
     --step 'move 640 360' --step 'key c' --step 'wait 500' --step 'key h' \
-    --step 'wait-log "^D/Capture: has false"' --step 'wait 300' \
+    --step 'wait-log "^D/Capture: has false"' --step 'click 640 360' \
+    --step 'wait-log "^D/Capture: pointer ACTION_UP "' --step 'wait 300' \
     -- env DROIDUIN_ROOT="$t/prefix" $d run --framework target/framework \
     -J-Ddroiduin.density=1 com.example.interactive \
     --component com.example.interactive.CaptureActivity > "$t/cage-inject.log" 2>&1 \
     || fail "wl-inject run" "$t/cage-inject.log"
 ! grep -q '^D/Capture: view capture true' "$clog" || fail "capture granted without pointer constraints" "$clog"
-echo "ok: pointer-capture (granted with relative motion, buttons and wheel as captured events; Esc kept, Ctrl+Shift+Esc, focus loss and release end it; refused without pointer constraints$native)"
+# An uncaptured click, as Android's cursor input mapper sends it: DOWN, BUTTON_PRESS with the
+# action button (generic motion), BUTTON_RELEASE, UP; engines drawing their own UI click on
+# the button events alone.
+[ "$(grep '^D/Capture: pointer ' "$clog")" = "D/Capture: pointer ACTION_DOWN src=0x2002 ab=0
+D/Capture: pointer ACTION_BUTTON_PRESS src=0x2002 ab=1
+D/Capture: pointer ACTION_BUTTON_RELEASE src=0x2002 ab=1
+D/Capture: pointer ACTION_UP src=0x2002 ab=0" ] || fail "uncaptured click events" "$clog"
+echo "ok: pointer-capture (granted with relative motion, buttons and wheel as captured events; Esc kept, Ctrl+Shift+Esc, focus loss and release end it; refused without pointer constraints; uncaptured clicks with button events$native)"
