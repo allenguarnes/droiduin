@@ -32,7 +32,9 @@
 # after a FindClass that, as on ART, leaves the class uninitialized,
 # an OpenSL ES buffer queue played on the null sink, an OpenSL ES recorder (voice
 # communication preset; "Allow privately" by default, so 200 ms of silence delivered in
-# real time, then again with the microphone denied: creation fails), AAudio (libaaudio: a
+# real time, then again with the microphone denied: creation fails), an OpenMAX AL engine
+# (libOpenMAXAL: OpenSL ES's engine, shared with slCreateEngine; an output mix, a media
+# player refused), AAudio (libaaudio: a
 # low-latency output fed by a data callback that stops by its result, with its state
 # transitions, fixed blocks, positions and timestamps; an output fed by blocking writes,
 # primed before start, paused and flushed; an input read with blocking reads, silence in
@@ -110,6 +112,7 @@ D/Ndk: Critical initialized
 D/Ndk: critical 7654321
 D/Ndk: sles played 30 buffers, full queue 7, position >= 150 ms, real time
 D/Ndk: sles record recorded 20 buffers, preset 4, late config 1, state 1, silence, real time
+D/Ndk: omxal engine early 1 realize 0 again 1 state 2 get 0 shared 1 0 mix 0 0 player 12 null profiles 0 interfaces 3 extension 0 ANDROID_SDK_LEVEL_35 null 1 after 0
 D/Ndk: aaudio callback start 0 states 2 4 9 10, shared 1, frames 24000 read 24000, fixed blocks 1, timestamps advance, stop in callback AAUDIO_ERROR_INVALID_STATE, real time; write primed 3528 of buffer 3528, wrote 13230, states 6 8 10, written 16758 all read, real time
 D/Ndk: aaudio record read 3200 frames 3200, silence, session 1, pause AAUDIO_ERROR_UNIMPLEMENTED, timestamp 0 >= read, state 10, real time
 D/Ndk: descriptor main PK thread PK unmapped fail, pending kept

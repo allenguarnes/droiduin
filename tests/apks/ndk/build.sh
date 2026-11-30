@@ -38,7 +38,7 @@ fi
 cp "$libcxx" "$out/apk/lib/x86_64/libc++_shared.so"
 
 cc="clang --target=x86_64-linux-android24 -fuse-ld=lld -shared -fPIC -nostdlib"
-for lib in log android jnigraphics EGL GLESv2 OpenSLES aaudio mediandk; do
+for lib in log android jnigraphics EGL GLESv2 OpenSLES OpenMAXAL aaudio mediandk; do
     $cc -x c /dev/null -Wl,-soname,lib$lib.so -o "$out/stubs/lib$lib.so"
 done
 # An executable's link needs its libc imports defined (a library's may stay undefined).
@@ -47,8 +47,8 @@ echo 'void __libc_init(void) {} void printf(void) {} void getenv(void) {}' |
 # ELF TLS (no emulated TLS): general dynamic in ndktest.cpp, TLS descriptors in tlsdesc.c.
 clang --target=x86_64-linux-android24 -fPIC -c -fno-emulated-tls -mtls-dialect=gnu2 -O1 -o "$out/tlsdesc.o" jni/tlsdesc.c
 $cc -nostdlib++ -O1 -fexceptions -fno-emulated-tls -o "$out/apk/lib/x86_64/libndktest.so" \
-    jni/ndktest.cpp jni/aaudio.c "$out/tlsdesc.o" -L"$out/stubs" -lc -llog -landroid -ljnigraphics \
-    -lEGL -lGLESv2 -lOpenSLES -laaudio -lmediandk "$out/apk/lib/x86_64/libc++_shared.so"
+    jni/ndktest.cpp jni/aaudio.c jni/openmaxal.c "$out/tlsdesc.o" -L"$out/stubs" -lc -llog -landroid \
+    -ljnigraphics -lEGL -lGLESv2 -lOpenSLES -lOpenMAXAL -laaudio -lmediandk "$out/apk/lib/x86_64/libc++_shared.so"
 # The NativeActivities' libraries (android.app.lib_name): the glue with the EGL renderer,
 # and with the Vulkan one when the host has Vulkan headers ($VULKAN_INCLUDE, default
 # /usr/include; they are platform-independent), against freestanding C headers.

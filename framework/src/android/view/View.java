@@ -3697,6 +3697,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         OnHoverListener mOnHoverListener;
         OnContextClickListener mOnContextClickListener;
         OnDragListener mOnDragListener;
+        OnCapturedPointerListener mOnCapturedPointerListener;
         java.util.ArrayList<OnLayoutChangeListener> mOnLayoutChangeListeners;
         java.util.ArrayList<OnAttachStateChangeListener> mOnAttachStateChangeListeners;
     }
@@ -5030,8 +5031,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mApplyingInsets = false;
         }
     }
-    public boolean dispatchCapturedPointerEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchCapturedPointerEvent(android.view.MotionEvent)");
+    public boolean dispatchCapturedPointerEvent(android.view.MotionEvent event) {
+        if (!hasPointerCapture()) {
+            return false;
+        }
+        ListenerInfo li = mListenerInfo;
+        if (li != null && li.mOnCapturedPointerListener != null
+                && li.mOnCapturedPointerListener.onCapturedPointer(this, event)) {
+            return true;
+        }
+        return onCapturedPointerEvent(event);
     }
     public void dispatchConfigurationChanged(android.content.res.Configuration p0) {
         onConfigurationChanged(p0);
@@ -5136,8 +5145,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         return false;
     }
-    public void dispatchPointerCaptureChanged(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchPointerCaptureChanged(boolean)");
+    public void dispatchPointerCaptureChanged(boolean hasCapture) {
+        onPointerCaptureChange(hasCapture);
     }
     public boolean dispatchPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
         final AccessibilityDelegate delegate = getAccessibilityDelegate();
@@ -5843,8 +5852,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public boolean hasOverlappingRendering() {
         return true;
     }
+    /**
+     * Pointer capture (Android grants it asynchronously to a focused window) is never granted
+     * here yet: requests are ignored, as Android ignores those it refuses.
+     */
     public boolean hasPointerCapture() {
-        throw new droiduin.NotImplemented("android.view.View#hasPointerCapture()");
+        return false;
     }
     public boolean hasTransientState() {
         return mTransientStateCount > 0;
@@ -6120,8 +6133,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void onCancelPendingInputEvents() {
         throw new droiduin.NotImplemented("android.view.View#onCancelPendingInputEvents()");
     }
-    public boolean onCapturedPointerEvent(android.view.MotionEvent p0) {
-        throw new droiduin.NotImplemented("android.view.View#onCapturedPointerEvent(android.view.MotionEvent)");
+    public boolean onCapturedPointerEvent(android.view.MotionEvent event) {
+        return false;
     }
     public boolean onCheckIsTextEditor() {
         return false;
@@ -6268,8 +6281,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     protected void onOverScrolled(int p0, int p1, boolean p2, boolean p3) {
     }
-    public void onPointerCaptureChange(boolean p0) {
-        throw new droiduin.NotImplemented("android.view.View#onPointerCaptureChange(boolean)");
+    public void onPointerCaptureChange(boolean hasCapture) {
     }
     public void onPopulateAccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) {
         final AccessibilityDelegate delegate = getAccessibilityDelegate();
@@ -6584,8 +6596,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void postInvalidateOnAnimation(int p0, int p1, int p2, int p3) {
         postInvalidateOnAnimation();
     }
+    /** See {@link #hasPointerCapture()}: nothing to release. */
     public void releasePointerCapture() {
-        throw new droiduin.NotImplemented("android.view.View#releasePointerCapture()");
     }
     public void removeOnUnhandledKeyEventListener(android.view.View.OnUnhandledKeyEventListener p0) {
     }
@@ -6608,8 +6620,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         return requestFocus(View.FOCUS_DOWN);
     }
+    /** See {@link #hasPointerCapture()}: not granted. */
     public void requestPointerCapture() {
-        throw new droiduin.NotImplemented("android.view.View#requestPointerCapture()");
     }
     public boolean requestRectangleOnScreen(android.graphics.Rect p0) {
         return requestRectangleOnScreen(p0, false);
@@ -7056,8 +7068,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setOnApplyWindowInsetsListener(android.view.View.OnApplyWindowInsetsListener p0) {
         mOnApplyWindowInsetsListener = p0;
     }
-    public void setOnCapturedPointerListener(android.view.View.OnCapturedPointerListener p0) {
-        throw new droiduin.NotImplemented("android.view.View#setOnCapturedPointerListener(android.view.View.OnCapturedPointerListener)");
+    public void setOnCapturedPointerListener(android.view.View.OnCapturedPointerListener l) {
+        getListenerInfo().mOnCapturedPointerListener = l;
     }
     public void setOnContextClickListener(android.view.View.OnContextClickListener l) {
         if (!isContextClickable()) {

@@ -151,6 +151,9 @@ public class MainActivity extends Activity {
     /** An OpenSL ES recorder (silence under "Allow privately"; fails when denied). */
     static native String slesRecord();
 
+    /** An OpenMAX AL engine (OpenSL ES's, shared) with an output mix; no media player. */
+    static native String omxal();
+
     /** AAudio outputs: a data callback stream and blocking writes (null audio sink in tests). */
     static native String aaudio();
 
@@ -303,6 +306,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "critical " + Critical.mix(1, 2, 3, 4.0, 5, 6, 7));
         Log.d(TAG, "sles " + sles());
         Log.d(TAG, "sles record " + slesRecord());
+        Log.d(TAG, "omxal " + omxal());
         Log.d(TAG, "aaudio " + aaudio());
         Log.d(TAG, "aaudio " + aaudioRecord());
         try (FileInputStream in = new FileInputStream(getPackageCodePath())) {
