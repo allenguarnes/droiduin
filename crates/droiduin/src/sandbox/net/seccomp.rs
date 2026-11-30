@@ -12,7 +12,10 @@
 //!   `0x89f0..0x89ff`: device-private, `0x8b00..0x8bff`: wireless extensions).
 //! - `sendto()` with an address (a non-null `dest_addr`: an unconnected UDP socket reaches a
 //!   destination this way) goes to the broker, and so do `sendmsg()` and `sendmmsg()`, whose
-//!   addresses are in memory a filter can't read.
+//!   addresses are in memory a filter can't read: when Landlock holds the process
+//!   ([`super::landlock`]), only those on the descriptor numbers the broker gives its
+//!   datagram sockets ([`DGRAM_FDS`]); the kernel refuses the app's own addressed UDP
+//!   sends elsewhere, so Unix sends (binder, Wayland, D-Bus, PipeWire) run unnotified.
 //! - `bind()` goes to the broker ([`super::bind`]).
 //! - `setsockopt()` of a source route (`IP_OPTIONS`, `IPV6_RTHDR`, RFC 2292's
 //!   `IPV6_RTHDR`/`IPV6_PKTOPTIONS`: a packet would go to its first hop first, past the
@@ -26,8 +29,9 @@
 //! The broker's answers:
 //! - `socket()`: with the INTERNET permission, an IPv4 or IPv6 stream (TCP), datagram (UDP)
 //!   or ping socket made in the broker's (the host's) network namespace, or in a covering
-//!   VPN's ([`super::vpn`]), and added to the app process (`SECCOMP_IOCTL_NOTIF_ADDFD`),
-//!   `SOCK_CLOEXEC` as asked; raw sockets fail with
+//!   VPN's ([`super::vpn`]), and added to the app process (`SECCOMP_IOCTL_NOTIF_ADDFD`,
+//!   a datagram socket at a free number of [`DGRAM_FDS`]), `SOCK_CLOEXEC` as asked; raw
+//!   sockets fail with
 //!   `EPERM` and other protocols (SCTP, MPTCP, UDP-Lite) with `EPROTONOSUPPORT`. Without
 //!   it, `EACCES`, as Android refuses an app outside the inet group; but a UDP socket in the
 //!   app's own namespace, which reaches nothing (the JDK reads interfaces through one).
@@ -36,8 +40,8 @@
 //!   address between the broker's check and the kernel's call ([`super::connect`]).
 //! - `sendto()` with an address: likewise made by the broker on its own copies of the
 //!   address and the data, after the same check ([`super::send`]). `sendmsg()`/`sendmmsg()`
-//!   run as they are when no message names an address (binder, Wayland and D-Bus traffic)
-//!   or the socket is no IPv4/IPv6 datagram socket; else the broker sends them so too.
+//!   run as they are when no message names an address or the socket is no IPv4/IPv6
+//!   datagram socket; else the broker sends them so too.
 //! - `listen()`: records an IPv4/IPv6 socket as one an app listens on
 //!   ([`super::host_local::Listeners`]), moved to the host's namespace first when it was
 //!   made in a VPN's, then runs.
@@ -132,11 +136,21 @@ const IFREQ_SIZE: usize = 40;
 /// The most interface records a `SIOCGIFCONF` answer holds.
 const IFCONF_MAX: usize = 256 * IFREQ_SIZE;
 
+/// The descriptor numbers the broker gives the IPv4/IPv6 datagram sockets it makes, the only
+/// ones whose `sendmsg()`/`sendmmsg()` the filter notifies when Landlock holds the app
+/// ([`super::landlock`]). The top of `select()`'s range (`FD_SETSIZE`), which a process
+/// reaches only with this many descriptors open; when they are all taken (or the process's
+/// descriptor limit is below them), the lowest free number, whose sends with an address the
+/// kernel refuses then.
+pub(super) const DGRAM_FDS: std::ops::Range<RawFd> = 896..1024;
+
 /// Who makes an app process's IPv4/IPv6 sockets.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Mode {
-    /// The broker, which the filter notifies.
-    Brokered,
+    /// The broker, which the filter notifies; `landlocked`: the process restricted itself
+    /// ([`super::landlock`]), so `sendmsg()`/`sendmmsg()` reach the broker only on
+    /// [`DGRAM_FDS`].
+    Brokered { landlocked: bool },
     /// The kernel, in the process's own namespace; `false`: none (no INTERNET permission).
     Local { inet: bool },
 }
@@ -150,7 +164,7 @@ pub(super) fn install(mode: Mode) -> io::Result<Option<OwnedFd>> {
         filter: program.as_mut_ptr(),
     };
     let flags = match mode {
-        Mode::Brokered => libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
+        Mode::Brokered { .. } => libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
         Mode::Local { .. } => 0,
     };
     // SAFETY: seccomp(2) with a program that outlives the call.
@@ -165,7 +179,7 @@ pub(super) fn install(mode: Mode) -> io::Result<Option<OwnedFd>> {
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok((mode == Mode::Brokered).then(|| {
+    Ok(matches!(mode, Mode::Brokered { .. }).then(|| {
         // SAFETY: the listener is a new descriptor nothing else owns.
         unsafe { OwnedFd::from_raw_fd(fd as RawFd) }
     }))
@@ -248,7 +262,7 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
         labels: Vec::new(),
     };
     let (inet, brokered) = match mode {
-        Mode::Brokered => (L("notify"), L("notify")),
+        Mode::Brokered { .. } => (L("notify"), L("notify")),
         Mode::Local { inet: true } => (L("allow"), L("allow")),
         Mode::Local { inet: false } => (L("eacces"), L("allow")),
     };
@@ -302,12 +316,24 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
     p.jump(eq, 0, L("allow"), brokered);
     // sendmmsg(.., flags) / sendmsg(.., flags): their addresses are in memory the filter
     // can't read, so the broker looks.
+    // Restricted by Landlock, only those on the broker's datagram sockets.
+    let messages = match mode {
+        Mode::Brokered { landlocked: true } => L("dgram_fd"),
+        _ => brokered,
+    };
     p.label("flags3");
     p.load(arg(3));
-    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), brokered);
+    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), messages);
     p.label("flags2");
     p.load(arg(2));
-    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), brokered);
+    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), messages);
+    if mode == (Mode::Brokered { landlocked: true }) {
+        // The low half of the descriptor: the kernel takes an int.
+        p.label("dgram_fd");
+        p.load(arg(0));
+        p.jump(ge, DGRAM_FDS.start as u32, Next, L("allow"));
+        p.jump(ge, DGRAM_FDS.end as u32, L("allow"), brokered);
+    }
     // setsockopt(fd, level, name, ..): source routes (IP_OPTIONS, IPV6_RTHDR, and the
     // RFC 2292 forms, whose sticky options may hold one) and SO_REUSEPORT fail.
     p.label("setsockopt");
@@ -582,7 +608,36 @@ fn socket(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Context) -> Outcom
             unsafe { OwnedFd::from_raw_fd(fd) }
         }
     };
-    add_fd(listener, req.id, &fd, kind & libc::SOCK_CLOEXEC != 0, None)
+    let cloexec = kind & libc::SOCK_CLOEXEC != 0;
+    if base == libc::SOCK_DGRAM
+        && let Some(at) = free_dgram_fd(listener, req)
+        && let Ok(added) = add_fd(listener, req.id, &fd, cloexec, Some(at))
+    {
+        return Ok(added);
+    }
+    add_fd(listener, req.id, &fd, cloexec, None)
+}
+
+/// The highest free number of [`DGRAM_FDS`] in the notifying process. A number found free
+/// is taken by the broker's `SECCOMP_ADDFD_FLAG_SETFD` next, which would replace a
+/// descriptor the process opened there meanwhile: only a process with nearly
+/// `DGRAM_FDS.end` descriptors open gets new ones there.
+fn free_dgram_fd(listener: &OwnedFd, req: &libc::seccomp_notif) -> Option<RawFd> {
+    let pidfd = process_fd(req.pid as libc::pid_t)?;
+    if !valid(listener, req.id) {
+        return None;
+    }
+    for at in DGRAM_FDS.rev() {
+        // SAFETY: pidfd_getfd(2) with integer arguments; the result is checked.
+        let theirs = unsafe { libc::syscall(libc::SYS_pidfd_getfd, pidfd.as_raw_fd(), at, 0) };
+        if theirs >= 0 {
+            // SAFETY: a new descriptor nothing else owns, closed here.
+            drop(unsafe { OwnedFd::from_raw_fd(theirs as RawFd) });
+            continue;
+        }
+        return (errno() == libc::EBADF).then_some(at);
+    }
+    None
 }
 
 /// Adds `fd` to the notifying process (at `at` when given, replacing what is there); its
@@ -920,7 +975,7 @@ mod tests {
 
     #[test]
     fn filter_decisions() {
-        let p = filter(ARCH_X86_64, Mode::Brokered);
+        let p = filter(ARCH_X86_64, Mode::Brokered { landlocked: false });
         let notify = libc::SECCOMP_RET_USER_NOTIF;
         let allow = libc::SECCOMP_RET_ALLOW;
         let errno = |e: i32| libc::SECCOMP_RET_ERRNO | e as u32;
@@ -1010,6 +1065,32 @@ mod tests {
         // sendmsg/sendmmsg: the broker reads their messages.
         assert_eq!(send(libc::SYS_sendmsg, [3, 0, 0x40, 0]), notify);
         assert_eq!(send(libc::SYS_sendmmsg, [3, 0, 1, 0x40]), notify);
+        // Under Landlock, only on the broker's datagram descriptors (the low half of the
+        // descriptor: -1 is no descriptor of those).
+        let held = filter(ARCH_X86_64, Mode::Brokered { landlocked: true });
+        let held_send = |nr: libc::c_long, args| run(&held, ARCH_X86_64, nr as u32, args);
+        for (fd, want) in [
+            (3, allow),
+            (895, allow),
+            (896, notify),
+            (1023, notify),
+            (1024, allow),
+            (u32::MAX as u64, allow),
+            (0x1_0000_0380, notify),
+        ] {
+            assert_eq!(held_send(libc::SYS_sendmsg, [fd, 0, 0x40, 0]), want, "{fd}");
+            assert_eq!(
+                held_send(libc::SYS_sendmmsg, [fd, 0, 1, 0x40]),
+                want,
+                "{fd}"
+            );
+        }
+        assert_eq!(
+            held_send(libc::SYS_sendmsg, [3, 0, fastopen, 0]),
+            errno(libc::EOPNOTSUPP)
+        );
+        assert_eq!(held_send(libc::SYS_sendto, [3, 0, 1, 0]), allow);
+        assert_eq!(held_send(libc::SYS_bind, [3, 0, 16, 0]), notify);
         assert_eq!(
             syscall(libc::SYS_io_uring_setup as u32, 8, 0),
             errno(libc::ENOSYS)

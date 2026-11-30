@@ -11,7 +11,9 @@
 //! Android. `SO_REUSEPORT`, which would share a TCP listener too, the filter refuses.
 //!
 //! The broker binds the app's socket itself, on its copy of the address. Other families
-//! (a Unix path, which the kernel resolves in the app's own view) bind as the app asked.
+//! (a Unix path, which the kernel resolves in the app's own view) bind as the app asked:
+//! under Landlock ([`super::landlock`]) the kernel refuses the app's own TCP/UDP `bind()`,
+//! so a socket swapped in meanwhile fails with `EACCES`.
 //!
 //! Specs: bind(2), socket(7) (`SO_REUSEADDR`), udp(7).
 
