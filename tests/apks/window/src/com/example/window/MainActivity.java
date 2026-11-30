@@ -2,6 +2,7 @@ package com.example.window;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.Resources;
 import android.os.Bundle;
 import android.util.Log;
 import android.util.Pair;
@@ -27,10 +28,28 @@ import java.util.Set;
  * {@link DetailActivity} in a SplitPairRule (side by side, half and half, when the task window
  * is at least 600 dp wide, as androidx.window's default minWidthDp), logs the splits, and
  * starts the detail activity when pressed. Started with {@code placeholder=true}, it gives
- * itself a {@link PlaceholderActivity} beside it under the same conditions instead.
+ * itself a {@link PlaceholderActivity} beside it under the same conditions instead. Its
+ * {@code getResources} is its own copy, frozen at the size it was made at.
  */
 public class MainActivity extends WindowActivity {
     private static boolean sRulesSet;
+    private Resources mOwnResources;
+
+    /**
+     * Its own copy of its Resources, as Instagram's activities have: made once from the base
+     * ones with the deprecated constructor, so its metrics stay those of the window's size then
+     * (the app never updates them). The window's bounds and display ({@code bounds()}) must
+     * not come from them.
+     */
+    @Override
+    public Resources getResources() {
+        if (mOwnResources == null) {
+            Resources base = super.getResources();
+            mOwnResources = new Resources(base.getAssets(), base.getDisplayMetrics(),
+                    base.getConfiguration());
+        }
+        return mOwnResources;
+    }
 
     @Override
     String name() {

@@ -61,9 +61,14 @@ public final class WindowManagerImpl implements WindowManager {
                 mContext.getResources().getDisplayMetrics().density);
     }
 
+    /**
+     * The context's display, as AOSP's {@code mContext.getDisplayNoVerify()}: through its base
+     * context, not an Activity's {@code getResources} override (whose metrics the app may
+     * keep from before a resize).
+     */
     @Override
     @Deprecated
     public Display getDefaultDisplay() {
-        return Display.forWindow(mContext.getResources().getDisplayMetrics());
+        return mContext.getDisplay();
     }
 }
