@@ -258,6 +258,19 @@ final class WebViewHost {
     }
 
     /**
+     * The app's microphone answer when a page opens the microphone (any thread; called by
+     * the helper's audio endpoint, {@code webview::pulse}): 2 the real microphone (Allow),
+     * 1 silence (Allow privately), 0 none (no RECORD_AUDIO), as an AudioRecord gets.
+     */
+    static int microphone() {
+        String answer = android.media.AudioRecord.recordAnswer(null);
+        if (answer == null) {
+            return 0;
+        }
+        return droiduin.app.Permissions.ALLOW.equals(answer) ? 2 : 1;
+    }
+
+    /**
      * Whether view {@code id}'s pages capture the camera (main thread): the pages' camera
      * runs while any does, from the camera the app's camera answer gives it (the webcam for
      * Allow, else the placeholder camera), as for the app's own camera use.

@@ -62,6 +62,7 @@ import java.util.Collections;
  * ({@link Cookies}) checks that {@code CookieManager} calls apply in call order.
  * {@code webtest.mode=look} ({@link Look}) reports how an unstyled page looks.
  * {@code webtest.mode=media} ({@link Media}) asks for the camera and the microphone.
+ * {@code webtest.mode=sound} ({@link Sound}) plays a tone and measures the microphone.
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
  * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
@@ -295,6 +296,10 @@ public class MainActivity extends Activity {
         }
         if ("media".equals(System.getProperty("webtest.mode"))) {
             new Media(this).start();
+            return;
+        }
+        if ("sound".equals(System.getProperty("webtest.mode"))) {
+            new Sound(this).start();
             return;
         }
         if ("signin".equals(System.getProperty("webtest.mode"))) {

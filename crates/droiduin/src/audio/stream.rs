@@ -622,6 +622,14 @@ impl Stream {
         }
     }
 
+    /// Frames taken from the source that are not presented by `now_nanos`: the output's
+    /// latency behind the ring.
+    pub(crate) fn unpresented_frames(&self, now_nanos: i64) -> u64 {
+        self.consumed
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.position(now_nanos))
+    }
+
     /// The last presentation timestamp, once frames have played.
     pub(crate) fn timestamp(&self) -> Option<(u64, i64)> {
         let (frames, at) = self.clock.read();
