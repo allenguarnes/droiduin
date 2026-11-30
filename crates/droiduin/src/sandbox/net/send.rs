@@ -3,8 +3,9 @@
 //! datagram socket. An unconnected UDP (or ping) socket reaches a destination this way
 //! without `connect()`, so the destination is checked here as `connect()` checks it
 //! ([`super::destination`]: the address's family, the metadata service, the user's block
-//! rules, the host's own services), and a datagram to Droiduin's DNS resolver goes to it
-//! ([`super::dns`]).
+//! rules, the host's own services; then a covering VPN's routes and, with the SOCKS proxy
+//! set, the user's block of what it can't carry: `connect::unproxied`), and a datagram to
+//! Droiduin's DNS resolver goes to it ([`super::dns`]).
 //!
 //! As for `connect()`, the broker takes the app's socket (`pidfd_getfd`), copies the address
 //! and the data, decides on its copy and sends itself, so what it checked is what is sent.
@@ -206,6 +207,12 @@ fn datagram(
         let to = cx.activity.destination(address, transport, Via::Vpn);
         cx.activity.outcome(to, &Err(*errno), cx.internet);
     })?;
+    if connect::unproxied(cx, &moved, address) {
+        let to = cx.activity.destination(address, transport, Via::Direct);
+        cx.activity
+            .outcome(to, &Err(libc::ENETUNREACH), cx.internet);
+        return Err(libc::ENETUNREACH);
+    }
     let via = match cx.tunnel.is_some_and(|t| t.carries(&moved)) {
         true => Via::Vpn,
         false => Via::Direct,
@@ -351,4 +358,3 @@ fn start(listener: &OwnedFd, id: u64, socket: OwnedFd, mut send: Send) -> Step {
         (false, Err(e)) => Step::Done(Err(e)),
     }
 }
-

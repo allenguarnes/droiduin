@@ -132,6 +132,8 @@ struct Network {
     socks: Option<(Proxy, Server, Option<SocksLogin>)>,
     /// The HTTP proxy's addresses, and its settings.
     http_proxy: (Vec<SocketAddr>, Option<Server>),
+    /// Traffic the SOCKS proxy can't carry is refused (one is set, and the user blocks it).
+    block_unproxied: bool,
     /// Its network activity is recorded.
     logged: bool,
     path: PathBuf,
@@ -161,6 +163,7 @@ impl Network {
             dns_filtered: true,
             socks: None,
             http_proxy: (Vec::new(), None),
+            block_unproxied: false,
             logged: false,
             path,
             watch,
@@ -185,6 +188,7 @@ impl Network {
         self.dns_filtered = p.dns_filtered(package);
         self.logged = p.activity_logged(package);
         self.dns = p.dns;
+        self.block_unproxied = p.proxy.blocks_unproxied();
         // Resolved again only when changed: the file changes with every grant.
         self.socks = match (p.proxy.socks, self.socks.take()) {
             (None, _) => None,
@@ -375,6 +379,7 @@ impl Broker {
                             blocked: &self.network.blocked,
                             resolver: self.resolver.as_ref(),
                             socks: self.network.socks.as_ref().map(|s| &s.0),
+                            block_unproxied: self.network.block_unproxied,
                             http_proxy: &self.network.http_proxy.0,
                             activity: &self.activity,
                         },

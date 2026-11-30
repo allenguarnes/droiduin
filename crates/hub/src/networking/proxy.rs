@@ -9,6 +9,9 @@
 //! - **SOCKS5 proxy**, Droiduin's: off or on (host, port, optional user name and password,
 //!   kept in a file of their own only the hub and the brokers read). Every app TCP connection
 //!   that leaves through the computer's network goes through it; UDP and DNS lookups don't.
+//!   While it is on, "Block traffic the proxy can't carry" (on by default) refuses apps' UDP
+//!   and ping traffic instead of letting it go around the proxy (DNS to Droiduin's resolver
+//!   and a VPN's tunnel excepted).
 
 use gpui::{
     AppContext as _, Context, Entity, ParentElement as _, SharedString, Styled as _, Subscription,
@@ -245,6 +248,14 @@ impl NetworkingPage {
         cx.notify();
     }
 
+    fn set_block_unproxied(&mut self, on: bool, cx: &mut Context<Self>) {
+        eprintln!("hub: block traffic the proxy can't carry {on}");
+        self.prefs.update(cx, |p, cx| {
+            p.edit_permissions(cx, |ps| ps.proxy.block_unproxied = on)
+        });
+        cx.notify();
+    }
+
     pub(super) fn proxy_section(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = &self.prefs.read(cx).permissions().proxy;
         let error = |e: &Option<SharedString>| {
@@ -302,17 +313,39 @@ impl NetworkingPage {
         let socks_description = match &p.socks {
             Some(server) => format!(
                 "Every app's TCP connections go through {server}{}, including a VPN app's own \
-                 connection but not the traffic inside its tunnel. UDP (such as calls and \
-                 QUIC) and DNS lookups don't: they go directly. When the proxy can't be \
+                 connection but not the traffic inside its tunnel. {} When the proxy can't be \
                  reached, connections fail.",
                 if self.proxy.has_login {
                     ", with your user name and password"
                 } else {
                     ""
+                },
+                if p.block_unproxied {
+                    "UDP (such as calls and QUIC) can't go through it and is blocked; DNS \
+                     lookups go directly."
+                } else {
+                    "UDP (such as calls and QUIC) and DNS lookups don't: they go directly."
                 }
             ),
             None => "Off.".to_owned(),
         };
+        let entity = cx.entity();
+        let block_switch = Switch::new("socks-block-unproxied")
+            .checked(p.block_unproxied)
+            .accessibility_label("Block traffic the proxy can't carry")
+            .on_click(move |on: &bool, _, cx| {
+                let on = *on;
+                entity.update(cx, |p, cx| p.set_block_unproxied(on, cx))
+            });
+        let block_row = p.socks.is_some().then(|| {
+            Row::new("Block traffic the proxy can't carry")
+                .description(
+                    "Apps' UDP and ping traffic (calls, QUIC, games) is refused instead of \
+                     going around the proxy. DNS lookups through Droiduin's resolver still go \
+                     directly, and a VPN's tunnel is not affected.",
+                )
+                .control(block_switch)
+        });
         let socks_editor = self.proxy.show_socks.then(|| {
             v_flex()
                 .gap_2()
@@ -354,7 +387,8 @@ impl NetworkingPage {
                     .description(socks_description)
                     .control(socks_switch)
                     .when_some(socks_editor, |r, e| r.below(e)),
-            );
+            )
+            .children(block_row);
         ui::section(
             "Proxy",
             "Android's HTTP proxy, as on a phone's Wi-Fi network, and Droiduin's SOCKS5 proxy \

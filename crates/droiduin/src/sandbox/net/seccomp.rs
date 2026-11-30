@@ -378,6 +378,8 @@ pub(super) struct Context<'a> {
     pub resolver: Option<&'a Resolver>,
     /// The SOCKS proxy for the app's TCP connections, if one is set.
     pub socks: Option<&'a Proxy>,
+    /// Traffic the SOCKS proxy can't carry (UDP, ping) is refused.
+    pub block_unproxied: bool,
     /// The HTTP proxy's addresses, which the app reaches though they are the host's.
     pub http_proxy: &'a [SocketAddr],
     /// The network activity log.

@@ -10,7 +10,8 @@
 //!   covers the app, the socket then moves to the network namespace the destination's path
 //!   takes ([`super::vpn`]), or the call fails with `ENETUNREACH` when the VPN blocks it. A
 //!   TCP connection that leaves through the host's network goes through the user's SOCKS
-//!   proxy when one is set ([`super::socks`]). On a blocking socket the connection is started non-blocking (the broker serves every
+//!   proxy when one is set ([`super::socks`]); a UDP or ping socket's connection then fails
+//!   with `ENETUNREACH` while the user blocks what the proxy can't carry ([`unproxied`]). On a blocking socket the connection is started non-blocking (the broker serves every
 //!   process of the app) and the answer waits for it ([`Pending`]), up to the socket's send
 //!   timeout as the kernel's would.
 //! - `AF_UNIX` with a path: the path is resolved as the app sees it (its root or working
@@ -91,6 +92,12 @@ pub(super) fn connect(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Contex
                     return Step::Done(Err(errno));
                 }
             };
+            if transport != Some(Transport::Tcp) && unproxied(cx, &socket, &address) {
+                let to = cx.activity.destination(&address, transport, Via::Direct);
+                cx.activity
+                    .outcome(to, &Err(libc::ENETUNREACH), cx.internet);
+                return Step::Done(Err(libc::ENETUNREACH));
+            }
             let proxy = proxy_for(cx, &socket, &address, transport);
             let via = match (&proxy, cx.tunnel.is_some_and(|t| t.carries(&socket))) {
                 (Some(_), _) => Via::Socks,
@@ -216,6 +223,20 @@ pub(super) fn route(
     };
     let ip = host_local::canonical(ip);
     tunnel.route(target, socket, ip, cx.local.is_local(ip))
+}
+
+/// Whether datagram `socket`'s traffic to `address` (connected or sent) is refused as the
+/// SOCKS proxy can't carry it ("Block traffic the proxy can't carry", `settings::proxy`):
+/// while that is on, but in a VPN's tunnel and to the host's DNS (an app without Droiduin's
+/// resolver; the resolver's own traffic goes directly too). Refused with `ENETUNREACH`.
+pub(super) fn unproxied(cx: &Context, socket: &OwnedFd, address: &[u8]) -> bool {
+    if !cx.block_unproxied || cx.tunnel.is_some_and(|t| t.carries(socket)) {
+        return false;
+    }
+    let Some((ip, port)) = inet_address(address) else {
+        return false;
+    };
+    !(cx.resolver.is_none() && cx.local.is_dns(host_local::canonical(ip), port))
 }
 
 /// The SOCKS proxy `socket` (TCP, routed) reaches `address` through, and the destination:

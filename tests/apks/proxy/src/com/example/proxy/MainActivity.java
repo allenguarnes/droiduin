@@ -17,6 +17,8 @@ import android.util.Log;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -34,7 +36,9 @@ import java.net.URL;
  * <li>over and over, whenever it changes: {@code tcp=<line>} from a raw socket connected to
  *   the "tcp" extra's {@code <ip>:<port>} (with a connect timeout, so non-blocking in the
  *   JDK) and {@code plain=<line>} from one connected without a timeout (blocking), or the
- *   exception's class.
+ *   exception's class;
+ * <li>over and over, whenever it changes: {@code udp=sent} for a datagram sent to the "udp"
+ *   extra's {@code <ip>:<port>}, or the exception's class.
  * </ul>
  * A proxy is printed {@code <host>:<port> [<exclusion>,...]}, or {@code none}.
  */
@@ -62,6 +66,26 @@ public class MainActivity extends Activity {
                 });
             }
         }, new IntentFilter(Proxy.PROXY_CHANGE_ACTION));
+        final String udp = extra("udp");
+        if (!udp.isEmpty()) {
+            Thread probe = new Thread(() -> {
+                String last = null;
+                while (true) {
+                    String line = "udp=" + udp(udp);
+                    if (!line.equals(last)) {
+                        Log.d(TAG, line);
+                        last = line;
+                    }
+                    try {
+                        Thread.sleep(200);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            }, "udp");
+            probe.setDaemon(true);
+            probe.start();
+        }
         final String tcp = extra("tcp");
         if (tcp.isEmpty()) {
             return;
@@ -139,6 +163,18 @@ public class MainActivity extends Activity {
             BufferedReader in = new BufferedReader(
                     new InputStreamReader(s.getInputStream(), "UTF-8"));
             return in.readLine();
+        } catch (Exception e) {
+            return e.getClass().getSimpleName();
+        }
+    }
+
+    private static String udp(String target) {
+        int colon = target.lastIndexOf(':');
+        try (DatagramSocket s = new DatagramSocket()) {
+            byte[] ping = {1};
+            s.send(new DatagramPacket(ping, 1, InetAddress.getByName(target.substring(0, colon)),
+                    Integer.parseInt(target.substring(colon + 1))));
+            return "sent";
         } catch (Exception e) {
             return e.getClass().getSimpleName();
         }

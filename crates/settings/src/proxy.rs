@@ -13,8 +13,13 @@
 //!   user name and password when [`SocksLogin`] has them (RFC 1929). Its host may be an IP
 //!   address (IPv6 in brackets) or a host name.
 //!
+//! - **Block traffic the proxy can't carry** (on by default, while the SOCKS proxy is set):
+//!   apps' UDP and ping traffic, which SOCKS5's CONNECT can't carry, is refused rather than
+//!   sent around the proxy; but DNS to Droiduin's resolver (whose own queries go directly,
+//!   as do a resolver-less app's to the host's DNS) and traffic inside a VPN's tunnel.
+//!
 //! The keys (in `[network]`): `http_proxy = "<host>:<port>"`, `http_proxy_bypass = "<host>,
-//! ..."`, `socks_proxy = "<host>:<port>"`. The SOCKS user name and password are kept apart,
+//! ..."`, `socks_proxy = "<host>:<port>"`, `block_unproxied = "false"` (only when off). The SOCKS user name and password are kept apart,
 //! in `data/system/socks_login` ([`socks_login_path`], mode 0600), which apps' view of
 //! `data/system` never shows.
 //!
@@ -136,7 +141,7 @@ pub fn parse_bypass(text: &str) -> Result<Vec<String>, Invalid> {
 }
 
 /// The proxy settings of every app (see the module docs).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxySettings {
     /// Android's HTTP proxy ("Manual"); `None`: none.
     pub http: Option<Server>,
@@ -145,6 +150,21 @@ pub struct ProxySettings {
     pub http_bypass: Vec<String>,
     /// Droiduin's SOCKS5 proxy for every TCP connection; `None`: off.
     pub socks: Option<Server>,
+    /// While the SOCKS proxy is set, apps' IPv4/IPv6 traffic it can't carry (UDP, ping) is
+    /// refused (on by default), but DNS to Droiduin's resolver and traffic inside a VPN's
+    /// tunnel.
+    pub block_unproxied: bool,
+}
+
+impl Default for ProxySettings {
+    fn default() -> ProxySettings {
+        ProxySettings {
+            http: None,
+            http_bypass: Vec::new(),
+            socks: None,
+            block_unproxied: true,
+        }
+    }
 }
 
 impl ProxySettings {
@@ -157,6 +177,7 @@ impl ProxySettings {
             }
             "http_proxy_bypass" => self.http_bypass = parse_bypass(value).unwrap_or_default(),
             "socks_proxy" => self.socks = Server::parse(value),
+            "block_unproxied" => self.block_unproxied = value != "false",
             _ => return false,
         }
         true
@@ -178,7 +199,16 @@ impl ProxySettings {
         if let Some(socks) = &self.socks {
             out.push(("socks_proxy", socks.to_string()));
         }
+        if !self.block_unproxied {
+            out.push(("block_unproxied", "false".to_owned()));
+        }
         out
+    }
+
+    /// Whether apps' traffic the SOCKS proxy can't carry is refused now: a proxy is set and
+    /// [`ProxySettings::block_unproxied`] is on.
+    pub fn blocks_unproxied(&self) -> bool {
+        self.socks.is_some() && self.block_unproxied
     }
 }
 
@@ -319,12 +349,19 @@ mod tests {
             http: Some(Server::http("proxy.test", "3128").unwrap()),
             http_bypass: vec!["*.local".into(), "10.*".into()],
             socks: Some(Server::socks("::1", "1080").unwrap()),
+            block_unproxied: false,
         };
         let mut back = ProxySettings::default();
+        assert!(back.block_unproxied, "on by default");
         for (k, v) in p.entries() {
             assert!(back.read_entry(k, &v));
         }
         assert_eq!(back, p);
+        assert!(!back.blocks_unproxied());
+        back.block_unproxied = true;
+        assert!(back.blocks_unproxied());
+        back.socks = None;
+        assert!(!back.blocks_unproxied(), "only while a SOCKS proxy is set");
         // An HTTP proxy is never an IPv6 address, as on Android.
         assert!(back.read_entry("http_proxy", "[::1]:80"));
         assert_eq!(back.http, None);
