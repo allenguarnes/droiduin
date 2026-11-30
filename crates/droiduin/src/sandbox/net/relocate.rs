@@ -29,6 +29,17 @@ pub(super) fn like(
     let (domain, kind, protocol) = shape(socket)?;
     let new = make(domain, kind | libc::SOCK_CLOEXEC, protocol)?;
     carry_over(socket, &new)?;
+    bind_like(socket, &new)?;
+    Ok(new)
+}
+
+/// A socket of `domain` like `socket` (its options and non-blocking mode) but unbound, in
+/// the broker's (the host's) namespace: one the broker works on before it takes the app's
+/// place (`socket` keeps its bound port meanwhile).
+pub(super) fn unbound_like(socket: &OwnedFd, domain: i32) -> Result<OwnedFd, i32> {
+    let (_, kind, protocol) = shape(socket)?;
+    let new = super::socket(domain, kind, protocol).map_err(|e| errno(&e))?;
+    carry_over(socket, &new)?;
     Ok(new)
 }
 
@@ -89,9 +100,8 @@ const OPTIONS: [(i32, i32); 24] = [
     (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS),
 ];
 
-/// Gives `new` what the app set on `old`: its options ([`OPTIONS`], those the family has),
-/// non-blocking mode, and its bound address (else the wildcard address with its port, the
-/// address being another namespace's).
+/// Gives `new` what the app set on `old`: its options ([`OPTIONS`], those the family has)
+/// and non-blocking mode.
 fn carry_over(old: &OwnedFd, new: &OwnedFd) -> Result<(), i32> {
     for (level, name) in OPTIONS {
         let mut value = [0u8; 16];
@@ -117,6 +127,12 @@ fn carry_over(old: &OwnedFd, new: &OwnedFd) -> Result<(), i32> {
             libc::fcntl(new.as_raw_fd(), libc::F_SETFL, flags & libc::O_NONBLOCK);
         }
     }
+    Ok(())
+}
+
+/// Binds `new` where `old` is bound (else the wildcard address with its port, the address
+/// being another namespace's).
+fn bind_like(old: &OwnedFd, new: &OwnedFd) -> Result<(), i32> {
     let bound = rustix::net::getsockname(old)
         .ok()
         .and_then(|a| SocketAddr::try_from(a).ok())

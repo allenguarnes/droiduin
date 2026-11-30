@@ -11,7 +11,14 @@
 //!   request number (`0x8910..0x89df`: `SIOCGIFNAME` to the bridge and VLAN requests,
 //!   `0x89f0..0x89ff`: device-private, `0x8b00..0x8bff`: wireless extensions).
 //! - `sendto()` with an address (a non-null `dest_addr`: an unconnected UDP socket reaches a
-//!   destination this way) goes to the broker.
+//!   destination this way) goes to the broker, and so do `sendmsg()` and `sendmmsg()`, whose
+//!   addresses are in memory a filter can't read.
+//! - `bind()` goes to the broker ([`super::bind`]).
+//! - `setsockopt()` of a source route (`IP_OPTIONS`, `IPV6_RTHDR`, RFC 2292's
+//!   `IPV6_RTHDR`/`IPV6_PKTOPTIONS`: a packet would go to its first hop first, past the
+//!   destination check) or of `SO_REUSEPORT` (a share of a host service's traffic, to a
+//!   socket of the same user) fails with `EPERM`, as unprivileged source routes do on recent
+//!   kernels. Android apps rarely set either.
 //! - Sends with `MSG_FASTOPEN` (a TCP connection made by `sendto`/`sendmsg`, past
 //!   `connect()`) fail with `EOPNOTSUPP`, as where TCP Fast Open is off; `io_uring` (whose
 //!   operations no seccomp filter sees) fails with `ENOSYS`, as Android's app policy does.
@@ -28,7 +35,9 @@
 //!   own copy of the address, never let through, so the app can't swap the socket or the
 //!   address between the broker's check and the kernel's call ([`super::connect`]).
 //! - `sendto()` with an address: likewise made by the broker on its own copies of the
-//!   address and the data, after the same check ([`super::send`]).
+//!   address and the data, after the same check ([`super::send`]). `sendmsg()`/`sendmmsg()`
+//!   run as they are when no message names an address (binder, Wayland and D-Bus traffic)
+//!   or the socket is no IPv4/IPv6 datagram socket; else the broker sends them so too.
 //! - `listen()`: records an IPv4/IPv6 socket as one an app listens on
 //!   ([`super::host_local::Listeners`]), moved to the host's namespace first when it was
 //!   made in a VPN's, then runs.
@@ -56,7 +65,7 @@ use settings::firewall::{BlockRule, Transport};
 
 use super::{
     activity::Activity,
-    connect,
+    bind, connect,
     destination::Policy,
     dns::Resolver,
     host_local::{HostLocal, Listeners},
@@ -81,6 +90,10 @@ const X32: u32 = 0x4000_0000;
 
 // include/linux/socket.h
 const MSG_FASTOPEN: u32 = 0x2000_0000;
+// include/uapi/linux/in6.h
+const IPV6_2292PKTOPTIONS: u32 = 6;
+const IPV6_2292RTHDR: u32 = 5;
+const IPV6_RTHDR: u32 = 57;
 
 /// The netlink families an app may open (in its own namespace): routing (`getifaddrs`,
 /// Chromium's network watcher), uevents (udev monitors) and generic netlink.
@@ -251,6 +264,8 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
     p.jump(eq, libc::SYS_sendto as u32, L("sendto"), Next);
     p.jump(eq, libc::SYS_sendmmsg as u32, L("flags3"), Next);
     p.jump(eq, libc::SYS_sendmsg as u32, L("flags2"), Next);
+    p.jump(eq, libc::SYS_setsockopt as u32, L("setsockopt"), Next);
+    p.jump(eq, libc::SYS_bind as u32, brokered, Next);
     p.jump(eq, libc::SYS_io_uring_setup as u32, L("enosys"), Next);
     p.jump(eq, libc::SYS_io_uring_enter as u32, L("enosys"), Next);
     p.jump(
@@ -285,13 +300,37 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
     p.jump(eq, 0, Next, brokered);
     p.load(arg(4) + 4);
     p.jump(eq, 0, L("allow"), brokered);
-    // sendmmsg(.., flags) / sendmsg(.., flags)
+    // sendmmsg(.., flags) / sendmsg(.., flags): their addresses are in memory the filter
+    // can't read, so the broker looks.
     p.label("flags3");
     p.load(arg(3));
-    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), L("allow"));
+    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), brokered);
     p.label("flags2");
     p.load(arg(2));
-    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), L("allow"));
+    p.jump(set, MSG_FASTOPEN, L("eopnotsupp"), brokered);
+    // setsockopt(fd, level, name, ..): source routes (IP_OPTIONS, IPV6_RTHDR, and the
+    // RFC 2292 forms, whose sticky options may hold one) and SO_REUSEPORT fail.
+    p.label("setsockopt");
+    p.load(arg(1));
+    p.jump(eq, libc::IPPROTO_IP as u32, L("sol_ip"), Next);
+    p.jump(eq, libc::IPPROTO_IPV6 as u32, L("sol_ipv6"), Next);
+    p.jump(eq, libc::SOL_SOCKET as u32, Next, L("allow"));
+    p.load(arg(2));
+    p.jump(eq, libc::SO_REUSEPORT as u32, L("eperm"), L("allow"));
+    p.label("sol_ip");
+    p.load(arg(2));
+    p.jump(eq, libc::IP_OPTIONS as u32, L("eperm"), L("allow"));
+    p.label("sol_ipv6");
+    p.load(arg(2));
+    let names = [IPV6_RTHDR, IPV6_2292RTHDR, IPV6_2292PKTOPTIONS];
+    for (i, name) in names.into_iter().enumerate() {
+        let no = if i == names.len() - 1 {
+            L("allow")
+        } else {
+            Next
+        };
+        p.jump(eq, name, L("eperm"), no);
+    }
     // ioctl(fd, request, ...): network device requests go to the broker.
     p.label("ioctl");
     p.load(arg(1));
@@ -308,12 +347,86 @@ fn filter(arch: u32, mode: Mode) -> Vec<libc::sock_filter> {
         ("notify", libc::SECCOMP_RET_USER_NOTIF),
         ("enosys", errno(libc::ENOSYS)),
         ("eacces", errno(libc::EACCES)),
+        ("eperm", errno(libc::EPERM)),
         ("eafnosupport", errno(libc::EAFNOSUPPORT)),
         ("eopnotsupp", errno(libc::EOPNOTSUPP)),
     ] {
         p.label(label);
         p.ret(ret);
     }
+    p.finish()
+}
+
+/// The syscalls the DNS socket helper ([`super::inside`]) makes: receiving a request and
+/// answering it with an IPv4/IPv6 socket (`socket()` of those families only), allocating,
+/// writing a log line, and exiting.
+const HELPER_SYSCALLS: [libc::c_long; 19] = [
+    libc::SYS_recvmsg,
+    libc::SYS_recvfrom,
+    libc::SYS_sendmsg,
+    libc::SYS_sendto,
+    libc::SYS_close,
+    libc::SYS_write,
+    libc::SYS_brk,
+    libc::SYS_mmap,
+    libc::SYS_munmap,
+    libc::SYS_mremap,
+    libc::SYS_madvise,
+    libc::SYS_futex,
+    libc::SYS_getrandom,
+    libc::SYS_rt_sigreturn,
+    libc::SYS_rt_sigprocmask,
+    libc::SYS_sigaltstack,
+    libc::SYS_exit,
+    libc::SYS_exit_group,
+    libc::SYS_getpid,
+];
+
+/// Confines the DNS socket helper (no-new-privileges set) to [`HELPER_SYSCALLS`] and IPv4/IPv6
+/// `socket()`; anything else fails with `EPERM`.
+pub(super) fn install_helper() -> io::Result<()> {
+    let mut program = helper_filter(ARCH.unwrap_or(0));
+    let prog = libc::sock_fprog {
+        len: program.len() as u16,
+        filter: program.as_mut_ptr(),
+    };
+    // SAFETY: seccomp(2) with a program that outlives the call.
+    let r = unsafe { libc::syscall(libc::SYS_seccomp, libc::SECCOMP_SET_MODE_FILTER, 0, &prog) };
+    match r {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
+fn helper_filter(arch: u32) -> Vec<libc::sock_filter> {
+    use To::{L, Next};
+    let (eq, set) = (libc::BPF_JEQ, libc::BPF_JSET);
+    let mut p = Program {
+        code: Vec::with_capacity(48),
+        jumps: Vec::new(),
+        labels: Vec::new(),
+    };
+    p.load(4);
+    p.jump(eq, arch, Next, L("deny"));
+    p.load(0);
+    p.jump(set, X32, L("deny"), Next);
+    p.jump(eq, libc::SYS_socket as u32, L("socket"), Next);
+    for (i, nr) in HELPER_SYSCALLS.into_iter().enumerate() {
+        let no = if i == HELPER_SYSCALLS.len() - 1 {
+            L("deny")
+        } else {
+            Next
+        };
+        p.jump(eq, nr as u32, L("allow"), no);
+    }
+    p.label("socket");
+    p.load(16);
+    p.jump(eq, libc::AF_INET as u32, L("allow"), Next);
+    p.jump(eq, libc::AF_INET6 as u32, L("allow"), L("deny"));
+    p.label("allow");
+    p.ret(libc::SECCOMP_RET_ALLOW);
+    p.label("deny");
+    p.ret(libc::SECCOMP_RET_ERRNO | libc::EPERM as u32);
     p.finish()
 }
 
@@ -338,6 +451,8 @@ pub(super) struct Context<'a> {
     pub resolver: Option<&'a Resolver>,
     /// The SOCKS proxy for the app's TCP connections, if one is set.
     pub socks: Option<&'a Proxy>,
+    /// Traffic the SOCKS proxy can't carry (UDP, ping) is refused.
+    pub block_unproxied: bool,
     /// The HTTP proxy's addresses, which the app reaches though they are the host's.
     pub http_proxy: &'a [SocketAddr],
     /// The network activity log.
@@ -382,10 +497,12 @@ pub(super) fn answer(listener: &OwnedFd, cx: &mut Context) -> io::Result<Option<
         libc::SYS_socket => socket(listener, &req, cx),
         libc::SYS_ioctl => ioctl(listener, &req, cx.sockets),
         libc::SYS_listen => listen(listener, &req, cx.listeners, cx.tunnel),
-        libc::SYS_connect | libc::SYS_sendto => {
+        libc::SYS_bind => bind::bind(listener, &req),
+        libc::SYS_connect | libc::SYS_sendto | libc::SYS_sendmsg | libc::SYS_sendmmsg => {
             let step = match req.data.nr as libc::c_long {
                 libc::SYS_connect => connect::connect(listener, &req, cx),
-                _ => send::sendto(listener, &req, cx),
+                libc::SYS_sendto => send::sendto(listener, &req, cx),
+                _ => send::sendmsg(listener, &req, cx),
             };
             match step {
                 Step::Done(outcome) => outcome,
@@ -560,10 +677,15 @@ fn ioctl(listener: &OwnedFd, req: &libc::seccomp_notif, sockets: &Sockets) -> Ou
     let memory = Memory {
         pid: req.pid as libc::pid_t,
     };
-    let ret = match request {
-        SIOCGIFCONF => ifconf(ours, &memory, arg),
-        r if IFREQ_READS.contains(&r) => ifreq(ours, &memory, r, arg),
-        SIOCETHTOOL..=SIOCSMIIREG | SIOCGHWTSTAMP | 0x89f0..=0x89ff | 0x8b00..=0x8bff => {
+    let reads = request == SIOCGIFCONF || IFREQ_READS.contains(&request);
+    let writer = match reads {
+        true => Some(Writer::open(&memory, listener, req.id)?),
+        false => None,
+    };
+    let ret = match (request, &writer) {
+        (SIOCGIFCONF, Some(w)) => ifconf(ours, &memory, w, arg),
+        (r, Some(w)) => ifreq(ours, &memory, w, r, arg),
+        (SIOCETHTOOL..=SIOCSMIIREG | SIOCGHWTSTAMP | 0x89f0..=0x89ff | 0x8b00..=0x8bff, _) => {
             Err(libc::EOPNOTSUPP)
         }
         _ => Err(libc::EPERM),
@@ -644,9 +766,37 @@ pub(super) fn sockopt_u64(fd: &OwnedFd, name: libc::c_int) -> Option<u64> {
     (r == 0).then_some(value)
 }
 
-/// The notifying process's memory.
+/// The notifying process's memory: read by its pid (what was read is the notifying
+/// thread's only if its notification is still pending after: callers check), written
+/// through a [`Writer`].
 pub(super) struct Memory {
     pub pid: libc::pid_t,
+}
+
+/// The notifying process's memory, opened (`/proc/<pid>/mem`) while its notification
+/// `id` is pending, so writes reach that process even when its pid is reused meanwhile:
+/// the descriptor holds its address space, not its pid.
+pub(super) struct Writer(std::fs::File);
+
+impl Writer {
+    pub(super) fn open(memory: &Memory, listener: &OwnedFd, id: u64) -> Result<Writer, i32> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(format!("/proc/{}/mem", memory.pid))
+            .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))?;
+        match valid(listener, id) {
+            true => Ok(Writer(file)),
+            false => Err(libc::ESRCH),
+        }
+    }
+
+    pub(super) fn write(&self, at: u64, buf: &[u8]) -> Result<(), i32> {
+        use std::os::unix::fs::FileExt as _;
+        match self.0.write_at(buf, at) {
+            Ok(n) if n == buf.len() => Ok(()),
+            _ => Err(libc::EFAULT),
+        }
+    }
 }
 
 impl Memory {
@@ -666,40 +816,29 @@ impl Memory {
             _ => Err(libc::EFAULT),
         }
     }
-
-    fn write(&self, at: u64, buf: &[u8]) -> Result<(), i32> {
-        let local = libc::iovec {
-            iov_base: buf.as_ptr() as *mut libc::c_void,
-            iov_len: buf.len(),
-        };
-        let remote = libc::iovec {
-            iov_base: at as *mut libc::c_void,
-            iov_len: buf.len(),
-        };
-        // SAFETY: process_vm_writev(2) from `buf`, which `local` describes.
-        let n = unsafe { libc::process_vm_writev(self.pid, &local, 1, &remote, 1, 0) };
-        match n {
-            n if n as usize == buf.len() => Ok(()),
-            _ => Err(libc::EFAULT),
-        }
-    }
 }
 
 /// A `struct ifreq` request on `ours`, the app's `ifreq` at `at` in and out.
-fn ifreq(ours: &OwnedFd, memory: &Memory, request: u32, at: u64) -> Result<i64, i32> {
+fn ifreq(
+    ours: &OwnedFd,
+    memory: &Memory,
+    writer: &Writer,
+    request: u32,
+    at: u64,
+) -> Result<i64, i32> {
     let mut ifr = [0u8; IFREQ_SIZE];
     memory.read(at, &mut ifr)?;
     // SAFETY: an interface read with a 40-byte `struct ifreq` buffer.
     if unsafe { libc::ioctl(ours.as_raw_fd(), request as _, ifr.as_mut_ptr()) } < 0 {
         return Err(errno());
     }
-    memory.write(at, &ifr)?;
+    writer.write(at, &ifr)?;
     Ok(0)
 }
 
 /// `SIOCGIFCONF` on `ours`, the app's `struct ifconf` at `at` (its records written to the
 /// app's buffer, or with a null buffer just the length needed).
-fn ifconf(ours: &OwnedFd, memory: &Memory, at: u64) -> Result<i64, i32> {
+fn ifconf(ours: &OwnedFd, memory: &Memory, writer: &Writer, at: u64) -> Result<i64, i32> {
     let mut conf = [0u8; 16];
     memory.read(at, &mut conf)?;
     let len = i32::from_ne_bytes(conf[..4].try_into().unwrap_or_default());
@@ -723,10 +862,10 @@ fn ifconf(ours: &OwnedFd, memory: &Memory, at: u64) -> Result<i64, i32> {
     }
     let used = (ours_conf.len.max(0) as usize).min(records.len());
     if buf != 0 {
-        memory.write(buf, &records[..used])?;
+        writer.write(buf, &records[..used])?;
     }
     let reported = if buf != 0 { used as i32 } else { ours_conf.len };
-    memory.write(at, &reported.to_ne_bytes())?;
+    writer.write(at, &reported.to_ne_bytes())?;
     Ok(0)
 }
 
@@ -819,6 +958,25 @@ mod tests {
             errno(libc::EAFNOSUPPORT)
         );
         assert_eq!(syscall(libc::SYS_connect as u32, 3, 0), notify);
+        assert_eq!(syscall(libc::SYS_bind as u32, 3, 0), notify);
+        let sockopt = |level: i32, name: u32| {
+            run(
+                &p,
+                ARCH_X86_64,
+                libc::SYS_setsockopt as u32,
+                [3, level as u64, name as u64, 0],
+            )
+        };
+        let eperm = errno(libc::EPERM);
+        assert_eq!(sockopt(libc::IPPROTO_IP, libc::IP_OPTIONS as u32), eperm);
+        assert_eq!(sockopt(libc::IPPROTO_IPV6, IPV6_RTHDR), eperm);
+        assert_eq!(sockopt(libc::IPPROTO_IPV6, IPV6_2292RTHDR), eperm);
+        assert_eq!(sockopt(libc::IPPROTO_IPV6, IPV6_2292PKTOPTIONS), eperm);
+        assert_eq!(sockopt(libc::SOL_SOCKET, libc::SO_REUSEPORT as u32), eperm);
+        assert_eq!(sockopt(libc::SOL_SOCKET, libc::SO_REUSEADDR as u32), allow);
+        assert_eq!(sockopt(libc::IPPROTO_IP, libc::IP_TOS as u32), allow);
+        assert_eq!(sockopt(libc::IPPROTO_IPV6, libc::IPV6_V6ONLY as u32), allow);
+        assert_eq!(sockopt(libc::IPPROTO_TCP, libc::TCP_NODELAY as u32), allow);
         assert_eq!(syscall(libc::SYS_listen as u32, 3, 0), notify);
         let fastopen = MSG_FASTOPEN as u64;
         let send = |nr: libc::c_long, args| run(&p, ARCH_X86_64, nr as u32, args);
@@ -849,7 +1007,9 @@ mod tests {
             send(libc::SYS_sendmsg, [3, 0, fastopen, 0]),
             errno(libc::EOPNOTSUPP)
         );
-        assert_eq!(send(libc::SYS_sendmsg, [3, 0, 0x40, 0]), allow);
+        // sendmsg/sendmmsg: the broker reads their messages.
+        assert_eq!(send(libc::SYS_sendmsg, [3, 0, 0x40, 0]), notify);
+        assert_eq!(send(libc::SYS_sendmmsg, [3, 0, 1, 0x40]), notify);
         assert_eq!(
             syscall(libc::SYS_io_uring_setup as u32, 8, 0),
             errno(libc::ENOSYS)
@@ -880,6 +1040,30 @@ mod tests {
     }
 
     #[test]
+    fn helper_filter_decisions() {
+        let p = helper_filter(ARCH_X86_64);
+        let allow = libc::SECCOMP_RET_ALLOW;
+        let eperm = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+        let call = |nr: libc::c_long, a0: u64| run(&p, ARCH_X86_64, nr as u32, [a0, 0, 0, 0]);
+        assert_eq!(call(libc::SYS_socket, libc::AF_INET as u64), allow);
+        assert_eq!(call(libc::SYS_socket, libc::AF_INET6 as u64), allow);
+        assert_eq!(call(libc::SYS_socket, libc::AF_UNIX as u64), eperm);
+        assert_eq!(call(libc::SYS_recvmsg, 3), allow);
+        for nr in [
+            libc::SYS_openat,
+            libc::SYS_execve,
+            libc::SYS_connect,
+            libc::SYS_ptrace,
+            libc::SYS_kill,
+            libc::SYS_clone,
+            libc::SYS_ioctl,
+        ] {
+            assert_eq!(call(nr, 0), eperm, "{nr}");
+        }
+        assert_eq!(run(&p, 0x4000_0003, 102, [0; 4]), eperm);
+    }
+
+    #[test]
     fn local_filter_decisions() {
         let socket = libc::SYS_socket as u32;
         let allow = libc::SECCOMP_RET_ALLOW;
@@ -900,6 +1084,15 @@ mod tests {
                 allow
             );
             assert_eq!(call(libc::SYS_ioctl as u32, [3, 0x8912, 0, 0]), allow);
+            assert_eq!(call(libc::SYS_sendmsg as u32, [3, 0, 0, 0]), allow);
+            assert_eq!(call(libc::SYS_bind as u32, [3, 0, 16, 0]), allow);
+            assert_eq!(
+                call(
+                    libc::SYS_setsockopt as u32,
+                    [3, 1, libc::SO_REUSEPORT as u64, 0]
+                ),
+                libc::SECCOMP_RET_ERRNO | libc::EPERM as u32
+            );
         }
     }
 }

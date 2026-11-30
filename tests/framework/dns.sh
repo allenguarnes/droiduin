@@ -15,7 +15,13 @@
 #     plain DNS first); blocked names stay blocked;
 #  5. host name bad.test (same server, a certificate for another name): lookups fail, as in
 #     Android's strict mode;
-#  6. Private DNS off again: plain answers again.
+#  6. Private DNS off again: plain answers again;
+#  6b. an alias: cdn.a.test is a CNAME of edge.tracker.test; blocking *.tracker.test blocks
+#     the lookup of cdn.a.test too (the answer's CNAME chain goes through a blocked name);
+#  7. network access off (the hub's switch): the app is stopped; launched again (its own UDP
+#     sockets, in its namespace, reach the resolver directly), its lookups are refused and
+#     the server sees none of them (no DNS tunnel out of an app without network access);
+#     given back while it runs, names resolve again.
 # An app a VPN app covers using the VPN's DNS servers through the resolver is
 # tests/framework/vpn.sh's. Nothing leaves the machine. Runs headless with no display, a
 # private bus with no service directories and a runtime dir of its own. Skips without
@@ -88,6 +94,7 @@ openssl x509 -req -in "$work/req.pem" -CA "$work/ca.pem" -CAkey "$work/ca-key.pe
 
 plain_zone=a.test=192.0.2.10,ads.test=192.0.2.66,x.wild.test=192.0.2.30
 plain_zone=$plain_zone,dot.test=127.0.0.1,bad.test=127.0.0.1
+plain_zone=$plain_zone,cdn.a.test\>edge.tracker.test,edge.tracker.test=192.0.2.44
 tls_zone=a.test=192.0.2.20,ads.test=192.0.2.67,x.wild.test=192.0.2.31
 python3 -I -u tests/framework/dns-server.py "$work/ports" "$plain_zone" \
     "$work/cert.pem" "$work/key.pem" "$tls_zone" > "$work/server.log" 2>&1 &
@@ -104,21 +111,32 @@ tls=$(sed -n 's/^tls //p' "$work/ports")
 "$d" install --framework target/framework tests/apks/dns/build/dns.apk \
     > "$work/install.log" 2>&1 || fail "install"
 
-# settings <private_dns> <private_dns_host> <block_domains>: the DNS settings, the test
-# server as the custom DNS server, as the hub writes them; replaced in one rename.
+# settings <private_dns> <private_dns_host> <block_domains> [network]: the DNS settings, the
+# test server as the custom DNS server, and the app's network access (default true), as the
+# hub writes them; replaced in one rename.
 settings() {
     {
         cat "$permissions"
         printf '\n[network]\nprivate_dns = "%s"\nprivate_dns_host = "%s"\n' "$1" "$2"
         printf 'dns_servers = "127.0.0.1:%s"\nblock_domains = "%s"\n' "$plain" "$3"
+        printf '\n[app."%s"]\nnetwork = "%s"\n' "$pkg" "${4:-true}"
     } > "$permissions.new"
     mv "$permissions.new" "$permissions"
+}
+# launch <log> [names]: starts the probe in the background.
+launch() {
+    SSL_CERT_FILE=$work/ca.pem "$d" run --framework target/framework -J-Ddroiduin.headless=1 \
+        -J-Dsun.net.inetaddr.ttl=0 -J-Dsun.net.inetaddr.negative.ttl=0 "$pkg" \
+        --component "$pkg.MainActivity" --extra "names=${2:-a.test,ads.test,x.wild.test}" \
+        > "$work/$1" 2>&1 &
+    app=$!
+    applog=$1
 }
 
 # expect <pattern>: up to 60 s for the probe's latest line to match (extended regex).
 expect() {
     i=0
-    until sed -n 's/^D\/Dns: //p' "$work/app.log" 2> /dev/null | tail -n 1 | grep -Eqx -- "$1"; do
+    until sed -n 's/^D\/Dns: //p' "$work/$applog" 2> /dev/null | tail -n 1 | grep -Eqx -- "$1"; do
         i=$((i + 1))
         [ $i -le 600 ] || fail "timed out waiting for '$1'"
         kill -0 "$app" 2> /dev/null || fail "the app exited waiting for '$1'"
@@ -129,11 +147,7 @@ expect() {
 sinkhole='0\.0\.0\.0(,0:0:0:0:0:0:0:0)?'
 # 1.
 settings off "" ""
-SSL_CERT_FILE=$work/ca.pem "$d" run --framework target/framework -J-Ddroiduin.headless=1 \
-    -J-Dsun.net.inetaddr.ttl=0 -J-Dsun.net.inetaddr.negative.ttl=0 "$pkg" \
-    --component "$pkg.MainActivity" --extra names=a.test,ads.test,x.wild.test \
-    > "$work/app.log" 2>&1 &
-app=$!
+launch app.log
 expect 'a.test=192.0.2.10 ads.test=192.0.2.66 x.wild.test=192.0.2.30'
 grep -q '^plain a.test 1 @' "$work/server.log" || fail "the server saw no query"
 # 2.
@@ -159,7 +173,32 @@ grep -q 'Private DNS: bad.test at 127.0.0.1' "$work/app.log" || fail "no strict 
 # 6.
 settings off "bad.test:$tls" ""
 expect 'a.test=192.0.2.10 ads.test=192.0.2.66 x.wild.test=192.0.2.30'
+# 6b.
+kill "$app" && wait "$app" 2> /dev/null || true
+launch cname.log cdn.a.test
+expect 'cdn.a.test=192.0.2.44'
+settings off "" "*.tracker.test"
+expect "cdn.a.test=$sinkhole"
+grep -q 'DNS: blocked edge.tracker.test (alias of cdn.a.test)' "$work/cname.log" ||
+    fail "no blocked alias logged"
+# 7.
+settings off "" "" false
+i=0
+while kill -0 "$app" 2> /dev/null; do
+    i=$((i + 1))
+    [ $i -le 300 ] || fail "the app outlived its network access"
+    sleep 0.1
+done
+wait "$app" 2> /dev/null || true
+seen=$(grep -c ' a.test ' "$work/server.log")
+launch offline.log
+expect 'a.test=UnknownHostException ads.test=UnknownHostException x.wild.test=UnknownHostException'
+sleep 1
+[ "$(grep -c ' a.test ' "$work/server.log")" = "$seen" ] ||
+    fail "an app without network access reached the DNS server"
+settings off "" "" true
+expect 'a.test=192.0.2.10 ads.test=192.0.2.66 x.wild.test=192.0.2.30'
 
 grep -q 'no DNS resolver' "$work/app.log" && fail "the resolver did not start"
 grep -q 'AndroidRuntime' "$work"/*.log && fail "the app crashed"
-echo "ok: dns (resolver with a custom server, blocked domains, Private DNS automatic, strict over TLS and its failure, live)"
+echo "ok: dns (resolver with a custom server, blocked domains, Private DNS automatic, strict over TLS and its failure, live; none without network access)"

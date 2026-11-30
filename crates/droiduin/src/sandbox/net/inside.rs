@@ -7,7 +7,8 @@
 //! needs the host's administrator), so a helper does: PID 1 forks it right after entering
 //! the namespace ([`spawn`]), and it makes an IPv4/IPv6 TCP or UDP socket for each request
 //! and passes it back ([`Inside::socket`]). The helper holds nothing but its end of the
-//! socket pair: no capabilities, no other descriptors, `no_new_privs`; it is killed with
+//! socket pair: no capabilities, no other descriptors, `no_new_privs`, and a seccomp filter
+//! that leaves it its few syscalls (`super::seccomp::install_helper`); it is killed with
 //! PID 1 and ends when the broker closes its end. It is a process of the app's PID
 //! namespace, which the app's processes may see (and stop, losing only their DNS).
 //!
@@ -51,7 +52,12 @@ fn serve(conn: OwnedFd) -> ! {
         libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
         OwnedFd::from_raw_fd(3)
     };
-    if let Err(e) = super::super::enter::drop_capabilities() {
+    let confined =
+        super::super::enter::drop_capabilities().and_then(|()| match super::seccomp::ARCH {
+            Some(_) => super::seccomp::install_helper(),
+            None => Ok(()),
+        });
+    if let Err(e) = confined {
         eprintln!("E/droiduin: DNS socket helper: {e}");
         std::process::exit(1);
     }

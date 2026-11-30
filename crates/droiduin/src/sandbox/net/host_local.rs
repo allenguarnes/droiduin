@@ -194,9 +194,22 @@ const TCP_LISTEN: u32 = 10;
 const REQ_LEN: usize = 56;
 const SOCKID_AT: usize = 4;
 
+/// Whether a UDP socket of the host's namespace is bound to `port` where a datagram to `ip`
+/// (canonical) could reach it: on `ip` itself or a wildcard address (see [`takes`]).
+pub(super) fn udp_taken(ip: IpAddr, port: u16) -> io::Result<bool> {
+    let found = sockets(port, libc::IPPROTO_UDP, u32::MAX)?;
+    Ok(found.iter().any(|&(bound, _)| takes(bound, ip)))
+}
+
 /// The TCP sockets of the host's namespace listening on `port`: their bound address
 /// (canonical) and cookie.
 fn listening(port: u16) -> io::Result<Vec<(IpAddr, u64)>> {
+    sockets(port, libc::IPPROTO_TCP, 1 << TCP_LISTEN)
+}
+
+/// The sockets of `protocol` in the host's namespace bound to `port` in one of `states` (a
+/// mask of `1 << state`): their bound address (canonical) and cookie.
+fn sockets(port: u16, protocol: i32, states: u32) -> io::Result<Vec<(IpAddr, u64)>> {
     let socket = Socket::open(libc::NETLINK_SOCK_DIAG, 0)?;
     let mut found = Vec::new();
     for family in [libc::AF_INET, libc::AF_INET6] {
@@ -208,8 +221,8 @@ fn listening(port: u16) -> io::Result<Vec<(IpAddr, u64)>> {
         msg[6..8].copy_from_slice(&flags.to_ne_bytes());
         let req = &mut msg[NLMSG_HDRLEN..];
         req[0] = family as u8;
-        req[1] = libc::IPPROTO_TCP as u8;
-        req[4..8].copy_from_slice(&(1u32 << TCP_LISTEN).to_ne_bytes());
+        req[1] = protocol as u8;
+        req[4..8].copy_from_slice(&states.to_ne_bytes());
         socket.transact(&msg, |reply| found.extend(parse(reply, port)))?;
     }
     Ok(found)
@@ -316,5 +329,17 @@ mod tests {
         apps.clear();
         assert!(!reaches_apps(lo, app_port, &apps));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn udp_ports_taken() {
+        let any = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        let port = any.local_addr().unwrap().port();
+        assert!(udp_taken("127.0.0.1".parse().unwrap(), port).unwrap());
+        assert!(!udp_taken("::1".parse().unwrap(), port).unwrap());
+        let lo = std::net::UdpSocket::bind("127.0.0.2:0").unwrap();
+        let port = lo.local_addr().unwrap().port();
+        assert!(udp_taken("127.0.0.2".parse().unwrap(), port).unwrap());
+        assert!(!udp_taken("127.0.0.3".parse().unwrap(), port).unwrap());
     }
 }

@@ -250,9 +250,8 @@ fn run(inbox: &Inbox<Request>, vm: &JavaVM) {
             return;
         }
     };
-    let markup = match conn.call(DESTINATION, PATH, INTERFACE, "GetCapabilities", &[]) {
-        Ok(body) => matches!(body.first(), Some(Value::Array(caps))
-            if caps.iter().any(|c| *c == Value::Str("body-markup".into()))),
+    let markup = match body_markup(&mut conn) {
+        Ok(markup) => markup,
         Err(e) => {
             eprintln!(
                 "I/droiduin: notifications are recorded, not shown: no notification server ({e})"
@@ -535,8 +534,15 @@ fn category(android: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether the notification server parses markup in bodies (`body-markup`).
+pub(crate) fn body_markup(conn: &mut Connection) -> std::io::Result<bool> {
+    let body = conn.call(DESTINATION, PATH, INTERFACE, "GetCapabilities", &[])?;
+    Ok(matches!(body.first(), Some(Value::Array(caps))
+        if caps.iter().any(|c| *c == Value::Str("body-markup".into()))))
+}
+
 /// Body text for servers that parse markup: `&`, `<` and `>` escaped.
-fn escape_markup(text: &str) -> String {
+pub(crate) fn escape_markup(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

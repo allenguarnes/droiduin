@@ -10,7 +10,8 @@
 //!   covers the app, the socket then moves to the network namespace the destination's path
 //!   takes ([`super::vpn`]), or the call fails with `ENETUNREACH` when the VPN blocks it. A
 //!   TCP connection that leaves through the host's network goes through the user's SOCKS
-//!   proxy when one is set ([`super::socks`]). On a blocking socket the connection is started non-blocking (the broker serves every
+//!   proxy when one is set ([`super::socks`]); a UDP or ping socket's connection then fails
+//!   with `ENETUNREACH` while the user blocks what the proxy can't carry ([`unproxied`]). On a blocking socket the connection is started non-blocking (the broker serves every
 //!   process of the app) and the answer waits for it ([`Pending`]), up to the socket's send
 //!   timeout as the kernel's would.
 //! - `AF_UNIX` with a path: the path is resolved as the app sees it (its root or working
@@ -22,7 +23,9 @@
 //!   nss-resolve then gives way to the resolv.conf naming them.
 //!   Abstract and unnamed addresses, and other families (netlink), are the socket's own
 //!   namespace's, so they connect as given. The server sees the broker as the connecting
-//!   process (`SO_PEERCRED`'s pid), of the same user.
+//!   process (`SO_PEERCRED`'s pid), of the same user. The connection is made non-blocking:
+//!   on a blocking socket, a server whose backlog is full has the answer wait, retried, up
+//!   to the socket's send timeout (`EAGAIN` then, as the kernel's).
 //!
 //! Specs: connect(2), unix(7), openat2(2), seccomp_unotify(2).
 
@@ -54,7 +57,15 @@ pub(super) const MAX_ADDRESS: usize = 128;
 /// `connect(fd, addr, len)` of the notification `req` (see the module docs).
 pub(super) fn connect(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Context) -> Step {
     let [fd, at, len, ..] = req.data.args;
-    match prepare(listener, req, fd as RawFd, at, len, refuse_resolved(cx)) {
+    match prepare(
+        listener,
+        req,
+        fd as RawFd,
+        at,
+        len,
+        refuse_resolved(cx),
+        true,
+    ) {
         Ok(Prepared::Inet(socket, address, transport)) => {
             let target = Target {
                 listener,
@@ -81,6 +92,12 @@ pub(super) fn connect(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Contex
                     return Step::Done(Err(errno));
                 }
             };
+            if transport != Some(Transport::Tcp) && unproxied(cx, &socket, &address) {
+                let to = cx.activity.destination(&address, transport, Via::Direct);
+                cx.activity
+                    .outcome(to, &Err(libc::ENETUNREACH), cx.internet);
+                return Step::Done(Err(libc::ENETUNREACH));
+            }
             let proxy = proxy_for(cx, &socket, &address, transport);
             let via = match (&proxy, cx.tunnel.is_some_and(|t| t.carries(&socket))) {
                 (Some(_), _) => Via::Socks,
@@ -94,8 +111,10 @@ pub(super) fn connect(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Contex
             };
             log_step(cx, to, step)
         }
-        // `_file` keeps a resolved Unix socket file open for the call.
-        Ok(Prepared::Other(socket, address, _file)) => Step::Done(plain(&socket, &address)),
+        // `file` keeps a resolved Unix socket file open for the call.
+        Ok(Prepared::Other(socket, address, file)) => {
+            start_other(listener, req.id, socket, address, file)
+        }
         Err(errno) => Step::Done(Err(errno)),
     }
 }
@@ -146,7 +165,8 @@ pub(super) enum Prepared {
 
 /// The app's socket `fd` and a copy of the address at `at` (`len` bytes) of notification
 /// `req`, a Unix path resolved as the app sees it; `refuse_resolved`: systemd-resolved's
-/// socket is refused ([`refuse_resolved`]).
+/// socket is refused ([`refuse_resolved`]); `connect`: for `connect()` (else a send), which
+/// takes an IPv4/IPv6 address of other families ([`destination::family_check`]).
 pub(super) fn prepare(
     listener: &OwnedFd,
     req: &libc::seccomp_notif,
@@ -154,6 +174,7 @@ pub(super) fn prepare(
     at: u64,
     len: u64,
     refuse_resolved: bool,
+    connect: bool,
 ) -> Result<Prepared, i32> {
     let len = len as u32 as usize;
     if len > MAX_ADDRESS {
@@ -174,6 +195,7 @@ pub(super) fn prepare(
     }
     match domain {
         libc::AF_INET | libc::AF_INET6 => {
+            destination::family_check(domain, &address, connect)?;
             let transport = destination::transport(&socket);
             Ok(Prepared::Inet(socket, address, transport))
         }
@@ -188,13 +210,33 @@ pub(super) fn prepare(
     }
 }
 
-/// The socket to connect to `address` while a VPN may cover the app (see the module docs).
-fn route(target: &Target, cx: &Context, socket: OwnedFd, address: &[u8]) -> Result<OwnedFd, i32> {
+/// The socket to connect or send to `address` while a VPN may cover the app (see the module
+/// docs).
+pub(super) fn route(
+    target: &Target,
+    cx: &Context,
+    socket: OwnedFd,
+    address: &[u8],
+) -> Result<OwnedFd, i32> {
     let (Some(tunnel), Some((ip, _))) = (cx.tunnel, inet_address(address)) else {
         return Ok(socket);
     };
     let ip = host_local::canonical(ip);
     tunnel.route(target, socket, ip, cx.local.is_local(ip))
+}
+
+/// Whether datagram `socket`'s traffic to `address` (connected or sent) is refused as the
+/// SOCKS proxy can't carry it ("Block traffic the proxy can't carry", `settings::proxy`):
+/// while that is on, but in a VPN's tunnel and to the host's DNS (an app without Droiduin's
+/// resolver; the resolver's own traffic goes directly too). Refused with `ENETUNREACH`.
+pub(super) fn unproxied(cx: &Context, socket: &OwnedFd, address: &[u8]) -> bool {
+    if !cx.block_unproxied || cx.tunnel.is_some_and(|t| t.carries(socket)) {
+        return false;
+    }
+    let Some((ip, port)) = inet_address(address) else {
+        return false;
+    };
+    !(cx.resolver.is_none() && cx.local.is_dns(host_local::canonical(ip), port))
 }
 
 /// The SOCKS proxy `socket` (TCP, routed) reaches `address` through, and the destination:
@@ -219,18 +261,7 @@ fn proxy_for<'a>(
 /// Connects IPv4/IPv6 `socket` to `address`: non-blocking whatever the app set, and on a
 /// blocking socket the answer waits ([`Pending`]).
 fn start(listener: &OwnedFd, id: u64, socket: OwnedFd, address: &[u8]) -> Step {
-    // SAFETY: fcntl(2) F_GETFL on a descriptor we own.
-    let flags = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFL) };
-    let blocking = flags >= 0 && flags & libc::O_NONBLOCK == 0;
-    if blocking {
-        // SAFETY: fcntl(2) F_SETFL with the flags just read and O_NONBLOCK.
-        unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
-    }
-    let result = plain(&socket, address);
-    if blocking {
-        // SAFETY: fcntl(2) F_SETFL restoring the app's flags.
-        unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, flags) };
-    }
+    let (blocking, result) = without_blocking(&socket, address);
     match result {
         Err(libc::EINPROGRESS | libc::EALREADY) if blocking => {
             match Pending::connect(listener, id, socket) {
@@ -240,6 +271,46 @@ fn start(listener: &OwnedFd, id: u64, socket: OwnedFd, address: &[u8]) -> Step {
         }
         r => Step::Done(r),
     }
+}
+
+/// Connects another socket (Unix, netlink) to `address`, non-blocking whatever the app set,
+/// so a server's full backlog never holds up the broker: a blocking Unix socket's call then
+/// waits for room, retried ([`Pending::unix_connect`]; a backlog's room can't be polled for).
+fn start_other(
+    listener: &OwnedFd,
+    id: u64,
+    socket: OwnedFd,
+    address: Vec<u8>,
+    file: Option<OwnedFd>,
+) -> Step {
+    let (blocking, result) = without_blocking(&socket, &address);
+    match result {
+        Err(libc::EAGAIN) if blocking && seccomp::domain(&socket) == Some(libc::AF_UNIX) => {
+            match Pending::unix_connect(listener, id, socket, address, file) {
+                Ok(p) => Step::Wait(p),
+                Err(e) => Step::Done(Err(e)),
+            }
+        }
+        r => Step::Done(r),
+    }
+}
+
+/// connect(2) of `socket` to `address` with `O_NONBLOCK` for the call (its open file
+/// description is the app's: its flags are restored after); whether the app's socket blocks.
+pub(super) fn without_blocking(socket: &OwnedFd, address: &[u8]) -> (bool, Outcome) {
+    // SAFETY: fcntl(2) F_GETFL on a descriptor we own.
+    let flags = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFL) };
+    let blocking = flags >= 0 && flags & libc::O_NONBLOCK == 0;
+    if blocking {
+        // SAFETY: fcntl(2) F_SETFL with the flags just read and O_NONBLOCK.
+        unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    }
+    let result = plain(socket, address);
+    if blocking {
+        // SAFETY: fcntl(2) F_SETFL restoring the app's flags.
+        unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, flags) };
+    }
+    (blocking, result)
 }
 
 /// connect(2) of `socket` to `address` here.

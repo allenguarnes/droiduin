@@ -16,8 +16,10 @@
 //!   namespace, and handed in (with the INTERNET permission only, as on Android), so
 //!   connections, listening sockets, multicast and the host's routing (VPNs) work as
 //!   before; interface ioctls (`SIOCGIFCONF`, ...) are answered from the app's namespace.
-//!   The broker makes every `connect()` and every `sendto()` with an address itself
-//!   ([`connect`], [`send`]; blocking ones answered once done, [`pending`]), checking the
+//!   The broker makes every `connect()`, every `sendto()` with an address and every
+//!   `sendmsg()`/`sendmmsg()` whose message names one on an IPv4/IPv6 datagram socket itself
+//!   ([`connect`], [`send`], [`message`]; blocking ones answered once done, [`pending`]), and
+//!   IPv4/IPv6 `bind()`s ([`bind`]: no share of a port a host service holds), checking the
 //!   destination ([`destination`]): it keeps the host's own services (its loopback and
 //!   addresses) out of reach but its DNS and the servers of sandboxed apps ([`host_local`]),
 //!   as a phone's loopback holds only its apps, and applies the user's IP block rules (the
@@ -28,7 +30,7 @@
 //!   while it runs ([`broker`]). Socket
 //!   families an app has no business with (packet, vsock, `AF_ALG`, netfilter and xfrm
 //!   netlink, ...) are refused, and so are io_uring and TCP Fast Open, which would connect
-//!   past `connect()`.
+//!   past `connect()`, source routes and `SO_REUSEPORT`.
 //! - The framework's own view of the host network (`android.net.HostNetwork`'s natives)
 //!   asks the broker ([`query`], [`watch`]).
 //! - An Android VPN app's tunnel ([`vpn`]) carries the traffic of the apps it covers: their
@@ -51,6 +53,7 @@
 //! Specs: network_namespaces(7), seccomp_unotify(2), netdevice(7), rtnetlink(7).
 
 mod activity;
+mod bind;
 mod broker;
 mod connect;
 mod destination;
@@ -58,6 +61,7 @@ mod dns;
 mod host_local;
 mod inside;
 mod link;
+mod message;
 mod pending;
 mod relocate;
 mod seccomp;
@@ -201,6 +205,12 @@ pub(super) fn leave() -> io::Result<()> {
 /// An app process (after no-new-privileges): installs the filter and hands its listener and
 /// a question socket to the broker. When PID 1 made no namespace, the filter with sockets
 /// the kernel makes (none without the INTERNET permission, `internet`).
+///
+/// The filter sends `sendmsg()` to the broker, which doesn't have the listener yet, so the
+/// listener can't go in one: the process sends a pidfd of itself and the question socket
+/// first, then installs the filter and names the listener's number on the question socket
+/// (a plain send, which the filter lets run); the broker takes it from the process
+/// (`pidfd_getfd`) and answers `ok`.
 pub(super) fn enter(internet: bool) -> io::Result<()> {
     let Some(channel) = CHANNEL.get() else {
         if seccomp::ARCH.is_some() {
@@ -208,11 +218,28 @@ pub(super) fn enter(internet: bool) -> io::Result<()> {
         }
         return Ok(());
     };
+    // SAFETY: pidfd_open(2) of this process; the result is checked.
+    let me = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0) };
+    if me < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a new descriptor nothing else owns.
+    let me = unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(me as i32) };
+    let (mine, theirs) = seqpacket()?;
+    send(channel, b"app", &[me.as_fd(), theirs.as_fd()])?;
+    drop((me, theirs));
     let Some(listener) = seccomp::install(seccomp::Mode::Brokered)? else {
         return Err(io::Error::other("no seccomp listener"));
     };
-    let (mine, theirs) = seqpacket()?;
-    send(channel, b"app", &[listener.as_fd(), theirs.as_fd()])?;
+    send(
+        &mine,
+        format!("listener {}", listener.as_raw_fd()).as_bytes(),
+        &[],
+    )?;
+    match receive(&mine)?.0.as_slice() {
+        b"ok" => {}
+        _ => return Err(io::Error::other("the broker did not take the listener")),
+    }
     let _ = QUESTIONS.set(Mutex::new(mine));
     Ok(())
 }
@@ -319,8 +346,13 @@ fn socket(domain: libc::c_int, kind: libc::c_int, protocol: libc::c_int) -> io::
     Ok(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) })
 }
 
-/// Sends one message with `fds` on `socket`.
+/// Sends one message with `fds` on `socket` (without descriptors a plain send, which an app
+/// process's filter lets run; `sendmsg()` goes to the broker).
 fn send(socket: &OwnedFd, msg: &[u8], fds: &[BorrowedFd]) -> io::Result<()> {
+    if fds.is_empty() {
+        rustix::net::send(socket, msg, SendFlags::NOSIGNAL)?;
+        return Ok(());
+    }
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
     let mut control = SendAncillaryBuffer::new(&mut space);
     if !fds.is_empty() {
@@ -335,9 +367,21 @@ fn send(socket: &OwnedFd, msg: &[u8], fds: &[BorrowedFd]) -> io::Result<()> {
     Ok(())
 }
 
-/// Receives one message and its descriptors from `socket` (empty at the end).
+/// Receives one message and its descriptors from `socket` (empty at the end), whole: its
+/// length is peeked first (`MSG_TRUNC` gives a `SOCK_SEQPACKET` message's real length; a
+/// peek without control space takes no descriptors).
 fn receive(socket: &OwnedFd) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
-    let mut buf = vec![0u8; 4096];
+    let len = loop {
+        match rustix::net::recv(
+            socket,
+            &mut [0u8; 0][..],
+            RecvFlags::PEEK | RecvFlags::TRUNC,
+        ) {
+            Err(rustix::io::Errno::INTR) => {}
+            r => break r?.1,
+        }
+    };
+    let mut buf = vec![0u8; len.max(1)];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_FDS))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
     let got = loop {
@@ -370,6 +414,23 @@ mod tests {
         let answer = vec![Some("1".to_owned()), None, Some(String::new())];
         assert_eq!(decode(&encode(&answer)), answer);
         assert_eq!(decode(&encode(&[])), Vec::<Option<String>>::new());
+    }
+
+    /// A message longer than a page (a VPN configuration with many routes and apps) arrives
+    /// whole, with its descriptors.
+    #[test]
+    fn long_messages_arrive_whole() {
+        let (a, b) = seqpacket().unwrap();
+        let long: Vec<u8> = (0..20_000u32).map(|i| i as u8).collect();
+        send(&a, &long, &[a.as_fd()]).unwrap();
+        let (got, fds) = receive(&b).unwrap();
+        assert_eq!(got, long);
+        assert_eq!(fds.len(), 1);
+        drop(fds);
+        send(&a, b"short", &[]).unwrap();
+        assert_eq!(receive(&b).unwrap().0, b"short");
+        drop(a);
+        assert!(receive(&b).unwrap().0.is_empty());
     }
 
     #[test]

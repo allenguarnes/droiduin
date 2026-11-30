@@ -73,12 +73,21 @@ pub(crate) fn confirm(prefix: &Prefix, package: &str) -> io::Result<bool> {
     prepare(prefix, package)
 }
 
-/// Whether `package` is installed in `prefix` (`Builder.addAllowedApplication` checks with
-/// the system's package manager, which sees every app).
-pub(crate) fn installed(prefix: &Prefix, package: &str) -> io::Result<bool> {
-    Ok(prefix::packages::read(&prefix.packages_list())?
-        .iter()
-        .any(|p| p.name == package))
+/// Whether `package` is installed in `prefix`, as `asker` may learn it
+/// (`Builder.addAllowedApplication` checks with the system's package manager, which sees
+/// every app): an app the user let run a VPN learns it of every package, as a VPN app needs
+/// to cover apps by name; any other only of itself and the packages it sees
+/// (`crate::visibility`), so the question tells nothing package visibility hides.
+pub(crate) fn installed(prefix: &Prefix, asker: &str, package: &str) -> io::Result<bool> {
+    let all = prefix::packages::read(&prefix.packages_list())?;
+    if !all.iter().any(|p| p.name == package) {
+        return Ok(false);
+    }
+    if package == asker || consented(prefix, asker)? {
+        return Ok(true);
+    }
+    let visible = crate::visibility::visible_of(prefix, asker, all);
+    Ok(visible.iter().any(|p| p.name == package))
 }
 
 /// Starts `package`'s VPN with the configuration `fields` (`Builder.establish`; see
@@ -221,8 +230,8 @@ pub(crate) fn request_installed(package: &str) -> io::Result<bool> {
         let values = crate::sandbox::request_values(&["vpn-installed", package], false)?;
         return Ok(values.first().is_some_and(|v| v == "yes"));
     }
-    let (prefix, _) = crate::consent::own()?;
-    installed(&prefix, package)
+    let (prefix, asker) = crate::consent::own()?;
+    installed(&prefix, asker, package)
 }
 
 /// The app's side of [`establish`].
@@ -257,4 +266,45 @@ fn yes(
     }
     let (prefix, package) = crate::consent::own()?;
     local(&prefix, package)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prefix::packages::Package;
+
+    /// An app learns whether a package is installed only when it may see it, or runs a VPN
+    /// with the user's consent.
+    #[test]
+    fn installed_answers_by_visibility() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("vpn-installed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let prefix = Prefix { root: root.clone() };
+        std::fs::create_dir_all(root.join("data/system")).unwrap();
+        let line = |name: &str, uid| Package {
+            name: name.into(),
+            version_code: 1,
+            version_name: "1".into(),
+            label: name.into(),
+            apk: format!("/p/{name}/base.apk"),
+            install_time_ms: 0,
+            installer: None,
+            uid: Some(uid),
+        };
+        let all = [line("com.asker", 10_001), line("com.hidden", 10_002)];
+        std::fs::write(prefix.packages_list(), prefix::packages::format(&all)).unwrap();
+        assert!(installed(&prefix, "com.asker", "com.asker").unwrap());
+        assert!(!installed(&prefix, "com.asker", "com.hidden").unwrap());
+        assert!(!installed(&prefix, "com.asker", "com.missing").unwrap());
+        std::fs::write(
+            settings::permissions_path(&root),
+            "[app.\"com.asker\"]\nvpn = \"true\"\n",
+        )
+        .unwrap();
+        assert!(installed(&prefix, "com.asker", "com.hidden").unwrap());
+        assert!(!installed(&prefix, "com.asker", "com.missing").unwrap());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

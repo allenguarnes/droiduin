@@ -15,7 +15,9 @@
 #     unknown apps, allowed and disallowed lists exclusive); protect() succeeds and its own
 #     sockets stay off the tunnel.
 #  3. A covered client resolves through the VPN's DNS server (Droiduin's resolver asks it
-#     through the tunnel) and search domain, echoes UDP and connects over TCP through the
+#     through the tunnel) and search domain, echoes UDP (also from an unconnected socket
+#     that sent to the resolver first, which the tunnel's routes still take) and connects
+#     over TCP through the
 #     tunnel; it sees tun0 and a VPN network (TRANSPORT_VPN, no NOT_VPN). The disallowed client sees none of it.
 #     The user's IP block rules hold inside the tunnel too: with a rule for 10.9.9.7 over
 #     TCP, the covered client's connection fails as no route to the host, and its UDP echo
@@ -175,6 +177,7 @@ covered() { # covered <log>: the probe went through the tunnel
     has "$1" "D/Net: tun0=true"
     has "$1" "D/Net: udp tunnel=true"
     has "$1" "D/Net: udp echo ping"
+    has "$1" "D/Net: udp unconnected echo ping2"
     has "$1" "D/Net: dns echo.vpn.test=10.9.9.7"
     has "$1" "D/Net: dns echo=10.9.9.7"
     has "$1" "D/Net: tcp connected"

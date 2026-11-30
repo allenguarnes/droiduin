@@ -17,13 +17,16 @@
 //!   (`settings::blocklist`), mapped read-only, so the page cache holds one copy.
 //! - **What it answers.** A query for a blocked name (the manual rules, the subscription
 //!   lists; not for an exempted app) gets `0.0.0.0` or `::` ([`message::blocked`]) with a
-//!   2-second TTL, as AdAway-style and Pi-hole's default blockers answer: apps fail at once
+//!   2-second TTL, as AdAway-style and Pi-hole's default blockers answer (and so does an
+//!   answer whose CNAME chain goes through a blocked name, [`message::cname_targets`]): apps fail at once
 //!   (the broker refuses connections there), never retry other search domains or servers
 //!   as NXDOMAIN or a failure would make some do, and unblocking applies within seconds.
 //!   Everything else goes upstream ([`upstream`]): the covering VPN's DNS servers, else the
 //!   custom servers, else the host's (its resolv.conf, read again at each network change),
 //!   in plain text or over TLS as Private DNS says. A Private DNS host name applies over a
 //!   VPN too (its connection goes through the tunnel), as on Android.
+//! - **Only with network access.** While the app has none (no INTERNET permission, or the
+//!   user took it away), every query is refused ([`Resolver::set_internet`]).
 //! - **Live.** Settings and blocklists apply from the next query (the broker follows
 //!   `permissions.toml` and the compiled lists).
 //! - **Logged.** While the app's activity log is on, each query and what it got go to it
@@ -70,6 +73,9 @@ const PORT: u16 = 53;
 const MAX_CLIENTS: usize = 64;
 /// How long a TCP client may stay idle.
 const CLIENT_IDLE: Duration = Duration::from_secs(10);
+/// The most answers a TCP client may leave unread (bytes): one that sends queries and never
+/// reads would otherwise grow the broker's memory without end. Past it, it is dropped.
+const CLIENT_BACKLOG: usize = 256 * 1024;
 
 /// Where a query came from, for its answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +194,8 @@ pub(in crate::sandbox) struct Resolver {
     vpn_servers: Vec<SocketAddr>,
     /// The covering VPN's search domains.
     vpn_search: Vec<String>,
+    /// The app has network access: without it, queries are refused.
+    internet: bool,
 }
 
 impl Resolver {
@@ -217,6 +225,7 @@ impl Resolver {
             host_servers: Vec::new(),
             vpn_servers: Vec::new(),
             vpn_search: Vec::new(),
+            internet: false,
         })
     }
 
@@ -241,6 +250,14 @@ impl Resolver {
             .collect();
         self.settings = settings.clone();
         self.apply();
+    }
+
+    /// Whether the app has network access (its INTERNET permission, which the user can take
+    /// away): without it the resolver answers every query `REFUSED`, asking no server, or
+    /// its queries would carry data out (a DNS tunnel). The app's own UDP sockets, made in
+    /// its namespace then, still reach the resolver there.
+    pub(super) fn set_internet(&mut self, internet: bool) {
+        self.internet = internet;
     }
 
     /// The network changed: the host's resolv.conf (`host_conf`) and the VPN covering the
@@ -402,8 +419,13 @@ impl Resolver {
         {
             c.waiting += 1;
         }
-        if message::opcode(&msg) != 0 {
-            if let Some(answer) = message::failure(&msg, message::NOTIMP) {
+        let refused = match message::opcode(&msg) {
+            _ if !self.internet => Some(message::REFUSED),
+            0 => None,
+            _ => Some(message::NOTIMP),
+        };
+        if let Some(rcode) = refused {
+            if let Some(answer) = message::failure(&msg, rcode) {
                 self.deliver(origin, answer);
             }
             return;
@@ -427,10 +449,37 @@ impl Resolver {
 
     fn deliver_done(&mut self, log: &Activity) {
         for (origin, answer) in self.upstream.take_done() {
-            if origin != Origin::Provider && log.on() {
-                record(&answer, log);
-            }
+            let answer = match origin {
+                Origin::Provider => answer,
+                _ => self.block_aliases(answer, log),
+            };
             self.deliver(origin, answer);
+        }
+    }
+
+    /// An upstream answer for the app, logged; blocked (as a blocked name's) when a name its
+    /// CNAME chain goes through is blocked (a tracker behind a first-party alias).
+    fn block_aliases(&self, answer: Vec<u8>, log: &Activity) -> Vec<u8> {
+        let alias = match self.filter.on {
+            true => message::cname_targets(&answer)
+                .into_iter()
+                .find(|n| self.filter.blocks(n)),
+            false => None,
+        };
+        match (alias, message::question(&answer)) {
+            (Some(alias), Some(q)) => {
+                if crate::run::verbose() {
+                    eprintln!("D/droiduin: DNS: blocked {} (alias of {})", alias, q.name);
+                }
+                log.query(&q.name, q.qtype, Answer::Blocked, &[]);
+                message::blocked(&answer, &q)
+            }
+            _ => {
+                if log.on() {
+                    record(&answer, log);
+                }
+                answer
+            }
         }
     }
 
@@ -442,10 +491,7 @@ impl Resolver {
             Origin::Tcp(id) => {
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == id) {
                     c.waiting = c.waiting.saturating_sub(1);
-                    c.out
-                        .extend_from_slice(&(answer.len() as u16).to_be_bytes());
-                    c.out.extend_from_slice(&answer);
-                    c.flush();
+                    c.queue(&answer);
                 }
             }
             Origin::Provider => {}
@@ -486,6 +532,19 @@ impl Client {
             self.got.drain(..2 + len);
         }
         out
+    }
+
+    /// Queues `answer` (length-prefixed) and writes what it can; past [`CLIENT_BACKLOG`]
+    /// unread, the client fails (and is dropped).
+    fn queue(&mut self, answer: &[u8]) {
+        self.out
+            .extend_from_slice(&(answer.len() as u16).to_be_bytes());
+        self.out.extend_from_slice(answer);
+        self.flush();
+        if self.out.len() > CLIENT_BACKLOG {
+            self.failed = true;
+            self.out = Vec::new();
+        }
     }
 
     /// Writes what it can of the answers.
@@ -593,6 +652,37 @@ mod tests {
             SocketAddr::V6(v6) => assert_eq!(v6.scope_id(), 1),
             _ => panic!(),
         }
+    }
+
+    /// A client that never reads its answers is dropped, its backlog freed.
+    #[test]
+    fn unread_answers_are_bounded() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let mut c = Client {
+            id: 1,
+            stream,
+            got: Vec::new(),
+            out: Vec::new(),
+            last: Instant::now(),
+            eof: false,
+            waiting: 0,
+            failed: false,
+        };
+        let answer = vec![0u8; 4096];
+        for _ in 0..4096 {
+            c.queue(&answer);
+            if c.failed {
+                break;
+            }
+        }
+        assert!(
+            c.failed,
+            "16 MB of answers queued for a client that never reads"
+        );
+        assert!(c.out.is_empty());
     }
 
     #[test]

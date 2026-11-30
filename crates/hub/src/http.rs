@@ -4,8 +4,14 @@
 use std::{io::Read, time::Duration};
 
 pub fn agent() -> ureq::Agent {
+    agent_with(false)
+}
+
+/// The agent, refusing plain HTTP (`https_only`: also a redirect to an `http://` URL).
+fn agent_with(https_only: bool) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
     ureq::Agent::config_builder()
+        .https_only(https_only)
         .tls_config(
             TlsConfig::builder()
                 .root_certs(RootCerts::PlatformVerifier)
@@ -18,7 +24,16 @@ pub fn agent() -> ureq::Agent {
 
 /// `url`'s body as a stream, with no size limit (the caller checks what it reads).
 pub fn open(url: &str) -> Result<Box<dyn Read>, String> {
-    let response = agent().get(url).call().map_err(|e| format!("{url}: {e}"))?;
+    open_with(agent(), url)
+}
+
+/// [`open`] over HTTPS only: an `http://` URL, or a redirect to one, fails.
+pub fn open_https(url: &str) -> Result<Box<dyn Read>, String> {
+    open_with(agent_with(true), url)
+}
+
+fn open_with(agent: ureq::Agent, url: &str) -> Result<Box<dyn Read>, String> {
+    let response = agent.get(url).call().map_err(|e| format!("{url}: {e}"))?;
     Ok(Box::new(
         response
             .into_body()

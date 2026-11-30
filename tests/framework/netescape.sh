@@ -75,7 +75,18 @@ def serve(s, name):
         with lock:
             print("connection", name, peer, flush=True)
         c.close()
+def receive(s):
+    while True:
+        data, peer = s.recvfrom(64)
+        with lock:
+            print("datagram", peer, flush=True)
 v4, v6 = listen(socket.AF_INET, "0.0.0.0"), listen(socket.AF_INET6, "::1")
+# UDP on 0.0.0.0, sharing its port as multicast receivers do (SO_REUSEADDR).
+d = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+d.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+d.bind(("0.0.0.0", 0))
+print("udpport", d.getsockname()[1], flush=True)
+threading.Thread(target=receive, args=(d,), daemon=True).start()
 u = socket.socket(socket.AF_UNIX)
 u.bind(sys.argv[1])
 u.listen(8)
@@ -86,20 +97,22 @@ serve(v4, "port")
 ' "$rt/h.sock" > "$work/servers.log" 2>&1 &
 servers=$!
 i=0
-until grep -q '^port ' "$work/servers.log" && grep -q '^port6 ' "$work/servers.log"; do
+until grep -q '^port ' "$work/servers.log" && grep -q '^port6 ' "$work/servers.log" &&
+    grep -q '^udpport ' "$work/servers.log"; do
     i=$((i + 1))
     [ $i -le 100 ] || fail "no servers"
     sleep 0.1
 done
 port=$(sed -n 's/^port \([0-9]*\)$/\1/p' "$work/servers.log")
 port6=$(sed -n 's/^port6 \([0-9]*\)$/\1/p' "$work/servers.log")
+udpport=$(sed -n 's/^udpport \([0-9]*\)$/\1/p' "$work/servers.log")
 hostip=$(ip -4 route get 192.0.2.1 2> /dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 
 # probe <apk> <log> [extra]: runs the app headless until it logs "done"; its lines in $got.
 probe() {
     log=$2
     timeout 120 target/debug/droiduin run --framework target/framework \
-        -J-Ddroiduin.headless=1 "$1" --extra "${3:-timing=0}" --component com.example.netescape.MainActivity --extra "port=$port" --extra "port6=$port6" \
+        -J-Ddroiduin.headless=1 "$1" --extra "${3:-timing=0}" --component com.example.netescape.MainActivity --extra "port=$port" --extra "port6=$port6" --extra "udpport=$udpport" \
         --extra "hostip=$hostip" --extra "hostsock=$rt/h.sock" > "$work/$log" 2>&1 &
     app=$!
     i=0
@@ -130,8 +143,13 @@ host_hostip="hostip=E111"
 check "the host's services" "loopback=E111" "loopback6=E111" "mapped=E111" \
     "unspecified=E111" "$host_hostip" "udp loopback=E111" "fastopen=E95" \
     "java loopback=ConnectException" "java localhost=ConnectException"
-if grep -q '^connection' "$work/servers.log"; then
-    fail "a connection reached the host's servers"
+check "datagrams naming the host" "sendmsg loopback=E111" "sendmmsg loopback=E111" \
+    "sendmsg loopback6=E111" "unspec loopback=E97" "sendmsg testnet=tried"
+check "source routes and port sharing" "source route=E1" "source route6=E1" "reuseport=E1" \
+    "reuseaddr host=E98"
+check "a blocking Unix connect" "unix full=ok"
+if grep -q '^connection\|^datagram' "$work/servers.log"; then
+    fail "a connection or datagram reached the host's servers"
 fi
 check "elsewhere" "metadata=E101" "testnet=tried"
 if grep -q '^nameserver' /etc/resolv.conf 2> /dev/null; then
@@ -147,6 +165,7 @@ if [ -e /etc/hostname ]; then
     check "/etc/hostname" "etc hostname=localhost"
 fi
 sandboxed_us=$(printf '%s\n' "$got" | sed -n 's/^connect us=//p')
+sandboxed_ns=$(printf '%s\n' "$got" | sed -n 's/^sendmsg ns=//p')
 
 probe tests/apks/netescape/build/netescape-offline.apk offline.log
 check "without INTERNET" "loopback=E13" "loopback6=E13" "unspecified=E13" "fastopen=E13" \
@@ -159,4 +178,6 @@ export DROIDUIN_NO_USERNS=1
 probe "$apk" unsandboxed.log timing=1
 echo "connect() to the app's own loopback server: ${sandboxed_us} us sandboxed," \
     "$(printf '%s\n' "$got" | sed -n 's/^connect us=//p') us unsandboxed"
+echo "sendmsg() on a Unix socket pair: ${sandboxed_ns} ns sandboxed," \
+    "$(printf '%s\n' "$got" | sed -n 's/^sendmsg ns=//p') ns unsandboxed"
 echo "netescape: ok"

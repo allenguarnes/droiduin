@@ -6,9 +6,10 @@
 //!
 //! Messages on the channel: `init` from PID 1 with the app namespace's rtnetlink, IPv4 and
 //! IPv6 sockets (answered `ok` once its links are set up, or with the error); `app` from
-//! each app process with its seccomp listener and its question socket. On a question
-//! socket: `watch` with a descriptor to write to after each change, or a question for
-//! `natives::network::answer`.
+//! each app process with a pidfd of itself and its question socket. On a question socket:
+//! first `listener <fd>`, its seccomp listener's number, which the broker takes from the
+//! process (answered `ok`; see `super::enter`), then `watch` with a descriptor to write to
+//! after each change, or a question for `natives::network::answer`.
 //!
 //! It serves the app's DNS ([`Resolver`], `super::dns`; once PID 1's helper in the app's
 //! namespace is there) and keeps the app's resolv.conf naming it (with the covering VPN's
@@ -16,15 +17,18 @@
 //! what [`super::host_local`] knows of the host current after each change; without the
 //! resolver, resolv.conf is a copy of the host's without its search domains
 //! (`host_local::app_resolv_conf`), or the VPN's servers and domains while a VPN covers the
-//! app. It answers blocking `connect()`s once their connection is made ([`Pending`]), and
-//! follows the prefix's VPN ([`Tunnel`]), showing it as `tun0` while it covers the app.
+//! app. It answers blocking `connect()`s once their connection is made ([`Pending`]; at most
+//! [`MAX_PENDING`] wait at once, and [`MAX_WATCHES`] watches, so an app can't run the run
+//! process out of descriptors), and follows the prefix's VPN ([`Tunnel`]), showing it as
+//! `tun0` while it covers the app.
 //!
 //! It follows the app's network settings in `permissions.toml` ([`Network`]): whether the
 //! app has network access (the INTERNET permission its manifest declares, unless the user
 //! took it away in the hub), the IP block rules that apply to it, the DNS settings and the
 //! proxies (with the SOCKS login beside the file), read again whenever the file (or a
 //! compiled blocklist or the login beside it) changes, so new sockets, connections, sends
-//! and lookups follow them at once. Proxy host names are resolved then, on the host. Taking the
+//! and lookups follow them at once (a file that can't be read keeps the settings in force).
+//! Proxy host names are resolved then, on the host. Taking the
 //! access away also stops the app (the sandbox host does, as for any permission taken back);
 //! giving it back applies to the sockets made from then on. It keeps the app's network
 //! activity log while the user has it on ([`Activity`]), appending it on its timer and when
@@ -71,6 +75,11 @@ use super::{
 
 /// How long a burst of host changes may pause and still count as one change.
 const SETTLE: Duration = Duration::from_millis(100);
+/// The most calls that wait at once (each holds two descriptors): one more is answered as
+/// at its socket's send timeout ([`Pending::expire`]).
+const MAX_PENDING: usize = 512;
+/// The most watches at once (one per app process is the framework's use).
+const MAX_WATCHES: usize = 64;
 
 /// The broker's state; `run` polls [`Broker::poll_fds`] and calls [`Broker::serve`].
 pub(in crate::sandbox) struct Broker {
@@ -85,6 +94,8 @@ pub(in crate::sandbox) struct Broker {
     settle: Option<Instant>,
     listeners: Vec<OwnedFd>,
     questions: Vec<OwnedFd>,
+    /// For each question socket, its process (a pidfd) until it named its listener.
+    joining: Vec<Option<OwnedFd>>,
     watches: Vec<OwnedFd>,
     /// The app's network settings.
     network: Network,
@@ -121,6 +132,8 @@ struct Network {
     socks: Option<(Proxy, Server, Option<SocksLogin>)>,
     /// The HTTP proxy's addresses, and its settings.
     http_proxy: (Vec<SocketAddr>, Option<Server>),
+    /// Traffic the SOCKS proxy can't carry is refused (one is set, and the user blocks it).
+    block_unproxied: bool,
     /// Its network activity is recorded.
     logged: bool,
     path: PathBuf,
@@ -150,6 +163,7 @@ impl Network {
             dns_filtered: true,
             socks: None,
             http_proxy: (Vec::new(), None),
+            block_unproxied: false,
             logged: false,
             path,
             watch,
@@ -158,16 +172,23 @@ impl Network {
         network
     }
 
-    /// Reads the settings of `package` again.
+    /// Reads the settings of `package` again; when the file can't be read (the run process
+    /// out of descriptors, say), the settings in force stay: none at all would be every
+    /// block rule gone and network access given back.
     fn read(&mut self, package: &str) {
-        let p = Permissions::load(&self.path)
-            .inspect_err(|e| eprintln!("W/droiduin: network settings: {e}"))
-            .unwrap_or_default();
+        let p = match Permissions::load(&self.path) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("W/droiduin: network settings not read, the last ones stay: {e}");
+                return;
+            }
+        };
         self.internet = self.declared && p.network_allowed(package);
         self.blocked = p.blocked_for(package).copied().collect();
         self.dns_filtered = p.dns_filtered(package);
         self.logged = p.activity_logged(package);
         self.dns = p.dns;
+        self.block_unproxied = p.proxy.blocks_unproxied();
         // Resolved again only when changed: the file changes with every grant.
         self.socks = match (p.proxy.socks, self.socks.take()) {
             (None, _) => None,
@@ -234,6 +255,7 @@ impl Broker {
         prefix: &Path,
         package: &str,
     ) -> Broker {
+        raise_fd_limit();
         let network = Network::new(internet, prefix, package);
         Broker {
             channel: Some(channel),
@@ -244,6 +266,7 @@ impl Broker {
             settle: None,
             listeners: Vec::new(),
             questions: Vec::new(),
+            joining: Vec::new(),
             watches: Vec::new(),
             local: HostLocal::read(),
             apps: Listeners::new(apps),
@@ -288,7 +311,7 @@ impl Broker {
     /// The poll timeout (ms, -1 for none): when a burst of host changes is over, or a
     /// pending connection times out.
     pub(in crate::sandbox) fn timeout(&self) -> i32 {
-        let deadlines = self.pending.iter().filter_map(Pending::deadline);
+        let deadlines = self.pending.iter().filter_map(Pending::wake);
         let dns = self.resolver.as_ref().and_then(Resolver::deadline);
         self.settle
             .into_iter()
@@ -356,6 +379,7 @@ impl Broker {
                             blocked: &self.network.blocked,
                             resolver: self.resolver.as_ref(),
                             socks: self.network.socks.as_ref().map(|s| &s.0),
+                            block_unproxied: self.network.block_unproxied,
                             http_proxy: &self.network.http_proxy.0,
                             activity: &self.activity,
                         },
@@ -363,6 +387,9 @@ impl Broker {
                     None => Err(io::Error::other("no app namespace")),
                 };
                 match answered {
+                    Ok(Some(pending)) if self.pending.len() >= MAX_PENDING => {
+                        pending.expire(&self.activity)
+                    }
                     Ok(Some(pending)) => self.pending.push(pending),
                     Ok(None) => {}
                     Err(e) => {
@@ -390,6 +417,7 @@ impl Broker {
         }
         for i in gone.into_iter().rev() {
             self.questions.remove(i);
+            self.joining.remove(i);
         }
         // Polled before this round's new ones were added.
         let ready: Vec<bool> = fds.map(|f| f.revents != 0).collect();
@@ -404,7 +432,7 @@ impl Broker {
         let pending = std::mem::take(&mut self.pending);
         for (i, p) in pending.into_iter().enumerate() {
             let ready = ready.get(i).copied().unwrap_or(false);
-            if ready {
+            if ready || p.retry_due(now) {
                 self.pending.extend(p.ready(&self.activity));
             } else if p.deadline().is_some_and(|d| now >= d) {
                 p.expire(&self.activity);
@@ -446,10 +474,11 @@ impl Broker {
                     let _ = super::send(channel, reply.as_bytes(), &[]);
                 }
             }
+            // Its listener comes next, on the question socket (`super::enter`).
             b"app" => {
-                if let (Some(listener), Some(questions)) = (next(), next()) {
-                    self.listeners.push(listener);
+                if let (Some(process), Some(questions)) = (next(), next()) {
                     self.questions.push(questions);
+                    self.joining.push(Some(process));
                 }
             }
             b"" => {
@@ -477,6 +506,7 @@ impl Broker {
         if let Some(resolver) = &mut self.resolver {
             let n = &self.network;
             resolver.configure(&n.dns, n.dns_filtered, n.system_dir());
+            resolver.set_internet(n.internet);
         }
         if self.network.internet && self.tunnel.is_none() {
             self.tunnel = Tunnel::new(&self.prefix, &self.package);
@@ -504,6 +534,7 @@ impl Broker {
                 .ok()?;
             let n = &self.network;
             resolver.configure(&n.dns, n.dns_filtered, n.system_dir());
+            resolver.set_internet(n.internet);
             Some(resolver)
         });
         self.sockets = Some(Sockets { inet, inet6 });
@@ -568,8 +599,36 @@ impl Broker {
         if msg.is_empty() && fds.is_empty() {
             return false;
         }
-        let reply = if msg == b"watch" {
-            self.watches.extend(fds.pop());
+        let reply = if let Some(process) = self.joining[i].take() {
+            // The process's first message names its seccomp listener.
+            let listener = std::str::from_utf8(&msg)
+                .ok()
+                .and_then(|m| m.strip_prefix("listener "))
+                .and_then(|n| n.parse::<i32>().ok())
+                .and_then(|n| {
+                    // SAFETY: pidfd_getfd(2) with integer arguments; the result is checked.
+                    let fd =
+                        unsafe { libc::syscall(libc::SYS_pidfd_getfd, process.as_raw_fd(), n, 0) };
+                    // SAFETY: a new descriptor nothing else owns.
+                    (fd >= 0).then(|| unsafe {
+                        <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32)
+                    })
+                });
+            match listener {
+                Some(listener) => {
+                    self.listeners.push(listener);
+                    b"ok".to_vec()
+                }
+                None => {
+                    eprintln!("W/droiduin: network broker: an app process's listener not taken");
+                    return false;
+                }
+            }
+        } else if msg == b"watch" {
+            // Past the limit the descriptor is dropped: that watch ends at once.
+            if self.watches.len() < MAX_WATCHES {
+                self.watches.extend(fds.pop());
+            }
             Vec::new()
         } else if let (b"resolver", Some(resolver)) = (msg.as_slice(), &self.resolver) {
             super::encode(&resolver.link_dns())
@@ -599,10 +658,59 @@ fn vpn_resolv_conf(vpn: &Config) -> String {
     conf
 }
 
+/// Raises this (the run) process's soft limit on open descriptors to its hard limit: the
+/// broker holds descriptors for every app process and waiting call, and an app that ran it
+/// out would leave it unable to take its sockets or read its settings.
+fn raise_fd_limit() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit(2)/setrlimit(2) with a struct of the right type.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < limit.rlim_max
+        {
+            limit.rlim_cur = limit.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        }
+    }
+}
+
 fn pollfd(fd: &impl std::os::fd::AsFd) -> libc::pollfd {
     libc::pollfd {
         fd: fd.as_fd().as_raw_fd(),
         events: libc::POLLIN,
         revents: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A settings file that can't be read (here a directory in its place; in the field, the
+    /// run process out of descriptors) keeps the settings in force: never none at all.
+    #[test]
+    fn unreadable_settings_keep_the_last() {
+        let prefix = std::env::temp_dir().join(format!("droiduin-broker-{}", std::process::id()));
+        let path = settings::permissions_path(&prefix);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "[network]\nblock = \"192.0.2.0/24\"\n\n[app.\"a.b\"]\nnetwork = \"false\"\n",
+        )
+        .unwrap();
+        let mut network = Network::new(true, &prefix, "a.b");
+        assert!(!network.internet);
+        assert_eq!(network.blocked.len(), 1);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        network.read("a.b");
+        assert!(
+            !network.internet,
+            "network access given back by a read error"
+        );
+        assert_eq!(network.blocked.len(), 1, "block rules lost to a read error");
+        let _ = fs::remove_dir_all(&prefix);
     }
 }

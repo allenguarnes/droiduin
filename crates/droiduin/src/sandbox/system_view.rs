@@ -7,7 +7,9 @@
 //!   (`crate::visibility`: Android 11+ package visibility), never the whole list;
 //! - `queryable`: the packages that interacted with the app;
 //! - `permissions.toml`: the user's global choices and the app's own permissions, never other
-//!   apps' grants, nor whether its network activity is recorded (`settings::netlog`);
+//!   apps' grants, nor whether its network activity is recorded (`settings::netlog`), nor the
+//!   network settings only the broker applies (IP block rules, DNS servers, blocked domains
+//!   and lists, Private DNS, the SOCKS proxy): the framework reads the HTTP proxy alone;
 //! - `settings.toml` and `media_codecs.toml` as they are.
 //!
 //! Nothing else is there (the access log, `permission_access.toml`, among them). A file is
@@ -52,7 +54,14 @@ pub(super) fn write(prefix: &Prefix, package: &str, dir: &Path) -> io::Result<Ve
     permissions.activity_log = false;
     for app in permissions.apps.values_mut() {
         app.activity_log = false;
+        app.blocked.clear();
     }
+    // Network settings only Droiduin's broker applies; the HTTP proxy, which the framework
+    // reports (`ConnectivityManager.getDefaultProxy()`), stays.
+    permissions.blocked.clear();
+    permissions.dns = Default::default();
+    permissions.proxy.socks = None;
+    permissions.proxy.block_unproxied = true;
     put(dir, "permissions.toml", &permissions.format())?;
     let system = prefix.root.join("data/system");
     for name in COPIED {
@@ -115,7 +124,11 @@ mod tests {
         fs::write(prefix.packages_list(), packages::format(&all)).unwrap();
         fs::write(
             system.join("permissions.toml"),
-            "[network]\nactivity_log = \"true\"\n[app.\"com.me\"]\ncamera = \"allow\"\nactivity_log = \"true\"\n\
+            "[network]\nactivity_log = \"true\"\nblock = \"192.0.2.0/24\"\n\
+             socks_proxy = \"127.0.0.1:1080\"\nhttp_proxy = \"proxy.test:3128\"\n\
+             dns_servers = \"192.0.2.53\"\nblock_domains = \"ads.test\"\n\
+             block_lists = \"https://lists.test/a\"\nprivate_dns = \"off\"\n\
+             [app.\"com.me\"]\ncamera = \"allow\"\nactivity_log = \"true\"\nblock = \"10.0.0.0/8\"\n\
              [app.\"com.other\"]\nlocation = \"allow\"\n",
         )
         .unwrap();
@@ -132,8 +145,17 @@ mod tests {
         assert_eq!(names, ["com.installed", "com.me"]);
         let permissions = Permissions::load(&dir.join("permissions.toml")).unwrap();
         assert_eq!(permissions.apps.keys().collect::<Vec<_>>(), ["com.me"]);
-        // Whether its network activity is recorded isn't the app's to know.
+        // Whether its network activity is recorded isn't the app's to know, nor the network
+        // settings only Droiduin applies (block rules, DNS, the SOCKS proxy); the HTTP proxy,
+        // which the framework reports, stays.
         assert!(!permissions.activity_logged("com.me"));
+        assert!(permissions.blocked_for("com.me").next().is_none());
+        assert_eq!(permissions.dns, settings::dns::DnsSettings::default());
+        assert_eq!(permissions.proxy.socks, None);
+        assert_eq!(
+            permissions.proxy.http.map(|h| h.to_string()).as_deref(),
+            Some("proxy.test:3128")
+        );
         assert_eq!(
             fs::read_to_string(dir.join("settings.toml")).unwrap(),
             "[global]\n"

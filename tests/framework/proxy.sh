@@ -13,6 +13,12 @@
 #  3. Removed, and the SOCKS proxy on with a login: the broadcast says none; a raw TCP
 #     connection to 192.0.2.1:7 (TEST-NET-1), with and without a connect timeout, goes
 #     through the SOCKS server (which logs the CONNECT and the user) and reads its greeting.
+#     A datagram to 192.0.2.1:9 is refused (UDP the proxy can't carry), and sent once
+#     "Block traffic the proxy can't carry" is off.
+#  3b. Another process of the app (tests/apks/netescape's native probe) writes into the
+#     socket while the broker runs the handshake (the proxy answers a second late): the
+#     write fails (the app's socket isn't the proxy connection yet) and the connection is
+#     made.
 #  4. A wrong password (the login file changed while the app runs): connections fail
 #     (ConnectException) and nothing reaches a destination.
 #  5. With /dev/net/tun: an Android VPN app (tests/apks/vpn) covering a client: the VPN app's
@@ -30,6 +36,7 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/proxy/build.sh > /dev/null
+sh tests/apks/netescape/build.sh > /dev/null
 vpn_ok=
 if [ -c /dev/net/tun ] && unshare -Urn true 2> /dev/null; then
     vpn_ok=1
@@ -99,6 +106,7 @@ until [ -f "$work/ports" ]; do
 done
 socks=$(sed -n 's/^socks //p' "$work/ports")
 http=$(sed -n 's/^http //p' "$work/ports")
+slow=$(sed -n 's/^slow //p' "$work/ports")
 
 "$d" install --framework target/framework tests/apks/proxy/build/proxy.apk \
     > "$work/install.log" 2>&1 || fail "install"
@@ -149,7 +157,8 @@ login me secret
 network "http_proxy = \"\"
 socks_proxy = \"127.0.0.1:$socks\""
 "$d" run --framework target/framework -J-Ddroiduin.headless=1 "$pkg" \
-    --component "$pkg.MainActivity" --extra tcp=192.0.2.1:7 > "$work/socks.log" 2>&1 &
+    --component "$pkg.MainActivity" --extra tcp=192.0.2.1:7 --extra udp=192.0.2.1:9 \
+    > "$work/socks.log" 2>&1 &
 app=$!
 wait_for socks.log '^D/Proxy: tcp='
 wait_for socks.log '^D/Proxy: broadcast none$'
@@ -157,6 +166,26 @@ has socks.log "D/Proxy: default none"
 has socks.log "D/Proxy: props null:null null"
 has socks.log "D/Proxy: tcp=hello 192.0.2.1:7 plain=hello 192.0.2.1:7"
 grep -q '^socks connect 192.0.2.1:7 user=me$' "$work/servers.log" || fail "no CONNECT logged"
+# UDP, which SOCKS5's CONNECT can't carry: refused while the proxy is set (the default), sent
+# once the user lets it go around the proxy.
+wait_for socks.log '^D/Proxy: udp='
+grep -q '^D/Proxy: udp=sent$' "$work/socks.log" && fail "UDP went around the SOCKS proxy"
+network "block_unproxied = \"false\""
+wait_for socks.log '^D/Proxy: udp=sent$'
+network "block_unproxied = \"true\""
+wait_for socks.log '^D/Proxy: udp=SocketException$'
+
+# --- 3b. another process of the app writes into the socket during the handshake -----------
+"$d" install --framework target/framework tests/apks/netescape/build/netescape.apk \
+    > "$work/install-netescape.log" 2>&1 || fail "install netescape"
+network "socks_proxy = \"127.0.0.1:$slow\""
+timeout 120 "$d" run --framework target/framework -J-Ddroiduin.headless=1 com.example.netescape \
+    --component com.example.netescape.MainActivity --extra socksrace=192.0.2.1:7 \
+    > "$work/race.log" 2>&1 || true
+grep -q '^D/Net: socks race=connect=ok inject=E' "$work/race.log" ||
+    fail "a write reached the SOCKS handshake, or the connection failed"
+grep -q '^socks injected' "$work/servers.log" && fail "the proxy got bytes inside its handshake"
+network "socks_proxy = \"127.0.0.1:$socks\""
 
 # --- 4. a wrong password --------------------------------------------------------------------
 login me wrong

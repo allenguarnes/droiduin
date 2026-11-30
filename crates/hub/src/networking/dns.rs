@@ -267,7 +267,10 @@ impl NetworkingPage {
     fn add_list(&mut self, cx: &mut Context<Self>) {
         let url = self.dns.list.read(cx).value().trim().to_owned();
         if !blocklists::valid_url(&url) {
-            self.dns.list_error = Some("Type the list's http:// or https:// address.".into());
+            self.dns.list_error = Some(
+                "Type the list's https:// address (http:// lists could be changed on the way)."
+                    .into(),
+            );
             cx.notify();
             return;
         }
