@@ -182,8 +182,9 @@ fn prepare(
 }
 
 /// A datagram from the app's IPv4/IPv6 `socket` to `address` (its family checked): the
-/// socket to send it on (moved for Droiduin's resolver, `connect::to_resolver`), after the
-/// destination check, and where the activity log records it (`None` for the resolver, whose
+/// socket to send it on (moved for Droiduin's resolver, `connect::to_resolver`, or, after
+/// the destination check, to the namespace a covering VPN's routes take it, `connect::route`:
+/// `ENETUNREACH` where they block it), and where the activity log records it (`None` for the resolver, whose
 /// queries are logged as such).
 fn datagram(
     target: &Target,
@@ -200,6 +201,11 @@ fn datagram(
         cx.activity.refused(address, transport, cx.blocked, errno);
         return Err(errno);
     }
+    // The VPN's routing, as for `connect()` (a socket the resolver had is on the host now).
+    let moved = connect::route(target, cx, moved, address).inspect_err(|errno| {
+        let to = cx.activity.destination(address, transport, Via::Vpn);
+        cx.activity.outcome(to, &Err(*errno), cx.internet);
+    })?;
     let via = match cx.tunnel.is_some_and(|t| t.carries(&moved)) {
         true => Via::Vpn,
         false => Via::Direct,
@@ -345,3 +351,4 @@ fn start(listener: &OwnedFd, id: u64, socket: OwnedFd, mut send: Send) -> Step {
         (false, Err(e)) => Step::Done(Err(e)),
     }
 }
+

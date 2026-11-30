@@ -69,6 +69,23 @@ public class Probe extends Activity {
                 Log.d(TAG, "udp failed " + e);
             }
             if (covered) {
+                // An unconnected socket: a datagram to Droiduin's resolver first, then one
+                // into the tunnel, which must not leave through the host.
+                try (DatagramSocket u = new DatagramSocket()) {
+                    u.setSoTimeout(5000);
+                    byte[] dns = new byte[12];
+                    u.send(new DatagramPacket(dns, dns.length,
+                            new InetSocketAddress(InetAddress.getByName("127.0.0.53"), 53)));
+                    byte[] ping = "ping2".getBytes(StandardCharsets.US_ASCII);
+                    u.send(new DatagramPacket(ping, ping.length,
+                            new InetSocketAddress(InetAddress.getByName("10.9.9.7"), 7)));
+                    DatagramPacket got = new DatagramPacket(new byte[64], 64);
+                    u.receive(got);
+                    Log.d(TAG, "udp unconnected echo " + new String(got.getData(), 0,
+                            got.getLength(), StandardCharsets.US_ASCII));
+                } catch (Exception e) {
+                    Log.d(TAG, "udp unconnected failed " + e);
+                }
                 for (String name : new String[] {"echo.vpn.test", "echo"}) {
                     try {
                         Log.d(TAG, "dns " + name + "="

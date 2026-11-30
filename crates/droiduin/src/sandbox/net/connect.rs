@@ -199,8 +199,14 @@ pub(super) fn prepare(
     }
 }
 
-/// The socket to connect to `address` while a VPN may cover the app (see the module docs).
-fn route(target: &Target, cx: &Context, socket: OwnedFd, address: &[u8]) -> Result<OwnedFd, i32> {
+/// The socket to connect or send to `address` while a VPN may cover the app (see the module
+/// docs).
+pub(super) fn route(
+    target: &Target,
+    cx: &Context,
+    socket: OwnedFd,
+    address: &[u8],
+) -> Result<OwnedFd, i32> {
     let (Some(tunnel), Some((ip, _))) = (cx.tunnel, inet_address(address)) else {
         return Ok(socket);
     };

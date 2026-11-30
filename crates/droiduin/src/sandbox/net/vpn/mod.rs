@@ -25,10 +25,10 @@
 //!   namespace a socket is in, `SO_NETNS_COOKIE` tells, from Linux 5.14). So
 //!   the kernel of the VPN's namespace does TCP/IP for the tunnel's traffic, and the VPN
 //!   app reads and writes its packets; everything else leaves through the host as without
-//!   the VPN. A listening socket moves to the host's namespace (`listen()`), where other
-//!   apps' connections reach it. Sockets connected before the VPN came up keep their
-//!   path, as on Android. Unconnected sends of a split-tunnel VPN's family go the way its
-//!   socket was made: through the host.
+//!   the VPN. A listening (stream) socket moves to the host's namespace (`listen()`), where
+//!   other apps' connections reach it. Sockets connected before the VPN came up keep their
+//!   path, as on Android. An unconnected send (`super::send`) is routed as a `connect()`:
+//!   its socket moves to the namespace its destination's path takes first.
 //! - **What the app sees.** Its namespace shows `tun0` with the VPN's addresses
 //!   (`super::link`), the framework reports the VPN as the default network
 //!   (`TRANSPORT_VPN` over the host's transport, `NET_CAPABILITY_NOT_VPN` absent) and its
@@ -290,16 +290,23 @@ impl Tunnel {
         self.covering().is_some_and(|v| v.holds(socket))
     }
 
-    /// Before `listen()` on the app's socket: a socket made in the VPN's namespace moves to
-    /// the host's (other apps reach its servers there), bound where it was.
+    /// Before `listen()` on the app's socket: a stream socket made in the VPN's namespace
+    /// moves to the host's (other apps reach its servers there), bound where it was. Others
+    /// stay ([`moves_to_listen`]): `listen()` fails on them, and a UDP socket moved would
+    /// send outside the tunnel.
     pub(super) fn listen(&self, target: &Target, socket: OwnedFd) -> Result<(), i32> {
         match &self.vpn {
-            Some(vpn) if vpn.holds(&socket) => {
+            Some(vpn) if vpn.holds(&socket) && moves_to_listen(&socket) => {
                 target.replace(&socket, host_like(&socket)?).map(drop)
             }
             _ => Ok(()),
         }
     }
+}
+
+/// Whether `listen()` moves `socket` out of the VPN's namespace: a stream socket only.
+fn moves_to_listen(socket: &OwnedFd) -> bool {
+    super::seccomp::sockopt(socket, libc::SOL_SOCKET, libc::SO_TYPE) == Some(libc::SOCK_STREAM)
 }
 
 impl Tunnel {
@@ -346,5 +353,19 @@ impl Vpn {
     /// A socket in the VPN's namespace like `socket`.
     fn like(&self, socket: &OwnedFd) -> Result<OwnedFd, i32> {
         relocate::like(socket, |d, k, p| self.socket(d, k, p))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only a stream socket leaves the VPN's namespace to listen: a UDP socket moved by a
+    /// `listen()` (which then fails on it) would send outside the tunnel.
+    #[test]
+    fn only_stream_sockets_move_to_listen() {
+        let make = |kind| super::super::socket(libc::AF_INET, kind, 0).unwrap();
+        assert!(moves_to_listen(&make(libc::SOCK_STREAM)));
+        assert!(!moves_to_listen(&make(libc::SOCK_DGRAM)));
     }
 }
