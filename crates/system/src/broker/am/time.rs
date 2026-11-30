@@ -175,7 +175,7 @@ fn next_midnight(now: i64) -> Option<i64> {
         tm.tm_sec = 0;
         tm.tm_isdst = -1;
         let m = libc::mktime(&mut tm);
-        (m != -1).then_some(i64::from(m) * 1000)
+        (m != -1).then_some(m * 1000)
     }
 }
 
