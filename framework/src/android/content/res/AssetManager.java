@@ -36,8 +36,14 @@ public final class AssetManager implements java.lang.AutoCloseable {
     /** The ResourcesLoaders whose tables take precedence over the APKs ({@link #setLoaders}). */
     private java.util.List<android.content.res.loader.ResourcesLoader> mLoaders =
             java.util.List.of();
-    /** Decoded (and styled) global-pool strings, per cookie, filled on demand. */
-    private final CharSequence[][] mStrings;
+    /**
+     * Decoded (and styled) global-pool strings, per cookie, filled on demand. Sparse, as
+     * AOSP's {@code StringBlock.mSparseStrings} for an APK's global pool: an app uses a few
+     * hundred to a few thousand of a pool's strings (one locale's, of up to hundreds of
+     * thousands), and an array up to the highest index used cost 0.5 MB per AssetManager and
+     * APK in such apps.
+     */
+    private final android.util.SparseArray<CharSequence>[] mStrings;
 
     AssetManager() {
         throw new UnsupportedOperationException("use AssetManager.openApks");
@@ -45,7 +51,10 @@ public final class AssetManager implements java.lang.AutoCloseable {
 
     private AssetManager(long object, int apkCount) {
         mObject = object;
-        mStrings = new CharSequence[apkCount + 1][];
+        @SuppressWarnings("unchecked")
+        android.util.SparseArray<CharSequence>[] strings =
+                new android.util.SparseArray[apkCount + 1];
+        mStrings = strings;
     }
 
     /**
@@ -183,9 +192,10 @@ public final class AssetManager implements java.lang.AutoCloseable {
             return null;
         }
         synchronized (mLock) {
-            CharSequence[] cache = mStrings[cookie];
-            if (cache != null && id < cache.length && cache[id] != null) {
-                return cache[id];
+            android.util.SparseArray<CharSequence> cache = mStrings[cookie];
+            CharSequence cached = cache == null ? null : cache.get(id);
+            if (cached != null) {
+                return cached;
             }
             final String str = nativeGetPooledString(handle(), cookie, id);
             if (str == null) {
@@ -201,18 +211,12 @@ public final class AssetManager implements java.lang.AutoCloseable {
                     return null;
                 }
             }
-            cache = mStrings[cookie];
+            // Styling may have read tags through this method's natives, never its cache.
             if (cache == null) {
-                cache = mStrings[cookie] = new CharSequence[256];
+                cache = mStrings[cookie] = new android.util.SparseArray<>();
             }
-            if (id >= cache.length) {
-                int n = cache.length;
-                while (n <= id) {
-                    n *= 2;
-                }
-                cache = mStrings[cookie] = java.util.Arrays.copyOf(cache, n);
-            }
-            return cache[id] = res;
+            cache.put(id, res);
+            return res;
         }
     }
 
