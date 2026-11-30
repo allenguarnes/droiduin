@@ -12,6 +12,7 @@ Start from the README's requirements. [`install.sh`](install.sh) lists the indiv
 - `cargo-deny` (`cargo install cargo-deny`), for the license check in `tests/gate.sh`;
 - the `aarch64-unknown-linux-gnu` Rust target (`rustup target add aarch64-unknown-linux-gnu`), for the gate's ARM64 build check, `tests/aarch64.sh` (skipped without it; it downloads a Debian arm64 sysroot into `target/` once). x86_64 is the supported platform; the check only keeps the tree building for ARM64. `sh tests/aarch64.sh --test` also runs the NDK loader's unit tests under `qemu-aarch64-static`;
 - optionally **weston**, for the floating-window checks in `tests/framework/windows.sh`, `prompt.sh`, `caption.sh` and `gl.sh` (skipped without it);
+- optionally **kwin_wayland** (KDE Plasma), for `tests/framework/parent-windows.sh`, which checks that system dialogs and other apps' activities open as modal children of the app's window (skipped without it);
 - `libclang`, only to regenerate the CEF bindings with `tools/cefgen`.
 
 The Hub (`crates/hub`) and `tools/cefgen` are outside the workspace's default members (the Hub pulls in GPUI, about 500 crates): a plain `cargo build`, `cargo test` or `cargo clippy` skips them, so build, test and lint them with `-p hub` (`-p cefgen`).
