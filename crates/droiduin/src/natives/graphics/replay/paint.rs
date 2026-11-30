@@ -588,6 +588,38 @@ fn read_mask_filter(rd: &mut Reader) -> R<Option<(f32, BlurStyle)>> {
     })
 }
 
+/// Blend color filters made lately on this thread, newest at `next - 1`: a frame's paints
+/// (an icon tint on every row) ask for the same few over and over. Filters are immutable, so a
+/// paint may share one.
+struct BlendFilters {
+    entries: [Option<(Color, BlendMode, Option<ColorFilter>)>; 8],
+    next: usize,
+}
+
+/// `SkColorFilters::Blend(color, mode)`, shared with an earlier one of the same arguments.
+fn blend_filter(color: Color, mode: BlendMode) -> Option<ColorFilter> {
+    thread_local! {
+        static FILTERS: std::cell::RefCell<BlendFilters> = const {
+            std::cell::RefCell::new(BlendFilters { entries: [const { None }; 8], next: 0 })
+        };
+    }
+    FILTERS.with_borrow_mut(|c| {
+        let hit = c
+            .entries
+            .iter()
+            .flatten()
+            .find(|e| e.0 == color && e.1 == mode);
+        if let Some((_, _, filter)) = hit {
+            return filter.clone();
+        }
+        let filter = color_filters::blend(color, mode);
+        let n = c.entries.len();
+        c.entries[c.next % n] = Some((color, mode, filter.clone()));
+        c.next = (c.next + 1) % n;
+        filter
+    })
+}
+
 /// Decodes a color filter record (kind 0 none, 1 blend color + mode, 2 a row-major 4x5 color
 /// matrix as `ColorMatrix` holds it, translations in 0..255).
 pub(super) fn read_color_filter(rd: &mut Reader) -> R<Option<ColorFilter>> {
@@ -596,7 +628,7 @@ pub(super) fn read_color_filter(rd: &mut Reader) -> R<Option<ColorFilter>> {
         1 => {
             let color = Color::new(rd.i()? as u32);
             let mode = pick(&BLEND_MODES, rd.i()?)?;
-            Ok(color_filters::blend(color, mode))
+            Ok(blend_filter(color, mode))
         }
         2 => {
             let mut m = [0f32; 20];
