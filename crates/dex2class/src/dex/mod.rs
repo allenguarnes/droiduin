@@ -24,6 +24,7 @@ pub use insn::*;
 pub use libraries::loaded_libraries;
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
 
 use crate::{Error, Result};
 
@@ -60,6 +61,10 @@ pub struct Dex {
     /// Call sites (for `invoke-custom`): each is the decoded `encoded_array`.
     pub call_sites: Vec<Vec<EncodedValue>>,
     pub method_handles: Vec<MethodHandle>,
+    /// [`Dex::type_desc`] of every type, decoded on first use: the translator asks for the same
+    /// few thousand descriptors over and over, from every thread. A dex is not changed once
+    /// its descriptors are asked for.
+    pub(crate) type_descs: OnceLock<Box<[Box<str>]>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,11 +292,18 @@ impl Dex {
     /// Descriptor of type `idx`, e.g. `Ljava/lang/String;`, as the host links it: classes
     /// the host can't supply under their own name come out renamed ([`rename`]).
     pub fn type_desc(&self, idx: u32) -> Cow<'_, str> {
-        let desc = self.str(self.types[idx as usize]);
-        match rename::rename(&desc) {
-            Some(renamed) => Cow::Owned(renamed),
-            None => desc,
-        }
+        let descs = self.type_descs.get_or_init(|| {
+            (self.types.iter())
+                .map(|&s| {
+                    let desc = self.str(s);
+                    match rename::rename(&desc) {
+                        Some(renamed) => renamed.into(),
+                        None => desc.into(),
+                    }
+                })
+                .collect()
+        });
+        Cow::Borrowed(&descs[idx as usize])
     }
 
     /// Method descriptor of proto `idx`, e.g. `(ILjava/lang/String;)V`; `None`
