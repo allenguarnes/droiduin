@@ -47,6 +47,8 @@ public final class LocaleList implements android.os.Parcelable {
     private static LocaleList sDefault;
 
     private final Locale[] mList;
+    /** {@link #toLanguageTags}, once asked. */
+    private String mStringRepresentation;
 
     public LocaleList(java.util.Locale... list) {
         java.util.LinkedHashSet<Locale> seen = new java.util.LinkedHashSet<>();
@@ -330,14 +332,20 @@ public final class LocaleList implements android.os.Parcelable {
     }
 
     public String toLanguageTags() {
-        StringBuilder b = new StringBuilder();
-        for (int i = 0; i < mList.length; i++) {
-            if (i > 0) {
-                b.append(',');
+        // Kept (AOSP's mStringRepresentation): Paint asks for it whenever a text style
+        // changes.
+        String tags = mStringRepresentation;
+        if (tags == null) {
+            StringBuilder b = new StringBuilder();
+            for (int i = 0; i < mList.length; i++) {
+                if (i > 0) {
+                    b.append(',');
+                }
+                b.append(mList[i].toLanguageTag());
             }
-            b.append(mList[i].toLanguageTag());
+            tags = mStringRepresentation = b.toString();
         }
-        return b.toString();
+        return tags;
     }
 
     public void writeToParcel(android.os.Parcel dest, int flags) {
