@@ -6,7 +6,8 @@
 # shortcuts, and a
 # singleTop ViewActivity whose VIEW filters (myscheme:, examplescheme://own,
 # cctscheme://cct.com.example.intents, text/plain, https:, image/*) become desktop handlers or
-# are skipped. Also build/other.apk, another app (com.example.other, the same code) taking
+# are skipped, and ChoiceActivity, which takes com.example.intents.PICK as ViewActivity does
+# (Android's resolver asks which). Also build/other.apk, another app (com.example.other, the same code) taking
 # cctscheme://cct.com.example.other links, and build/legacy.apk (com.example.legacypin, the
 # same app targeting API 25, for tests/framework/pin.sh). Unsigned.
 set -eu
