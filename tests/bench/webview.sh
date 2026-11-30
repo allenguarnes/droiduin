@@ -6,23 +6,26 @@
 # images, a 400-row table, 1 MB of script; 127.0.0.1 only) and opens it in each target, live
 # in a headless cage through tools/wl-inject (540x960, density 1, a private D-Bus bus, cage's
 # pixman renderer; --gpu runs cage on the GPU, where droiduin picks Vulkan). The page reports
-# to the server: its navigation timing (response end, DOMContentLoaded, first contentful paint,
-# load; ms from navigation start), then, a second after load, the frame intervals of 300
-# animation frames scrolling it 6 px each (median, 95th percentile, max, frames over 25 ms).
-# --settle seconds after that, every process of the helper tree is measured (smaps_rollup:
-# PSS, private, RSS; CPU seconds so far), grouped by Chromium process type.
+# to the server: its navigation timing (response end, DOMContentLoaded, first contentful
+# paint, load; ms from navigation start), how many of WebGL 1 and 2 it gets and whether
+# WebGPU gives it an adapter; then, a second after load, the frame intervals of 300 animation
+# frames scrolling it 6 px each (median, 95th percentile, max, frames over 25 ms). --settle
+# seconds after that, every process of the helper tree is measured (smaps_rollup: PSS,
+# private, RSS; CPU seconds so far), grouped by Chromium process type.
 #
 #   tests/bench/webview.sh [--runs N] [--settle S] [--gpu] [--bin DIR] [test|<apk>]...
 #
 # Targets: test (tests/apks/webview in webtest.mode=bench, which also logs loadUrl to
 # onPageFinished, the helper's start included) or an APK opened with --view <page URL> (a
-# browser, e.g. FOSS Browser, de.baumann.browser from F-Droid, whose http prompt it answers; a package name runs
-# target/apks/compat/<pkg>_*.apk or target/fidelity-input/compat/<pkg>_*.apk). Default: test.
-# --bin runs droiduin and droiduin-webview from DIR (e.g. a copy of another build's
-# target/release) instead of building them. One unmeasured launch per target warms the AOT
-# cache and the profile. Needs the CEF component cached as tests/framework/webview.sh does
+# browser, e.g. FOSS Browser, de.baumann.browser from F-Droid, whose http prompt this
+# answers; a package name runs target/apks/compat/<pkg>_*.apk or
+# target/fidelity-input/compat/<pkg>_*.apk). Default: test. --bin runs droiduin and
+# droiduin-webview from DIR (e.g. a copy of another build's target/release) instead of
+# building them. One unmeasured launch per target warms the AOT cache and the profile. Needs
+# the CEF component cached as tests/framework/webview.sh does
 # (target/cef-cache/component/<version>/). Prints one TSV row per run, then the medians, and
-# writes each run's per-process table to target/bench/webview/<target>/run-<n>.procs.
+# writes each run's per-process table to target/bench/webview/<target>/run-<n>.procs (and
+# each process's smaps beside it).
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -101,8 +104,13 @@ addEventListener('load', function() {
   setTimeout(function() {
     var n = performance.getEntriesByType('navigation')[0];
     var fcp = performance.getEntriesByName('first-contentful-paint')[0];
-    report('load response=' + Math.round(n.responseEnd) + ' dcl=' + Math.round(n.domContentLoadedEventEnd)
-      + ' fcp=' + (fcp ? Math.round(fcp.startTime) : -1) + ' load=' + Math.round(n.loadEventEnd));
+    var gl = ['webgl', 'webgl2'].filter(function(c) { return document.createElement('canvas').getContext(c) });
+    (navigator.gpu ? navigator.gpu.requestAdapter() : Promise.resolve(null)).catch(function() { return null })
+      .then(function(adapter) {
+        report('load response=' + Math.round(n.responseEnd) + ' dcl=' + Math.round(n.domContentLoadedEventEnd)
+          + ' fcp=' + (fcp ? Math.round(fcp.startTime) : -1) + ' load=' + Math.round(n.loadEventEnd)
+          + ' webgl=' + gl.length + ' webgpu=' + (adapter ? 1 : 0));
+      });
   }, 0);
   setTimeout(function() {
     var t = [];
@@ -163,8 +171,9 @@ bus=$(head -1 "$base/bus")
 app_server "$(cat "$base/port")"
 url="http://127.0.0.1:$(cat "$base/port")/heavy.html"
 
-# tree <root pid> <out>: one line per process under <root>: pid, type, PSS, private, RSS (MB),
-# CPU s; a helper's type is its Chromium process type (a zygote child's: renderer, gpu or utility).
+# tree <root pid> <out>: one line per process under <root> (its smaps in <out>.<pid>.smaps):
+# pid, type, PSS, private, RSS (MB), CPU s; a helper's type is its Chromium process type (a
+# zygote child's: renderer, gpu or utility).
 tree() {
     hz=$(getconf CLK_TCK)
     for p in $(ps -e -o pid=,ppid= | awk -v root="$1" '
@@ -189,6 +198,7 @@ tree() {
             *droiduin-webview*) type=helper:browser ;;
             *) grep -q libjvm "/proc/$p/maps" 2> /dev/null && type=jvm || continue ;;
         esac
+        cat "/proc/$p/smaps" > "$2.$p.smaps" 2> /dev/null || true
         awk -v pid="$p" -v type="$type" -v hz="$hz" -v stat="$(cut -d')' -f2 "/proc/$p/stat")" '
             /^Pss:/ { pss = $2 } /^Rss:/ { rss = $2 } /^Private_(Clean|Dirty):/ { priv += $2 }
             END { split(stat, s, " "); printf "%s\t%s\t%.1f\t%.1f\t%.1f\t%.2f\n", pid, type, pss / 1024,
@@ -197,7 +207,7 @@ tree() {
     done
 }
 
-printf 'target\trun\tapp_load_ms\tresponse\tdcl\tfcp\tload\tscroll_median\tscroll_p95\tscroll_max\tscroll_long\thelper_procs\thelper_pss\thelper_private\thelper_cpu_s\tjvm_pss\tby_type_pss\n'
+printf 'target\trun\tapp_load_ms\tresponse\tdcl\tfcp\tload\twebgl\twebgpu\tscroll_median\tscroll_p95\tscroll_max\tscroll_long\thelper_procs\thelper_pss\thelper_private\thelper_cpu_s\tjvm_pss\tby_type_pss\n'
 for target in "$@"; do
     case $target in
         test) apk=tests/apks/webview/build/webview.apk ;;
@@ -241,7 +251,7 @@ for target in "$@"; do
         done
         if grep -q "^$tag scroll" "$base/report.log"; then
             sleep "$settle"
-            tree "$launched" > "$dir/run-$n.procs"
+            tree "$launched" "$dir/run-$n" > "$dir/run-$n.procs"
         else
             echo "FAIL: $name run $n: no scroll report; log $log" >&2
             : > "$dir/run-$n.procs"
@@ -251,7 +261,7 @@ for target in "$@"; do
         # Run 0 warms the AOT cache and the profile.
         if [ $n -gt 0 ] && [ -s "$dir/run-$n.procs" ]; then
             app=$(sed -n 's/^D.WebTest: bench loaded \([0-9]*\)$/\1/p' "$log" | head -1)
-            page=$(grep "^$tag " "$base/report.log" | tr ' ' '\n' | sed -n 's/^\(response\|dcl\|fcp\|load\|median\|p95\|max\|long\)=//p' | tr '\n' '\t')
+            page=$(grep "^$tag " "$base/report.log" | tr ' ' '\n' | sed -n 's/^\(response\|dcl\|fcp\|load\|webgl\|webgpu\|median\|p95\|max\|long\)=//p' | tr '\n' '\t')
             sums=$(awk -F'\t' '
                 $2 ~ /^helper/ { n++; pss += $3; priv += $4; cpu += $6; t[$2] += $3 }
                 $2 == "jvm" { jvm += $3 }
