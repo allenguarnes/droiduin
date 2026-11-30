@@ -103,7 +103,8 @@ public final class Launcher {
     private final java.util.ArrayList<Intent> mNewIntents = new java.util.ArrayList<>();
     private final java.util.ArrayList<Result> mResults = new java.util.ArrayList<>();
 
-    private record Result(int requestCode, int resultCode, Intent data) {}
+    /** A result for {@code onActivityResult}, or {@code run}'s own delivery when set. */
+    private record Result(int requestCode, int resultCode, Intent data, Runnable run) {}
 
     /** The launch option of a start in the background ({@code droiduin run --background}). */
     private static final String BACKGROUND = "--background";
@@ -274,7 +275,16 @@ public final class Launcher {
 
     /** Queues a result for {@code onActivityResult} before the Activity next resumes. */
     void addResult(int requestCode, int resultCode, Intent data) {
-        mResults.add(new Result(requestCode, resultCode, data));
+        mResults.add(new Result(requestCode, resultCode, data, null));
+    }
+
+    /**
+     * Queues {@code run}, a result delivered otherwise than {@code onActivityResult}
+     * ({@code onRequestPermissionsResult}), in the results' place before the Activity next
+     * resumes.
+     */
+    void addResult(Runnable run) {
+        mResults.add(new Result(0, 0, null, run));
     }
 
     /** {@code onPause}, if resumed. */
@@ -405,7 +415,12 @@ public final class Launcher {
         }
         while (!mResults.isEmpty()) {
             Result r = mResults.remove(0);
-            mAccess.performActivityResult(activity, r.requestCode(), r.resultCode(), r.data());
+            if (r.run() != null) {
+                r.run().run();
+            } else {
+                mAccess.performActivityResult(activity, r.requestCode(), r.resultCode(),
+                        r.data());
+            }
         }
     }
 

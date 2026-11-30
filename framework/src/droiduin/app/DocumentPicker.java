@@ -25,6 +25,10 @@ import java.util.ArrayList;
  * {@code FLAG_GRANT_WRITE_URI_PERMISSION}, as DocumentsUI grants. Headless runs
  * ({@code droiduin.headless}) show no chooser and answer RESULT_CANCELED, unless tests name a
  * fake portal's bus ({@code DROIDUIN_PORTAL_BUS}).
+ *
+ * <p>The chooser stands in for DocumentsUI, a full-screen activity over the caller
+ * ({@link ActivityTask#startOutside}): the caller pauses and stops while it is up, then gets
+ * {@code onRestart}/{@code onStart}, its result and {@code onResume}.
  */
 final class DocumentPicker {
     private static final String TAG = "DocumentPicker";
@@ -91,14 +95,14 @@ final class DocumentPicker {
         final String fTitle = title;
         final String initial = HostDocuments.hostPath(
                 intent.getParcelableExtra(DocumentsContract.EXTRA_INITIAL_URI, Uri.class));
+        ActivityTask.Outside documents = ActivityTask.startOutside(caller, requestCode, true);
         Thread t = new Thread(() -> {
             String[] picked = HostDocuments.pick(kind, multiple, write, fTitle, fName, initial,
                     mimeTypes);
             Intent data = result(picked, kind, write, getContent, mimeTypes);
             Log.i(TAG, data != null ? "Picked " + (data.getData() != null ? data.getData()
                     : data.getClipData().getItemCount() + " documents") : "Cancelled");
-            ActivityTask.postResult(caller, requestCode,
-                    data != null ? Activity.RESULT_OK : Activity.RESULT_CANCELED, data);
+            documents.finish(data != null ? Activity.RESULT_OK : Activity.RESULT_CANCELED, data);
         }, "DocumentPicker");
         t.setDaemon(true);
         t.start();

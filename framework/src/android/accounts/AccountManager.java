@@ -784,7 +784,9 @@ public class AccountManager {
 
         /**
          * Off the calling thread: asks the user whether the app may have the token, then asks
-         * the broker again; a refusal cancels the request, as AOSP's activity does.
+         * the broker again; a refusal cancels the request, as AOSP's activity does. Given an
+         * activity, AOSP starts its dialog activity over it: it pauses while the user is asked
+         * ({@link droiduin.app.ActivityTask#startOutside}).
          */
         private void askGrant(int method, String type, String name, String tokenType,
                 String[] strings, int flags, Bundle options) {
@@ -793,8 +795,15 @@ public class AccountManager {
                 return;
             }
             mAsked = true;
+            droiduin.app.ActivityTask.Outside grant = mActivity != null
+                    ? droiduin.app.ActivityTask.startOutside(mActivity, -1, false) : null;
             Thread asking = new Thread(() -> {
-                if (droiduin.app.AccountChooser.grantCredentials(type, name, tokenType)) {
+                boolean granted = droiduin.app.AccountChooser.grantCredentials(type, name,
+                        tokenType);
+                if (grant != null) {
+                    grant.finish(android.app.Activity.RESULT_CANCELED, null);
+                }
+                if (granted) {
                     start(method, type, name, tokenType, strings, flags, options);
                 } else {
                     fail(new OperationCanceledException("canceled"));

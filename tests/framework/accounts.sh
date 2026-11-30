@@ -42,8 +42,9 @@
 #   system-dialog, started by the sandbox host) offers the client the type's three accounts,
 #   ada and carol among them although hidden from it (the user may make them visible, as
 #   AOSP's chooser), and "Add account"; a click on ada returns it and makes it visible to the
-#   client. The chooser's broker calls, made by the client itself, are refused (nothing
-#   offered, ada stays hidden);
+#   client, paused (not stopped) under the dialog and resumed after the result, as under
+#   AOSP's dialog activity. The chooser's broker calls, made by the client itself, are
+#   refused (nothing offered, ada stays hidden);
 # - the store: metadata in data/system_ce/0/accounts (0600, no secrets; never in
 #   data/system, which sandboxes see), secrets in
 #   data/system_ce/0/accounts.secrets (0600);
@@ -172,9 +173,17 @@ target/debug/wl-inject --size 480x800 --log "$t/chooser.log" --script "$t/steps"
     grep -v '\[INFO\]' "$t/chooser.log" >&2 || true
     exit 1
 }
+# Under the chooser, as under AOSP's dialog activity: paused, not stopped; the pick comes
+# before onResume.
 check chooser "D/AccountsClient: ada visible before false
 D/AccountsClient: direct choosable 0 chosen 0 ada visible false
-D/AccountsClient: picked -1 ada ada visible true" \
+D/AccountsClient: start
+D/AccountsClient: resume
+D/AccountsClient: pause
+D/AccountsClient: picked -1 ada ada visible true
+D/AccountsClient: resume
+D/AccountsClient: pause
+D/AccountsClient: stop" \
     "$(grep -e '^D/AccountsClient: ' -e '^E/AccountsClient' "$t/chooser.log")"
 
 # getAuthToken answered with an intent: nothing opened it (no activity was passed); with

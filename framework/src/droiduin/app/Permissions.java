@@ -217,7 +217,10 @@ public final class Permissions {
     /**
      * {@code Activity.requestPermissions}: answers what is already answered, asks the user
      * for each remaining group in turn (one dialog per group, as Android does), then
-     * delivers the results on the main thread.
+     * delivers the results on the main thread. While it asks, the dialogs stand in for
+     * Android's GrantPermissionsActivity, a dialog activity over {@code activity}
+     * ({@link ActivityTask#startOutside}): it pauses, and gets the results before
+     * {@code onResume}.
      */
     public static void request(Activity activity, String[] names, ResultCallback callback) {
         Set<String> requested = sRequested.get();
@@ -233,15 +236,21 @@ public final class Permissions {
                 ask.add(group);
             }
         }
-        Runnable deliver = () -> {
-            int[] results = new int[names.length];
+        Runnable results = () -> {
+            int[] grants = new int[names.length];
             for (int i = 0; i < names.length; i++) {
-                results[i] = check(names[i], targetSdk);
+                grants[i] = check(names[i], targetSdk);
             }
-            callback.onResult(names, results);
+            callback.onResult(names, grants);
         };
+        Runnable deliver = results;
+        if (!ask.isEmpty()) {
+            ActivityTask.Outside dialog = ActivityTask.startOutside(activity, -1, false);
+            deliver = () -> dialog.finish(results);
+        }
+        Runnable first = deliver;
         new android.os.Handler(activity.getMainLooper()).post(
-                () -> askNext(activity, ask, 0, deliver));
+                () -> askNext(activity, ask, 0, first));
     }
 
     /** Called with the final results of {@link #request}. */

@@ -6,7 +6,9 @@
 # no service activation) that DROIDUIN_PORTAL_BUS names. Each pick comes from the fake's
 # answers file; every picked path lies in the fake home, which the sandbox hides. Checks:
 # - OPEN_DOCUMENT returns a readable URI with its name, size and type (the portal got the
-#   MIME filters); GET_CONTENT with EXTRA_ALLOW_MULTIPLE returns ClipData, read-only;
+#   MIME filters); the caller stops under the chooser, as under DocumentsUI, and restarts
+#   with its result before onResume (also when cancelled); GET_CONTENT with
+#   EXTRA_ALLOW_MULTIPLE returns ClipData, read-only;
 # - CREATE_DOCUMENT (suggested name) writes a file that lands on the host;
 # - OPEN_DOCUMENT_TREE returns a tree; DocumentFile lists, creates a folder and a file,
 #   writes, renames and deletes, with the results on the host; the tree's parent, a host
@@ -100,6 +102,11 @@ shared=$root/data/media/private/$pkg
 check "open: portal call" "OpenFile title=Open file multiple=false directory=false \
 filters=text/plain,image/png folder=$shared" "$(portal)"
 grep -q 'sandboxed in' "$t/run-open.log" || { echo "FAIL: open did not run sandboxed" >&2; fail=1; }
+# As under DocumentsUI, a full-screen activity: the caller pauses and stops while the chooser
+# is up, then restarts and gets its result before it resumes.
+check "open: caller's lifecycle" "start resume pause stop restart start result -1" \
+    "$(grep '^D/DocumentsLife: ' "$t/run-open.log" | sed 's/^D\/DocumentsLife: //' | head -n 7 \
+        | tr '\n' ' ' | sed 's/ $//')"
 
 echo "$h/Docs/a.txt$tab$h/Docs/b.txt" > "$answers"
 check "multiple" "resolves=android
@@ -170,6 +177,9 @@ check "own picker: no portal call" "$calls" "$(grep -c '^[OS]' "$t/portal.log")"
 echo cancel > "$answers"
 check "cancel" "resolves=android
 cancel code=0 data=null" "$(run_app cancel --extra step=cancel)"
+check "cancel: caller's lifecycle" "start resume pause stop restart start result 0" \
+    "$(grep '^D/DocumentsLife: ' "$t/run-cancel.log" | sed 's/^D\/DocumentsLife: //' | head -n 7 \
+        | tr '\n' ' ' | sed 's/ $//')"
 
 calls=$(grep -c '^[OS]' "$t/portal.log")
 check "headless without a portal" "resolves=android

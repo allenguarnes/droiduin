@@ -743,13 +743,13 @@ public final class ActivityTask {
     /**
      * Something outside the app (Droiduin's dialog, in a process of its own) stands in for the
      * activity Android starts over the task for {@code caller}'s intent: a dialog activity
-     * (VPN consent) or, {@code opaque}, a full-screen one (Settings' autofill service
-     * picker). As under that activity, {@code caller} (null: the resumed Activity) pauses
-     * and, {@code opaque}, stops too (its state saved; apps watching the process lifecycle
-     * see it go to the background), from the main loop. {@link Outside#finish} ends it.
-     * Any thread.
+     * (VPN consent, the account chooser, the permission dialog) or, {@code opaque}, a
+     * full-screen one (Settings' autofill service picker, DocumentsUI). As under that
+     * activity, {@code caller} (null: the resumed Activity) pauses and, {@code opaque}, stops
+     * too (its state saved; apps watching the process lifecycle see it go to the background),
+     * from the main loop. {@link Outside#finish} ends it. Any thread.
      */
-    static Outside startOutside(Activity caller, int requestCode, boolean opaque) {
+    public static Outside startOutside(Activity caller, int requestCode, boolean opaque) {
         final ActivityTask task = sCurrent;
         final Outside outside = new Outside(task, caller, requestCode, opaque);
         if (task != null) {
@@ -759,7 +759,7 @@ public final class ActivityTask {
     }
 
     /** A stand-in outside the app for an activity over the task ({@link #startOutside}). */
-    static final class Outside {
+    public static final class Outside {
         private final ActivityTask mTask;
         private final Activity mCaller;
         private final int mRequestCode;
@@ -782,10 +782,24 @@ public final class ActivityTask {
          * for a result), after {@code onRestart}/{@code onStart} and before
          * {@code onResume}, and the window asks for focus again. Any thread; once.
          */
-        void finish(int resultCode, Intent data) {
+        public void finish(int resultCode, Intent data) {
             final ActivityTask task = mTask;
             if (task != null && mFinished.compareAndSet(false, true)) {
-                task.mMain.post(() -> task.uncover(this, resultCode, data));
+                task.mMain.post(() -> task.uncover(this, resultCode, data, null));
+            }
+        }
+
+        /**
+         * {@link #finish(int, Intent)} for a result Android delivers otherwise than
+         * {@code onActivityResult} ({@code onRequestPermissionsResult}): {@code delivery}
+         * runs on the main loop in the result's place, before {@code onResume}.
+         */
+        public void finish(Runnable delivery) {
+            final ActivityTask task = mTask;
+            if (task == null) {
+                delivery.run();
+            } else if (mFinished.compareAndSet(false, true)) {
+                task.mMain.post(() -> task.uncover(this, 0, null, delivery));
             }
         }
     }
@@ -803,20 +817,21 @@ public final class ActivityTask {
         }
     }
 
-    private void uncover(Outside o, int resultCode, Intent data) {
+    private void uncover(Outside o, int resultCode, Intent data, Runnable delivery) {
         mOutside.remove(o);
         Launcher r = o.mRecord;
-        if (r == null) {
-            // Nothing was covered (the caller had gone, or none was resumed).
-            if (o.mCaller != null && o.mRequestCode >= 0) {
+        if (r == null || !mStack.contains(r)) {
+            // Nothing was covered (the caller had gone, or none was resumed), or it is gone.
+            if (delivery != null) {
+                delivery.run();
+            } else if (r == null && o.mCaller != null && o.mRequestCode >= 0) {
                 deliverResult(o.mCaller, o.mRequestCode, resultCode, data);
             }
             return;
         }
-        if (!mStack.contains(r)) {
-            return;
-        }
-        if (o.mCaller != null && o.mRequestCode >= 0) {
+        if (delivery != null) {
+            r.addResult(delivery);
+        } else if (o.mCaller != null && o.mRequestCode >= 0) {
             r.addResult(o.mRequestCode, resultCode, data);
         }
         if (r.isResumed()) {

@@ -21,10 +21,11 @@ import java.util.List;
  * the legacy INSTALL_SHORTCUT broadcast (ignored at this target API) and asks to pin pin2 (no
  * icon); {@code legacy} (build/legacy.apk, target API 25) sends the broadcast (a bitmap icon),
  * waits until it is pinned, then asks to pin pin1; {@code update} renames pin1 and gives it a bitmap icon,
- * {@code disable} disables it.
+ * {@code disable} disables it. Logs its own lifecycle under {@link #LIFE}.
  */
 public class PinActivity extends Activity {
     private static final String TAG = MainActivity.TAG;
+    private static final String LIFE = "PinLife";
 
     @Override
     protected void onCreate(Bundle state) {
@@ -35,7 +36,26 @@ public class PinActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        Log.d(LIFE, "new intent");
         handle(intent);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Log.d(LIFE, "resume");
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        Log.d(LIFE, "pause");
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        Log.d(LIFE, "stop");
     }
 
     private void handle(Intent intent) {

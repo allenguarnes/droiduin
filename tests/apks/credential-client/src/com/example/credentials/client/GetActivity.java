@@ -19,11 +19,13 @@ import android.widget.TextView;
  * Asks for a password or a passkey (both options in one request, with the bundle keys
  * androidx's GetPasswordOption and GetPublicKeyCredentialOption write, so androidx-based
  * providers read them back), again after each answer, until
- * an error ends it (the user cancelling, no credential) or {@link #MAX} answers came.
+ * an error ends it (the user cancelling, no credential) or {@link #MAX} answers came. Logs
+ * its own lifecycle under {@link #LIFE}.
  */
 public class GetActivity extends Activity {
     static final String TAG = "Shop";
     static final String TYPE_PASSKEY = "androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL";
+    static final String LIFE = "ShopLife";
     private static final int MAX = 5;
     private int mAsked;
 
@@ -34,6 +36,36 @@ public class GetActivity extends Activity {
         text.setText("Fixture Shop: sign in");
         setContentView(text);
         ask();
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        Log.d(LIFE, "restart");
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        Log.d(LIFE, "start");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Log.d(LIFE, "resume");
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        Log.d(LIFE, "pause");
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        Log.d(LIFE, "stop");
     }
 
     private void ask() {
