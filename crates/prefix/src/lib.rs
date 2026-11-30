@@ -41,6 +41,33 @@ use std::{
 /// This process's prefix when set by [`set_process_root`].
 static PROCESS_ROOT: OnceLock<PathBuf> = OnceLock::new();
 
+/// The disk space of `path` and everything below it, links not followed.
+pub fn disk_usage(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    let Ok(meta) = path.symlink_metadata() else {
+        return 0;
+    };
+    let own = meta.blocks() * 512;
+    if !meta.is_dir() {
+        return own;
+    }
+    own + fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| disk_usage(&e.path()))
+        .sum::<u64>()
+}
+
+/// `n` bytes for people: "512 KB", "3.2 MB", "1.5 GB".
+pub fn size_text(n: u64) -> String {
+    match n {
+        n if n >= 1 << 30 => format!("{:.1} GB", n as f64 / (1u64 << 30) as f64),
+        n if n >= 1 << 20 => format!("{:.1} MB", n as f64 / (1u64 << 20) as f64),
+        n => format!("{} KB", n.div_ceil(1 << 10)),
+    }
+}
+
 /// Makes `root` this process's prefix for [`Prefix::from_env`], whatever its environment
 /// says: a sandboxed app process, whose environment names no host path, knows its prefix
 /// this way. The first call wins.

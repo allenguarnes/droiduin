@@ -92,9 +92,12 @@ pub(crate) fn ensure(apk: &Path, app_dir: &Path) {
 /// clients would otherwise depend on which one the broker picks (the first registration,
 /// `system::permissions::registration_rank`), and an app installed first could take the
 /// queries meant for another. microG's packages from the hub and the preinstalled ones
-/// (`installer`) are exempt: they win their authorities, as Android's system image does.
+/// (`installer`) are exempt: they win their authorities, as Android's system image does. The
+/// preinstalled ones' authorities stay theirs while they aren't installed (installed when an
+/// app needs them): their APKs in `framework` count as installed.
 pub(crate) fn check_authorities(
     prefix: &prefix::Prefix,
+    framework: &Path,
     package: &str,
     installer: Option<&str>,
     apk: &Path,
@@ -113,7 +116,10 @@ pub(crate) fn check_authorities(
         .iter()
         .filter(|p| p.name != package)
         .map(|p| (p.name.as_str(), Index::read(&prefix.app_dir(&p.name))));
-    match conflict(&mine, others) {
+    let reserved = prefix::preinstalled::PACKAGES
+        .iter()
+        .filter_map(|(name, apk)| Some((*name, read(&framework.join(apk)).ok()?)));
+    match conflict(&mine, others.chain(reserved)) {
         Some((authority, owner)) => Err(format!(
             "{package}: provider authority {authority} belongs to {owner}, installed already"
         )

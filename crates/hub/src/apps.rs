@@ -150,6 +150,11 @@ pub struct AppsPage {
     shown: bool,
     /// The run states' refresh loop runs (it ends at its next turn once the page is hidden).
     polling: bool,
+    /// The permissions the app being uninstalled requests, until its uninstall ends.
+    uninstalling: Option<Vec<String>>,
+    /// Storages (Calendar, Contacts) holding data that no app uses since an uninstall, which the
+    /// user is asked to keep or remove: package, label and what it keeps.
+    released: Vec<(String, SharedString, SharedString)>,
 }
 
 /// How wide an app's card is in the grid view.
@@ -210,6 +215,8 @@ impl AppsPage {
             prefix,
             search,
             output: None,
+            uninstalling: None,
+            released: Vec::new(),
             window_size,
             ram_mb: settings::heap::ram_mb(),
             listed: RefCell::default(),
@@ -470,6 +477,11 @@ impl AppsPage {
                     p.read_links(&package);
                     p.pinned = crate::pinned_shortcuts::read(&package);
                 }
+                if let Some(uses) = p.uninstalling.take()
+                    && outcome == Outcome::Done
+                {
+                    p.released = released(&p.prefix, &uses);
+                }
                 if let Some(out) = &mut p.output {
                     out.outcome = outcome;
                     out.status = Some(shown.into());
@@ -594,9 +606,10 @@ impl AppsPage {
             true => "Removes the add-on.",
             false => "Removes the app and its entry in your app menu.",
         };
+        let uses = system::index::Index::read(&self.prefix.app_dir(&p.name)).uses;
         window.open_alert_dialog(cx, move |alert, _, _| {
             let (this, keep_data, name) = (this.clone(), keep_data.clone(), name.clone());
-            let label = label.clone();
+            let (label, uses) = (label.clone(), uses.clone());
             let keep = keep_data.clone();
             alert
                 .title(format!("Uninstall {label}?"))
@@ -620,7 +633,10 @@ impl AppsPage {
                     }
                     args.push(name.clone());
                     let title = format!("Uninstalling {label}…");
-                    this.update(cx, |p, cx| p.run_cli(title, args, cx));
+                    this.update(cx, |p, cx| {
+                        p.run_cli(title, args, cx);
+                        p.uninstalling = p.running().then(|| uses.clone());
+                    });
                     true
                 })
         });
@@ -1078,6 +1094,7 @@ impl AppsPage {
                     .on_click(cx.listener(|this, _, window, cx| this.pick_and_install(window, cx))),
             )
             .children(self.output_card(cx))
+            .children(self.released_cards(cx))
             .child(
                 v_flex()
                     .gap_3()
@@ -1364,6 +1381,70 @@ impl AppsPage {
         )
     }
 
+    /// A card for each storage no app uses since an uninstall: Keep, or Remove (it and its
+    /// data, `droiduin uninstall`).
+    fn released_cards(&self, cx: &mut Context<Self>) -> Vec<impl IntoElement + use<>> {
+        let mut cards = Vec::new();
+        for (name, label, kept) in &self.released {
+            let (keep, remove) = (name.clone(), name.clone());
+            let label = label.clone();
+            cards.push(
+                Card::new().child(
+                    h_flex()
+                        .px_4()
+                        .py_3()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_medium()
+                                        .child(format!("No app uses {label} any more")),
+                                )
+                                .child(ui::muted(
+                                    format!(
+                                        "{kept} Keep it for apps you install later, or remove \
+                                         it and its data."
+                                    ),
+                                    cx,
+                                )),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("keep-{name}")))
+                                .label("Keep")
+                                .small()
+                                .outline()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.released.retain(|(n, ..)| *n != keep);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("remove-{name}")))
+                                .label("Remove")
+                                .small()
+                                .with_variant(ButtonVariant::Danger)
+                                .disabled(self.running())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.released.retain(|(n, ..)| *n != remove);
+                                    let title = format!("Removing {label}…");
+                                    this.run_cli(
+                                        title,
+                                        vec!["uninstall".into(), remove.clone()],
+                                        cx,
+                                    );
+                                })),
+                        ),
+                ),
+            );
+        }
+        cards
+    }
+
     /// The last command's output, as a card with a button to dismiss it.
     fn output_card(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let out = self.output.as_ref()?;
@@ -1446,6 +1527,27 @@ impl AppsPage {
         });
         Some(Card::new().child(header).children(log))
     }
+}
+
+/// The storages (`prefix::preinstalled`) an app requesting `uses` needed that are still
+/// installed though no installed app needs them now: the uninstall kept them for their data.
+/// Each with its label and what it keeps.
+fn released(prefix: &Prefix, uses: &[String]) -> Vec<(String, SharedString, SharedString)> {
+    use prefix::preinstalled;
+    let installed = packages::read(&prefix.packages_list()).unwrap_or_default();
+    let needs = |p: &Package| system::index::Index::read(&prefix.app_dir(&p.name)).uses;
+    installed
+        .iter()
+        .filter(|p| {
+            preinstalled::is(&p.name, p.installer.as_deref())
+                && preinstalled::needed_by(&p.name, uses)
+                && !preinstalled::needed(&p.name, &installed, needs)
+        })
+        .map(|p| {
+            let kept = preinstalled::kept(prefix, &p.name, &p.label);
+            (p.name.clone(), p.label.clone().into(), kept.into())
+        })
+        .collect()
 }
 
 /// What a package is: an app when it has a desktop entry, else an add-on, named after the

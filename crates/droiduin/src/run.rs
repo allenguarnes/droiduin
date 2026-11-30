@@ -202,7 +202,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if !prefix::preinstalled::is_reserved(&manifest.package)
         && let Ok(framework) = prefix.framework_dir(vm_args.framework.as_deref())
     {
-        crate::preinstalled::ensure(&prefix, &framework);
+        crate::preinstalled::ensure(&prefix, &framework, &manifest.permissions);
     }
     let activity = match (manifest.activity.clone(), background) {
         (Some(activity), _) => activity,

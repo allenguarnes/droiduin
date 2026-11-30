@@ -15,8 +15,9 @@
 //! For the user's own prefix (no `DROIDUIN_ROOT`) with a systemd user instance, the broker's
 //! socket and service units go to `$XDG_CONFIG_HOME/systemd/user` (default
 //! `~/.config/systemd/user`) and the socket is enabled and started: the first app to connect
-//! starts the broker. The login unit `droiduin-boot.service` goes there too, enabled: at each
-//! login it runs `droiduin boot-completed`. Without systemd, or for another prefix, the first app starts it itself
+//! starts the broker. The login unit `droiduin-boot.service` goes there too, enabled only while
+//! an installed package receives `BOOT_COMPLETED` ([`sync_boot_unit`]): at each login it runs
+//! `droiduin boot-completed`. Without systemd, or for another prefix, the first app starts it itself
 //! (`system::client`).
 //!
 //! Installed apps' desktop entries are then rewritten by the installed binary
@@ -93,7 +94,8 @@ pub fn run(args: &[String]) -> Result<()> {
     if list.is_file() {
         installed.push(copy_file(&list, &framework.join("aot-base.classlist"))?);
     }
-    // Droiduin's preinstalled packages (Calendar and Contacts Storage), installed below.
+    // Droiduin's preinstalled packages (Calendar and Contacts Storage), installed below when an
+    // app needs them.
     let priv_app = source.join("priv-app");
     if priv_app.is_dir() {
         installed.push(copy_dir(&priv_app, &framework.join("priv-app"))?);
@@ -162,7 +164,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Err(e) = packages::update(&prefix.packages_list(), |_| ()) {
         eprintln!("droiduin: packages were not given uids: {e}");
     }
-    crate::preinstalled::ensure(&prefix, &framework);
+    crate::preinstalled::ensure(&prefix, &framework, &[]);
     // Packages installed before component indexes get theirs (the broker reads them).
     for package in packages::read(&prefix.packages_list()).unwrap_or_default() {
         crate::components::ensure(package.apk.as_ref(), &prefix.app_dir(&package.name));
@@ -417,7 +419,7 @@ pub(crate) fn broker_unit_files(bin: &Path) -> [(&'static str, String); 3] {
 }
 
 /// Installs and starts the broker's systemd user units (socket activation), and enables the
-/// login unit (`droiduin boot-completed` at each login), when the user has a systemd
+/// login unit (`droiduin boot-completed` at each login) while an app needs it, when the user has a systemd
 /// instance; the units written. Failures leave the on-demand start in place.
 pub(crate) fn broker_units(bin: &Path) -> Vec<PathBuf> {
     let systemctl = |args: &[&str]| {
@@ -454,10 +456,57 @@ pub(crate) fn broker_units(bin: &Path) -> Vec<PathBuf> {
     {
         eprintln!("droiduin: droiduin-system.socket was not started; apps start the broker");
     }
-    if !systemctl(&["enable", "droiduin-boot.service"]) {
-        eprintln!("droiduin: droiduin-boot.service was not enabled; apps get no BOOT_COMPLETED");
+    if let Ok(prefix) = Prefix::from_env() {
+        sync_boot_unit(&prefix);
     }
     written
+}
+
+const BOOT_UNIT: &str = "droiduin-boot.service";
+const RECEIVE_BOOT_COMPLETED: &str = "android.permission.RECEIVE_BOOT_COMPLETED";
+
+/// Enables the login unit `droiduin-boot.service` only while an installed package of the
+/// user's own prefix requests `RECEIVE_BOOT_COMPLETED`, as `systemctl --user enable` and
+/// `disable` would (its link in `default.target.wants`): nothing runs at login for apps that
+/// don't need it. Only where `setup` wrote the unit; never for another prefix.
+pub(crate) fn sync_boot_unit(prefix: &Prefix) {
+    if env::var_os("DROIDUIN_ROOT").is_some_and(|r| !r.is_empty()) {
+        return;
+    }
+    let Some(dir) = broker_units_dir() else {
+        return;
+    };
+    let wanted = packages::read(&prefix.packages_list())
+        .unwrap_or_default()
+        .iter()
+        .any(|p| {
+            system::index::Index::read(&prefix.app_dir(&p.name))
+                .uses
+                .iter()
+                .any(|u| u == RECEIVE_BOOT_COMPLETED)
+        });
+    if let Err(e) = set_boot_unit(&dir, wanted) {
+        eprintln!("droiduin: {BOOT_UNIT}: {e}");
+    }
+}
+
+/// Links (`enabled`) or unlinks the login unit in units dir `dir` into `default.target.wants`,
+/// if the unit is there.
+fn set_boot_unit(dir: &Path, enabled: bool) -> io::Result<()> {
+    let unit = dir.join(BOOT_UNIT);
+    let link = dir.join("default.target.wants").join(BOOT_UNIT);
+    if !enabled || !unit.is_file() {
+        return match fs::remove_file(&link) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    if fs::read_link(&link).is_ok_and(|to| to == unit) {
+        return Ok(());
+    }
+    fs::create_dir_all(link.parent().unwrap())?;
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(&unit, &link)
 }
 
 /// Copies `src` to `dst` through `<dst>.tmp` (permissions included): a new file renamed over
@@ -532,6 +581,27 @@ mod tests {
         assert!(!app_in_use(&dir));
         fs::write(dir.join(".droiduin_state.1"), "foreground\n").unwrap();
         assert!(app_in_use(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn boot_unit_links_only_while_wanted() {
+        // Under target/, never the user's config.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/droiduin-tests/boot-unit-{}",
+            std::process::id()
+        ));
+        let link = dir.join("default.target.wants").join(BOOT_UNIT);
+        fs::create_dir_all(&dir).unwrap();
+        set_boot_unit(&dir, true).unwrap();
+        assert!(link.symlink_metadata().is_err(), "no unit written: no link");
+        fs::write(dir.join(BOOT_UNIT), "").unwrap();
+        set_boot_unit(&dir, true).unwrap();
+        assert_eq!(fs::read_link(&link).unwrap(), dir.join(BOOT_UNIT));
+        set_boot_unit(&dir, true).unwrap();
+        set_boot_unit(&dir, false).unwrap();
+        assert!(link.symlink_metadata().is_err());
+        set_boot_unit(&dir, false).unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 

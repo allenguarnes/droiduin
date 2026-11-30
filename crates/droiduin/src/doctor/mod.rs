@@ -306,14 +306,7 @@ fn to_text(checks: &[Check]) -> String {
     out
 }
 
-/// `n` bytes for people: "512 KB", "3.2 MB", "1.5 GB".
-fn size(n: u64) -> String {
-    match n {
-        n if n >= 1 << 30 => format!("{:.1} GB", n as f64 / (1u64 << 30) as f64),
-        n if n >= 1 << 20 => format!("{:.1} MB", n as f64 / (1u64 << 20) as f64),
-        n => format!("{} KB", n.div_ceil(1 << 10)),
-    }
-}
+use prefix::size_text as size;
 
 /// Up to the first few of `items`, comma-separated, with how many more there are.
 fn list(items: &[String]) -> String {
