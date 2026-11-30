@@ -66,6 +66,7 @@ mod activities;
 pub(crate) mod alarms;
 mod background;
 mod broadcasts;
+mod cached;
 mod observers;
 mod packages;
 mod pending;
@@ -87,8 +88,8 @@ use system::accounts::{
     AUTHENTICATORS, TOKEN_INVALIDATE,
 };
 use system::am::{
-    BOOT_COMPLETED, FIRST_ISOLATED_UID, LAST_ISOLATED_UID, NOTIFY_CHANGE, REGISTER_OBSERVER,
-    SET_COMPONENT_STATES, UNREGISTER_OBSERVER, is_isolated,
+    BOOT_COMPLETED, FIRST_ISOLATED_UID, FORCE_STOP, LAST_ISOLATED_UID, NOTIFY_CHANGE,
+    REGISTER_OBSERVER, SET_COMPONENT_STATES, UNREGISTER_OBSERVER, is_isolated,
 };
 use system::parcel;
 use system::{
@@ -118,7 +119,7 @@ use system::am::{
 // 25 to 34 and 38 to 40: the account manager's (`system::accounts`); 35: providers'
 // `RELEASE_PROVIDER`; 36 and 37: `background`'s; 41: `SET_COMPONENT_STATES` (package
 // restrictions, `packages`); 42 to 44: `observers`'; 45 to 47: `alarms`'; 48:
-// `BOOT_COMPLETED` (`broadcasts`).
+// `BOOT_COMPLETED` (`broadcasts`); 49: `FORCE_STOP`.
 
 // Calls from it: to an application thread...
 const SCHEDULE_START_SERVICE: u32 = 1;
@@ -131,6 +132,8 @@ const SCHEDULE_ACTIVITY: u32 = 7;
 const SCHEDULE_SEND_PENDING: u32 = 8;
 const SCHEDULE_ACCOUNT_SESSION: u32 = 9;
 const SCHEDULE_PROVIDERS_RELEASED: u32 = 10;
+/// Evicted from the cache (`cached`): exit once idle.
+const SCHEDULE_EXIT: u32 = 11;
 // ...to a service connection, a registered receiver, a result receiver.
 const CONNECTED: u32 = 1;
 const DISCONNECTED: u32 = 2;
@@ -226,6 +229,8 @@ struct Proc {
     providers: HashMap<String, Id>,
     /// An isolated process's uid, given when the broker started it.
     uid: Option<u32>,
+    /// Cached (`cached`) until then.
+    cached: Option<Instant>,
 }
 
 pub(crate) struct Am {
@@ -300,7 +305,7 @@ impl Am {
 
     /// The next time [`Broker::am_expire`] has work.
     pub fn deadline(&self) -> Option<Instant> {
-        let starts = self.procs.values().filter_map(|p| p.deadline);
+        let starts = self.procs.values().filter_map(|p| p.deadline.or(p.cached));
         let receivers = self.broadcasts.iter().filter_map(|(_, b)| b.deadline);
         starts.chain(receivers).min()
     }
@@ -438,6 +443,7 @@ impl Broker {
                 return Ok(());
             }
             BOOT_COMPLETED => Some(self.am_boot_completed(&caller)),
+            FORCE_STOP => self.am_force_stop(&caller, &mut r),
             _ => None,
         };
         if oneway {
@@ -861,6 +867,7 @@ impl Broker {
         proc.deadline = None;
         proc.detaching = false;
         proc.idle = false;
+        proc.cached = None;
         if let Some(old) = old {
             self.unref(old);
         }
@@ -877,24 +884,40 @@ impl Broker {
         Some(Writer::new().int(RESULT_OK).data.clone())
     }
 
-    /// `DETACH(idle)`: with `idle` 1, the caller's process wants to exit, nothing of its own
-    /// running; 1 when it may (nothing is under way for it), 0 when it must stay. With 0, it is
-    /// busy again after it asked (see [`Proc::idle`]).
+    /// `DETACH(mode)`: with [`DETACH_IDLE`](cached::DETACH_IDLE), the caller's process wants
+    /// to exit, nothing of its own running; [`DETACH_CACHED`](cached::DETACH_CACHED) when it
+    /// is to stay cached instead (`cached`), [`DETACH_GRANTED`](cached::DETACH_GRANTED) when it
+    /// may exit (nothing is under way for it), [`DETACH_STAY`](cached::DETACH_STAY) when it
+    /// must stay. [`DETACH_EXIT`](cached::DETACH_EXIT), after an eviction, is the same but for
+    /// the cache. With [`DETACH_BUSY`](cached::DETACH_BUSY), it is busy again after it asked
+    /// (see [`Proc::idle`]).
     fn am_detach(&mut self, conn: Id, r: &mut Reader) -> Vec<u8> {
-        let idle = r.int().unwrap_or(1) != 0;
+        let mode = r.int().unwrap_or(cached::DETACH_IDLE);
+        let reply = |s: i32| Writer::new().int(s).data.clone();
         let Some(key) = self.am_attached_key(conn) else {
-            return Writer::new().int(i32::from(idle)).data.clone();
+            return reply(match mode {
+                cached::DETACH_BUSY => cached::DETACH_STAY,
+                _ => cached::DETACH_GRANTED,
+            });
         };
-        if !idle {
+        if mode == cached::DETACH_BUSY {
             self.am_active(&key);
-            return Writer::new().int(0).data.clone();
+            return reply(cached::DETACH_STAY);
         }
         let busy = self.am_busy(&key, conn);
+        let evicted = mode == cached::DETACH_EXIT;
+        if busy == Busy::No && !evicted && self.am_cache(&key) {
+            return reply(cached::DETACH_CACHED);
+        }
         if let Some(p) = self.am.procs.get_mut(&key) {
             p.idle = busy == Busy::Package;
             p.detaching = busy == Busy::No;
+            p.cached = None;
         }
-        Writer::new().int(i32::from(busy == Busy::No)).data.clone()
+        reply(match busy {
+            Busy::No => cached::DETACH_GRANTED,
+            _ => cached::DETACH_STAY,
+        })
     }
 
     /// Process `key` is busy: no longer idle, nor exiting (the work queued meanwhile goes to
@@ -904,6 +927,7 @@ impl Broker {
             return;
         };
         p.idle = false;
+        p.cached = None;
         let conn = p.conn;
         if std::mem::take(&mut p.detaching)
             && let (Some(conn), Some(thread)) = (p.conn, p.thread)
@@ -1019,6 +1043,7 @@ impl Broker {
             self.am_fail_queue(&package);
         }
         self.am_broadcasts_expire(now);
+        self.am_cache_trim(now);
         self.reap();
     }
 
@@ -1032,6 +1057,7 @@ impl Broker {
         {
             p.conn = None;
             p.idle = false;
+            p.cached = None;
             // After a granted detach nothing was under way for it, and what came since
             // waits in the queue for the next process; otherwise it died with work.
             let crashed = !std::mem::take(&mut p.detaching);
@@ -1094,6 +1120,20 @@ impl Broker {
             false => RESULT_NOT_FOUND,
         };
         Some(Writer::new().int(status).data.clone())
+    }
+
+    /// `FORCE_STOP(package)`, the system's alone: `package` was force stopped (its processes
+    /// ended), uninstalled or its data cleared. Its alarms and `PendingIntent` records go, as
+    /// AOSP's `forceStopPackageLocked` and AlarmManagerService do. The status.
+    fn am_force_stop(&mut self, caller: &Caller, r: &mut Reader) -> Option<Vec<u8>> {
+        let package = r.string()??;
+        if caller.uid != SYSTEM_UID {
+            return Some(Writer::new().int(RESULT_DENIED).data.clone());
+        }
+        eprintln!("I/droiduin-system: {package} was force stopped: its alarms go");
+        self.am_alarms_remove(|a| a.setter_package() == package);
+        self.am_pending_cancel_package(&package);
+        Some(Writer::new().int(RESULT_OK).data.clone())
     }
 
     /// `CHECK_PERMISSION(permission, uid)`: 0 when `uid` holds it, -1 otherwise

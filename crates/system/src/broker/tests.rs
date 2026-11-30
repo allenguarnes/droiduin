@@ -741,9 +741,9 @@ fn attach(b: &mut Broker, app: &App, cookie: u64) {
     assert_eq!(am_call(b, app, am::ATTACH, &[binder(cookie)], &data.0).0, 0);
 }
 
-/// Whether `app` may exit idle (`DETACH(1)`).
+/// Whether `app` is let go idle (`DETACH(1)`): it may exit, or stays cached.
 fn detach(b: &mut Broker, app: &App) -> bool {
-    am_call(b, app, am::DETACH, &[], &Data::default().int(1).0).0 == 1
+    am_call(b, app, am::DETACH, &[], &Data::default().int(1).0).0 != 0
 }
 
 /// A broker with com.p, whose exported `component` runs in its attached process (`host`), and
@@ -1627,11 +1627,17 @@ fn due_alarms_send_their_record_to_the_creators_process() {
     assert_eq!(set_alarm(&mut b, &creator, once, (ELAPSED, 0, 0), None), 0);
     assert_eq!(set_alarm(&mut b, &creator, every, (RTC, 0, 1), None), 0);
     b.alarms_due();
-    for _ in 0..2 {
+    let int = |d: &[u8], at: usize| i32::from_le_bytes(d[at..at + 4].try_into().unwrap());
+    for missed in [false, true] {
         let (h, _, data) = take(&creator);
         assert_eq!((h.kind, h.code, h.aux), (protocol::TRANSACTION, 8, 77));
         // SCHEDULE_SEND_PENDING: the broadcast kind first.
-        assert_eq!(i32::from_le_bytes(data[..4].try_into().unwrap()), 2);
+        assert_eq!(int(&data, 0), 2);
+        // A fill-in last: EXTRA_ALARM_COUNT (VAL_INTEGER), 1 on time, more for the
+        // repeating alarm's periods missed since 1970.
+        let end = data.len();
+        assert_eq!(int(&data, end - 8), 1);
+        assert_eq!(int(&data, end - 4) > 1, missed);
     }
     assert!(try_take(&creator).is_none());
     // The repeating one is set again, a minute on at least: nothing more is due.
@@ -1693,4 +1699,100 @@ fn only_the_system_says_the_session_started() {
         am_call(&mut b, &system, system::am::BOOT_COMPLETED, &[], &[]).0,
         0
     );
+}
+
+#[test]
+fn a_force_stop_drops_the_packages_alarms_and_records() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    let (_, token) = register(&mut b, &a, "A", 0, b"");
+    assert_eq!(
+        set_alarm(&mut b, &a, token, (ELAPSED, i64::MAX / 2, 0), None),
+        0
+    );
+    let stop = Data::default().string(Some("com.a"));
+    assert_eq!(
+        am_call(&mut b, &a, system::am::FORCE_STOP, &[], &stop.0).0,
+        -2
+    );
+    b.close(a.conn);
+    assert!(!b.idle(), "the alarm keeps the broker");
+    let system = app(&mut b, 1000, "android");
+    assert_eq!(
+        am_call(&mut b, &system, system::am::FORCE_STOP, &[], &stop.0).0,
+        0
+    );
+    b.close(system.conn);
+    assert_eq!(b.stats().nodes, 0);
+    assert!(b.idle());
+}
+
+/// Whether memory is plenty for caching (`am::cached`: 2 GiB available).
+fn memory_for_caching() -> bool {
+    let info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    info.lines()
+        .find_map(|l| {
+            l.strip_prefix("MemAvailable:")?
+                .trim()
+                .strip_suffix("kB")?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+        .is_some_and(|kb| kb >= 2 * 1024 * 1024)
+}
+
+#[test]
+fn idle_processes_stay_cached_and_the_oldest_go() {
+    if !memory_for_caching() {
+        return;
+    }
+    // Caching is on in the prefix's settings (the hub's switch).
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+        .join("target/bt")
+        .join(format!("{}-cache", std::process::id()));
+    let settings = root.join("data/system/settings.toml");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, "[droiduin]\nbackground_caching = \"on\"\n").unwrap();
+    let mut b = Broker::new(
+        epoll::create(epoll::CreateFlags::CLOEXEC).unwrap(),
+        Some(prefix::Prefix { root: root.clone() }),
+        None,
+    );
+    let detach_as = |b: &mut Broker, app: &App, mode: i32| {
+        am_call(b, app, am::DETACH, &[], &Data::default().int(mode).0).0
+    };
+    let apps: Vec<App> = (0..5)
+        .map(|i| {
+            let a = app(&mut b, 10_001 + i, &format!("com.a{i}"));
+            attach(&mut b, &a, 70 + u64::from(i));
+            a
+        })
+        .collect();
+    // Four are cached (DETACH answers 2); the fifth evicts the oldest (SCHEDULE_EXIT).
+    for a in &apps[..4] {
+        assert_eq!(detach_as(&mut b, a, 1), 2);
+    }
+    assert!(try_take(&apps[0]).is_none());
+    assert_eq!(detach_as(&mut b, &apps[4], 1), 2);
+    let (h, ..) = take(&apps[0]);
+    assert_eq!((h.code, h.aux), (11, 70), "SCHEDULE_EXIT");
+    // Evicted, it asks to exit and may.
+    assert_eq!(detach_as(&mut b, &apps[0], 2), 1);
+    // Busy again, a cached one leaves the cache; idle again, it is the newest.
+    assert_eq!(detach_as(&mut b, &apps[1], 0), 0);
+    assert_eq!(detach_as(&mut b, &apps[1], 1), 2);
+    let a5 = app(&mut b, 10_010, "com.a5");
+    attach(&mut b, &a5, 80);
+    assert_eq!(detach_as(&mut b, &a5, 1), 2);
+    assert_eq!(take(&apps[2]).0.code, 11, "the oldest now");
+    assert!(try_take(&apps[1]).is_none());
+    // Off (the default), a process that asks to exit may.
+    std::fs::remove_file(&settings).unwrap();
+    assert_eq!(detach_as(&mut b, &apps[3], 0), 0);
+    assert_eq!(detach_as(&mut b, &apps[3], 1), 1);
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -37,6 +37,14 @@ public final class AmClient {
     // Calls to the activity manager.
     static final int ATTACH = 1;
     static final int DETACH = 2;
+    // DETACH's argument (busy again, idle, exiting) and answers (stay, exit, stay cached):
+    // crates/system/src/broker/am/cached.rs.
+    static final int DETACH_BUSY = 0;
+    static final int DETACH_IDLE = 1;
+    static final int DETACH_EXIT = 2;
+    static final int DETACH_STAY = 0;
+    static final int DETACH_GRANTED = 1;
+    static final int DETACH_CACHED = 2;
     static final int START_SERVICE = 3;
     static final int STOP_SERVICE = 4;
     static final int BIND_SERVICE = 5;
@@ -99,6 +107,7 @@ public final class AmClient {
     static final int SCHEDULE_SEND_PENDING = 8;
     static final int SCHEDULE_ACCOUNT_SESSION = 9;
     static final int SCHEDULE_PROVIDERS_RELEASED = 10;
+    static final int SCHEDULE_EXIT = 11;
     // ...to a service connection, a registered receiver, a result receiver.
     static final int CONNECTED = 1;
     static final int DISCONNECTED = 2;

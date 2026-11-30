@@ -1,6 +1,7 @@
 //! The Appearance and Developer pages: controls bound to the settings store through
 //! [`Prefs`]. Each control writes its key at once; "follow host" switches show what the
-//! desktop currently says.
+//! desktop currently says. Developer holds Background caching too (`settings::background`),
+//! as Android's developer options hold its background process limit.
 
 use gpui::{
     AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render, Rgba,
@@ -14,7 +15,7 @@ use gpui_component::{
     switch::Switch,
     v_flex,
 };
-use settings::{Effective, NightMode, Pref, Renderer, Store};
+use settings::{BackgroundCaching, Effective, NightMode, Pref, Renderer, Store, background};
 
 use crate::{
     prefs::Prefs,
@@ -307,8 +308,32 @@ pub struct DeveloperPage {
     /// One slider per entry of `SCALES`.
     scales: [Entity<SliderState>; 3],
     density: Entity<SliderState>,
+    /// Background caching's number of processes and minutes.
+    cached_processes: Entity<SliderState>,
+    cache_minutes: Entity<SliderState>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// Edits the background caching settings in `store` with `f`.
+fn edit_caching(store: &mut Store, f: impl FnOnce(&mut BackgroundCaching)) {
+    let mut c = store.background_caching();
+    f(&mut c);
+    store.set_background_caching(c);
+}
+
+/// A slider's range over `range`, by 1.
+fn whole_range(range: &std::ops::RangeInclusive<u32>) -> (f32, f32, f32) {
+    (*range.start() as f32, *range.end() as f32, 1.0)
+}
+
+/// Background caching's trade-off, in plain words.
+const CACHING_PROS: &str = "Pro: apps that work in the background, such as sync, reminders \
+    and widgets, start again instantly, and a calendar reminder doesn't come twice after \
+    Calendar Storage started cold.";
+const CACHING_CONS: &str = "Con: each cached app keeps a whole Java runtime in memory, \
+    about 230 MB or more, up to the number of apps set below at once. All are closed \
+    automatically when free memory falls below 2 GiB. Apps whose window you closed are never \
+    kept.";
 
 impl DeveloperPage {
     pub fn new(prefs: Entity<Prefs>, _: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -328,12 +353,91 @@ impl DeveloperPage {
             cx,
         );
         subs.push(sub);
+        let caching = prefs.read(cx).store().background_caching();
+        let (cached_processes, sub) = slider(
+            &prefs,
+            whole_range(&background::PROCESSES_RANGE),
+            caching.processes as f32,
+            |s, v| edit_caching(s, |c| c.processes = v.round() as u32),
+            cx,
+        );
+        subs.push(sub);
+        let (cache_minutes, sub) = slider(
+            &prefs,
+            whole_range(&background::MINUTES_RANGE),
+            caching.minutes as f32,
+            |s, v| edit_caching(s, |c| c.minutes = v.round() as u32),
+            cx,
+        );
+        subs.push(sub);
         DeveloperPage {
             prefs,
             scales,
             density,
+            cached_processes,
+            cache_minutes,
             _subscriptions: subs,
         }
+    }
+
+    /// Background caching: the switch with its pros and cons, then how many apps and for how
+    /// long. `overridden`: `Settings.Global "activity_manager_constants"` sets the
+    /// limits, which take precedence.
+    fn caching_section(
+        &self,
+        caching: BackgroundCaching,
+        overridden: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let prefs = self.prefs.clone();
+        let switch = Switch::new("background-caching")
+            .checked(caching.on)
+            .accessibility_label("Background caching")
+            .on_click(move |on: &bool, _: &mut Window, cx: &mut gpui::App| {
+                let on = *on;
+                eprintln!("hub: background caching = {on}");
+                prefs.update(cx, |p, cx| p.edit(cx, |s| edit_caching(s, |c| c.on = on)));
+            });
+        let card = Card::new()
+            .child(
+                Row::new("Background caching")
+                    .description(
+                        "Keeps apps that ran in the background ready for a while after they \
+                         finish, instead of closing them. Off by default.",
+                    )
+                    .control(switch)
+                    .below(
+                        v_flex()
+                            .gap_1()
+                            .child(ui::muted(CACHING_PROS, cx))
+                            .child(ui::muted(CACHING_CONS, cx))
+                            .when(overridden, |d| {
+                                d.child(ui::muted(
+                                    "The activity_manager_constants global setting overrides \
+                                     these limits.",
+                                    cx,
+                                ))
+                            }),
+                    ),
+            )
+            .child(Row::new("Apps kept at most").control(ui::slider(
+                &self.cached_processes,
+                "Apps kept at most",
+                |v| format!("{v:.0}"),
+                cx,
+            )))
+            .child(Row::new("Keep each for").control(ui::slider(
+                &self.cache_minutes,
+                "Keep each for",
+                |v| format!("{v:.0} min"),
+                cx,
+            )));
+        ui::section(
+            "Background caching",
+            "How long apps stay in memory after background work.",
+            cx,
+        )
+        .child(card)
     }
 }
 
@@ -355,6 +459,13 @@ impl Render for DeveloperPage {
             .map_or(NOT_DETECTED.into(), |s| format!("{s:.1}×"));
         let renderer = eff.renderer;
         let full_logs_until = p.store().full_logs_until();
+        let caching = p.store().background_caching();
+        let overridden = p
+            .store()
+            .get(settings::Namespace::Global, "activity_manager_constants")
+            .is_some_and(|c| {
+                c.contains("max_cached_processes") || c.contains("max_empty_time_millis")
+            });
         let time_format = eff.time_format;
         let scales = SCALES.iter().zip(&self.scales).map(|(scale, state)| {
             Row::new(scale.title).control(ui::slider(
@@ -406,6 +517,7 @@ impl Render for DeveloperPage {
                         ),
                 ),
             )
+            .child(self.caching_section(caching, overridden, cx))
             .child(
                 ui::section(
                     "Troubleshooting",

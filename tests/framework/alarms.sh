@@ -2,14 +2,19 @@
 # End-to-end alarms kept by droiduin-system (crates/system/src/broker/am/alarms.rs), as
 # Android's AlarmManagerService keeps them: installs the alarms test app into a fresh prefix,
 # then:
-# - a first run sets alarms with broadcast PendingIntents (A on the wall clock, B and C on the
-#   elapsed clock) and an alarm clock, which getNextAlarmClock answers, and exits;
+# - a first run sets alarms with broadcast PendingIntents (A on the wall clock, B, C and the
+#   mutable M on the elapsed clock) and an alarm clock, which getNextAlarmClock answers, and
+#   exits;
 # - a second run, a new process, finds A's and C's records (the broker holds them for the
 #   alarms), cancels C and the alarm clock with equal PendingIntents made anew, and exits;
-# - A and B fire after the app exited: the broker starts it in the background and its
-#   receiver gets them; C never fires;
+# - A, M and B fire after the app exited: the broker starts it in the background and its
+#   receiver gets them, M with EXTRA_ALARM_COUNT 1 (the immutable ones take no fill-in, as on
+#   Android); C never fires;
 # - `droiduin boot-completed` (the login unit's command) sends BOOT_COMPLETED: the app, not
-#   running, is started for its receiver.
+#   running, is started for its receiver;
+# - an alarm set before `droiduin stop` (the app no longer running), `clear-data` or
+#   `uninstall` (and an install again) never fires: those drop the app's alarms, as Android's
+#   force stop does.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -53,11 +58,13 @@ check() { # check <name> <want> <got>
         fail=1
     fi
 }
-run() { # run <log>
+run() { # run <log> [<run args>...]
+    log=$1
+    shift
     timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
-        com.example.alarms > "$t/$1" 2>&1 || {
-        echo "FAIL: run $1 exited nonzero:" >&2
-        cat "$t/$1" >&2
+        com.example.alarms "$@" > "$t/$log" 2>&1 || {
+        echo "FAIL: run $log exited nonzero:" >&2
+        cat "$t/$log" >&2
         exit 1
     }
 }
@@ -69,13 +76,15 @@ run second.log
 check "second run" "D/Alarms: found A=true C=true none=false
 D/Alarms: canceled next=null" "$(grep '^D/Alarms: ' "$t/second.log")"
 
-# A and B (25 and 27 s after the first run), with C's time (29 s) and a margin passed.
+# A, M and B (25, 26 and 27 s after the first run), with C's time (29 s) and a margin
+# passed.
 alog=$DROIDUIN_ROOT/log/com.example.alarms.log
 while [ $(($(date +%s) - start)) -lt 36 ]; do
     sleep 1
 done
-check "fired" "D/Alarms: fired A fresh=true
-D/Alarms: fired B fresh=true" "$(grep '^D/Alarms: fired' "$alog" 2> /dev/null)"
+check "fired" "D/Alarms: fired A fresh=true count=-1
+D/Alarms: fired M fresh=true count=1
+D/Alarms: fired B fresh=true count=-1" "$(grep '^D/Alarms: fired' "$alog" 2> /dev/null)"
 
 $d boot-completed
 for _ in $(seq 120); do
@@ -84,6 +93,34 @@ for _ in $(seq 120); do
 done
 check "boot" "D/Alarms: boot android.intent.action.BOOT_COMPLETED fresh=true" \
     "$(grep '^D/Alarms: boot' "$alog" 2> /dev/null)"
+
+# The process BOOT_COMPLETED started stays cached: a force stop ends it.
+check "stop cached" "com.example.alarms stopped" "$($d stop com.example.alarms 2>&1)"
+# Each drop: an alarm 6 s on, then the command, and a wait past its time. A clear or an
+# uninstall removes the app's log: a late alarm would start a new one.
+dropped() { # dropped <alarm> <command...>
+    alarm=$1
+    shift
+    run "set-$alarm.log" --component .MainActivity --extra "set=$alarm"
+    check "set $alarm" "D/Alarms: set $alarm" "$(grep '^D/Alarms: ' "$t/set-$alarm.log")"
+    "$@" > "$t/drop-$alarm.log" 2>&1 || {
+        echo "FAIL: $* failed:" >&2
+        cat "$t/drop-$alarm.log" >&2
+        fail=1
+    }
+    sleep 9
+    check "$alarm dropped" "" "$(grep "^D/Alarms: fired $alarm" "$alog" 2> /dev/null)"
+}
+dropped D $d stop com.example.alarms
+check "stop not running" "com.example.alarms is not running" "$(cat "$t/drop-D.log")"
+dropped E $d clear-data com.example.alarms
+reinstall() {
+    $d uninstall com.example.alarms &&
+        $d install --framework target/framework tests/apks/alarms/build/alarms.apk
+}
+dropped F reinstall
+check "force stops" 4 "$(grep -c 'com.example.alarms was force stopped' \
+    "$DROIDUIN_ROOT/log/droiduin-system.log")"
 
 if [ $fail -ne 0 ]; then
     for f in "$t"/*.log "$DROIDUIN_ROOT"/log/*.log*; do

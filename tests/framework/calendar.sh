@@ -26,6 +26,9 @@
 #   come twice, as on a phone whose Calendar Storage process had been killed;
 # - with its calendar permission denied, calendar-b is refused reads;
 # - the database is the provider's own, under the prefix.
+# Then the same reminder flow in a second prefix with background caching on (the hub's
+# switch): Calendar Storage's process, idle since calendar-a wrote, stays cached as on a
+# phone, and the reminder comes exactly once.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -41,7 +44,7 @@ sh tests/build.sh -p droiduin -p system
 t=$PWD/target/framework-tests/calendar
 rm -rf "$t"
 mkdir -p "$t"
-export DROIDUIN_ROOT="$t/prefix" XDG_DATA_HOME="$t/xdg-data"
+export XDG_DATA_HOME="$t/xdg-data"
 # The broker's socket and the sandbox's run dirs: never the desktop's (the gate gives each
 # step its own). A short path: socket paths under it must fit in sun_path.
 own_rt=""
@@ -51,18 +54,11 @@ if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
     rm -rf "$XDG_RUNTIME_DIR"
     mkdir -m 700 "$XDG_RUNTIME_DIR"
 fi
-# Full logs for the next hour: calendar-a's background run logs its reminder line.
-mkdir -p "$DROIDUIN_ROOT/data/system"
-printf '[droiduin]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) \
-    > "$DROIDUIN_ROOT/data/system/settings.toml"
 d="target/debug/droiduin"
-$d install --framework target/framework tests/apks/calendar-a/build/calendar-a.apk > /dev/null 2>&1
-$d install --framework target/framework tests/apks/calendar-b/build/calendar-b.apk > /dev/null 2>&1
-
 fail=0
 bpid=""
-# The broker stays while Calendar Storage's alarms are set: it exits once its runtime dir goes
-# (the gate removes its own).
+# The brokers stay while Calendar Storage's alarms are set: they exit once their runtime dir
+# goes (the gate removes its own).
 trap '[ -z "$bpid" ] || kill "$bpid" 2> /dev/null || true; [ -z "$own_rt" ] || rm -rf "$own_rt"' EXIT
 check() { # check <name> <want> <got>
     if [ "$2" != "$3" ]; then
@@ -74,54 +70,83 @@ check() { # check <name> <want> <got>
     fi
 }
 
-check "preinstalled" "com.android.providers.calendar	droiduin-preinstalled" \
-    "$(cut -f1,7 "$DROIDUIN_ROOT/data/system/packages.list" | grep '^com.android.providers.calendar')"
-
-timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
-    com.example.calendar.b > "$t/b.log" 2>&1 &
-bpid=$!
-for _ in $(seq 120); do
-    grep -q '^D/CalB: ready' "$t/b.log" && break
-    kill -0 "$bpid" 2> /dev/null || break
-    sleep 0.5
-done
-check "calendar-b ready" "D/CalB: storage enabled=true system=true privileged=true own=false provider=com.android.providers.calendar,android.permission.READ_CALENDAR calendars=0 write=SecurityException type=vnd.android.cursor.dir/event db=false
-D/CalB: ready" "$(grep -e '^D/CalB: storage' -e '^D/CalB: ready' "$t/b.log")"
-
-timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
-    com.example.calendar.a > "$t/a.log" 2>&1 || {
-    echo "FAIL: calendar-a exited nonzero:" >&2
-    cat "$t/a.log" >&2
-    exit 1
+# Lines once each with caching off (a reminder may come twice), as they are with it on.
+once() {
+    case $caching in
+        off) awk '!seen[$0]++' ;;
+        *) cat ;;
+    esac
 }
-check "calendar-a" "D/CalA: wrote calendar=true events=true,true hasAlarm=1 extended=IllegalArgumentException,true entity=Standup,1
-D/CalA: done" "$(grep '^D/CalA: ' "$t/a.log")"
 
-for _ in $(seq 240); do
-    kill -0 "$bpid" 2> /dev/null || break
-    sleep 0.5
-done
-if kill -0 "$bpid" 2> /dev/null; then
-    echo "FAIL: calendar-b still runs" >&2
-    fail=1
-    kill "$bpid"
-fi
-wait "$bpid" 2> /dev/null || true
-bpid=""
-check "calendar-b" "D/CalB: observed content://com.android.calendar self=false instances=1,2,4,5 byDay=1,2,4,5 search=1,2,4,5
+# reminder_flow off|on: the flow up to the reminder, in prefix $t/prefix-<caching>, with
+# background caching off or on. Off, a repeated reminder is tolerated (see above); on, it
+# must come once.
+reminder_flow() {
+    caching=$1
+    export DROIDUIN_ROOT="$t/prefix-$caching"
+    # Full logs for the next hour: calendar-a's background run logs its reminder line.
+    mkdir -p "$DROIDUIN_ROOT/data/system"
+    printf '[droiduin]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) \
+        > "$DROIDUIN_ROOT/data/system/settings.toml"
+    [ "$caching" = off ] \
+        || echo 'background_caching = "on"' >> "$DROIDUIN_ROOT/data/system/settings.toml"
+    $d install --framework target/framework tests/apks/calendar-a/build/calendar-a.apk > /dev/null 2>&1
+    $d install --framework target/framework tests/apks/calendar-b/build/calendar-b.apk > /dev/null 2>&1
+
+    check "$caching: preinstalled" "com.android.providers.calendar	droiduin-preinstalled" \
+        "$(cut -f1,7 "$DROIDUIN_ROOT/data/system/packages.list" | grep '^com.android.providers.calendar')"
+
+    timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
+        com.example.calendar.b > "$t/b-$caching.log" 2>&1 &
+    bpid=$!
+    for _ in $(seq 120); do
+        grep -q '^D/CalB: ready' "$t/b-$caching.log" && break
+        kill -0 "$bpid" 2> /dev/null || break
+        sleep 0.5
+    done
+    check "$caching: calendar-b ready" "D/CalB: storage enabled=true system=true privileged=true own=false provider=com.android.providers.calendar,android.permission.READ_CALENDAR calendars=0 write=SecurityException type=vnd.android.cursor.dir/event db=false
+D/CalB: ready" "$(grep -e '^D/CalB: storage' -e '^D/CalB: ready' "$t/b-$caching.log")"
+
+    timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
+        com.example.calendar.a > "$t/a-$caching.log" 2>&1 || {
+        echo "FAIL: $caching: calendar-a exited nonzero:" >&2
+        cat "$t/a-$caching.log" >&2
+        exit 1
+    }
+    check "$caching: calendar-a" "D/CalA: wrote calendar=true events=true,true hasAlarm=1 extended=IllegalArgumentException,true entity=Standup,1
+D/CalA: done" "$(grep '^D/CalA: ' "$t/a-$caching.log")"
+
+    for _ in $(seq 240); do
+        kill -0 "$bpid" 2> /dev/null || break
+        sleep 0.5
+    done
+    if kill -0 "$bpid" 2> /dev/null; then
+        echo "FAIL: $caching: calendar-b still runs" >&2
+        fail=1
+        kill "$bpid"
+    fi
+    wait "$bpid" 2> /dev/null || true
+    bpid=""
+    check "$caching: calendar-b" "D/CalB: observed content://com.android.calendar self=false instances=1,2,4,5 byDay=1,2,4,5 search=1,2,4,5
 D/CalB: broadcast android.intent.action.EVENT_REMINDER com.android.calendar alarmTime=true
 D/CalB: reminder alert=Ping,1min
 D/CalB: done" "$(grep -e '^D/CalB: observed' -e '^D/CalB: broadcast' -e '^D/CalB: reminder' \
-    -e '^D/CalB: done' -e '^D/CalB: timeout' "$t/b.log" | awk '!seen[$0]++')"
+        -e '^D/CalB: done' -e '^D/CalB: timeout' "$t/b-$caching.log" | once)"
 
-# calendar-a, gone since, was started in the background for the reminder.
-alog=$DROIDUIN_ROOT/log/com.example.calendar.a.log
-for _ in $(seq 60); do
-    grep -q '^D/CalA: reminder' "$alog" 2> /dev/null && break
-    sleep 0.5
-done
-check "calendar-a woken" "D/CalA: reminder android.intent.action.EVENT_REMINDER com.android.calendar alarmTime=true" \
-    "$(grep '^D/CalA: reminder' "$alog" 2> /dev/null | sort -u)"
+    # calendar-a, gone since, was started in the background for the reminder.
+    alog=$DROIDUIN_ROOT/log/com.example.calendar.a.log
+    for _ in $(seq 60); do
+        grep -q '^D/CalA: reminder' "$alog" 2> /dev/null && break
+        sleep 0.5
+    done
+    # A second reminder would follow within moments.
+    [ "$caching" = off ] || sleep 2
+    check "$caching: calendar-a woken" "D/CalA: reminder android.intent.action.EVENT_REMINDER com.android.calendar alarmTime=true" \
+        "$(grep '^D/CalA: reminder' "$alog" 2> /dev/null | once)"
+}
+
+reminder_flow on
+reminder_flow off
 
 # Don't allow: reads are refused.
 printf '[app."com.example.calendar.b"]\ncalendar = "deny"\n' >> "$DROIDUIN_ROOT/data/system/permissions.toml"
@@ -134,7 +159,7 @@ db=$DROIDUIN_ROOT/data/data/com.android.providers.calendar/databases/calendar.db
 [ -s "$db" ] || { echo "FAIL: no Calendar Storage database at $db" >&2; fail=1; }
 
 if [ $fail -ne 0 ]; then
-    for f in "$t"/*.log "$DROIDUIN_ROOT"/log/*.log*; do
+    for f in "$t"/*.log "$t"/prefix-*/log/*.log*; do
         echo "--- $f" >&2
         grep -e CalA -e CalB -e CalendarProvider -e AppThread -e droiduin-system -e Exception \
             -e '^W/' -e '^E/' "$f" | head -60 >&2 || true

@@ -79,6 +79,28 @@ pub fn open(
     }
 }
 
+/// [`open`], but only to a broker that runs (or whose socket is there to start it): `None`
+/// when nothing listens at `socket`.
+pub fn open_running(
+    socket: &Path,
+    uid: u32,
+    package: &str,
+    env: &[(String, String)],
+) -> io::Result<Option<(OwnedFd, u32)>> {
+    let conn = match try_connect(socket) {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ECONNREFUSED)) => {
+            return Ok(None);
+        }
+        conn => conn?,
+    };
+    match hello(&conn, uid, package, env) {
+        Ok(pid) => Ok(Some((conn, pid))),
+        // The broker was exiting idle as we connected: it had nothing.
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// This process's [`protocol::DISPLAY_ENV`] variables (set, non-empty, short enough).
 pub fn display_env() -> Vec<(String, String)> {
     protocol::DISPLAY_ENV

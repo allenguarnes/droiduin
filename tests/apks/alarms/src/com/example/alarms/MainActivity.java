@@ -11,10 +11,11 @@ import android.util.Log;
 
 /**
  * First run: sets alarms with broadcast PendingIntents to {@link Fired} (A on the wall clock,
- * B and C on the elapsed clock) and an alarm clock, then exits. Second run, a new process:
- * finds the records the first one made (droiduin-system keeps them for the alarms), cancels C
- * and the alarm clock through equal PendingIntents made anew, and exits. A and B fire later,
- * into a process started for them.
+ * B, C and the mutable M on the elapsed clock) and an alarm clock, then exits. Second run, a
+ * new process: finds the records the first one made (droiduin-system keeps them for the
+ * alarms), cancels C and the alarm clock through equal PendingIntents made anew, and exits. A,
+ * M and B fire later, into a process started for them. A run with a {@code set} extra sets
+ * just that alarm, {@link #LATER} on.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Alarms";
@@ -22,6 +23,8 @@ public class MainActivity extends Activity {
     static final long A = 25_000;
     static final long B = 27_000;
     static final long C = 29_000;
+    static final long M = 26_000;
+    static final long LATER = 6_000;
     static final long CLOCK = 3_600_000;
 
     /** Set in this process's activity: a receiver in a process started for it sees false. */
@@ -31,6 +34,14 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         sStarted = true;
+        String set = getIntent().getStringExtra("set");
+        if (set != null) {
+            getSystemService(AlarmManager.class).setExact(AlarmManager.ELAPSED_REALTIME,
+                    SystemClock.elapsedRealtime() + LATER, fire(set, 0));
+            Log.d(TAG, "set " + set);
+            finish();
+            return;
+        }
         SharedPreferences prefs = getSharedPreferences("runs", MODE_PRIVATE);
         int run = prefs.getInt("run", 0) + 1;
         prefs.edit().putInt("run", run).commit();
@@ -42,6 +53,11 @@ public class MainActivity extends Activity {
             am.setExact(AlarmManager.ELAPSED_REALTIME, up + B, fire("B", 0));
             am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, up + C,
                     fire("C", 0));
+            // Mutable: the alarm manager's fill-in (EXTRA_ALARM_COUNT) reaches it.
+            Intent m = new Intent(this, Fired.class).setAction("com.example.alarms.M")
+                    .putExtra("which", "M");
+            am.setExact(AlarmManager.ELAPSED_REALTIME, up + M,
+                    PendingIntent.getBroadcast(this, 0, m, PendingIntent.FLAG_MUTABLE));
             AlarmManager.AlarmClockInfo info =
                     new AlarmManager.AlarmClockInfo(now + CLOCK, show());
             am.setAlarmClock(info, fire("clock", 0));

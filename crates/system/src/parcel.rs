@@ -131,6 +131,12 @@ impl Writer {
         self.bundle(entries, |w, v| _ = w.int(VAL_BOOLEAN).int((*v).into()))
     }
 
+    /// A `Bundle` of ints, as [`Writer::string_bundle`] (`VAL_INTEGER`).
+    pub fn int_bundle(&mut self, entries: &[(&str, i32)]) -> &mut Writer {
+        const VAL_INTEGER: i32 = 1;
+        self.bundle(entries, |w, v| _ = w.int(VAL_INTEGER).int(*v))
+    }
+
     /// A `Bundle`: its length, the magic, the count, then each key and its value as `value`
     /// writes it (the type, then the value).
     fn bundle<T>(&mut self, entries: &[(&str, T)], value: impl Fn(&mut Writer, &T)) -> &mut Writer {

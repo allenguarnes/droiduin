@@ -650,6 +650,8 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     if preinstalled {
         return Err(format!("{package} is part of Droiduin: it can't be uninstalled").into());
     }
+    // Android kills the app and drops its alarms and PendingIntents with it.
+    crate::stop::force_stop(&prefix, package)?;
     let listed = packages::update(&prefix.packages_list(), |installed| {
         let before = installed.len();
         installed.retain(|p| &p.name != package);
@@ -839,6 +841,8 @@ pub fn clear_data(args: &[String]) -> Result<()> {
     {
         return Err(format!("{package}: not installed").into());
     }
+    // As Android's clearApplicationUserData: the app is force stopped first.
+    crate::stop::force_stop(&prefix, package)?;
     prefix.clear_data(package)?;
     // Its pinned shortcuts go with its data, as Android's ShortcutService drops them.
     crate::pinned_shortcuts::remove_all(&desktop::data_home()?, package)?;

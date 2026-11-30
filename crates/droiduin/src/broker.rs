@@ -28,12 +28,7 @@ pub(crate) fn open_system(prefix: &Prefix) -> io::Result<OwnedFd> {
 /// A connection of `package` as `uid` (an isolated process of it: the broker accepts only a
 /// uid it gave that package).
 pub(crate) fn open_as(prefix: &Prefix, uid: u32, package: &str) -> io::Result<OwnedFd> {
-    let runtime = env::var_os("XDG_RUNTIME_DIR")
-        .filter(|d| !d.is_empty())
-        .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set"))?;
-    let root = prefix.root.canonicalize()?;
-    let default = env::var_os("DROIDUIN_ROOT").is_none_or(|r| r.is_empty());
-    let socket = system::client::socket_path(runtime.as_ref(), &root, default);
+    let socket = socket(prefix)?;
     let broker = system::client::broker_beside(&env::current_exe()?);
     let log = prefix.log_file("droiduin-system");
     if let Some(dir) = log.parent() {
@@ -42,6 +37,44 @@ pub(crate) fn open_as(prefix: &Prefix, uid: u32, package: &str) -> io::Result<Ow
     // The opener's display, for apps the broker starts for this app's activity starts.
     let env = system::client::display_env();
     system::client::open(&socket, &broker, &log, uid, package, &env).map(|(conn, _pid)| conn)
+}
+
+/// The broker socket of `prefix`.
+fn socket(prefix: &Prefix) -> io::Result<std::path::PathBuf> {
+    let runtime = env::var_os("XDG_RUNTIME_DIR")
+        .filter(|d| !d.is_empty())
+        .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set"))?;
+    let root = prefix.root.canonicalize()?;
+    let default = env::var_os("DROIDUIN_ROOT").is_none_or(|r| r.is_empty());
+    Ok(system::client::socket_path(
+        runtime.as_ref(),
+        &root,
+        default,
+    ))
+}
+
+/// Tells the broker of `prefix`, if one runs, that `package` was force stopped, uninstalled
+/// or its data cleared: its alarms and `PendingIntent` records go, as Android's. With no
+/// broker running there are none.
+pub(crate) fn force_stopped(prefix: &Prefix, package: &str) -> io::Result<()> {
+    let opened = system::client::open_running(
+        &socket(prefix)?,
+        SYSTEM_UID,
+        SYSTEM_PACKAGE,
+        &system::client::display_env(),
+    )?;
+    let Some((conn, _)) = opened else {
+        return Ok(());
+    };
+    let mut w = system::parcel::Writer::new();
+    w.string(Some(package));
+    let reply = am::call(&conn, am::FORCE_STOP, &w.data)?;
+    match Reader::new(&reply).int() {
+        Some(am::RESULT_OK) => Ok(()),
+        s => Err(io::Error::other(format!(
+            "droiduin-system refused FORCE_STOP ({s:?})"
+        ))),
+    }
 }
 
 /// `droiduin boot-completed`: tells the prefix's broker the user's session started, so it
