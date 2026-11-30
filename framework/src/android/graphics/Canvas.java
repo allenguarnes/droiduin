@@ -29,6 +29,9 @@ public class Canvas {
     /** A bitmap canvas flushes once its pending list is this large, observed or not. */
     private static final int FLUSH_BYTES = 256 * 1024;
 
+    private static final float[] NO_FLOATS = {};
+    private static final int[] NO_INTS = {};
+
     private final DisplayList mList;
     private int mWidth;
     private int mHeight;
@@ -38,15 +41,18 @@ public class Canvas {
     private final float[] mMatrix = new float[9];
     /** Device clip bounds, integer-valued as Skia's device clip. */
     private float mClipL, mClipT, mClipR, mClipB;
-    /** Saved states: matrix (9) and clip (4) per level. */
-    private float[] mStack = new float[13 * 8];
+    /**
+     * Saved states: matrix (9) and clip (4) per level. Made on the first save: every render
+     * node keeps a canvas, and most never save deeper than a few levels, if at all.
+     */
+    private float[] mStack = NO_FLOATS;
     private int mSaveCount;
     private boolean mZEnabled;
     /** In a reorder section: where its REORDER_BEGIN offset goes, and its nodes' entries. */
     private int mZPatch;
     private int mZCount;
-    private int[] mZNodes = new int[4];
-    private float[] mZMatrices = new float[36];
+    private int[] mZNodes = NO_INTS;
+    private float[] mZMatrices = NO_FLOATS;
     /** The draw filter applied to paints (null when none or a no-op), and the one set. */
     private DrawFilter mDrawFilter;
     private DrawFilter mFilterSet;
@@ -357,7 +363,7 @@ public class Canvas {
     private void push() {
         int at = (mSaveCount - 1) * 13;
         if (at + 13 > mStack.length) {
-            mStack = Arrays.copyOf(mStack, mStack.length * 2);
+            mStack = Arrays.copyOf(mStack, Math.max(13 * 4, mStack.length * 2));
         }
         System.arraycopy(mMatrix, 0, mStack, at, 9);
         mStack[at + 9] = mClipL;
@@ -1406,8 +1412,9 @@ public class Canvas {
         dl.i(node);
         if (mZEnabled) {
             if (mZCount == mZNodes.length) {
-                mZNodes = Arrays.copyOf(mZNodes, mZCount * 2);
-                mZMatrices = Arrays.copyOf(mZMatrices, mZCount * 18);
+                final int n = Math.max(4, mZCount * 2);
+                mZNodes = Arrays.copyOf(mZNodes, n);
+                mZMatrices = Arrays.copyOf(mZMatrices, n * 9);
             }
             mZNodes[mZCount] = node;
             System.arraycopy(mMatrix, 0, mZMatrices, 9 * mZCount, 9);
