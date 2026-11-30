@@ -126,42 +126,43 @@ public class AnimationUtils {
             }
             final AttributeSet attrs = parser;
             final String name = parser.getName();
-            switch (name) {
-                case "linearInterpolator":
-                    interpolator = new LinearInterpolator();
-                    break;
-                case "accelerateInterpolator":
-                    interpolator = new AccelerateInterpolator(res, theme, attrs);
-                    break;
-                case "decelerateInterpolator":
-                    interpolator = new DecelerateInterpolator(res, theme, attrs);
-                    break;
-                case "accelerateDecelerateInterpolator":
-                    interpolator = new AccelerateDecelerateInterpolator();
-                    break;
-                case "cycleInterpolator":
-                    interpolator = new CycleInterpolator(res, theme, attrs);
-                    break;
-                case "anticipateInterpolator":
-                    interpolator = new AnticipateInterpolator(res, theme, attrs);
-                    break;
-                case "overshootInterpolator":
-                    interpolator = new OvershootInterpolator(res, theme, attrs);
-                    break;
-                case "anticipateOvershootInterpolator":
-                    interpolator = new AnticipateOvershootInterpolator(res, theme, attrs);
-                    break;
-                case "bounceInterpolator":
-                    interpolator = new BounceInterpolator();
-                    break;
-                case "pathInterpolator":
-                    interpolator = new PathInterpolator(res, theme, attrs);
-                    break;
-                default:
-                    throw new InflateException("Unknown interpolator name: " + name);
-            }
+            interpolator = (BaseInterpolator) newInterpolator(name, res, theme, attrs);
         }
         return interpolator;
+    }
+
+    /**
+     * A new interpolator for XML tag {@code name}. Typed {@code Object}, as the other makers
+     * here: checking each class against a common result type would have the verifier load
+     * every interpolator and animation class when this class links, used or not, and each
+     * class loaded at startup costs every app's AOT cache.
+     */
+    private static Object newInterpolator(String name, Resources res, Theme theme,
+            AttributeSet attrs) {
+        switch (name) {
+            case "linearInterpolator":
+                return new LinearInterpolator();
+            case "accelerateInterpolator":
+                return new AccelerateInterpolator(res, theme, attrs);
+            case "decelerateInterpolator":
+                return new DecelerateInterpolator(res, theme, attrs);
+            case "accelerateDecelerateInterpolator":
+                return new AccelerateDecelerateInterpolator();
+            case "cycleInterpolator":
+                return new CycleInterpolator(res, theme, attrs);
+            case "anticipateInterpolator":
+                return new AnticipateInterpolator(res, theme, attrs);
+            case "overshootInterpolator":
+                return new OvershootInterpolator(res, theme, attrs);
+            case "anticipateOvershootInterpolator":
+                return new AnticipateOvershootInterpolator(res, theme, attrs);
+            case "bounceInterpolator":
+                return new BounceInterpolator();
+            case "pathInterpolator":
+                return new PathInterpolator(res, theme, attrs);
+            default:
+                throw new InflateException("Unknown interpolator name: " + name);
+        }
     }
 
     /** Loads the {@link Animation} resource {@code id} ({@code res/anim}). */
@@ -186,32 +187,34 @@ public class AnimationUtils {
                 continue;
             }
             final String name = parser.getName();
-            switch (name) {
-                case "set":
-                    anim = new AnimationSet(c, attrs);
-                    createAnimationFromXml(c, parser, (AnimationSet) anim, attrs);
-                    break;
-                case "alpha":
-                    anim = new AlphaAnimation(c, attrs);
-                    break;
-                case "scale":
-                    anim = new ScaleAnimation(c, attrs);
-                    break;
-                case "rotate":
-                    anim = new RotateAnimation(c, attrs);
-                    break;
-                case "translate":
-                    anim = new TranslateAnimation(c, attrs);
-                    break;
-                default:
-                    // AOSP also has the hidden window-only <cliprect> and <extend>.
-                    throw new InflateException("Unknown animation name: " + name);
+            anim = (Animation) newAnimation(name, c, attrs);
+            if ("set".equals(name)) {
+                createAnimationFromXml(c, parser, (AnimationSet) anim, attrs);
             }
             if (parent != null) {
                 parent.addAnimation(anim);
             }
         }
         return anim;
+    }
+
+    /** A new animation for XML tag {@code name}: see {@link #newInterpolator}. */
+    private static Object newAnimation(String name, Context c, AttributeSet attrs) {
+        switch (name) {
+            case "set":
+                return new AnimationSet(c, attrs);
+            case "alpha":
+                return new AlphaAnimation(c, attrs);
+            case "scale":
+                return new ScaleAnimation(c, attrs);
+            case "rotate":
+                return new RotateAnimation(c, attrs);
+            case "translate":
+                return new TranslateAnimation(c, attrs);
+            default:
+                // AOSP also has the hidden window-only <cliprect> and <extend>.
+                throw new InflateException("Unknown animation name: " + name);
+        }
     }
 
     /** Loads the {@link LayoutAnimationController} resource {@code id}. */
@@ -237,15 +240,19 @@ public class AnimationUtils {
                 continue;
             }
             final String name = parser.getName();
-            if ("layoutAnimation".equals(name)) {
-                controller = new LayoutAnimationController(c, attrs);
-            } else if ("gridLayoutAnimation".equals(name)) {
-                controller = new GridLayoutAnimationController(c, attrs);
-            } else {
-                throw new InflateException("Unknown layout animation name: " + name);
-            }
+            controller = (LayoutAnimationController) newLayoutAnimation(name, c, attrs);
         }
         return controller;
+    }
+
+    /** A new layout animation for XML tag {@code name}: see {@link #newInterpolator}. */
+    private static Object newLayoutAnimation(String name, Context c, AttributeSet attrs) {
+        if ("layoutAnimation".equals(name)) {
+            return new LayoutAnimationController(c, attrs);
+        } else if ("gridLayoutAnimation".equals(name)) {
+            return new GridLayoutAnimationController(c, attrs);
+        }
+        throw new InflateException("Unknown layout animation name: " + name);
     }
 
     /** Loads framework animation {@code name}, public or private, started now. */
