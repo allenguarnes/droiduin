@@ -291,10 +291,13 @@ unsafe extern "C" fn on_before_command_line_processing(
             // the camera file (in this process its switch would fake the microphone too).
             // No spare renderer kept ready for the next site, as in Android's WebView: it
             // cost ~22 MB PSS all along for a saving only on navigations to a new site.
+            // Nor the GPU process's start-up probe of WebGPU support (for metrics only,
+            // which CEF never reports): it initializes Dawn on the host's Vulkan drivers,
+            // ~24 MB private, though pages get no WebGPU or WebGL here (`disable-gpu`).
             (
                 "disable-features",
                 "FedCm,AudioServiceOutOfProcess,RunVideoCaptureServiceInBrowserProcess,\
-                 SpareRendererForSitePerProcess",
+                 SpareRendererForSitePerProcess,CollectWebGPUSupportMetrics",
             ),
             // The network service in this process, as in Android's WebView: on Linux its
             // own process is unsandboxed anyway (`--service-sandbox-type=none`), so it
