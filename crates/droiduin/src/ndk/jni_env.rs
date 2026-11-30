@@ -419,8 +419,9 @@ unsafe fn for_name(
     }
 }
 
-/// `RegisterNatives`: HotSpot's, with ART's fast-JNI `!` dropped from descriptors and each
-/// `@CriticalNative` method's function behind an adapter that drops `JNIEnv*` and `jclass`.
+/// `RegisterNatives`: HotSpot's, with ART's fast-JNI `!` dropped from descriptors, each
+/// `@CriticalNative` method's function behind an adapter that drops `JNIEnv*` and `jclass`,
+/// and each arm64 function behind the arm64 bridge's host code for it.
 unsafe extern "system" fn register_natives(
     env: *mut jni::sys::JNIEnv,
     class: jclass,
@@ -442,7 +443,8 @@ unsafe extern "system" fn register_natives(
     // SAFETY: as above.
     let fast =
         |m: &JNINativeMethod| !m.signature.is_null() && unsafe { *m.signature } == b'!' as c_char;
-    if !list.iter().any(|m| primitive(m) || fast(m)) {
+    let guest = |m: &JNINativeMethod| crate::arm64_bridge::is_guest_code(m.fnPtr as usize);
+    if !list.iter().any(|m| primitive(m) || fast(m) || guest(m)) {
         // SAFETY: the caller's arguments, passed on unchanged.
         return unsafe { orig(env, class, methods, count) };
     }
@@ -450,6 +452,26 @@ unsafe extern "system" fn register_natives(
     for m in adapted.iter_mut().filter(|m| fast(m)) {
         // SAFETY: past the `!`, still inside the caller's C string.
         m.signature = unsafe { m.signature.add(1) };
+    }
+    // arm64 functions (`crate::arm64_bridge`) are called through host code made for their
+    // signatures, as ART's native bridge trampolines.
+    for m in adapted.iter_mut().filter(|m| guest(m)) {
+        if m.name.is_null() || m.signature.is_null() {
+            return jni::sys::JNI_ERR;
+        }
+        // SAFETY: `env` is the calling thread's env; the strings are the caller's.
+        let (name, sig, critical) = unsafe {
+            let critical = primitive(m) && is_critical(env, class, m.name, m.signature);
+            (
+                CStr::from_ptr(m.name),
+                CStr::from_ptr(m.signature),
+                critical,
+            )
+        };
+        match crate::arm64_bridge::wrap(m.fnPtr as usize, name, sig, !critical) {
+            Some(code) => m.fnPtr = code,
+            None => return jni::sys::JNI_ERR,
+        }
     }
     let mut thunks = Thunks::default();
     for m in adapted.iter_mut().filter(|m| primitive(m)) {

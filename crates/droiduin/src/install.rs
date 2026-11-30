@@ -842,7 +842,8 @@ pub fn list(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Extracts `lib/<ABI>/*.so` ([`crate::device::ABI`]) of the APK and its installed splits
+/// Extracts `lib/<ABI>/*.so` ([`crate::device::ABI`]; arm64's for an app the arm64 bridge
+/// runs, `crate::arm64_bridge`, which the stamp then says) of the APK and its installed splits
 /// ([`crate::apk_set::app_apks`]: an ABI split carries them) to `app_dir/lib/` unless they are current (a `.stamp` of their APKs,
 /// names, sizes and CRCs; a later APK's library replaces an earlier one's of the same name).
 /// [`link_lib_dir`] links the data dir to them.
@@ -851,34 +852,50 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     let mut zips = Vec::with_capacity(apks.len());
     let mut stamp = String::new();
     let mut names = Vec::new();
-    let mut other_abis = false;
-    let lib_dir = format!("lib/{}/", crate::device::ABI);
-    for (a, path) in apks.iter().enumerate() {
-        let mut zip = crate::apk_set::zip(path)?;
-        if a > 0 {
-            stamp += &format!("[{}]\n", path.file_name().unwrap_or_default().display());
-        }
+    // Every library of every APK first: which ABI's are taken depends on all of them.
+    let mut found = Vec::new();
+    for path in &apks {
+        let zip = crate::apk_set::zip(path)?;
         // From the central directory's names first: an entry's size and CRC come with a
         // read of its local header, which only the libraries need.
         let mut libs = Vec::new();
         for (i, name) in zip.file_names().enumerate() {
             let name = name?;
-            if let Some(file) = name.strip_prefix(&lib_dir) {
-                if file.ends_with(".so") && !file.contains('/') {
-                    libs.push((i, file.to_owned()));
-                }
-            } else if name.starts_with("lib/") && name.ends_with(".so") {
-                other_abis = true;
+            if let Some((abi, file)) = name.strip_prefix("lib/").and_then(|n| n.split_once('/'))
+                && file.ends_with(".so")
+                && !file.contains('/')
+            {
+                libs.push((i, abi.to_owned(), file.to_owned()));
             }
         }
-        for (i, file) in libs {
-            let entry = zip.by_index_raw(i)?;
-            stamp += &format!("{file} size={} crc32={:08x}\n", entry.size(), entry.crc32());
-            names.push((a, i, file));
-        }
+        found.push(libs);
         zips.push(zip);
     }
-    if names.is_empty() && other_abis {
+    let has = |abi: &str| found.iter().flatten().any(|(_, a, _)| a == abi);
+    // This device's ABI; an app with native code for ARM only runs its arm64 libraries
+    // through the bridge, when that is there (`crate::arm64_bridge`).
+    let bridged = !has(crate::device::ABI)
+        && has(crate::arm64_bridge::ABI)
+        && crate::arm64_bridge::installed().is_some();
+    let abi = match bridged {
+        true => {
+            stamp += crate::arm64_bridge::STAMP;
+            crate::arm64_bridge::ABI
+        }
+        false => crate::device::ABI,
+    };
+    for (a, libs) in found.iter().enumerate() {
+        if a > 0 {
+            let name = apks[a].file_name().unwrap_or_default();
+            stamp += &format!("[{}]\n", name.display());
+        }
+        for (i, _, file) in libs.iter().filter(|(_, lib_abi, _)| lib_abi == abi) {
+            let entry = zips[a].by_index_raw(*i)?;
+            stamp += &format!("{file} size={} crc32={:08x}\n", entry.size(), entry.crc32());
+            names.push((a, *i, file.clone()));
+        }
+    }
+    if names.is_empty() && found.iter().any(|libs| !libs.is_empty()) {
         eprintln!(
             "W/droiduin: {}: native libraries for other ABIs only (no {})",
             apk.display(),

@@ -316,6 +316,9 @@ class Gen:
         if ('bin', name) in s.done: return out
         s.done.add(('bin', name))
         whole, stat, ld, dyn = s.closure(name)
+        # a shared library exports all of its archives: its users (the entry library, the
+        # proxies) call runtime functions nothing inside it references
+        if shared: whole, stat = whole + stat, []
         # shared deps are found next to each other at run time (lib/ beside bin/)
         if shared: ld = ld + dyn + ['-Wl,-soname,' + os.path.basename(out), "-Wl,-rpath,'$ORIGIN'"]
         elif dyn: ld = ld + dyn + ["-Wl,-rpath,'$ORIGIN/../lib'"]

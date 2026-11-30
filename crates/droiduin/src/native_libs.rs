@@ -3,7 +3,8 @@
 //!
 //! - **No matching ABI**: native libraries, none for this device's ABI. Android refuses the
 //!   app (`INSTALL_FAILED_NO_MATCHING_ABIS`, `NativeLibraryHelper.findSupportedAbi` over the
-//!   base and its splits), and so does every install.
+//!   base and its splits), and so does every install. (In development, behind a developer
+//!   switch: `arm64-v8a` code alone runs through the arm64 bridge, `crate::arm64_bridge`.)
 //! - **Incomplete**: this device's ABI has fewer libraries than the app's ARM code. Apps are
 //!   built for ARM first; on an x86_64 PC, an app whose ARM ABI (`arm64-v8a`, else
 //!   `armeabi-v7a`) has a library its `x86_64` dir lacks would fail loading it
@@ -147,7 +148,12 @@ impl NativeLibs {
 
     /// Refuses native code for other ABIs only (see the module comment).
     pub(crate) fn check_matching(&self) -> Result<()> {
-        match self.abis.is_empty() || self.abis.contains_key(ABI) {
+        // ARM-only native code runs through the arm64 bridge, when that is there.
+        let bridged = || {
+            self.abis.contains_key(crate::arm64_bridge::ABI)
+                && crate::arm64_bridge::installed().is_some()
+        };
+        match self.abis.is_empty() || self.abis.contains_key(ABI) || bridged() {
             true => Ok(()),
             false => Err(no_matching_abis(&self.abis.keys().collect::<Vec<_>>()).into()),
         }

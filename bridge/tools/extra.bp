@@ -42,11 +42,13 @@ cc_library_static {
 }
 
 // Built as real shared libraries (everything else links statically): the runtime, so that the
-// runner and the proxy libraries it dlopens share one copy of it, and the proxies themselves.
+// runner, Droiduin's entry library and the proxy libraries the runtime dlopens share one copy of
+// it, and those themselves.
 droiduin_shared {
     name: "droiduin_shared_modules",
     modules: [
         "libberberis_arm64",
+        "libdroiduin_arm64_bridge",
         "libberberis_proxy_libc_glibc",
         "libberberis_proxy_libm_glibc",
     ],

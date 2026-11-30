@@ -89,6 +89,12 @@ impl Prefix {
         components::Component::new(self.root.join("components/cef"))
     }
 
+    /// The arm64 bridge component: the ARM translation runtime and the guest (arm64 bionic)
+    /// system for apps with native code for ARM only.
+    pub fn arm64_bridge(&self) -> components::Component {
+        components::Component::new(self.root.join("components/arm64-bridge"))
+    }
+
     /// The prefix's own framework directory: framework.jar, framework-res.apk and fonts/.
     pub fn system_framework(&self) -> PathBuf {
         self.root.join("system/framework")

@@ -1,0 +1,124 @@
+Reason: glibc host: build the JNI trampolines without <jvmti.h> (GPL-2.0 with Classpath exception; guest JVMTI agents are not supported: GetEnv for a jvmtiEnv answers JNI_EVERSION) and without <android/dlext.h>
+
+--- a/frameworks/libs/binary_translation/jni/jni_trampolines.cc
++++ b/frameworks/libs/binary_translation/jni/jni_trampolines.cc
+@@ -27,7 +27,13 @@
+ #include <vector>
+ 
+ #include <jni.h>  // NOLINT [build/include_order]
+-#include <jvmti.h>
++
++// The agent entry points <jvmti.h> declares (a glibc host builds without JVMTI).
++extern "C" {
++jint Agent_OnLoad(JavaVM* vm, char* options, void* reserved);
++jint Agent_OnAttach(JavaVM* vm, char* options, void* reserved);
++void Agent_OnUnload(JavaVM* vm);
++}
+ 
+ #include "berberis/base/checks.h"
+ #include "berberis/base/gettid.h"
+@@ -298,17 +304,7 @@
+   TrampolineFunc marshal_and_call;
+ };
+ 
+-jvmtiEnv* ToHostJvmtiEnv(GuestType<jvmtiEnv*> guest_jvmti_env) {
+-  return ToHostAddr(guest_jvmti_env);
+-}
+-
+-void WrapJvmtiExtensionFunctionInfosIfNeeded(int extension_count,
+-                                             jvmtiExtensionFunctionInfo* extensions);
+-
+ #include "jni_trampolines-inl.h"  // NOLINT(build/include)
+-#include "jvmti_custom_trampolines-inl.h"  // NOLINT(build/include)
+-#include "jvmti_ext_trampolines-inl.h"     // NOLINT(build/include)
+-#include "jvmti_trampolines-inl.h"         // NOLINT(build/include)
+ 
+ // According to our observations there is only one instance of JavaVM
+ // and there are 1 or sometimes more instances of JNIEnv per thread created
+@@ -373,16 +369,12 @@
+   ret = (arg_java_vm->functions)->DetachCurrentThread(arg_java_vm);
+ }
+ 
+-static constexpr jint kArtTiVersion = JVMTI_VERSION_1_2 | 0x40000000;
+-
++// A glibc host has no JVMTI trampolines: guest agents are not supported, and a guest asking
++// for a jvmtiEnv gets JNI_EVERSION, as from a VM without JVMTI.
+ bool IsJvmtiVersion(int version) {
+-  return version == JVMTI_VERSION_1 || version == JVMTI_VERSION_1_0 ||
+-         version == JVMTI_VERSION_1_1 || version == JVMTI_VERSION_1_2 || version == JVMTI_VERSION ||
+-         version == kArtTiVersion;
++  return (version & 0x30000000) == 0x30000000;  // JVMTI_VERSION_MASK_INTERFACE_TYPE: JVMTI
+ }
+ 
+-GuestType<jvmtiEnv*> ToGuestJvmtiEnv(jvmtiEnv* host_jvmti_env);
+-
+ // jint GetEnv(JavaVM*, void**, jint);
+ void DoJavaVMTrampoline_GetEnv(HostCode /* callee */, ProcessState* state) {
+   using PFN_callee = decltype(std::declval<JavaVM>().functions->GetEnv);
+@@ -394,13 +386,11 @@
+ 
+   void* env = nullptr;
+   auto&& [ret] = GuestReturnReference<PFN_callee>(state);
+-  ret = (arg_java_vm->functions)->GetEnv(arg_java_vm, &env, arg_version);
+-
+   if (IsJvmtiVersion(arg_version)) {
+-    GuestType<jvmtiEnv*> guest_jvmti_env = ToGuestJvmtiEnv(static_cast<jvmtiEnv*>(env));
+-    memcpy(arg_env_ptr, &guest_jvmti_env, sizeof(guest_jvmti_env));
+-    LOG_JNI("JavaVM::GetEnv for jvmtiEnv=%p", env);
++    ret = JNI_EVERSION;
++    memcpy(arg_env_ptr, &env, sizeof(env));
+   } else {
++    ret = (arg_java_vm->functions)->GetEnv(arg_java_vm, &env, arg_version);
+     GuestType<JNIEnv*> guest_jni_env = ToGuestJNIEnv(static_cast<JNIEnv*>(env));
+     memcpy(arg_env_ptr, &guest_jni_env, sizeof(guest_jni_env));
+     LOG_JNI("JavaVM::GetEnv for JNIEnv=%p", env);
+@@ -444,35 +434,8 @@
+                        "JavaVM::AttachCurrentThreadAsDaemon");
+ }
+ 
+-// We set this to 1 when host jvmtiEnv/JavaVM functions are wrapped.
+-std::atomic<uint32_t> g_jvmti_env_wrapped = {0};
++// We set this to 1 when host JavaVM functions are wrapped.
+ std::atomic<uint32_t> g_java_vm_wrapped = {0};
+-std::atomic<uint32_t> g_jvmti_extensions_wrapped = {0};
+-
+-GuestType<jvmtiEnv*> ToGuestJvmtiEnv(jvmtiEnv* host_jvmti_env) {
+-  if (host_jvmti_env == nullptr) {
+-    return nullptr;
+-  }
+-
+-  if (std::atomic_load_explicit(&g_jvmti_env_wrapped, std::memory_order_acquire) == 0U) {
+-    WrapJvmtiEnv(host_jvmti_env);
+-    std::atomic_store_explicit(&g_jvmti_env_wrapped, 1U, std::memory_order_release);
+-  }
+-
+-  return host_jvmti_env;
+-}
+-
+-void WrapJvmtiExtensionFunctionInfosIfNeeded(int extension_count,
+-                                             jvmtiExtensionFunctionInfo* extensions) {
+-  if (extension_count <= 0) {
+-    return;
+-  }
+-
+-  if (std::atomic_load_explicit(&g_jvmti_extensions_wrapped, std::memory_order_acquire) == 0U) {
+-    WrapJvmtiExtensionFunctionInfos(extension_count, extensions);
+-    std::atomic_store_explicit(&g_jvmti_extensions_wrapped, 1U, std::memory_order_release);
+-  }
+-}
+ 
+ // region digitalis
+ // Wrap each distinct host JNIEnv function table exactly once, keyed by the
+--- a/frameworks/libs/binary_translation/jni/guest_jni_trampolines.cc
++++ b/frameworks/libs/binary_translation/jni/guest_jni_trampolines.cc
+@@ -33,6 +33,10 @@
+ 
+ namespace {
+ 
++#if !defined(__BIONIC__)
++constexpr uint64_t ANDROID_DLEXT_USE_NAMESPACE = 0x200;  // <android/dlext.h>
++#endif
++
+ void* DlOpenLibicuNoLoad(const char* libname, GuestLoader* loader) {
+   android_dlextinfo extinfo;
+   extinfo.flags = ANDROID_DLEXT_USE_NAMESPACE;
