@@ -293,6 +293,10 @@ unsafe extern "C" fn on_before_command_line_processing(
                 "disable-features",
                 "FedCm,AudioServiceOutOfProcess,RunVideoCaptureServiceInBrowserProcess",
             ),
+            // The network service in this process, as in Android's WebView: on Linux its
+            // own process is unsandboxed anyway (`--service-sandbox-type=none`), so it
+            // only cost memory (~50 MB PSS).
+            ("enable-features", "NetworkServiceInProcess2"),
             // Should the app's endpoint be missing, no sound card either.
             ("alsa-input-device", "null"),
             ("alsa-output-device", "null"),
