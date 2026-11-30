@@ -343,6 +343,7 @@ public class MainActivity extends Activity {
             TELECOM_SERVICE, android.telecom.TelecomManager.class,
             DEVICE_POLICY_SERVICE, android.app.admin.DevicePolicyManager.class,
             USER_SERVICE, android.os.UserManager.class,
+            RESTRICTIONS_SERVICE, android.content.RestrictionsManager.class,
             LAUNCHER_APPS_SERVICE, android.content.pm.LauncherApps.class,
             CROSS_PROFILE_APPS_SERVICE, android.content.pm.CrossProfileApps.class,
             MEDIA_ROUTER_SERVICE, android.media.MediaRouter.class,

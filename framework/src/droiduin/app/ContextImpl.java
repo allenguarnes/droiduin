@@ -928,6 +928,8 @@ public final class ContextImpl extends Context {
                 c -> android.app.admin.DevicePolicyManager.get());
         service(USER_SERVICE, android.os.UserManager.class, false,
                 c -> android.os.UserManager.get());
+        service(RESTRICTIONS_SERVICE, android.content.RestrictionsManager.class, true,
+                c -> android.content.RestrictionsManager.create(c.mOuterContext));
         service(AUTOFILL_SERVICE, android.view.autofill.AutofillManager.class, false,
                 c -> android.view.autofill.AutofillManager.get());
         service(CREDENTIAL_SERVICE, android.credentials.CredentialManager.class, true,
