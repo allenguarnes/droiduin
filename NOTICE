@@ -36,6 +36,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/content/PeriodicSync.java                  frameworks/base core/java/android/content/PeriodicSync.java
   framework/src/android/content/SyncRequest.java                   frameworks/base core/java/android/content/SyncRequest.java
   framework/src/android/content/SyncContext.java                   frameworks/base core/java/android/content/SyncContext.java
+  framework/src/android/content/RestrictionEntry.java              frameworks/base core/java/android/content/RestrictionEntry.java
+  framework/src/android/content/RestrictionsManager.java           frameworks/base core/java/android/content/RestrictionsManager.java, services/restrictions/java/com/android/server/restrictions/RestrictionsManagerService.java
   framework/src/android/os/Looper.java                      frameworks/base core/java/android/os/Looper.java
   framework/src/android/os/Handler.java                     frameworks/base core/java/android/os/Handler.java
   framework/src/android/os/Message.java                     frameworks/base core/java/android/os/Message.java
