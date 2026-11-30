@@ -10,8 +10,8 @@
 //! relocations (`DT_TEXTREL`) are refused, as bionic refuses them since API 23.
 //!
 //! Spec references: System V gABI ch. 5 (program loading, dynamic linking), x86-64 psABI
-//! §4.4 (relocations), bionic `linker_phdr.cpp` / `linker.cpp` (Android's behavior:
-//! `DT_ANDROID_RELR`, init order, refusal of text relocations).
+//! §4.4 / AArch64 ELF ABI §5.7 (relocations), bionic `linker_phdr.cpp` / `linker.cpp`
+//! (Android's behavior: `DT_ANDROID_RELR`, init order, refusal of text relocations).
 
 use std::{
     ffi::{CStr, CString},
@@ -129,6 +129,11 @@ impl Library {
     ) -> Result<Library, String> {
         if !offset.is_multiple_of(PAGE as u64) {
             return Err(format!("file offset {offset} is not page-aligned"));
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            static SLOTS: OnceLock<Result<(), String>> = OnceLock::new();
+            SLOTS.get_or_init(super::tls::check_slots).clone()?;
         }
         let meta = file.metadata().map_err(|e| e.to_string())?;
         let mut head = vec![0u8; size_of::<Ehdr>()];
@@ -269,7 +274,7 @@ impl Library {
                 DT_FLAGS if val & DF_TEXTREL != 0 => {
                     return Err("has text relocations".into());
                 }
-                DT_REL => return Err("has REL relocations (not x86_64 RELA)".into()),
+                DT_REL => return Err("has REL relocations (64-bit Android uses RELA)".into()),
                 DT_ANDROID_RELA => self.android_rela.0 = addr,
                 DT_ANDROID_RELASZ => self.android_rela.1 = val as usize,
                 DT_ANDROID_REL => return Err("has packed REL relocations".into()),
@@ -471,7 +476,7 @@ impl Library {
                 let slot = (b + off as usize) as *mut usize;
                 // SAFETY: RELR entries name word-sized slots in this library's writable
                 // (or not yet protected RELRO) data; not always word-aligned (Google Maps'
-                // libgoogle3.so has 4-aligned ones), which x86-64 allows.
+                // libgoogle3.so has 4-aligned ones), which x86-64 and AArch64 allow.
                 unsafe { slot.write_unaligned(slot.read_unaligned().wrapping_add(b)) };
             });
         }
@@ -523,19 +528,19 @@ impl Library {
         let b = self.bias;
         if matches!(
             r.kind(),
-            R_X86_64_DTPMOD64 | R_X86_64_DTPOFF64 | R_X86_64_TLSDESC | R_X86_64_TPOFF64
+            R_TLS_DTPMOD | R_TLS_DTPREL | R_TLSDESC | R_TLS_TPREL
         ) {
             return self.apply_tls(r, resolve_tls, missing);
         }
         let value = match r.kind() {
-            R_X86_64_NONE => return Ok(()),
-            R_X86_64_RELATIVE => b.wrapping_add_signed(r.addend as isize),
-            R_X86_64_IRELATIVE => {
+            R_NONE => return Ok(()),
+            R_RELATIVE => b.wrapping_add_signed(r.addend as isize),
+            R_IRELATIVE => {
                 let resolver = b.wrapping_add_signed(r.addend as isize);
                 // SAFETY: an IRELATIVE addend is this library's resolver function.
                 unsafe { std::mem::transmute::<usize, extern "C" fn() -> usize>(resolver)() }
             }
-            kind @ (R_X86_64_64 | R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT) => {
+            R_ABSOLUTE | R_GLOB_DAT | R_JUMP_SLOT => {
                 let s = self.sym(r.sym() as usize);
                 let addr = if r.sym() == 0 {
                     0
@@ -554,11 +559,8 @@ impl Library {
                     }
                     return Ok(());
                 };
-                if kind == R_X86_64_64 {
-                    addr.wrapping_add_signed(r.addend as isize)
-                } else {
-                    addr
-                }
+                // Bionic adds the RELA addend to GLOB_DAT and JUMP_SLOT too (linkers write 0).
+                addr.wrapping_add_signed(r.addend as isize)
             }
             kind => {
                 return Err(format!(
@@ -614,9 +616,9 @@ impl Library {
         // library's writable data.
         unsafe {
             match r.kind() {
-                R_X86_64_DTPMOD64 => slot.write_unaligned(module),
-                R_X86_64_DTPOFF64 => slot.write_unaligned(offset),
-                R_X86_64_TLSDESC => {
+                R_TLS_DTPMOD => slot.write_unaligned(module),
+                R_TLS_DTPREL => slot.write_unaligned(offset),
+                R_TLSDESC => {
                     // ponytail: one leaked 16-byte argument per TLSDESC relocation; libraries
                     // are never unloaded, so it lives as long as its descriptor.
                     let arg = Box::leak(Box::new(TlsIndex { module, offset }));

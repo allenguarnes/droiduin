@@ -17,9 +17,9 @@
 //! itself does not see the variable as `LD_LIBRARY_PATH`, so host programs it starts don't
 //! either.
 //!
-//! Spec references: System V AMD64 ABI 3.4.1 (initial process stack); bionic
-//! `libc/arch-common/bionic/crtbegin.c`, `libc/bionic/libc_init_dynamic.cpp` @
-//! android-15.0.0_r36.
+//! Spec references: System V AMD64 ABI 3.4.1 (initial process stack; AArch64 Linux lays it
+//! out the same); bionic `libc/arch-common/bionic/crtbegin.c`,
+//! `libc/bionic/libc_init_dynamic.cpp` @ android-15.0.0_r36.
 
 use std::{
     ffi::{CString, c_char, c_int, c_void},
@@ -67,7 +67,7 @@ pub(crate) fn run(args: &[String]) -> crate::Result<()> {
     std::mem::forget(argv);
 
     // SAFETY: a fresh private mapping, never unmapped; the block goes at its top, 16-byte
-    // aligned as the ABI requires of the initial %rsp.
+    // aligned as the ABIs require of the initial stack pointer.
     unsafe {
         let stack = libc::mmap(
             std::ptr::null_mut(),
@@ -83,7 +83,9 @@ pub(crate) fn run(args: &[String]) -> crate::Result<()> {
         let top = stack as usize + STACK;
         let sp = (top - block.len() * size_of::<usize>()) & !15;
         std::ptr::copy_nonoverlapping(block.as_ptr(), sp as *mut usize, block.len());
-        // _start reads the block at %rsp and never returns. %rdx = 0: no rtld_fini.
+        // _start reads the block at the stack pointer and never returns. %rdx / x0 = 0: no
+        // rtld_fini. The frame pointer and (AArch64) link register are 0: the outermost frame.
+        #[cfg(target_arch = "x86_64")]
         std::arch::asm!(
             "mov rsp, {sp}",
             "xor ebp, ebp",
@@ -92,7 +94,18 @@ pub(crate) fn run(args: &[String]) -> crate::Result<()> {
             entry = in(reg) entry,
             in("rdx") 0usize,
             options(noreturn),
-        )
+        );
+        #[cfg(target_arch = "aarch64")]
+        std::arch::asm!(
+            "mov sp, {sp}",
+            "mov x29, xzr",
+            "mov x30, xzr",
+            "br x16",
+            sp = in(reg) sp,
+            in("x16") entry,
+            in("x0") 0usize,
+            options(noreturn),
+        );
     }
 }
 

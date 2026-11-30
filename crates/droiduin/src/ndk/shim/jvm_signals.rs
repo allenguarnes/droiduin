@@ -329,9 +329,11 @@ unsafe fn take_default(sig: c_int, code: c_int) {
 /// `uc` is the `ucontext_t*` the kernel passed to a handler.
 unsafe fn fault_pc(uc: *mut c_void) -> usize {
     // SAFETY: per the contract.
-    unsafe {
-        (*uc.cast::<::libc::ucontext_t>()).uc_mcontext.gregs[::libc::REG_RIP as usize] as usize
-    }
+    let mc = unsafe { &(*uc.cast::<::libc::ucontext_t>()).uc_mcontext };
+    #[cfg(target_arch = "x86_64")]
+    return mc.gregs[::libc::REG_RIP as usize] as usize;
+    #[cfg(target_arch = "aarch64")]
+    return mc.pc as usize;
 }
 
 /// Was the fault a trap instruction (a privileged one such as `sti`, `ud2`, `int3`)? NDK

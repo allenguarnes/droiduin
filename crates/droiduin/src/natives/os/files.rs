@@ -169,6 +169,7 @@ extern "system" fn lseek<'l>(
 /// Copies a `struct stat` into the 16 longs `Os` builds its `StructStat` from: dev, ino, mode,
 /// nlink, uid, gid, rdev, size, atime (s, ns), mtime (s, ns), ctime (s, ns), blksize, blocks.
 fn put_stat(env: &mut JNIEnv, st: &libc::stat, out: &JLongArray) {
+    #[allow(clippy::unnecessary_cast)] // st_blksize is i64 on x86_64, i32 on AArch64
     let fields = [
         st.st_dev as i64,
         st.st_ino as i64,
@@ -184,7 +185,7 @@ fn put_stat(env: &mut JNIEnv, st: &libc::stat, out: &JLongArray) {
         st.st_mtime_nsec,
         st.st_ctime,
         st.st_ctime_nsec,
-        st.st_blksize,
+        st.st_blksize as i64,
         st.st_blocks,
     ];
     let _ = env.set_long_array_region(out, 0, &fields);

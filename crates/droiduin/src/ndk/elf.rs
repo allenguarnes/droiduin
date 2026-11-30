@@ -89,7 +89,11 @@ impl Rela {
 }
 
 pub(crate) const ET_DYN: u16 = 3;
-pub(crate) const EM_X86_64: u16 = 62;
+/// The host's ELF machine: libraries for another one can't run here.
+#[cfg(target_arch = "x86_64")]
+const EM_HOST: u16 = 62; // EM_X86_64
+#[cfg(target_arch = "aarch64")]
+const EM_HOST: u16 = 183; // EM_AARCH64
 
 pub(crate) const PT_LOAD: u32 = 1;
 pub(crate) const PT_DYNAMIC: u32 = 2;
@@ -135,16 +139,35 @@ pub(crate) const STB_WEAK: u8 = 2;
 pub(crate) const STT_TLS: u8 = 6;
 pub(crate) const STT_GNU_IFUNC: u8 = 10;
 
-pub(crate) const R_X86_64_NONE: u32 = 0;
-pub(crate) const R_X86_64_64: u32 = 1;
-pub(crate) const R_X86_64_GLOB_DAT: u32 = 6;
-pub(crate) const R_X86_64_JUMP_SLOT: u32 = 7;
-pub(crate) const R_X86_64_RELATIVE: u32 = 8;
-pub(crate) const R_X86_64_DTPMOD64: u32 = 16;
-pub(crate) const R_X86_64_DTPOFF64: u32 = 17;
-pub(crate) const R_X86_64_TPOFF64: u32 = 18;
-pub(crate) const R_X86_64_TLSDESC: u32 = 36;
-pub(crate) const R_X86_64_IRELATIVE: u32 = 37;
+// The relocations bionic's linker applies, by their generic names (`R_GENERIC_*` in bionic
+// `linker/linker_relocs.h`). COPY is not among them: it is refused.
+#[cfg(target_arch = "x86_64")]
+mod relocs {
+    pub(crate) const R_NONE: u32 = 0;
+    pub(crate) const R_ABSOLUTE: u32 = 1; // R_X86_64_64
+    pub(crate) const R_GLOB_DAT: u32 = 6;
+    pub(crate) const R_JUMP_SLOT: u32 = 7;
+    pub(crate) const R_RELATIVE: u32 = 8;
+    pub(crate) const R_TLS_DTPMOD: u32 = 16; // R_X86_64_DTPMOD64
+    pub(crate) const R_TLS_DTPREL: u32 = 17; // R_X86_64_DTPOFF64
+    pub(crate) const R_TLS_TPREL: u32 = 18; // R_X86_64_TPOFF64
+    pub(crate) const R_TLSDESC: u32 = 36;
+    pub(crate) const R_IRELATIVE: u32 = 37;
+}
+#[cfg(target_arch = "aarch64")]
+mod relocs {
+    pub(crate) const R_NONE: u32 = 0;
+    pub(crate) const R_ABSOLUTE: u32 = 257; // R_AARCH64_ABS64
+    pub(crate) const R_GLOB_DAT: u32 = 1025;
+    pub(crate) const R_JUMP_SLOT: u32 = 1026;
+    pub(crate) const R_RELATIVE: u32 = 1027;
+    pub(crate) const R_TLS_DTPMOD: u32 = 1028;
+    pub(crate) const R_TLS_DTPREL: u32 = 1029;
+    pub(crate) const R_TLS_TPREL: u32 = 1030;
+    pub(crate) const R_TLSDESC: u32 = 1031;
+    pub(crate) const R_IRELATIVE: u32 = 1032;
+}
+pub(crate) use relocs::*;
 
 /// Reads `T` at byte offset `at` of `bytes`, if it fits.
 pub(crate) fn read<T: Copy>(bytes: &[u8], at: usize) -> Option<T> {
@@ -156,7 +179,8 @@ pub(crate) fn read<T: Copy>(bytes: &[u8], at: usize) -> Option<T> {
     Some(unsafe { src.as_ptr().cast::<T>().read_unaligned() })
 }
 
-/// Checks the header of an x86_64 shared object and returns it with its program headers.
+/// Checks the header of a shared object for the host's machine and returns it with its
+/// program headers.
 pub(crate) fn parse_headers(bytes: &[u8]) -> Result<(Ehdr, Vec<Phdr>), String> {
     let eh: Ehdr = read(bytes, 0).ok_or("too short for an ELF header")?;
     if &eh.ident[..4] != b"\x7fELF" {
@@ -165,10 +189,16 @@ pub(crate) fn parse_headers(bytes: &[u8]) -> Result<(Ehdr, Vec<Phdr>), String> {
     if eh.ident[4] != 2 || eh.ident[5] != 1 {
         return Err("not a 64-bit little-endian ELF file".into());
     }
-    if eh.machine != EM_X86_64 {
+    if eh.machine != EM_HOST {
         return Err(format!(
-            "built for machine {} (not x86_64: an ARM-only library?)",
-            eh.machine
+            "built for machine {} (not {}: {})",
+            eh.machine,
+            crate::device::ABI,
+            if cfg!(target_arch = "x86_64") {
+                "an ARM-only library?"
+            } else {
+                "an x86-only library?"
+            }
         ));
     }
     if eh.kind != ET_DYN {
@@ -349,14 +379,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_x86_64_objects() {
+    fn rejects_other_machines_objects() {
         let mut eh = [0u8; 64];
         eh[..4].copy_from_slice(b"\x7fELF");
         eh[4] = 2;
         eh[5] = 1;
         eh[16] = ET_DYN as u8;
-        eh[18] = 183; // EM_AARCH64
-        assert!(parse_headers(&eh).err().unwrap().contains("ARM"));
+        if cfg!(target_arch = "x86_64") {
+            eh[18] = 183; // EM_AARCH64
+            assert!(parse_headers(&eh).err().unwrap().contains("ARM"));
+        } else {
+            eh[18] = 62; // EM_X86_64
+            assert!(parse_headers(&eh).err().unwrap().contains("x86"));
+        }
         assert_eq!(
             parse_headers(b"nope").err().unwrap(),
             "too short for an ELF header"

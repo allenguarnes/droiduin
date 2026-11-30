@@ -9,7 +9,8 @@
 //!
 //! The `droiduin` executable also exports its `dladdr` (`ndk::shim::dl`), so that it takes
 //! the place of glibc's for every library in the process: the JVM's fatal error report then
-//! names the NDK libraries our own loader mapped.
+//! names the NDK libraries our own loader mapped. On AArch64 its TLS segment starts with
+//! bionic's TLS slots (`ndk::tls`), through a linker script that adds one section.
 
 use std::{env, fs, path::PathBuf, process::Command};
 
@@ -28,6 +29,19 @@ fn git(args: &[&str]) -> Option<String> {
 fn main() {
     if env::var("CARGO_PKG_NAME").as_deref() == Ok("droiduin") {
         println!("cargo:rustc-link-arg-bin=droiduin=-Wl,--export-dynamic-symbol=dladdr");
+        if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
+            // Bionic's TLS slots (`ndk::tls`) first in the executable's TLS segment.
+            let script = PathBuf::from(env::var("OUT_DIR").unwrap()).join("bionic-tls.ld");
+            fs::write(
+                &script,
+                "SECTIONS { .tbionic : { KEEP(*(.tbionic)) } } INSERT BEFORE .tdata;\n",
+            )
+            .expect("cannot write the TLS linker script");
+            println!(
+                "cargo:rustc-link-arg-bin=droiduin=-Wl,-T,{}",
+                script.display()
+            );
+        }
     }
     let base = env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     let version = match git(&["rev-parse", "--short", "HEAD"]) {

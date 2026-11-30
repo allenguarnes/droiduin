@@ -3,23 +3,34 @@
 //!
 //! # Design
 //!
-//! The thread pointer stays glibc's: `%fs:0` points at glibc's TCB, whose first word is its
-//! own address, as bionic's `TLS_SLOT_SELF` is, and both keep the stack guard at
+//! The thread pointer stays glibc's. On x86_64, `%fs:0` points at glibc's TCB, whose first
+//! word is its own address, as bionic's `TLS_SLOT_SELF` is, and both keep the stack guard at
 //! `%fs:0x28` (bionic's `TLS_SLOT_STACK_GUARD`), so `-fstack-protector` code and
 //! `%fs:0`-relative address arithmetic work unchanged. Bionic's other fixed slots
 //! (`TLS_SLOT_THREAD_ID` at 0x8 ... `TLS_SLOT_BIONIC_TLS` at 0x48) overlay glibc's
 //! `tcbhead_t` fields; only bionic's own libc and runtimes (ART, sanitizers) touch them,
 //! and here libc is glibc. Static TLS below the thread pointer belongs to glibc too.
 //!
+//! On AArch64, `tpidr_el0` points at glibc's two-word TCB (the dtv, as bionic's
+//! `TLS_SLOT_DTV`), followed by static TLS, the executable's block first. Bionic keeps its
+//! slots 2 to 7 (`TLS_SLOT_APP` at 0x10, `TLS_SLOT_STACK_GUARD` at 0x28, ...
+//! `TLS_SLOT_ART_THREAD_SELF` at 0x38) free by aligning executables' TLS segments to 64
+//! bytes, but glibc fills such a gap with other libraries' small TLS blocks (libstdc++'s,
+//! libgcc_s's). So the executable's TLS segment starts with 48 bytes of our own instead
+//! (`.tbionic`, placed by the linker script `build.rs` adds), which glibc puts right after
+//! its TCB for every thread, from a zero template: app code reads its stack guard there
+//! (LLVM's Android target), 0 on every thread and constant as it must be, and Go keeps its
+//! `g` in `TLS_SLOT_APP` as on Android. [`check_slots`] makes sure of the placement.
+//!
 //! Each library with a `PT_TLS` segment gets a module id ([`register`]); each thread gets a
 //! block per module on first access, copied from the module's (relocated) template, found
 //! through a per-thread vector (`dtv[module]`, `dtv[0]` its capacity) held in a `.tbss`
 //! word of our own. Accesses reach it in three ways:
 //! - general/local dynamic: `__tls_get_addr(&{module, offset})`, bound to [`GET_ADDR`];
-//! - TLSDESC (`R_X86_64_TLSDESC`, `-mtls-dialect=gnu2`): the descriptor's function is
-//!   [`TLSDESC`], which returns the variable's offset from `%fs:0` and preserves every
-//!   register but `%rax`;
-//! - initial exec (`R_X86_64_TPOFF64`): refused, as bionic refuses it for `dlopen`ed
+//! - TLSDESC (`R_X86_64_TLSDESC` with `-mtls-dialect=gnu2`, `R_AARCH64_TLSDESC` always):
+//!   the descriptor's function is [`TLSDESC`], which returns the variable's offset from the
+//!   thread pointer and preserves every register but the result (`%rax`, `x0`);
+//! - initial exec (`R_*_TPOFF64`/`TPREL`): refused, as bionic refuses it for `dlopen`ed
 //!   libraries (no static TLS can be added to running threads).
 //!
 //! Both entry points have an assembly fast path (no call, no lock: two loads and a bounds
@@ -28,8 +39,10 @@
 //! destructor, which glibc runs for threads native code creates too).
 //!
 //! Spec references: ELF Handling For Thread-Local Storage (Drepper), x86-64 psABI §4.4
-//! (TLS relocations), "TLS descriptors for x86-64" (Oliva); bionic
-//! `libc/platform/bionic/tls_defines.h`, `linker/linker_relocate.cpp` @ android-15.0.0_r36.
+//! (TLS relocations), "TLS descriptors for x86-64" (Oliva), AArch64 ELF ABI §5.7.12 (TLS
+//! relocations); bionic `libc/platform/bionic/tls_defines.h`, `linker/linker_relocate.cpp`,
+//! `linker/arch/arm64/tlsdesc_resolver.S` @ android-15.0.0_r36; glibc
+//! `elf/dl-tls.c` (`_dl_determine_tlsoffset`).
 
 use std::{
     alloc::{Layout, alloc_zeroed, dealloc},
@@ -82,6 +95,7 @@ pub(crate) fn register(
     Ok(i + 1)
 }
 
+#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     // The calling thread's dtv pointer.
     ".section .tbss,\"awT\",@nobits",
@@ -191,6 +205,170 @@ std::arch::global_asm!(
     "ret",
     slow = sym get_addr_slow,
 );
+
+#[cfg(target_arch = "aarch64")]
+std::arch::global_asm!(
+    // Bionic's TLS slots 2 to 7 (see the module docs).
+    ".section .tbionic,\"awT\",@progbits",
+    ".balign 8",
+    ".globl droiduin_ndk_bionic_slots",
+    ".hidden droiduin_ndk_bionic_slots",
+    "droiduin_ndk_bionic_slots:",
+    ".zero 48",
+    // The calling thread's dtv pointer.
+    ".section .tbss,\"awT\",@nobits",
+    ".balign 8",
+    "droiduin_ndk_dtv:",
+    ".zero 8",
+    ".text",
+    // Address of this thread's dtv pointer.
+    ".globl droiduin_ndk_dtv_slot",
+    ".hidden droiduin_ndk_dtv_slot",
+    "droiduin_ndk_dtv_slot:",
+    "mrs x0, tpidr_el0",
+    "adrp x1, :gottprel:droiduin_ndk_dtv",
+    "ldr x1, [x1, :gottprel_lo12:droiduin_ndk_dtv]",
+    "add x0, x0, x1",
+    "ret",
+    // void *__tls_get_addr(TlsIndex *ti)
+    ".globl droiduin_ndk_tls_get_addr",
+    ".hidden droiduin_ndk_tls_get_addr",
+    "droiduin_ndk_tls_get_addr:",
+    "mrs x3, tpidr_el0",
+    "adrp x1, :gottprel:droiduin_ndk_dtv",
+    "ldr x1, [x1, :gottprel_lo12:droiduin_ndk_dtv]",
+    "ldr x1, [x3, x1]",
+    "cbz x1, 1f",
+    "ldr x2, [x0]",
+    "ldr x4, [x1]",
+    "cmp x2, x4",
+    "b.hi 1f",
+    "ldr x1, [x1, x2, lsl #3]",
+    "cbz x1, 1f",
+    "ldr x2, [x0, #8]",
+    "add x0, x1, x2",
+    "ret",
+    "1:",
+    "b {slow}",
+    // TLSDESC function: x0 = &descriptor, whose second word is a TlsIndex*. Returns the
+    // variable's address minus tpidr_el0 in x0; every other register is preserved (the
+    // caller's own sequence clobbers x1 and x30).
+    ".globl droiduin_ndk_tlsdesc",
+    ".hidden droiduin_ndk_tlsdesc",
+    "droiduin_ndk_tlsdesc:",
+    "ldr x0, [x0, #8]",
+    "stp x1, x2, [sp, #-32]!",
+    "stp x3, x4, [sp, #16]",
+    "mrs x4, tpidr_el0",
+    "adrp x1, :gottprel:droiduin_ndk_dtv",
+    "ldr x1, [x1, :gottprel_lo12:droiduin_ndk_dtv]",
+    "ldr x1, [x4, x1]",
+    "cbz x1, 2f",
+    "ldr x2, [x0]",
+    "ldr x3, [x1]",
+    "cmp x2, x3",
+    "b.hi 2f",
+    "ldr x1, [x1, x2, lsl #3]",
+    "cbz x1, 2f",
+    "ldr x2, [x0, #8]",
+    "add x1, x1, x2",
+    "sub x0, x1, x4",
+    "ldp x3, x4, [sp, #16]",
+    "ldp x1, x2, [sp], #32",
+    "ret",
+    // Slow path, as bionic's: save the caller-saved registers but x18 (the platform
+    // register) and all of q0..q31, call the Rust slow path, restore.
+    "2:",
+    "ldp x3, x4, [sp, #16]",
+    "ldp x1, x2, [sp], #32",
+    "sub sp, sp, #672",
+    "stp x29, x30, [sp]",
+    "mov x29, sp",
+    "stp x1, x2, [sp, #16]",
+    "stp x3, x4, [sp, #32]",
+    "stp x5, x6, [sp, #48]",
+    "stp x7, x8, [sp, #64]",
+    "stp x9, x10, [sp, #80]",
+    "stp x11, x12, [sp, #96]",
+    "stp x13, x14, [sp, #112]",
+    "stp x15, x16, [sp, #128]",
+    "str x17, [sp, #144]",
+    "stp q0, q1, [sp, #160]",
+    "stp q2, q3, [sp, #192]",
+    "stp q4, q5, [sp, #224]",
+    "stp q6, q7, [sp, #256]",
+    "stp q8, q9, [sp, #288]",
+    "stp q10, q11, [sp, #320]",
+    "stp q12, q13, [sp, #352]",
+    "stp q14, q15, [sp, #384]",
+    "stp q16, q17, [sp, #416]",
+    "stp q18, q19, [sp, #448]",
+    "stp q20, q21, [sp, #480]",
+    "stp q22, q23, [sp, #512]",
+    "stp q24, q25, [sp, #544]",
+    "stp q26, q27, [sp, #576]",
+    "stp q28, q29, [sp, #608]",
+    "stp q30, q31, [sp, #640]",
+    "bl {slow}",
+    "mrs x1, tpidr_el0",
+    "sub x0, x0, x1",
+    "ldp q30, q31, [sp, #640]",
+    "ldp q28, q29, [sp, #608]",
+    "ldp q26, q27, [sp, #576]",
+    "ldp q24, q25, [sp, #544]",
+    "ldp q22, q23, [sp, #512]",
+    "ldp q20, q21, [sp, #480]",
+    "ldp q18, q19, [sp, #448]",
+    "ldp q16, q17, [sp, #416]",
+    "ldp q14, q15, [sp, #384]",
+    "ldp q12, q13, [sp, #352]",
+    "ldp q10, q11, [sp, #320]",
+    "ldp q8, q9, [sp, #288]",
+    "ldp q6, q7, [sp, #256]",
+    "ldp q4, q5, [sp, #224]",
+    "ldp q2, q3, [sp, #192]",
+    "ldp q0, q1, [sp, #160]",
+    "ldr x17, [sp, #144]",
+    "ldp x15, x16, [sp, #128]",
+    "ldp x13, x14, [sp, #112]",
+    "ldp x11, x12, [sp, #96]",
+    "ldp x9, x10, [sp, #80]",
+    "ldp x7, x8, [sp, #64]",
+    "ldp x5, x6, [sp, #48]",
+    "ldp x3, x4, [sp, #32]",
+    "ldp x1, x2, [sp, #16]",
+    "ldp x29, x30, [sp]",
+    "add sp, sp, #672",
+    "ret",
+    slow = sym get_addr_slow,
+);
+
+/// Bionic's TLS slots 2 to 7, as offsets from `tpidr_el0`.
+#[cfg(target_arch = "aarch64")]
+const BIONIC_SLOTS: std::ops::Range<usize> = 0x10..0x40;
+
+/// Checks that our `.tbionic` words are bionic's TLS slots: the linker put them first in
+/// the executable's TLS segment and glibc that block right after its TCB.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn check_slots() -> Result<(), String> {
+    let offset: usize;
+    // SAFETY: loads the GOT entry that holds the symbol's offset from the thread pointer.
+    unsafe {
+        std::arch::asm!(
+            "adrp {0}, :gottprel:droiduin_ndk_bionic_slots",
+            "ldr {0}, [{0}, :gottprel_lo12:droiduin_ndk_bionic_slots]",
+            out(reg) offset,
+            options(nostack, readonly),
+        )
+    };
+    if offset != BIONIC_SLOTS.start {
+        return Err(format!(
+            "bionic's TLS slots are at offset {offset:#x} of the thread pointer, not {:#x}",
+            BIONIC_SLOTS.start
+        ));
+    }
+    Ok(())
+}
 
 unsafe extern "C" {
     fn droiduin_ndk_dtv_slot() -> *mut *mut usize;
@@ -333,6 +511,7 @@ mod tests {
         assert_eq!(unsafe { *get(&ti) }, 42);
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn tlsdesc_returns_the_offset_from_the_thread_pointer() {
         static TEMPLATE: Template = Template([3; 48]);
@@ -363,5 +542,59 @@ mod tests {
         // SAFETY: the C entry agrees.
         let get: GetAddr = unsafe { std::mem::transmute(get_addr()) };
         assert_eq!(unsafe { get(&ti) } as *const u8, addr);
+    }
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn tlsdesc_returns_the_offset_from_the_thread_pointer() {
+        static TEMPLATE: Template = Template([3; 48]);
+        let module = register(ptr::from_ref(&TEMPLATE) as usize, 48, 48, 8).unwrap();
+        let ti = TlsIndex { module, offset: 4 };
+        let desc = [tlsdesc(), ptr::from_ref(&ti) as usize];
+        let (off, tp, keep, keep_v): (usize, usize, u64, u64);
+        // SAFETY: the TLSDESC calling convention: x0 = descriptor; only x0 changes (and the
+        // x1 and x30 of the calling sequence). The first call takes the slow path.
+        unsafe {
+            std::arch::asm!(
+                "mov x2, #0x1234",
+                "fmov d16, x2",
+                "ldr x1, [x0]",
+                "blr x1",
+                "mov {keep}, x2",
+                "fmov {keep_v}, d16",
+                "mrs {tp}, tpidr_el0",
+                keep = out(reg) keep,
+                keep_v = out(reg) keep_v,
+                tp = out(reg) tp,
+                inout("x0") desc.as_ptr() => off,
+                out("x1") _,
+                out("x2") _,
+                out("v16") _,
+                out("x30") _,
+            );
+        }
+        assert_eq!((keep, keep_v), (0x1234, 0x1234));
+        let addr = tp.wrapping_add(off) as *const u8;
+        // SAFETY: the block's byte at offset 4, from the template.
+        assert_eq!(unsafe { *addr }, 3);
+        // SAFETY: the C entry agrees.
+        let get: GetAddr = unsafe { std::mem::transmute(get_addr()) };
+        assert_eq!(unsafe { get(&ti) } as *const u8, addr);
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn bionic_slots_are_ours_and_zero() {
+        check_slots().unwrap();
+        let fresh = std::thread::spawn(|| {
+            let tp: usize;
+            // SAFETY: reads the thread pointer register.
+            unsafe { std::arch::asm!("mrs {}, tpidr_el0", out(reg) tp, options(nomem, nostack)) };
+            // SAFETY: the slots are mapped words of this thread's TLS area.
+            BIONIC_SLOTS
+                .step_by(8)
+                .map(|o| unsafe { *((tp + o) as *const usize) })
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(fresh.join().unwrap(), [0; 6]);
     }
 }

@@ -6,10 +6,11 @@
 //! `{handler; sigset_t sa_mask; int sa_flags; sa_restorer}` (152). The `*64` variants (API
 //! 28) are the same functions on LP64.
 //!
-//! `sigjmp_buf` is 96 bytes on bionic x86_64, the 88-byte `jmp_buf` plus one word. glibc's
-//! `_setjmp` uses its first 68 bytes (registers, then a zero "mask saved" flag that glibc's
-//! `longjmp` reads), so our `sigsetjmp` keeps its own flag at byte 68 and the mask at 72,
-//! and `siglongjmp` restores the mask before jumping through glibc's `longjmp`. Bionic's
+//! `sigjmp_buf` is 96 bytes on bionic x86_64, the 88-byte `jmp_buf` plus one word; 256 bytes
+//! on arm64. glibc's `_setjmp` uses its first 68 bytes on x86_64, 180 on AArch64 (registers,
+//! then a zero "mask saved" flag that glibc's `longjmp` reads), so our `sigsetjmp` keeps its
+//! own flag right after (byte 68 / 180) and the mask in the next word (72 / 184), and
+//! `siglongjmp` restores the mask before jumping through glibc's `longjmp`. Bionic's
 //! `setjmp` (no mask saving here, as before) clears the flag so `longjmp` works on every
 //! buffer.
 //!
@@ -20,7 +21,7 @@
 //!
 //! Spec references: bionic `libc/include/bits/signal_types.h`, `signal.h`, `setjmp.h`,
 //! `bionic/strsignal.cpp`, `private/bionic_sigdefs.h`,
-//! kernel `asm/signal.h` (x86_64 `sigset_t`) @ android-15.0.0_r36.
+//! kernel `asm/signal.h` (x86_64 `sigset_t`) @ android-15.0.0_r36; glibc `setjmp.h`.
 
 use std::ffi::{CStr, c_char, c_int, c_void};
 
@@ -469,6 +470,7 @@ unsafe extern "C" {
 
 // rt_sigprocmask is syscall 14; the kernel's set is 8 bytes. Byte 68 of the buffer is our
 // "mask saved" flag, byte 72 the mask (glibc's `_setjmp` writes bytes 0..68).
+#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     ".globl droiduin_ndk_setjmp",
     ".hidden droiduin_ndk_setjmp",
@@ -527,6 +529,58 @@ std::arch::global_asm!(
     sigprocmask = sym sigprocmask,
 );
 
+// rt_sigprocmask is syscall 135; the kernel's set is 8 bytes. Byte 180 of the buffer is our
+// "mask saved" flag, byte 184 the mask (glibc's `_setjmp` writes bytes 0..180). Syscalls
+// preserve every register but x0. The stack is always 16-byte aligned on AArch64, so
+// sigprocmask needs no realignment.
+#[cfg(target_arch = "aarch64")]
+std::arch::global_asm!(
+    ".globl droiduin_ndk_setjmp",
+    ".hidden droiduin_ndk_setjmp",
+    "droiduin_ndk_setjmp:",
+    "str wzr, [x0, #180]",
+    "b {setjmp}",
+    ".globl droiduin_ndk_sigsetjmp",
+    ".hidden droiduin_ndk_sigsetjmp",
+    "droiduin_ndk_sigsetjmp:",
+    "str w1, [x0, #180]",
+    "cbz w1, 1f",
+    "mov x9, x0",
+    "add x2, x0, #184",
+    "mov x0, #0",
+    "mov x1, #0",
+    "mov x3, #8",
+    "mov x8, #135",
+    "svc #0",
+    "mov x0, x9",
+    "1:",
+    "b {setjmp}",
+    ".globl droiduin_ndk_siglongjmp",
+    ".hidden droiduin_ndk_siglongjmp",
+    "droiduin_ndk_siglongjmp:",
+    "ldr w9, [x0, #180]",
+    "cbz w9, 2f",
+    "mov x9, x0",
+    "mov x10, x1",
+    "add x1, x0, #184",
+    "mov x0, #2",
+    "mov x2, #0",
+    "mov x3, #8",
+    "mov x8, #135",
+    "svc #0",
+    "mov x0, x9",
+    "mov x1, x10",
+    "2:",
+    "b {longjmp}",
+    ".globl droiduin_ndk_sigprocmask",
+    ".hidden droiduin_ndk_sigprocmask",
+    "droiduin_ndk_sigprocmask:",
+    "b {sigprocmask}",
+    setjmp = sym _setjmp,
+    longjmp = sym longjmp,
+    sigprocmask = sym sigprocmask,
+);
+
 unsafe extern "C" {
     fn droiduin_ndk_setjmp();
     fn droiduin_ndk_sigsetjmp();
@@ -555,6 +609,7 @@ mod tests {
         assert_eq!(at(b"sys_signame", 34), None);
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn sigprocmask_takes_a_stack_off_alignment() {
         let mut old: Set = 0;
@@ -656,10 +711,11 @@ mod tests {
                 std::mem::transmute::<*const (), LongJmp>(droiduin_ndk_siglongjmp as *const ()),
             )
         };
-        let mut buf = [0u64; 12];
+        // Bionic's sigjmp_buf: 96 bytes on x86_64, 256 on arm64.
+        let mut buf = [0u64; if cfg!(target_arch = "x86_64") { 12 } else { 32 }];
         let usr = 1u64 << (::libc::SIGUSR2 - 1);
         let mut mask: Set = 0;
-        // SAFETY: a 96-byte buffer; the jump returns into this frame, which is still live,
+        // SAFETY: a bionic-sized buffer; the jump returns into this frame, which is still live,
         // and only plain integers are live across it. The mask is restored by siglongjmp.
         unsafe {
             if std::hint::black_box(sj(buf.as_mut_ptr().cast(), 1)) == 0 {

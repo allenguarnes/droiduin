@@ -231,7 +231,10 @@ fn handle_lib(handle: usize) -> Option<&'static Library> {
 /// `name` is NUL-terminated.
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn b_dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void {
-    std::arch::naked_asm!("mov rdx, [rsp]", "jmp {f}", f = sym dlsym_from)
+    #[cfg(target_arch = "x86_64")]
+    std::arch::naked_asm!("mov rdx, [rsp]", "jmp {f}", f = sym dlsym_from);
+    #[cfg(target_arch = "aarch64")]
+    std::arch::naked_asm!("mov x2, x30", "b {f}", f = sym dlsym_from);
 }
 
 /// `__loader_dlvsym(handle, name, version, caller)`; the version is ignored.
