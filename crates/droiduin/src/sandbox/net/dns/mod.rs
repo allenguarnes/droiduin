@@ -24,6 +24,8 @@
 //!   custom servers, else the host's (its resolv.conf, read again at each network change),
 //!   in plain text or over TLS as Private DNS says. A Private DNS host name applies over a
 //!   VPN too (its connection goes through the tunnel), as on Android.
+//! - **Only with network access.** While the app has none (no INTERNET permission, or the
+//!   user took it away), every query is refused ([`Resolver::set_internet`]).
 //! - **Live.** Settings and blocklists apply from the next query (the broker follows
 //!   `permissions.toml` and the compiled lists).
 //! - **Logged.** While the app's activity log is on, each query and what it got go to it
@@ -188,6 +190,8 @@ pub(in crate::sandbox) struct Resolver {
     vpn_servers: Vec<SocketAddr>,
     /// The covering VPN's search domains.
     vpn_search: Vec<String>,
+    /// The app has network access: without it, queries are refused.
+    internet: bool,
 }
 
 impl Resolver {
@@ -217,6 +221,7 @@ impl Resolver {
             host_servers: Vec::new(),
             vpn_servers: Vec::new(),
             vpn_search: Vec::new(),
+            internet: false,
         })
     }
 
@@ -241,6 +246,14 @@ impl Resolver {
             .collect();
         self.settings = settings.clone();
         self.apply();
+    }
+
+    /// Whether the app has network access (its INTERNET permission, which the user can take
+    /// away): without it the resolver answers every query `REFUSED`, asking no server, or
+    /// its queries would carry data out (a DNS tunnel). The app's own UDP sockets, made in
+    /// its namespace then, still reach the resolver there.
+    pub(super) fn set_internet(&mut self, internet: bool) {
+        self.internet = internet;
     }
 
     /// The network changed: the host's resolv.conf (`host_conf`) and the VPN covering the
@@ -402,8 +415,13 @@ impl Resolver {
         {
             c.waiting += 1;
         }
-        if message::opcode(&msg) != 0 {
-            if let Some(answer) = message::failure(&msg, message::NOTIMP) {
+        let refused = match message::opcode(&msg) {
+            _ if !self.internet => Some(message::REFUSED),
+            0 => None,
+            _ => Some(message::NOTIMP),
+        };
+        if let Some(rcode) = refused {
+            if let Some(answer) = message::failure(&msg, rcode) {
                 self.deliver(origin, answer);
             }
             return;

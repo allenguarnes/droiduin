@@ -501,6 +501,7 @@ impl Broker {
         if let Some(resolver) = &mut self.resolver {
             let n = &self.network;
             resolver.configure(&n.dns, n.dns_filtered, n.system_dir());
+            resolver.set_internet(n.internet);
         }
         if self.network.internet && self.tunnel.is_none() {
             self.tunnel = Tunnel::new(&self.prefix, &self.package);
@@ -528,6 +529,7 @@ impl Broker {
                 .ok()?;
             let n = &self.network;
             resolver.configure(&n.dns, n.dns_filtered, n.system_dir());
+            resolver.set_internet(n.internet);
             Some(resolver)
         });
         self.sockets = Some(Sockets { inet, inet6 });
