@@ -12,10 +12,12 @@ import java.util.Arrays;
 /**
  * The account chooser (newChooseAccountIntent), which the user answers: it offers ada, an
  * account of the authenticator's that this app doesn't see, and picking it makes ada visible
- * to this app. The chooser's own broker calls, made directly by this app, are refused.
+ * to this app. The chooser's own broker calls, made directly by this app, are refused. Logs
+ * its own lifecycle around the chooser, and finishes once resumed after the answer.
  */
 public class ChooseActivity extends Activity {
     private final Account mAda = new Account("ada", MainActivity.TYPE);
+    private boolean mAnswered;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -34,7 +36,40 @@ public class ChooseActivity extends Activity {
         log("picked " + resultCode + " " + (data != null
                 ? data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME) : null)
                 + " ada visible " + adaVisible());
-        finish();
+        mAnswered = true;
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        log("restart");
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        log("start");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        log("resume");
+        if (mAnswered) {
+            finish();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        log("pause");
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        log("stop");
     }
 
     private boolean adaVisible() {

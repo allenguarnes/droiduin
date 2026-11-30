@@ -5,7 +5,9 @@
 #     asks to pin pin1 (an icon resource) with a result intent: Droiduin's dialog, in a
 #     process of its own outside the app's sandbox (droiduin system-dialog, started by the
 #     sandbox host), shows it; Add writes droiduin-<pkg>.shortcut.pin1.desktop and its icons
-#     (48 to 512 px), then the app gets its result intent and sees pin1 pinned. Its legacy
+#     (48 to 512 px), then the app gets its result intent and sees pin1 pinned; the app
+#     pauses (not stops) under each dialog, as under the launcher's confirmation activity,
+#     and resumes when it is answered. Its legacy
 #     INSTALL_SHORTCUT broadcast is ignored (it targets API 35; Android 8+ ignores it from
 #     apps targeting 26 or higher); pin2 is cancelled and gets no entry. The same app
 #     targeting API 25 (build/legacy.apk, com.example.legacypin) sends the broadcast (a
@@ -107,6 +109,12 @@ D/Intents: pin result pinned [pin1:Pinned one]
 D/Intents: pin2 requested true"
 got=$(grep '^D/Intents: ' "$t/dialog.log")
 [ "$got" = "$want" ] || fail "dialog run: $(printf 'want:\n%s\ngot:\n%s' "$want" "$got")"
+# Under each dialog, as under the launcher's confirmation activity: paused, not stopped;
+# resumed when answered (then the result intent comes through onNewIntent).
+want="resume pause resume pause new intent resume pause resume"
+got=$(grep '^D/PinLife: ' "$t/dialog.log" | sed 's/^D\/PinLife: //' | head -n 8 | tr '\n' ' ' |
+    sed 's/ $//')
+[ "$got" = "$want" ] || fail "dialog run lifecycle: want '$want', got '$got'"
 grep -qx "W/ShortcutManager: INSTALL_SHORTCUT ignored: the app targets API 35" "$t/dialog.log" ||
     fail "the API 35 app's INSTALL_SHORTCUT was not ignored"
 [ -z "$(find "$apps" -name "droiduin-$pkg.shortcut.legacy*")" ] ||

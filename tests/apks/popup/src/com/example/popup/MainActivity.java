@@ -55,7 +55,9 @@ import android.widget.Toast;
  * FixedSize dialog theme logs its size; with -Dpopup.dialogactivity=1 a dialog-themed
  * {@link DialogActivity} starts over this one, with -Dpopup.translucent=1 a
  * {@link TranslucentActivity} showing a dialog. With -Dpopup.stacking=1 windows open in an
- * order that tests their stacking ({@link #showStacking}).
+ * order that tests their stacking ({@link #showStacking}). With -Dpopup.permission=1 it
+ * asks for location and camera ({@link #onRequestPermissionsResult}), its pauses and resumes
+ * logged too.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Popup";
@@ -220,6 +222,22 @@ public class MainActivity extends Activity {
             showDatePicker();
         } else if ("time".equals(picker)) {
             showTimePicker();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (System.getProperty("popup.permission") != null) {
+            Log.d(TAG, "resume");
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (System.getProperty("popup.permission") != null) {
+            Log.d(TAG, "pause");
         }
     }
 

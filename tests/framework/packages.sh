@@ -47,7 +47,9 @@
 #   ACTION_DELETE for the app itself shows "Not allowed" (it didn't install itself), OK gives
 #   RESULT_FIRST_USER; ACTION_UNINSTALL_PACKAGE for the plugin asks, Cancel gives
 #   RESULT_CANCELED and keeps it; ACTION_DELETE again, OK uninstalls it (through the sandbox
-#   host): RESULT_OK with EXTRA_INSTALL_RESULT 1 and PACKAGE_REMOVED.
+#   host): RESULT_OK with EXTRA_INSTALL_RESULT 1 and PACKAGE_REMOVED. The app pauses (not
+#   stops) under each dialog, as under UninstallerActivity, and gets each result before
+#   onResume.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -356,6 +358,12 @@ D/Packages: delete cancel 2 0 result=null after=true
 D/Packages: delete ok 3 -1 result=1
 D/Packages: delete event=android.intent.action.PACKAGE_REMOVED package:$ext after=false" \
     "$(grep '^D/Packages: delete' "$t/delete.log")"
+# Under each dialog, as under UninstallerActivity: paused, not stopped; the result before
+# onResume.
+check "delete: lifecycle" \
+    "resume pause result 1 resume pause result 2 resume pause result 3 resume" \
+    "$(grep '^D/PackagesLife: ' "$t/delete.log" | sed 's/^D\/PackagesLife: //' | head -n 10 |
+        tr '\n' ' ' | sed 's/ $//')"
 check "delete: uninstalled" "" "$(grep "^$ext	" "$t/prefix/data/system/packages.list" || true)"
 
 [ "$fail" = 0 ] || exit 1

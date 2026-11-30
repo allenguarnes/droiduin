@@ -969,7 +969,8 @@ cat "$prefs" >> "$log"
 # by its package: an APK run without an install has no label in packages.list; 320 dp wide,
 # a two-line message and hint, then the answers: Allow privately at y 515, Don't allow at
 # y 569 in the dialog centered on the 420x900 screen). The answers reach
-# onRequestPermissionsResult and the prefix's store.
+# onRequestPermissionsResult and the prefix's store; the app pauses while asked and gets the
+# results before it resumes.
 perms=$root/permissions.log
 mkdir -p "$root/prefix-ask/data/system"
 printf '%s\n' '[default]' 'new_requests = "ask"' > "$root/prefix-ask/data/system/permissions.toml"
@@ -996,6 +997,12 @@ target/debug/wl-inject --size 420x900 --log "$perms" --script "$root/steps-permi
     -J-Ddroiduin.density=1 -J-Dpopup.permission=1 "$apk" || fail "permission dialog" "$perms"
 grep -q '^D/Popup: permissions 7 \[android.permission.ACCESS_FINE_LOCATION, android.permission.CAMERA\] \[0, -1\] location=0 rationale=true$' \
     "$perms" || fail "permission results" "$perms"
+# Under the dialogs, as under GrantPermissionsActivity: paused once for the whole request
+# (both groups), the results before onResume.
+got=$(grep -e '^D/Popup: resume$' -e '^D/Popup: pause$' -e '^D/Popup: permissions ' "$perms" |
+    sed 's/^D\/Popup: \([a-z]*\).*/\1/' | head -n 4 | tr '\n' ' ')
+[ "$got" = "resume pause permissions resume " ] ||
+    fail "lifecycle around the permission dialog: $got" "$perms"
 toml=$root/prefix-ask/data/system/permissions.toml
 grep -q '^location = "private"$' "$toml" && grep -q '^camera = "deny"$' "$toml" ||
     fail "stored answers: $(cat "$toml")" "$perms"

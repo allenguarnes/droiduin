@@ -25,6 +25,10 @@ import android.widget.Toast;
  * failure shows a toast. Droiduin lets an app uninstall only packages it installed (the host
  * checks it), so for others, the app itself included, it says so instead of asking and
  * answers {@code RESULT_FIRST_USER}.
+ *
+ * <p>The dialog stands in for UninstallerActivity, a dialog activity over the caller
+ * ({@link ActivityTask#startOutside}): the caller pauses while it is up and gets its result
+ * before {@code onResume}.
  */
 final class Uninstaller {
     private static final String TAG = "Uninstaller";
@@ -61,11 +65,12 @@ final class Uninstaller {
         }
         String packageName = intent.getData().getEncodedSchemeSpecificPart();
         boolean returnResult = intent.getBooleanExtra(Intent.EXTRA_RETURN_RESULT, false);
-        host.runOnUiThread(() -> ask(host, packageName, returnResult, caller, requestCode));
+        ActivityTask.Outside dialog = ActivityTask.startOutside(caller, requestCode, false);
+        host.runOnUiThread(() -> ask(host, packageName, returnResult, dialog));
     }
 
     private static void ask(Activity host, String packageName, boolean returnResult,
-            Activity caller, int requestCode) {
+            ActivityTask.Outside dialog) {
         PackageManager pm = host.getPackageManager();
         boolean night = (host.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
@@ -81,8 +86,7 @@ final class Uninstaller {
             b.setTitle("App not found")
                     .setMessage("The app wasn’t found in the list of installed apps.")
                     .setPositiveButton(android.R.string.ok, null)
-                    .setOnDismissListener(d -> ActivityTask.postResult(caller, requestCode,
-                            Activity.RESULT_CANCELED, null))
+                    .setOnDismissListener(d -> dialog.finish(Activity.RESULT_CANCELED, null))
                     .show();
             return;
         }
@@ -95,8 +99,7 @@ final class Uninstaller {
                             + " can uninstall only the apps it installed. To uninstall "
                             + label + ", use Droiduin Hub.")
                     .setPositiveButton(android.R.string.ok, null)
-                    .setOnDismissListener(d -> ActivityTask.postResult(caller, requestCode,
-                            Activity.RESULT_FIRST_USER, null))
+                    .setOnDismissListener(d -> dialog.finish(Activity.RESULT_FIRST_USER, null))
                     .show();
             return;
         }
@@ -106,14 +109,13 @@ final class Uninstaller {
                 .setPositiveButton(android.R.string.ok, (d, which) -> {
                     confirmed[0] = true;
                     Log.i(TAG, "Uninstall " + packageName + ": confirmed");
-                    uninstall(host, packageName, label, me, returnResult, caller, requestCode);
+                    uninstall(host, packageName, label, me, returnResult, dialog);
                 })
                 .setNegativeButton(android.R.string.cancel, null)
                 .setOnDismissListener(d -> {
                     if (!confirmed[0]) {
                         Log.i(TAG, "Uninstall " + packageName + ": cancelled");
-                        ActivityTask.postResult(caller, requestCode, Activity.RESULT_CANCELED,
-                                null);
+                        dialog.finish(Activity.RESULT_CANCELED, null);
                     }
                 })
                 .show();
@@ -123,21 +125,20 @@ final class Uninstaller {
     }
 
     private static void uninstall(Activity host, String packageName, CharSequence label,
-            String me, boolean returnResult, Activity caller, int requestCode) {
+            String me, boolean returnResult, ActivityTask.Outside dialog) {
         Thread t = new Thread(() -> {
             String error = InstalledPackages.uninstall(packageName, me);
             if (error != null) {
                 Log.w(TAG, "Uninstalling " + packageName + " failed: " + error);
             }
             if (returnResult) {
-                ActivityTask.postResult(caller, requestCode,
-                        error == null ? Activity.RESULT_OK : Activity.RESULT_FIRST_USER,
+                dialog.finish(error == null ? Activity.RESULT_OK : Activity.RESULT_FIRST_USER,
                         new Intent().putExtra(EXTRA_INSTALL_RESULT,
                                 error == null ? DELETE_SUCCEEDED : DELETE_FAILED_INTERNAL_ERROR));
                 return;
             }
             // UninstallUninstalling sets no result then.
-            ActivityTask.postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
+            dialog.finish(Activity.RESULT_CANCELED, null);
             if (error != null) {
                 host.runOnUiThread(() -> Toast.makeText(host, "Uninstalling " + label
                         + " unsuccessful.", Toast.LENGTH_LONG).show());

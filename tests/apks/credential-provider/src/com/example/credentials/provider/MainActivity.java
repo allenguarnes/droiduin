@@ -9,8 +9,13 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Log;
 
-/** Asks to be enabled (as password managers do on first run), then exits. */
+/**
+ * Asks to be enabled (as password managers do on first run), then exits once back in the
+ * foreground. Logs its own lifecycle around the request.
+ */
 public class MainActivity extends Activity {
+    private static final String LIFE = KeysService.TAG;
+    private boolean mAnswered;
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -22,7 +27,40 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         Log.d(KeysService.TAG, "enable result " + resultCode + " enabled " + enabled());
-        finish();
+        mAnswered = true;
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        Log.d(LIFE, "restart");
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        Log.d(LIFE, "start");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Log.d(LIFE, "resume");
+        if (mAnswered) {
+            finish();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        Log.d(LIFE, "pause");
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        Log.d(LIFE, "stop");
     }
 
     private boolean enabled() {

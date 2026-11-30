@@ -24,8 +24,10 @@ import java.util.List;
  * <p>A provider's app asks to be enabled with {@code Settings.ACTION_CREDENTIAL_PROVIDER} and
  * its own {@code package:} data: Droiduin's dialog outside the app asks the user
  * ({@code crate::consent::enable_credential_provider}), and the app gets {@code RESULT_OK}
- * when its provider is enabled. Without that data the action opens the Hub's page
- * ({@code droiduin.app.HostIntents}).
+ * when its provider is enabled. The dialog stands in for Settings' full-screen page
+ * ({@code droiduin.app.ActivityTask#startOutside}): the caller stops while it is up and
+ * starts again after, its result before {@code onResume}. Without that data the action opens
+ * the Hub's page ({@code droiduin.app.HostIntents}).
  */
 public final class CredentialProviders {
     private static final String TAG = "CredentialProviders";
@@ -80,11 +82,12 @@ public final class CredentialProviders {
                     null);
             return;
         }
+        droiduin.app.ActivityTask.Outside settings =
+                droiduin.app.ActivityTask.startOutside(caller, requestCode, true);
         Thread asking = new Thread(() -> {
             boolean set = nativeEnable(service);
             Log.i(TAG, "Credential provider " + (set ? "enabled" : "not enabled"));
-            droiduin.app.ActivityTask.postResult(caller, requestCode,
-                    set ? Activity.RESULT_OK : Activity.RESULT_CANCELED, null);
+            settings.finish(set ? Activity.RESULT_OK : Activity.RESULT_CANCELED, null);
         }, "CredentialProviders");
         asking.setDaemon(true);
         asking.start();

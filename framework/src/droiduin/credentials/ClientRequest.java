@@ -29,6 +29,11 @@ import java.util.function.Consumer;
  * the app tells the provider whose entry the user picked, and gets the provider's final
  * response or error.
  *
+ * <p>The selector stands in for AOSP's bottom-sheet activity over the app
+ * ({@code droiduin.app.ActivityTask#startOutside}): the resumed Activity pauses from when it
+ * shows until the request ends (the picked provider's own screens included), as under that
+ * activity, which stays until the provider answers.
+ *
  * <p>Main thread only, except the selector, which blocks a thread of its own. A provider that
  * doesn't answer within {@link #BEGIN_TIMEOUT_MS} is left out, as AOSP's sessions do.
  */
@@ -66,6 +71,8 @@ public final class ClientRequest {
     private final ArrayList<Provider> mProviders = new ArrayList<>();
     private final Runnable mTimeout = this::timedOut;
     private boolean mSelecting;
+    /** What stands in for the selector's activity, from its first showing to the end. */
+    private droiduin.app.ActivityTask.Outside mSelector;
     /** The provider whose entry the user picked, while it starts the entry. */
     private Provider mPicked;
     private boolean mShowWhenReady;
@@ -237,6 +244,9 @@ public final class ClientRequest {
             tokens[i] = offering.get(i).token;
         }
         Log.i(TAG, "Showing the selector for request " + mId);
+        if (mSelector == null) {
+            mSelector = droiduin.app.ActivityTask.startOutside(null, -1, false);
+        }
         Thread t = new Thread(() -> {
             int[] picked = CredentialProviders.select(mSelectKind, packages, tokens);
             mMain.post(() -> picked(offering, picked));
@@ -304,6 +314,9 @@ public final class ClientRequest {
         }
         mEnded = true;
         mMain.removeCallbacks(mTimeout);
+        if (mSelector != null) {
+            mSelector.finish(android.app.Activity.RESULT_CANCELED, null);
+        }
         for (Provider p : mProviders) {
             p.end();
         }

@@ -224,7 +224,10 @@ public class ShortcutManager {
     /**
      * Asks the user to add {@code shortcut} to the app menu, in the background; on Add sends
      * {@code resultIntent} (AOSP {@code ShortcutRequestPinProcessor}: at once when it is pinned
-     * already). Fields it lacks come from the app's shortcut of the same id, as AOSP's.
+     * already). Fields it lacks come from the app's shortcut of the same id, as AOSP's. The
+     * dialog stands in for the launcher's confirmation, a dialog activity over the app
+     * ({@link droiduin.app.ActivityTask#startOutside}): the resumed Activity pauses until the
+     * user answers.
      */
     public boolean requestPinShortcut(ShortcutInfo shortcut,
             final android.content.IntentSender resultIntent) {
@@ -240,11 +243,15 @@ public class ShortcutManager {
             setPinned(pin);
             persist();
         }
+        final droiduin.app.ActivityTask.Outside confirm =
+                droiduin.app.ActivityTask.startOutside(null, -1, false);
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
                 droiduin.app.PinnedShortcuts.stageIcons(mContext, pin, mContext.getDataDir());
-                if (!droiduin.app.PinnedShortcuts.request(pin.getId())) {
+                boolean pinned = droiduin.app.PinnedShortcuts.request(pin.getId());
+                confirm.finish(android.app.Activity.RESULT_CANCELED, null);
+                if (!pinned) {
                     android.util.Log.i("ShortcutManager", "Shortcut " + pin.getId()
                             + " not pinned");
                     return;

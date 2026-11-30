@@ -7,13 +7,15 @@
 # - the provider's app asks to be enabled (Settings.ACTION_CREDENTIAL_PROVIDER with its
 #   package): Droiduin's dialog (droiduin system-dialog, outside its sandbox) asks, OK enables
 #   it as the primary in the prefix's settings.toml, the app gets RESULT_OK and sees its
-#   service enabled;
+#   service enabled; it stops under the dialog (Settings' full-screen page on Android) and
+#   gets the result after onRestart/onStart, before onResume;
 # - the app asks for a password or a passkey five times; each time the provider gets the
 #   app's real package and signing certificate digest, and Droiduin's selector (the system
 #   dialog) shows its entries: alice's password, bob's (behind the entry's unlock screen),
 #   the passkey (with the request's challenge, which tells the selectors apart), "Unlock
 #   Fixture Keys" (whose activity adds carol, and the selector shows again); the picks come
-#   back as the provider's responses; Escape in the fifth cancels (TYPE_USER_CANCELED);
+#   back as the provider's responses; Escape in the fifth cancels (TYPE_USER_CANCELED); the
+#   app pauses (not stops) under each request's selector and resumes when it ends;
 # - the app creates a passkey: the selector offers the provider's create entry, whose
 #   activity gets the full request and answers with the registration response;
 # - the app clears its credential state: the provider hears it;
@@ -128,8 +130,19 @@ wait-log "^D/Keys: enable result" 30000
 wait-exit 30000
 STEPS
 cage enable "$t/steps-enable" com.example.credentials.provider
+# As under Settings' full-screen page: the app stops while the dialog is up, then restarts
+# and gets its result before onResume.
 check "provider enabled" "D/Keys: enabled false
-D/Keys: enable result -1 enabled true" "$(grep '^D/Keys: ' "$t/enable.log")"
+D/Keys: start
+D/Keys: resume
+D/Keys: pause
+D/Keys: stop
+D/Keys: restart
+D/Keys: start
+D/Keys: enable result -1 enabled true
+D/Keys: resume
+D/Keys: pause
+D/Keys: stop" "$(grep '^D/Keys: ' "$t/enable.log")"
 check "setting" 'credential_service = "com.example.credentials.provider/com.example.credentials.provider.KeysService"
 credential_service_primary = "com.example.credentials.provider/com.example.credentials.provider.KeysService"' \
     "$(grep '^credential_service' "$DROIDUIN_ROOT/data/system/settings.toml" | sort)"
@@ -203,6 +216,11 @@ D/Keys: unlock for $caller
 D/Keys: entry password for $caller option android.credentials.TYPE_PASSWORD_CREDENTIAL json null
 D/Keys: begin get from $caller options $options" \
     "$(grep '^D/Keys: ' "$t/get.log")"
+# Under the selector, as under AOSP's bottom-sheet activity: paused (not stopped) once per
+# request, the unlock and its second showing included, resumed when the request ends.
+check "get: the app's lifecycle" "start resume pause resume pause resume pause resume \
+pause resume pause resume pause stop" \
+    "$(grep '^D/ShopLife: ' "$t/get.log" | sed 's/^D\/ShopLife: //' | tr '\n' ' ' | sed 's/ $//')"
 check "get: the selector" \
     'I/SystemDialog: showing "Fixture Shop: sign-in" (Choose a saved sign-in for Fixture Shop): alice · Password · Fixture Keys, bob · Password · Fixture Keys, alice@example · ask1 · Passkey · Fixture Keys, Unlock Fixture Keys · Fixture Keys, Cancel' \
     "$(grep -m1 '^I/SystemDialog: showing' "$t/get.log")"

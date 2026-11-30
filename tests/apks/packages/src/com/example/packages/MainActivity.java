@@ -36,10 +36,12 @@ import java.util.concurrent.TimeUnit;
  * ACTION_UNINSTALL_PACKAGE and ACTION_DELETE (the test cancels, then confirms the dialog);
  * {@code reinstall} uninstalls the plugin and installs it again in one run; {@code abis}
  * commits the split app with an arm64-v8a split only (assets/abi/), then with an x86_64 split
- * that lacks a library of its arm64-v8a split (assets/abi-extra/), both refused.
+ * that lacks a library of its arm64-v8a split (assets/abi-extra/), both refused. Its own
+ * lifecycle is logged under {@link #LIFE}.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Packages";
+    static final String LIFE = "PackagesLife";
     static final String EXT = "com.example.packages.ext";
     static final String FEATURE = "com.example.packages.extension";
     static final String STATUS = "com.example.packages.STATUS";
@@ -328,7 +330,26 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        Log.d(LIFE, "resume");
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        Log.d(LIFE, "pause");
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        Log.d(LIFE, "stop");
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        Log.d(LIFE, "result " + requestCode);
         mResults.add(requestCode + " " + resultCode + " result="
                 + (data != null ? data.getIntExtra("android.intent.extra.INSTALL_RESULT", 99)
                         : null));

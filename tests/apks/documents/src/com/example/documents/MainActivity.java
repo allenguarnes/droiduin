@@ -36,11 +36,13 @@ import java.util.List;
  * {@code sub/renamed.txt} in it.
  * </ul>
  * Each tree's display path is computed as UniFile's {@code getFilePath} does (Mihon shows it
- * for its storage folder; see {@link #filePath}).
+ * for its storage folder; see {@link #filePath}). Its own lifecycle, and where the result
+ * comes in it, are logged under tag {@link #LIFE}.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Documents";
     static final int REQUEST = 7;
+    static final String LIFE = "DocumentsLife";
 
     @Override
     protected void onCreate(Bundle state) {
@@ -97,7 +99,38 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onRestart() {
+        super.onRestart();
+        Log.d(LIFE, "restart");
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        Log.d(LIFE, "start");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Log.d(LIFE, "resume");
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        Log.d(LIFE, "pause");
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        Log.d(LIFE, "stop");
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        Log.d(LIFE, "result " + resultCode);
         String step = getIntent().getStringExtra("step");
         try {
             if (resultCode != RESULT_OK) {

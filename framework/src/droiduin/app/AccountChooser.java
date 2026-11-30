@@ -25,6 +25,10 @@ import java.util.Arrays;
  * account; with no account and one addable type it goes straight to adding one
  * ({@link AccountManager#addAccount} from the caller's activity, so the authenticator's own
  * screens show), and the account added becomes visible to the caller.
+ *
+ * <p>The chooser stands in for AOSP's dialog activity over the caller
+ * ({@link ActivityTask#startOutside}): the caller pauses until the answer, which it gets
+ * before {@code onResume}.
  */
 public final class AccountChooser {
     private static final String TAG = "AccountChooser";
@@ -45,14 +49,16 @@ public final class AccountChooser {
         }
         String addType = addableType(AccountManager.get(caller),
                 intent.getStringArrayExtra("allowableAccountTypes"));
-        Thread choosing = new Thread(() -> choose(intent, caller, requestCode, addType),
+        ActivityTask.Outside chooser = ActivityTask.startOutside(caller, requestCode, false);
+        Thread choosing = new Thread(() -> choose(intent, caller, chooser, addType),
                 "AccountChooser");
         choosing.setDaemon(true);
         choosing.start();
     }
 
     /** Off the main thread: waits for the user. */
-    private static void choose(Intent intent, Activity caller, int requestCode, String addType) {
+    private static void choose(Intent intent, Activity caller, ActivityTask.Outside chooser,
+            String addType) {
         ArrayList<Account> allowable = intent.getParcelableArrayListExtra("allowableAccounts");
         String[] pairs = null;
         if (allowable != null) {
@@ -72,12 +78,12 @@ public final class AccountChooser {
         if (choice != null && choice.length == 3) {
             Log.i(TAG, "Picked an account");
             Account picked = new Account(choice[2], choice[1]);
-            caller.runOnUiThread(() -> deliver(caller, requestCode, picked));
+            deliver(chooser, picked);
         } else if (choice != null && choice.length == 1 && addType != null) {
-            caller.runOnUiThread(() -> add(intent, caller, requestCode, addType));
+            caller.runOnUiThread(() -> add(intent, caller, chooser, addType));
         } else {
             Log.i(TAG, "No account chosen");
-            ActivityTask.postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
+            chooser.finish(Activity.RESULT_CANCELED, null);
         }
     }
 
@@ -95,7 +101,9 @@ public final class AccountChooser {
         return found;
     }
 
-    private static void add(Intent intent, Activity caller, int requestCode, String type) {
+    /** Adds an account of {@code type}; AOSP's chooser stays (the caller paused) meanwhile. */
+    private static void add(Intent intent, Activity caller, ActivityTask.Outside chooser,
+            String type) {
         Bundle options = intent.getBundleExtra("addAccountOptions");
         AccountManager.get(caller).addAccount(type, intent.getStringExtra("authTokenType"),
                 intent.getStringArrayExtra("addAccountRequiredFeatures"), options, caller,
@@ -110,7 +118,7 @@ public final class AccountChooser {
                                 if (!added(a)) {
                                     Log.w(TAG, "The added account is not visible to the app");
                                 }
-                                caller.runOnUiThread(() -> deliver(caller, requestCode, a));
+                                deliver(chooser, a);
                             }, "AccountChooser").start();
                             return;
                         }
@@ -119,7 +127,7 @@ public final class AccountChooser {
                             | RuntimeException e) {
                         Log.i(TAG, "No account added: " + e);
                     }
-                    ActivityTask.postResult(caller, requestCode, Activity.RESULT_CANCELED, null);
+                    chooser.finish(Activity.RESULT_CANCELED, null);
                 }, null);
     }
 
@@ -146,11 +154,11 @@ public final class AccountChooser {
         }
     }
 
-    private static void deliver(Activity caller, int requestCode, Account a) {
+    private static void deliver(ActivityTask.Outside chooser, Account a) {
         Intent data = new Intent()
                 .putExtra(AccountManager.KEY_ACCOUNT_NAME, a.name)
                 .putExtra(AccountManager.KEY_ACCOUNT_TYPE, a.type);
-        ActivityTask.postResult(caller, requestCode, Activity.RESULT_OK, data);
+        chooser.finish(Activity.RESULT_OK, data);
     }
 
     /**
