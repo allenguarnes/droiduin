@@ -1922,17 +1922,44 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         if (outLocation == null || outLocation.length < 2) {
             throw new IllegalArgumentException("outLocation must be an array of two integers");
         }
-        float x = mLeft + mTranslationX;
-        float y = mTop + mTranslationY;
-        ViewParent p = mParent;
-        while (p instanceof View) {
-            final View v = (View) p;
-            x += v.mLeft + v.mTranslationX - v.mScrollX;
-            y += v.mTop + v.mTranslationY - v.mScrollY;
-            p = v.mParent;
+        outLocation[0] = 0;
+        outLocation[1] = 0;
+        transformFromViewToWindowSpace(outLocation);
+    }
+
+    /**
+     * Hidden AOSP: maps {@code inOutLocation} from this view's coordinates to its window's,
+     * through its own and every ancestor's transform (scale and rotation about the pivot,
+     * translation) and scroll; 0, 0 while the view is detached.
+     */
+    @droiduin.Internal
+    public void transformFromViewToWindowSpace(int[] inOutLocation) {
+        if (inOutLocation == null || inOutLocation.length < 2) {
+            throw new IllegalArgumentException("inOutLocation must be an array of two integers");
         }
-        outLocation[0] = (int) (x + 0.5f);
-        outLocation[1] = (int) (y + 0.5f);
+        if (mAttachInfo == null) {
+            inOutLocation[0] = inOutLocation[1] = 0;
+            return;
+        }
+        final float[] position = {inOutLocation[0], inOutLocation[1]};
+        if (!hasIdentityMatrix()) {
+            getMatrix().mapPoints(position);
+        }
+        position[0] += mLeft;
+        position[1] += mTop;
+        ViewParent viewParent = mParent;
+        while (viewParent instanceof View view) {
+            position[0] -= view.mScrollX;
+            position[1] -= view.mScrollY;
+            if (!view.hasIdentityMatrix()) {
+                view.getMatrix().mapPoints(position);
+            }
+            position[0] += view.mLeft;
+            position[1] += view.mTop;
+            viewParent = view.mParent;
+        }
+        inOutLocation[0] = Math.round(position[0]);
+        inOutLocation[1] = Math.round(position[1]);
     }
 
     public void getLocationOnScreen(int[] outLocation) {
@@ -2079,12 +2106,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mElevation + mTranslationZ;
     }
 
-    /**
-     * Whether the only transform is the identity (AOSP). Rotation and scale are drawn, but hit
-     * testing still applies translation only.
-     */
+    /** AOSP: whether {@link #getMatrix()} is the identity. */
     final boolean hasIdentityMatrix() {
-        return mTranslationX == 0 && mTranslationY == 0;
+        return isTransformIdentity();
     }
 
     /** Whether translation, rotations and scale are all identity (getMatrix() is identity). */
@@ -5595,8 +5619,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         return false;
     }
+    /** AOSP: the location in the window plus the window's surface insets (its shadow room). */
     public void getLocationInSurface(int[] p0) {
-        throw new droiduin.NotImplemented("android.view.View#getLocationInSurface(int[])");
+        getLocationInWindow(p0);
+        // ponytail: sub-window attributes only; Activity windows keep theirs private in
+        // ViewRoot (0 unless a dialog-themed Activity sets an elevation).
+        final WindowManager.LayoutParams attrs = mAttachInfo != null
+                ? mAttachInfo.root.getWindowParams() : null;
+        if (attrs != null) {
+            p0[0] += attrs.surfaceInsets.left;
+            p0[1] += attrs.surfaceInsets.top;
+        }
     }
     /** The transform, as the render node applies it (AOSP), 3D rotations included. */
     public android.graphics.Matrix getMatrix() {
@@ -6055,7 +6088,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         return mBottom - mTop - mPaddingBottom - padding;
     }
     public boolean isPivotSet() {
-        throw new droiduin.NotImplemented("android.view.View#isPivotSet()");
+        return mPivotExplicit;
     }
     public final boolean isPreferKeepClear() {
         return mKeepClear.whole;

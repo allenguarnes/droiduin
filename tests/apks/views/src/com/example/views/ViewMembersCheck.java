@@ -75,6 +75,95 @@ final class ViewMembersCheck {
         rtlPadding(a);
         clippedNodes(a);
         transformedNodeText(a);
+        transformedLocation(a);
+    }
+
+    /**
+     * getLocationInWindow/OnScreen/InSurface and transformMatrixToGlobal/ToLocal of a view
+     * under scaled, rotated, translated and scrolled ancestors, against AOSP's formulas
+     * (RenderProperties: translate(t + pivot) * rotate * scale * translate(-pivot); the
+     * pivot is the center unless set; parents subtract their scroll).
+     */
+    private static void transformedLocation(MainActivity a) {
+        ViewGroup content = a.findViewById(android.R.id.content);
+        FrameLayout outer = new FrameLayout(a);
+        FrameLayout inner = new FrameLayout(a);
+        View leaf = new View(a);
+        inner.addView(leaf);
+        outer.addView(inner);
+        content.addView(outer);
+        outer.layout(10, 20, 410, 320);
+        inner.layout(30, 40, 230, 190);
+        leaf.layout(15, 25, 75, 65);
+        outer.setScaleX(1.5f);
+        outer.setScaleY(0.75f);
+        outer.setRotation(30);
+        outer.setTranslationX(7);
+        outer.setTranslationY(-4);
+        outer.setScrollX(3);
+        inner.setPivotX(0);
+        inner.setPivotY(10);
+        inner.setScaleX(2);
+        inner.setScaleY(2);
+        inner.setRotation(-15);
+        inner.setTranslationY(3);
+        inner.setScrollY(5);
+        leaf.setRotation(45);
+        leaf.setScaleX(0.5f);
+        leaf.setTranslationX(2);
+
+        // Leaf's (0, 0) up to content's coordinates, then content's place in the window.
+        double[] p = {0, 0};
+        map(p, leaf);
+        map(p, inner);
+        map(p, outer);
+        int[] base = new int[2];
+        content.getLocationInWindow(base);
+        long ex = Math.round(p[0] + base[0]);
+        long ey = Math.round(p[1] + base[1]);
+        int[] win = new int[2];
+        leaf.getLocationInWindow(win);
+        int[] screen = new int[2];
+        leaf.getLocationOnScreen(screen);
+        int[] contentScreen = new int[2];
+        content.getLocationOnScreen(contentScreen);
+        int[] surface = new int[2];
+        leaf.getLocationInSurface(surface);
+
+        Matrix global = new Matrix();
+        leaf.transformMatrixToGlobal(global);
+        float[] g = {0, 0};
+        global.mapPoints(g);
+        Matrix local = new Matrix();
+        leaf.transformMatrixToLocal(local);
+        float[] back = {g[0], g[1]};
+        local.mapPoints(back);
+        int[] detached = {9, 9};
+        new View(a).getLocationInWindow(detached);
+        content.removeView(outer);
+        Log.d(TAG, "transformedLocation window=" + (win[0] == ex && win[1] == ey)
+                + " screen=" + (screen[0] - win[0] == contentScreen[0] - base[0]
+                        && screen[1] - win[1] == contentScreen[1] - base[1])
+                + " surface=" + (surface[0] == win[0] && surface[1] == win[1])
+                + " global=" + (Math.abs(g[0] - base[0] - p[0]) < 0.01
+                        && Math.abs(g[1] - base[1] - p[1]) < 0.01)
+                + " local=" + (Math.abs(back[0]) < 0.01 && Math.abs(back[1]) < 0.01)
+                + " detached=" + detached[0] + "," + detached[1]
+                + " at=" + win[0] + "," + win[1] + "/" + ex + "," + ey);
+    }
+
+    /** {@code p} from {@code v}'s coordinates to its parent's, by AOSP's formulas. */
+    private static void map(double[] p, View v) {
+        double px = v.isPivotSet() ? v.getPivotX() : v.getWidth() / 2.0;
+        double py = v.isPivotSet() ? v.getPivotY() : v.getHeight() / 2.0;
+        double r = Math.toRadians(v.getRotation());
+        double x = (p[0] - px) * v.getScaleX();
+        double y = (p[1] - py) * v.getScaleY();
+        p[0] = x * Math.cos(r) - y * Math.sin(r) + px + v.getTranslationX() + v.getLeft();
+        p[1] = x * Math.sin(r) + y * Math.cos(r) + py + v.getTranslationY() + v.getTop();
+        ViewGroup parent = (ViewGroup) v.getParent();
+        p[0] -= parent.getScrollX();
+        p[1] -= parent.getScrollY();
     }
 
     private static void transformedNodeText(MainActivity a) {
