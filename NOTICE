@@ -519,8 +519,27 @@ Calendar Storage, derived from AOSP @ android-15.0.0_r36 (Apache-2.0):
   framework/calendar-provider/src/com/android/calendarcommon2/{DateException,Duration,EventRecurrence,
     RecurrenceProcessor,RecurrenceSet,Time}.java
                                          frameworks/opt/calendar src/com/android/calendarcommon2/
-  framework/calendar-provider/src/com/android/common/content/SyncStateContentProviderHelper.java
+  framework/android-common/src/com/android/common/content/SyncStateContentProviderHelper.java
                                          frameworks/ex common/java/com/android/common/content/
   framework/src/android/provider/CalendarContract.java, framework/src/android/content/Entity.java,
   framework/src/android/content/CursorEntityIterator.java, framework/src/android/util/TimeUtils.java (isTimeBetween)
                                          frameworks/base core/java/
+
+Contacts Storage, derived from AOSP @ android-15.0.0_r36 (Apache-2.0):
+  framework/contacts-provider/AndroidManifest.xml, res/values*/strings.xml
+                                         packages/providers/ContactsProvider
+  framework/contacts-provider/src/com/android/providers/contacts/**/*.java (except flags/Flags.java
+    and LabelIndex.java, Droiduin's own)
+                                         packages/providers/ContactsProvider src/com/android/providers/contacts/
+  framework/contacts-provider/src/com/google/android/collect/{Lists,Maps,Sets}.java,
+  framework/contacts-provider/src/com/android/internal/util/ProviderAccessStats.java
+                                         frameworks/base core/java/
+  framework/android-common/src/com/android/common/{content/ProjectionMap,io/MoreCloseables}.java
+                                         frameworks/ex common/java/com/android/common/
+  framework/src/android/provider/{ContactsContract,CallLog,VoicemailContract}.java,
+  framework/src/android/text/util/{Rfc822Token,Rfc822Tokenizer}.java,
+  framework/src/android/content/OperationApplicationException.java
+                                         frameworks/base core/java/
+  crates/droiduin/src/natives/sqlite/phone_numbers.rs
+                                         external/sqlite android/{PhoneNumberUtils,OldPhoneNumberUtils}.cpp,
+                                         android/sqlite3_android.cpp
