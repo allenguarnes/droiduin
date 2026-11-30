@@ -20,6 +20,7 @@ mod app_links;
 mod app_locales;
 mod app_log;
 mod app_scope;
+mod arm64_bridge;
 mod audio;
 mod broker;
 mod bundle;

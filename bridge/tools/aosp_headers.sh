@@ -1,0 +1,9 @@
+# Single AOSP headers the build includes but whose projects we don't clone (sourced by build.sh).
+aosp_file platform/libnativehelper include_jni/jni.h libnativehelper/include_jni/jni.h 2a3cea5e4306872202592406593f6465f07b848d75ed03ad07e2936479867f0a
+aosp_file platform/system/core libcutils/include/cutils/log.h system/core/libcutils/include/cutils/log.h 73abb3a501626b16b0dc2eb77947aec6ab27f294f478b5f3828e4eada2dd601e
+aosp_file platform/system/core libcutils/include/cutils/list.h system/core/libcutils/include/cutils/list.h a9c672c93718dc24586cbabc25170c9d242920e3c4b5af96fb2dba4afba23dd2
+aosp_file platform/system/core libcutils/include/private/android_filesystem_config.h system/core/libcutils/include/private/android_filesystem_config.h f67aad90bc5a274b097cc2724a48739f790869fc424a957e85fb32a42fbd4019
+aosp_file platform/system/core libutils/include/utils/FastStrcmp.h system/core/libutils/include/utils/FastStrcmp.h e34d87a7d09dc0f33bc700a2df8837c70820e7736ef372a4bc95f72254338e0f
+aosp_file platform/bionic libc/private/CFIShadow.h bionic/libc/private/CFIShadow.h 270fa7c1fc88b5f7cc485e8a7e96cb6d97590ac1af5910f970350248bcf64d2d
+aosp_file platform/bionic libc/platform/bionic/page.h bionic/libc/platform/bionic/page.h d4e4f7e5e315fb57dd4be35336feb778ac17375a77ea4f0b8723af5dd13004f1
+aosp_file platform/bionic libc/platform/bionic/macros.h bionic/libc/platform/bionic/macros.h 9bf829dd37628dded9aacfea0821e12062585024ef155a2da43f411367c8c6f4

@@ -30,7 +30,7 @@ use super::{
     },
     message_queue::event_loop,
 };
-use crate::ndk;
+use crate::{arm64_bridge, ndk};
 
 const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
 const JNI_ON_LOAD: &str = "droiduin/runtime/JniOnLoad";
@@ -196,6 +196,9 @@ extern "system" fn load<'l>(
         Err(_) => return 0,
     };
     art_jni(&env);
+    if arm64_bridge::is_guest(Path::new(&path)) {
+        return load_arm64(&mut env, &path, &loader);
+    }
     let t0 = Instant::now();
     let loaded = match ndk::load(Path::new(&path)) {
         Ok(l) => l,
@@ -234,6 +237,32 @@ extern "system" fn load<'l>(
     on_load as jlong
 }
 
+/// [`load`] for an arm64 library, through the bridge: the same result, the `JNI_OnLoad` being
+/// host code that runs the guest's.
+fn load_arm64(env: &mut JNIEnv, path: &str, loader: &JObject) -> jlong {
+    let loaded = env
+        .get_java_vm()
+        .map_err(|e| e.to_string())
+        .and_then(|vm| arm64_bridge::load(vm.get_java_vm_pointer(), Path::new(path)));
+    let loaded = match loaded {
+        Ok(l) => l,
+        Err(e) => {
+            throw_link_error(env, &format!("dlopen failed: {e}"));
+            return 0;
+        }
+    };
+    let found = (loaded.natives.into_iter())
+        .filter_map(|(addr, name)| Some((ndk::jni_names::decode(&name)?, addr)))
+        .collect();
+    if let Err(e) = bind_found(env, loader, found) {
+        if !env.exception_check().unwrap_or(false) {
+            throw_link_error(env, &format!("binding natives of {path} failed: {e}"));
+        }
+        return 0;
+    }
+    loaded.on_load as jlong
+}
+
 /// `NativeActivity.nLoad`: loads `path` and binds the `Java_` functions of every library it
 /// mapped (its `JNI_OnLoad` is left for a `System.loadLibrary` of it); returns the root
 /// library for `nCreate`, or 0 with `UnsatisfiedLinkError` thrown.
@@ -248,6 +277,13 @@ extern "system" fn activity_load<'l>(
         Err(_) => return 0,
     };
     art_jni(&env);
+    if arm64_bridge::is_guest(Path::new(&path)) {
+        throw_link_error(
+            &mut env,
+            &format!("dlopen failed: {path}: NativeActivity needs ARM translation"),
+        );
+        return 0;
+    }
     let loaded = match ndk::load(Path::new(&path)) {
         Ok(l) => l,
         Err(e) => {
@@ -285,6 +321,15 @@ fn bind(
             found.push((n, addr));
         }
     }
+    bind_found(env, loader, found)
+}
+
+/// Calls `NativeLoader.bind` with decoded `Java_` function names and their addresses.
+fn bind_found(
+    env: &mut JNIEnv,
+    loader: &JObject,
+    found: Vec<(ndk::jni_names::JniName, usize)>,
+) -> jni::errors::Result<()> {
     if found.is_empty() {
         return Ok(());
     }

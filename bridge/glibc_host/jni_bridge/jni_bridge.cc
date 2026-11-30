@@ -1,0 +1,101 @@
+/*
+ * Copyright (C) 2026 The Droiduin Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// The bridge's entry points for a JVM host: what Droiduin's launcher calls (through dlopen of
+// libdroiduin_arm64_bridge.so) to load an app's arm64 libraries with the guest linker and to
+// get host-callable code for their JNI functions. It stands where Berberis' native_bridge.cc
+// stands on Android (ART's NativeBridgeCallbacks): the host there is ART on bionic with linker
+// namespaces, here it is HotSpot on glibc, where the launcher binds natives itself.
+
+#include "jni_bridge.h"
+
+#include <dlfcn.h>
+
+#include <string>
+
+#include "berberis/guest_loader/guest_loader.h"
+#include "berberis/guest_os_primitives/guest_map_shadow.h"
+#include "berberis/guest_state/guest_addr.h"
+#include "berberis/jni/jni_trampolines.h"
+#include "berberis/native_bridge/jmethod_shorty.h"
+#include "berberis/runtime/berberis.h"
+#include "berberis/runtime_primitives/known_guest_function_wrapper.h"
+
+namespace {
+
+berberis::GuestLoader* g_loader = nullptr;
+droiduin_bridge_method_shorty_fn g_method_shorty = nullptr;
+
+// The last error of the calling thread, kept for the returned pointer's sake.
+thread_local std::string g_error;
+
+}  // namespace
+
+namespace berberis {
+
+// The shorty of a method the guest calls with a va_list (jni_trampolines.cc).
+const char* GetJMethodShorty(JNIEnv* env, jmethodID mid) {
+  return g_method_shorty(env, mid);
+}
+
+}  // namespace berberis
+
+extern "C" {
+
+const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty) {
+  if (g_loader != nullptr) {
+    return nullptr;
+  }
+  g_method_shorty = method_shorty;
+  berberis::InitBerberis();
+  g_loader = berberis::GuestLoader::StartAppProcessInNewThread(&g_error);
+  if (g_loader == nullptr) {
+    return g_error.c_str();
+  }
+  berberis::InitializeJNI();
+  return nullptr;
+}
+
+void* droiduin_bridge_load(const char* path, const char** error) {
+  void* handle = g_loader->DlOpen(path, RTLD_NOW);
+  if (handle == nullptr) {
+    const char* e = g_loader->DlError();
+    g_error = e != nullptr ? e : "unknown error";
+    *error = g_error.c_str();
+  }
+  return handle;
+}
+
+uint64_t droiduin_bridge_symbol(void* handle, const char* name) {
+  return g_loader->DlSym(handle, name);
+}
+
+bool droiduin_bridge_is_guest_code(uint64_t addr) {
+  return berberis::GuestMapShadow::GetInstance()->IsExecutable(addr, 1);
+}
+
+const void* droiduin_bridge_jni_function(uint64_t pc,
+                                         const char* shorty,
+                                         const char* name,
+                                         bool has_jnienv_and_jobject) {
+  return berberis::WrapGuestJNIFunction(pc, shorty, name, has_jnienv_and_jobject);
+}
+
+const void* droiduin_bridge_jni_on_load(uint64_t pc) {
+  return berberis::WrapKnownGuestFunction(pc, "JNI_OnLoad");
+}
+
+}  // extern "C"

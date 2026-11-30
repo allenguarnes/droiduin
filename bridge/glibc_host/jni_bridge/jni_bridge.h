@@ -1,0 +1,67 @@
+/*
+ * Copyright (C) 2026 The Droiduin Authors
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// C interface of libdroiduin_arm64_bridge.so. Its Rust declarations are in Droiduin's
+// crates/droiduin/src/arm64_bridge/mod.rs: change both together.
+
+#ifndef DROIDUIN_GLIBC_HOST_JNI_BRIDGE_H_
+#define DROIDUIN_GLIBC_HOST_JNI_BRIDGE_H_
+
+#include <stdint.h>
+
+#include <jni.h>
+
+extern "C" {
+
+// The shorty (ART's: return type first, 'L' for every reference) of a method, valid until the
+// next call on the same thread.
+typedef const char* (*droiduin_bridge_method_shorty_fn)(JNIEnv* env, jmethodID mid);
+
+// Starts the runtime and the guest linker (/system/bin/arm64/app_process64 and linker64). Once
+// per process; null, or why it failed.
+__attribute__((visibility("default")))
+const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty);
+
+// Loads a guest library with the guest linker (dlopen). Null with *error set (valid until the
+// calling thread's next call) on failure.
+__attribute__((visibility("default")))
+void* droiduin_bridge_load(const char* path, const char** error);
+
+// The guest address of a symbol of a loaded library and its dependencies (dlsym), or 0.
+__attribute__((visibility("default")))
+uint64_t droiduin_bridge_symbol(void* handle, const char* name);
+
+// Whether addr is guest (arm64) code: a function pointer a guest library hands to
+// RegisterNatives is, and needs droiduin_bridge_jni_function.
+__attribute__((visibility("default")))
+bool droiduin_bridge_is_guest_code(uint64_t addr);
+
+// Host code calling the guest JNI function at pc, for RegisterNatives. The guest function
+// takes JNIEnv* and jobject/jclass first unless has_jnienv_and_jobject is false (a
+// @CriticalNative method's). name is for traces.
+__attribute__((visibility("default")))
+const void* droiduin_bridge_jni_function(uint64_t pc,
+                                         const char* shorty,
+                                         const char* name,
+                                         bool has_jnienv_and_jobject);
+
+// Host code calling the guest JNI_OnLoad at pc, as jint (*)(JavaVM*, void*).
+__attribute__((visibility("default")))
+const void* droiduin_bridge_jni_on_load(uint64_t pc);
+
+}  // extern "C"
+
+#endif  // DROIDUIN_GLIBC_HOST_JNI_BRIDGE_H_

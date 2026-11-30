@@ -1,0 +1,55 @@
+// Modules that live outside the Berberis repos in AOSP, defined for the out-of-Soong build.
+// Copied into the source root as Android.bp by build.sh.
+
+cc_defaults {
+    name: "bug_24465209_workaround",
+}
+
+cc_library_headers {
+    name: "jni_headers",
+    export_include_dirs: ["libnativehelper/include_jni"],
+}
+
+cc_library_headers {
+    name: "libcutils_headers",
+    export_include_dirs: ["system/core/libcutils/include"],
+}
+
+cc_library_headers {
+    name: "fmtlib_headers",
+    export_include_dirs: ["external/fmtlib/include"],
+}
+
+cc_library_static {
+    name: "fmtlib",
+    srcs: ["external/fmtlib/src/format.cc", "external/fmtlib/src/os.cc"],
+    export_include_dirs: ["external/fmtlib/include"],
+}
+
+cc_library_static {
+    name: "libgtest",
+    srcs: ["external/googletest/googletest/src/gtest-all.cc"],
+    local_include_dirs: ["external/googletest/googletest"],
+    export_include_dirs: ["external/googletest/googletest/include"],
+}
+
+cc_library_static {
+    name: "libgmock",
+    srcs: ["external/googletest/googlemock/src/gmock-all.cc"],
+    local_include_dirs: ["external/googletest/googlemock"],
+    export_include_dirs: ["external/googletest/googlemock/include"],
+    whole_static_libs: ["libgtest"],
+}
+
+// Built as real shared libraries (everything else links statically): the runtime, so that the
+// runner, Droiduin's entry library and the proxy libraries the runtime dlopens share one copy of
+// it, and those themselves.
+droiduin_shared {
+    name: "droiduin_shared_modules",
+    modules: [
+        "libberberis_arm64",
+        "libdroiduin_arm64_bridge",
+        "libberberis_proxy_libc_glibc",
+        "libberberis_proxy_libm_glibc",
+    ],
+}

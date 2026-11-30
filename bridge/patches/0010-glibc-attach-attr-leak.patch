@@ -1,0 +1,13 @@
+Reason: glibc host: pthread_getattr_np allocates, so destroy the attr when attaching a thread (leaked 8 KiB per guest key-destructor run)
+
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_manager.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_manager.cc
+@@ -184,6 +184,8 @@
+   CHECK_EQ(0, pthread_getattr_np(pthread_self(), &attr));
+   CHECK_EQ(0, pthread_attr_getstacksize(&attr, &stack_size));
+   CHECK_EQ(0, pthread_attr_getguardsize(&attr, &guard_size));
++  // glibc's pthread_getattr_np allocates (the cpu set); bionic's does not.
++  pthread_attr_destroy(&attr);
+   thread = GuestThread::CreatePthread(nullptr, stack_size, guard_size);
+   CHECK(thread);
+ 

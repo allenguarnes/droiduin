@@ -1,0 +1,107 @@
+Reason: glibc host: start guest CLONE_THREAD threads with pthread_create so each has its own glibc TLS (raw clone shares errno/malloc/lock state and deadlocks)
+
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_clone.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_clone.cc
+@@ -17,6 +17,11 @@
+ #include <linux/unistd.h>
+ #include <sched.h>
+ #include <semaphore.h>
++#if defined(__GLIBC__)
++#include <pthread.h>
++#include <sys/syscall.h>
++#include <unistd.h>
++#endif
+ 
+ #include <cstring>  // strerror
+ 
+@@ -51,6 +56,12 @@
+   GuestThread* thread;
+   HostSigset mask;
+   sem_t sem;
++#if defined(__GLIBC__)
++  int flags;
++  GuestAddr parent_tid;
++  GuestAddr child_tid;
++  pid_t tid;
++#endif
+ };
+ 
+ void SemPostOrDie(sem_t* sem) {
+@@ -114,6 +125,30 @@
+   return 0;
+ }
+ 
++#if defined(__GLIBC__)
++// A glibc host keeps per-thread state (errno, malloc tcache, lock owners) behind the thread
++// pointer, so a raw clone() that keeps the parent's thread pointer corrupts it. Start the host
++// thread through pthread_create instead and apply the guest's tid clone flags ourselves.
++void* RunClonedGuestThreadOnPthread(void* arg) {
++  GuestThreadCloneInfo* info = static_cast<GuestThreadCloneInfo*>(arg);
++  pid_t tid = GettidSyscall();
++  info->tid = tid;
++  if (info->flags & CLONE_PARENT_SETTID) {
++    *ToHostAddr<pid_t>(info->parent_tid) = tid;
++  }
++  if (info->flags & CLONE_CHILD_SETTID) {
++    *ToHostAddr<pid_t>(info->child_tid) = tid;
++  }
++  if (info->flags & CLONE_CHILD_CLEARTID) {
++    // The kernel clears and futex-wakes the guest word at thread exit. glibc then never sees its
++    // own tid cleared, so this thread's pthread stack is not reused (a leak per exited thread).
++    syscall(SYS_set_tid_address, ToHostAddr<pid_t>(info->child_tid));
++  }
++  RunClonedGuestThread(info);
++  return nullptr;
++}
++#endif
++
+ }  // namespace
+ 
+ // go/berberis-guest-threads
+@@ -195,15 +230,37 @@
+   {
+     ScopedSignalBlocker signal_blocker;
+     info.mask = *signal_blocker.old_mask();
+-    pid = clone(RunClonedGuestThread,
+-                info.thread->GetHostStackTop(),
+-                flags & ~CLONE_SETTLS,
+-                &info,
+-                parent_tid,
+-                nullptr,
+-                child_tid);
+-    if (pid != -1) {
+-      CHECK_EQ(0, sem_wait(&info.sem));  // Wait with blocked signals to avoid EINTR.
++#if defined(__GLIBC__)
++    // Only real threads: a CLONE_VM child without CLONE_THREAD (vfork, posix_spawn) is a separate
++    // process the guest waits for, so it keeps the raw clone below.
++    if (flags & CLONE_THREAD) {
++      info.flags = flags;
++      info.parent_tid = parent_tid;
++      info.child_tid = child_tid;
++      pthread_attr_t attr;
++      pthread_attr_init(&attr);
++      pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++      pthread_attr_setstacksize(&attr, 8 << 20);
++      pthread_t host_thread;
++      pid = pthread_create(&host_thread, &attr, RunClonedGuestThreadOnPthread, &info) == 0 ? 0 : -1;
++      pthread_attr_destroy(&attr);
++      if (pid != -1) {
++        CHECK_EQ(0, sem_wait(&info.sem));
++        pid = info.tid;
++      }
++    } else
++#endif
++    {
++      pid = clone(RunClonedGuestThread,
++                  info.thread->GetHostStackTop(),
++                  flags & ~CLONE_SETTLS,
++                  &info,
++                  parent_tid,
++                  nullptr,
++                  child_tid);
++      if (pid != -1) {
++        CHECK_EQ(0, sem_wait(&info.sem));  // Wait with blocked signals to avoid EINTR.
++      }
+     }
+   }
+ 

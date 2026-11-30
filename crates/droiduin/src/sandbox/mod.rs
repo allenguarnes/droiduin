@@ -525,6 +525,11 @@ impl Sandbox {
         // there. The app's VM writes only its cache dir and its AOT training data (`cds`).
         let app_dir = p.join("data/app").join(&self.package);
         ro.push(app_dir.clone());
+        // The arm64 bridge (the component, with its version pointer), for an app that runs
+        // through it only.
+        if crate::arm64_bridge::for_app(&app_dir).is_some() {
+            ro.push(p.join("components/arm64-bridge"));
+        }
         let cache = app_dir.join(APP_CACHE);
         if let Err(e) = fs::create_dir_all(&cache) {
             eprintln!("W/droiduin: {}: {e}", cache.display());
@@ -588,6 +593,12 @@ impl Sandbox {
         binds.push((fonts, PathBuf::from(paths::FONTS)));
         let tz = self.prefix.join(tzdata::FILE);
         binds.extend(paths::TZDATA.map(|to| (tz.clone(), PathBuf::from(to))));
+        // The guest (arm64 bionic) system of an app the arm64 bridge runs, where the guest
+        // linker looks.
+        let app_dir = self.prefix.join("data/app").join(&self.package);
+        if let Some(bridge) = crate::arm64_bridge::for_app(&app_dir) {
+            binds.extend(crate::arm64_bridge::system_binds(&bridge));
+        }
         if !sandboxed {
             return binds;
         }
