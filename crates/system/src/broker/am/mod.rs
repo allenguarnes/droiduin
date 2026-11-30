@@ -72,6 +72,7 @@ mod packages;
 mod pending;
 mod providers;
 mod services;
+pub(crate) mod time;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -134,6 +135,8 @@ const SCHEDULE_ACCOUNT_SESSION: u32 = 9;
 const SCHEDULE_PROVIDERS_RELEASED: u32 = 10;
 /// Evicted from the cache (`cached`): exit once idle.
 const SCHEDULE_EXIT: u32 = 11;
+/// `SCHEDULE_TIME_ZONE(id)`: the system's time zone changed (`time`).
+const SCHEDULE_TIME_ZONE: u32 = 12;
 // ...to a service connection, a registered receiver, a result receiver.
 const CONNECTED: u32 = 1;
 const DISCONNECTED: u32 = 2;
@@ -249,6 +252,7 @@ pub(crate) struct Am {
     results: Table<activities::ResultTo>,
     pending: Table<pending::Record>,
     alarms: alarms::Alarms,
+    time: time::Time,
     accounts: accounts::Accounts,
     /// When each package's domains were last sent for a check ([`Broker::am_check_links`]).
     link_checks: HashMap<String, Instant>,
@@ -275,6 +279,7 @@ impl Am {
             results: Table::new(),
             pending: Table::new(),
             alarms: alarms::Alarms::default(),
+            time: time::Time::default(),
             accounts: accounts::Accounts::new(),
             link_checks: HashMap::new(),
             shown: HashMap::new(),

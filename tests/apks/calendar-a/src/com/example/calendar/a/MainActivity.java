@@ -20,8 +20,9 @@ import android.util.Log;
 /**
  * Writes to Calendar Storage as a calendar app with its own local calendar: the calendar as
  * its sync adapter (account type LOCAL), a daily event with an exception date, an event a
- * minute and a bit from now with a one-minute reminder, an extended property (refused unless
- * as the sync adapter), and reads the event back as an entity.
+ * minute and a bit from now, repeating the next day, with a one-minute reminder, an extended
+ * property (refused unless as the sync adapter), and reads the event back as an entity. Run
+ * again (its calendar is there), it deletes that reminder.
  */
 public class MainActivity extends Activity {
     static final String TAG = "CalA";
@@ -33,7 +34,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         try {
-            write(getContentResolver());
+            if (!deleteReminder(getContentResolver())) {
+                write(getContentResolver());
+            }
         } catch (RuntimeException e) {
             Log.d(TAG, "error " + e);
         }
@@ -47,6 +50,22 @@ public class MainActivity extends Activity {
                 .appendQueryParameter(Calendars.ACCOUNT_NAME, ACCOUNT)
                 .appendQueryParameter(Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
                 .build();
+    }
+
+    /** Deletes the reminder of "Ping" if the calendar is there already; false if not. */
+    private boolean deleteReminder(ContentResolver cr) {
+        long ping;
+        try (Cursor c = cr.query(Events.CONTENT_URI, new String[] {Events._ID},
+                Events.TITLE + "=?", new String[] {"Ping"}, null)) {
+            if (!c.moveToFirst()) {
+                return false;
+            }
+            ping = c.getLong(0);
+        }
+        int deleted = cr.delete(Reminders.CONTENT_URI, Reminders.EVENT_ID + "=?",
+                new String[] {String.valueOf(ping)});
+        Log.d(TAG, "deleted reminders=" + deleted);
+        return true;
     }
 
     private void write(ContentResolver cr) {
@@ -73,13 +92,15 @@ public class MainActivity extends Activity {
         e.put(Events.EVENT_TIMEZONE, "UTC");
         long standup = ContentUris.parseId(cr.insert(Events.CONTENT_URI, e));
 
-        // Its reminder is due in about 20 s.
-        long begin = System.currentTimeMillis() + 80_000;
+        // Its reminder is due in about 20 s, and again a day later (whole seconds: recurring
+        // instances are expanded to the second).
+        long begin = (System.currentTimeMillis() / 1000 + 80) * 1000;
         e = new ContentValues();
         e.put(Events.CALENDAR_ID, calendar);
         e.put(Events.TITLE, "Ping");
         e.put(Events.DTSTART, begin);
-        e.put(Events.DTEND, begin + 30 * 60_000);
+        e.put(Events.DURATION, "P1800S");
+        e.put(Events.RRULE, "FREQ=DAILY;COUNT=2");
         e.put(Events.EVENT_TIMEZONE, "UTC");
         Uri ping = cr.insert(Events.CONTENT_URI, e);
         ContentValues r = new ContentValues();
@@ -117,6 +138,7 @@ public class MainActivity extends Activity {
         } finally {
             it.close();
         }
+        Log.d(TAG, "alarm " + (begin - 60_000));
         Log.d(TAG, "wrote calendar=" + (calendar > 0) + " events=" + (standup > 0)
                 + "," + (ping != null) + " hasAlarm=" + hasAlarm + " extended=" + extended
                 + " entity=" + title + "," + subValues);

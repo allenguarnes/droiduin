@@ -11,6 +11,11 @@
         </activity>
         <!-- Its alarms' PendingIntents name it: started in the background when they fire. -->
         <receiver android:name=".Fired" android:exported="false" />
+        <receiver android:name=".Zone" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <receiver android:name=".Boot" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

@@ -15,7 +15,8 @@
 //! sent with `FLAG_INCLUDE_STOPPED_PACKAGES` or `FLAG_RECEIVER_INCLUDE_BACKGROUND` (AOSP's
 //! hidden flag that lifts the Android 8 limit, which Calendar Storage's `EVENT_REMINDER`
 //! carries), so implicit broadcasts don't start every app that listens (Android's
-//! stopped-package rule and its Android 8 limit on implicit broadcasts, in one). Permissions: the sender's `receiverPermission` must be held by the
+//! stopped-package rule and its Android 8 limit on implicit broadcasts, in one). The system's
+//! own broadcasts also reach receivers that aren't exported, as on Android. Permissions: the sender's `receiverPermission` must be held by the
 //! receiver's package, a receiver's permission by the sender. Actions of protected system
 //! broadcasts ([`protected`]) are refused from apps.
 //!
@@ -50,7 +51,7 @@ use crate::broker::{Broker, Id};
 /// `Intent.FLAG_INCLUDE_STOPPED_PACKAGES`.
 const FLAG_INCLUDE_STOPPED_PACKAGES: u32 = 0x20;
 /// `Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND` (hidden).
-const FLAG_RECEIVER_INCLUDE_BACKGROUND: u32 = 0x0100_0000;
+pub(super) const FLAG_RECEIVER_INCLUDE_BACKGROUND: u32 = 0x0100_0000;
 /// How long a receiver may take (Android: 10 s for a foreground broadcast).
 const RECEIVER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Most runtime registrations per connection.
@@ -204,6 +205,11 @@ impl Broker {
             return Some(Writer::new().int(status).data.clone());
         }
         self.am_hold(node);
+        // The wall-clock timer wakes for midnight once someone wants it.
+        let midnight = filter
+            .actions
+            .iter()
+            .any(|a| a == super::time::DATE_CHANGED);
         self.am.receivers.insert(Registered {
             conn: caller.conn,
             node,
@@ -213,7 +219,23 @@ impl Broker {
             filter,
             permission,
         });
+        if midnight {
+            self.am_alarms_arm();
+        }
         Some(Writer::new().int(RESULT_OK).data.clone())
+    }
+
+    /// Whether a runtime receiver or an installed app's manifest one matches `intent`.
+    pub(super) fn am_has_receivers(&self, intent: &Intent) -> bool {
+        self.am
+            .receivers
+            .iter()
+            .any(|(_, x)| x.filter.matches(intent, false))
+            || !self
+                .am
+                .packages
+                .resolve(Kind::Receiver, intent, false, None)
+                .is_empty()
     }
 
     /// `UNREGISTER_RECEIVER(receiver)`.
@@ -371,7 +393,7 @@ impl Broker {
 
     /// Sends `intent` with string `extras` from the system to the receivers it reaches that
     /// hold `permission`; `ordered`: one receiver at a time, with no result receiver.
-    fn am_system_send(
+    pub(super) fn am_system_send(
         &mut self,
         intent: &Intent,
         permission: Option<&str>,
@@ -432,7 +454,7 @@ impl Broker {
                 // The sender's process (its connection) runs its own receivers itself.
                 let reachable = match x.package == caller.package {
                     true => x.conn != caller.conn,
-                    false => x.exported,
+                    false => x.exported || caller.uid == SYSTEM_UID,
                 };
                 if !reachable
                     || intent.package.as_ref().is_some_and(|p| *p != x.package)
@@ -466,7 +488,7 @@ impl Broker {
             let own = p.name == caller.package;
             let proc = super::proc_key(p, c);
             if own && proc == sender
-                || !own && !c.exported()
+                || !own && !c.exported() && caller.uid != SYSTEM_UID
                 || !packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name))
                 || !packages.holds(p.uid, receiver_permission, None)
             {

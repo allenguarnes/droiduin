@@ -14,7 +14,12 @@
 #   running, is started for its receiver;
 # - an alarm set before `droiduin stop` (the app no longer running), `clear-data` or
 #   `uninstall` (and an install again) never fires: those drop the app's alarms, as Android's
-#   force stop does.
+#   force stop does;
+# - the host's time zone changes (a link of the test's that the broker watches in place of
+#   /etc/localtime: the host's zone is never touched): TIMEZONE_CHANGED, with the zone, starts
+#   the app (not running; an alarm keeps the broker) for its receiver, which isn't exported;
+#   with the app running, its registered RECEIVER_NOT_EXPORTED receiver gets it, and its
+#   default zone (TimeZone.getDefault) is the new one.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -41,6 +46,13 @@ if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
     mkdir -m 700 "$XDG_RUNTIME_DIR"
 fi
 trap '[ -z "$own_rt" ] || rm -rf "$own_rt"' EXIT
+mkdir -p "$t/zone"
+ln -s /usr/share/zoneinfo/Pacific/Chatham "$t/zone/localtime"
+export DROIDUIN_LOCALTIME="$t/zone/localtime"
+set_zone() { # set_zone <id>: replaces the link, as timedatectl does
+    ln -sfn "/usr/share/zoneinfo/$1" "$t/zone/localtime.new"
+    mv -T "$t/zone/localtime.new" "$t/zone/localtime"
+}
 # Full logs for the next hour: the background runs log their lines.
 mkdir -p "$DROIDUIN_ROOT/data/system"
 printf '[droiduin]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) \
@@ -121,6 +133,33 @@ reinstall() {
 dropped F reinstall
 check "force stops" 4 "$(grep -c 'com.example.alarms was force stopped' \
     "$DROIDUIN_ROOT/log/droiduin-system.log")"
+
+# The zone changes with the app not running (its run ended): an alarm keeps the broker.
+run hold.log --component .MainActivity --extra set=hold
+check "set hold" "D/Alarms: set hold" "$(grep '^D/Alarms: ' "$t/hold.log")"
+set_zone Asia/Kathmandu
+for _ in $(seq 120); do
+    grep -q '^D/Alarms: zone' "$alog" 2> /dev/null && break
+    sleep 0.5
+done
+check "zone stopped" "D/Alarms: zone Asia/Kathmandu fresh=true" "$(grep '^D/Alarms: zone' "$alog" 2> /dev/null)"
+# With the app running (the run may go to the process the broadcast started).
+timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
+    com.example.alarms --component .MainActivity --extra watch=1 > "$t/watch.log" 2>&1 &
+wpid=$!
+for _ in $(seq 120); do
+    grep -q '^D/Alarms: watching' "$t/watch.log" "$alog" 2> /dev/null && break
+    sleep 0.5
+done
+set_zone America/St_Johns
+wait "$wpid" || true
+for _ in $(seq 60); do
+    grep -q '^D/Alarms: zone running' "$t/watch.log" "$alog" 2> /dev/null && break
+    sleep 0.5
+done
+check "zone running" "D/Alarms: zone running America/St_Johns default=America/St_Johns" \
+    "$(grep -h '^D/Alarms: zone running' "$t/watch.log" "$alog" 2> /dev/null)"
+$d stop com.example.alarms > /dev/null 2>&1 || true
 
 if [ $fail -ne 0 ]; then
     for f in "$t"/*.log "$DROIDUIN_ROOT"/log/*.log*; do

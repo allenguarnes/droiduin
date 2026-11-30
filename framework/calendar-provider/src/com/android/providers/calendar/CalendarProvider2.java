@@ -3601,6 +3601,11 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
             }
         }
 
+        // Droiduin: the reminder alarms are looked at again at once (AOSP leaves a deleted
+        // reminder's alarm to its periodic check, which Droiduin doesn't run).
+        if (delCount > 0) {
+            mCalendarAlarm.checkNextAlarm(false /* do not remove alarms */);
+        }
         return delCount;
     }
 
@@ -3793,7 +3798,12 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
         } finally {
             c.close();
         }
-        return mDb.delete(Tables.CALENDARS, selection, selectionArgs);
+        int count = mDb.delete(Tables.CALENDARS, selection, selectionArgs);
+        // Droiduin: their events' reminder alarms go (AOSP leaves them to its periodic check).
+        if (count > 0) {
+            mCalendarAlarm.checkNextAlarm(false /* do not remove alarms */);
+        }
+        return count;
     }
 
     private boolean doesEventExistForSyncId(String syncId) {
@@ -4247,9 +4257,16 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
                 return mDb.update(Tables.CALENDAR_ALERTS, values, selection, selectionArgs);
             }
 
-            case REMINDERS:
-                return updateEventRelatedTable(uri, Tables.REMINDERS, false, values, selection,
-                        selectionArgs, callerIsSyncAdapter);
+            case REMINDERS: {
+                int count = updateEventRelatedTable(uri, Tables.REMINDERS, false, values,
+                        selection, selectionArgs, callerIsSyncAdapter);
+                // Droiduin: as for one reminder (REMINDERS_ID), the alarms are looked at again
+                // (AOSP leaves this to its periodic check).
+                if (count > 0) {
+                    mCalendarAlarm.checkNextAlarm(false /* do not remove alarms */);
+                }
+                return count;
+            }
             case REMINDERS_ID: {
                 int count = updateEventRelatedTable(uri, Tables.REMINDERS, true, values, null, null,
                         callerIsSyncAdapter);

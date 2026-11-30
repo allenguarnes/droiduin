@@ -18,7 +18,8 @@
 //! `SystemClock.elapsedRealtime()`, which the framework reads from `CLOCK_MONOTONIC`. Each clock
 //! has one timer descriptor in the broker's epoll ([`ALARM_TIMER`]), set to its earliest alarm
 //! with an absolute time: no polling, and a wall-clock alarm due during suspend fires on resume
-//! (the wall-clock timer also wakes when the clock is set, and is set again). Nothing wakes the
+//! (the wall-clock timer also wakes when the clock is set, and is set again; it stays armed
+//! while the broker runs, for `time`'s `TIME_SET` and `DATE_CHANGED`). Nothing wakes the
 //! machine (`_WAKEUP` is the same as without). Every alarm is exact; windows and idle allowances
 //! don't matter. A repeating alarm's missed periods collapse into one delivery, as on Android, whose
 //! `Intent.EXTRA_ALARM_COUNT` counts them (1 for an alarm on time); intervals are at least
@@ -56,6 +57,8 @@ pub(crate) const ALARM_TIMER: u64 = u64::MAX - 2;
 const ALARMS_MAX: usize = 500;
 /// Shortest repeat interval, ms (AOSP `MIN_INTERVAL`).
 const MIN_INTERVAL: i64 = 60_000;
+/// The wall-clock timer's time with nothing due (ms; year 2255, below the kernel's limit).
+const FAR: i64 = 9_000_000_000_000;
 
 /// An alarm's clock: wall-clock or elapsed (the index of its timer).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -246,12 +249,16 @@ impl Broker {
     }
 
     /// The alarm timers fired (or the wall clock was set): due alarms are sent, repeating
-    /// ones set again.
+    /// ones set again, then `DATE_CHANGED` and `TIME_SET` when due (`time`).
     pub(in crate::broker) fn am_alarms_due(&mut self) {
         let mut buf = [0u8; 8];
-        for t in self.am.alarms.timers.iter().flatten() {
+        let mut set = false;
+        for (i, t) in self.am.alarms.timers.iter().enumerate() {
             // The expiry count (or ECANCELED: the clock was set); the alarms say what is due.
-            let _ = rustix::io::read(t, &mut buf);
+            if let Some(t) = t {
+                set |= rustix::io::read(t, &mut buf) == Err(rustix::io::Errno::CANCELED)
+                    && i == Clock::Rtc as usize;
+            }
         }
         let now = [Clock::Rtc.now(), Clock::Elapsed.now()];
         let (due, rest): (Vec<Alarm>, Vec<Alarm>) = std::mem::take(&mut self.am.alarms.list)
@@ -275,6 +282,10 @@ impl Broker {
             } else {
                 self.am_alarm_release(a);
             }
+        }
+        self.am_date_due(now[Clock::Rtc as usize]);
+        if set {
+            self.am_time_set();
         }
         self.am_alarms_arm();
     }
@@ -302,8 +313,11 @@ impl Broker {
         self.unref(a.token);
     }
 
-    /// Sets each clock's timer to its earliest alarm (disarmed with none).
-    fn am_alarms_arm(&mut self) {
+    /// Sets each clock's timer to its earliest alarm (the elapsed one disarmed with none).
+    /// The wall-clock one stays armed, to report clock sets (`time`): for local midnight when
+    /// `DATE_CHANGED` is wanted, else [`FAR`].
+    pub(super) fn am_alarms_arm(&mut self) {
+        self.am.time.midnight = self.am_next_midnight(Clock::Rtc.now());
         for clock in [Clock::Rtc, Clock::Elapsed] {
             let next = self
                 .am
@@ -313,6 +327,15 @@ impl Broker {
                 .filter(|a| a.clock == clock)
                 .map(|a| a.trigger)
                 .min();
+            let next = match clock {
+                Clock::Rtc => Some(
+                    next.into_iter()
+                        .chain(self.am.time.midnight)
+                        .min()
+                        .unwrap_or(FAR),
+                ),
+                Clock::Elapsed => next,
+            };
             let i = clock as usize;
             if next.is_none() && self.am.alarms.timers[i].is_none() {
                 continue;

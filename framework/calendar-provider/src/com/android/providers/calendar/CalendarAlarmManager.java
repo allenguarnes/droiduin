@@ -25,9 +25,11 @@ import com.android.providers.calendar.CalendarDatabaseHelper.Views;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
+import android.database.DatabaseUtils;
 import android.database.sqlite.SQLiteDatabase;
 import android.net.Uri;
 import android.os.Build;
@@ -110,6 +112,13 @@ public class CalendarAlarmManager {
     /** 24 hours - 15 minutes. */
     static final long NEXT_ALARM_CHECK_TIME_MS = DateUtils.DAY_IN_MILLIS -
             (15 * DateUtils.MINUTE_IN_MILLIS);
+
+    /**
+     * Droiduin: the request code of the rescan alarm ({@link #scheduleRescanLocked}). AOSP's
+     * CalendarReceiver used it for its repeating 6-hourly check, which this replaces (setting
+     * or canceling it also drops such a check left by an earlier version).
+     */
+    private static final int RESCAN_REQUEST_CODE = 100;
 
     /**
      * Used for tracking if the next alarm is already scheduled
@@ -273,8 +282,19 @@ public class CalendarAlarmManager {
         String selectArg[] = new String[] { Long.toString(
                 currentMillis - CLEAR_OLD_ALARM_THRESHOLD) };
 
+        // Droiduin: the reminder alarms of the alerts going (their reminder, event or calendar
+        // was removed or changed) are canceled, so none stays set for nothing; AOSP leaves
+        // them to fire and be ignored.
+        final long[] staleAlarms = futureAlarmTimes(db, selectArg[0], currentMillis);
         int rowsDeleted = db.delete(
                 CalendarAlerts.TABLE_NAME, INVALID_CALENDARALERTS_SELECTOR, selectArg);
+        for (long alarmTime : staleAlarms) {
+            if (DatabaseUtils.queryNumEntries(db, Tables.CALENDAR_ALERTS,
+                    CalendarAlerts.ALARM_TIME + "=?",
+                    new String[] {Long.toString(alarmTime)}) == 0) {
+                cancelReminderAlarm(alarmTime);
+            }
+        }
 
         long nextAlarmTime = end;
         final ContentResolver resolver = mContext.getContentResolver();
@@ -452,9 +472,91 @@ public class CalendarAlarmManager {
             alarmScheduled = true;
         }
 
-        // No event alarm is scheduled, check again in 24 hours - 15
-        // minutes.
-        // We have a repeated alarm to check the next even every N hours, so nothing to do here.
+        // Droiduin: with no reminder alarm ahead, one rescan alarm for the reminders beyond
+        // the window, none when there are none (AOSP checks every 6 hours from boot instead).
+        scheduleRescanLocked(db, currentMillis, end, localOffset,
+                alarmScheduled || tmpAlarmTime != -1);
+    }
+
+    /**
+     * Droiduin: the distinct future alarm times of the CalendarAlerts rows that
+     * {@link #INVALID_CALENDARALERTS_SELECTOR} picks ({@code clearUpTo} its argument).
+     */
+    private static long[] futureAlarmTimes(SQLiteDatabase db, String clearUpTo, long now) {
+        try (Cursor c = db.rawQuery("SELECT DISTINCT " + CalendarAlerts.ALARM_TIME + " FROM "
+                + Tables.CALENDAR_ALERTS + " WHERE " + INVALID_CALENDARALERTS_SELECTOR + " AND "
+                + CalendarAlerts.ALARM_TIME + ">?", new String[] {clearUpTo, Long.toString(now)})) {
+            long[] times = new long[c.getCount()];
+            for (int i = 0; c.moveToNext(); i++) {
+                times[i] = c.getLong(0);
+            }
+            return times;
+        }
+    }
+
+    /**
+     * Droiduin: cancels the reminder alarm {@link CalendarAlerts#scheduleAlarm} set for
+     * {@code alarmTime}, if one is set.
+     */
+    private void cancelReminderAlarm(long alarmTime) {
+        Intent intent = new Intent(CalendarContract.ACTION_EVENT_REMINDER);
+        intent.setData(ContentUris.withAppendedId(CalendarContract.CONTENT_URI, alarmTime));
+        PendingIntent pending = PendingIntent.getBroadcast(mContext, 0, intent,
+                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+        if (pending != null) {
+            cancel(pending);
+            pending.cancel();
+        }
+    }
+
+    /**
+     * Droiduin, in place of AOSP's repeating check: sets one exact alarm to look again for
+     * reminders when some lie beyond this pass's window ({@code end}) and no reminder alarm
+     * is ahead ({@code alarmAhead}: the next reminder alarm looks again when it fires), and
+     * cancels it otherwise. It falls at the latest time whose window still holds the next
+     * one-time event's reminder; with recurring events with reminders that go on past the
+     * window, at its end ({@link #NEXT_ALARM_CHECK_TIME_MS} from now, as AOSP's own
+     * fallback), since their instances are expanded only a window at a time.
+     */
+    private void scheduleRescanLocked(SQLiteDatabase db, long currentMillis, long end,
+            long localOffset, boolean alarmAhead) {
+        long next = -1;
+        if (!alarmAhead) {
+            String alarm = "((CASE WHEN e." + Events.ALL_DAY + "=1 THEN e." + Events.DTSTART
+                    + "-(" + localOffset + ") ELSE e." + Events.DTSTART + " END)-r."
+                    + Reminders.MINUTES + "*" + DateUtils.MINUTE_IN_MILLIS + ")";
+            String once = "(IFNULL(e." + Events.RRULE + ",'')='' AND IFNULL(e." + Events.RDATE
+                    + ",'')='')";
+            String query = "SELECT MIN(CASE WHEN " + once + " THEN " + alarm + " ELSE MAX("
+                    + alarm + "," + end + ") END) FROM " + Views.EVENTS + " AS e INNER JOIN "
+                    + Tables.REMINDERS + " AS r ON (r." + Reminders.EVENT_ID + "=e." + Events._ID
+                    + ") WHERE e." + Calendars.VISIBLE + "=1 AND e." + Events.DELETED + "=0"
+                    + " AND r." + Reminders.METHOD + "=" + Reminders.METHOD_ALERT
+                    + " AND (CASE WHEN " + once + " THEN " + alarm + ">" + end
+                    + " ELSE IFNULL(e." + Events.LAST_DATE + "," + end + "+1)>" + end + " END)";
+            try (Cursor c = db.rawQuery(query, null)) {
+                if (c.moveToFirst() && !c.isNull(0)) {
+                    next = Math.max(currentMillis + NEXT_ALARM_CHECK_TIME_MS,
+                            c.getLong(0) - NEXT_ALARM_CHECK_TIME_MS);
+                }
+            }
+        }
+        Intent intent = getCheckNextAlarmIntent(mContext, false);
+        if (next == -1) {
+            PendingIntent pending = PendingIntent.getBroadcast(mContext, RESCAN_REQUEST_CODE,
+                    intent, PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+            if (pending != null) {
+                cancel(pending);
+                pending.cancel();
+            }
+            return;
+        }
+        if (Log.isLoggable(CalendarProvider2.TAG, Log.DEBUG)) {
+            Log.d(CalendarProvider2.TAG, "rescan at " + next);
+        }
+        setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, PendingIntent.getBroadcast(
+                mContext, RESCAN_REQUEST_CODE, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
     }
 
     /**

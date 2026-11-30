@@ -12,7 +12,8 @@
 #   read permission, writes are refused (no WRITE_CALENDAR), the database file is out of its reach, and it
 #   observes the events URI;
 # - calendar-a creates its local calendar as sync adapter, a daily event with an exception
-#   date, an event due in 80 s with a one-minute reminder (hasAlarm set), an extended
+#   date, an event due in 80 s and again a day later with a one-minute reminder (hasAlarm
+#   set), an extended
 #   property (refused unless as the sync adapter), and reads the event back as an entity
 #   (EventsEntity's iterator, with its extended property);
 # - calendar-b's observer hears the change (Calendar Storage notifies its root URI) and it
@@ -24,8 +25,15 @@
 #   the alert, and wakes calendar-a, which no longer runs, in the background
 #   (FLAG_RECEIVER_INCLUDE_BACKGROUND). Calendar Storage, started cold for it, sets the
 #   reminder again (AOSP's rescheduleMissedAlarms: no app marked the alert fired), so it may
-#   come twice, as on a phone whose Calendar Storage process had been killed;
+#   come twice, as on a phone whose Calendar Storage process had been killed. Calendar
+#   Storage sets one wall-clock alarm, at the reminder's time, and after it fired the next
+#   day's (no periodic check). Its alarms' broadcasts are ordered, as on Android, so its
+#   receiver's setResultCode logs no error;
 # - with its calendar permission denied, calendar-b is refused reads;
+# - calendar-a, run again, deletes the reminder: Calendar Storage cancels the next day's alarm
+#   and the broker exits idle (it stays while any alarm is set);
+# - BOOT_COMPLETED (`droiduin boot-completed`) starts Calendar Storage, which looks for
+#   reminders and, with none left, sets no alarm (no periodic check): the broker exits idle;
 # - the database is the provider's own, under the prefix;
 # - Calendar Storage can't be uninstalled while calendar-b needs it; uninstalling the last
 #   app needing it keeps it, holding events, when nobody can be asked, and says how to remove
@@ -36,6 +44,8 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
+# Detailed logs: the broker logs the alarms it is given.
+export DROIDUIN_VERBOSE=1
 # Apps the broker starts inherit its environment: never a window on the desktop.
 unset WAYLAND_DISPLAY DISPLAY
 [ -f target/framework/framework.jar ] || sh framework/build.sh
@@ -80,6 +90,25 @@ once() {
         off) awk '!seen[$0]++' ;;
         *) cat ;;
     esac
+}
+# The pid of this prefix's broker, if it runs.
+broker() {
+    for p in /proc/[0-9]*; do
+        [ "$(cat "$p/comm" 2> /dev/null)" = droiduin-system ] &&
+            tr '\0' '\n' < "$p/environ" 2> /dev/null | grep -qxF "DROIDUIN_ROOT=$DROIDUIN_ROOT" &&
+            echo "${p#/proc/}"
+    done
+    return 0
+}
+# check_no_alarm <name>: the broker exits (10 s after the last app went, unless an alarm is set).
+check_no_alarm() {
+    for _ in $(seq 180); do
+        [ -n "$(broker)" ] || return 0
+        sleep 0.5
+    done
+    echo "FAIL: $1: droiduin-system still runs (an alarm is set)" >&2
+    grep 'sets an alarm' "$DROIDUIN_ROOT/log/droiduin-system.log" >&2 || true
+    fail=1
 }
 
 storages() {
@@ -129,7 +158,8 @@ D/CalB: ready" "$(grep -e '^D/CalB: storage' -e '^D/CalB: ready' "$t/b-$caching.
         exit 1
     }
     check "$caching: calendar-a" "D/CalA: wrote calendar=true events=true,true hasAlarm=1 extended=IllegalArgumentException,true entity=Standup,1
-D/CalA: done" "$(grep '^D/CalA: ' "$t/a-$caching.log")"
+D/CalA: done" "$(grep '^D/CalA: ' "$t/a-$caching.log" | grep -v '^D/CalA: alarm')"
+    alarm=$(sed -n 's/^D\/CalA: alarm //p' "$t/a-$caching.log")
 
     for _ in $(seq 240); do
         kill -0 "$bpid" 2> /dev/null || break
@@ -156,8 +186,17 @@ D/CalB: done" "$(grep -e '^D/CalB: observed' -e '^D/CalB: broadcast' -e '^D/CalB
     done
     # A second reminder would follow within moments.
     [ "$caching" = off ] || sleep 2
+    # Its alarms' broadcasts are ordered, as on Android: its receiver's result is no error.
+    check "$caching: no result error" "" "$(grep -h 'non-ordered broadcast' \
+        "$DROIDUIN_ROOT"/log/com.android.providers.calendar.log* 2> /dev/null)"
     check "$caching: calendar-a woken" "D/CalA: reminder android.intent.action.EVENT_REMINDER com.android.calendar alarmTime=true" \
         "$(grep '^D/CalA: reminder' "$alog" 2> /dev/null | once)"
+
+    # Calendar Storage's wall-clock alarms: the reminder's, then, once it fired, the next day's.
+    syslog=$DROIDUIN_ROOT/log/droiduin-system.log
+    check "$caching: reminder alarms" "$alarm
+$((alarm + 86400000))" "$(sed -n 's/^.* com.android.providers.calendar sets an alarm at \([0-9]*\) (wall clock.*/\1/p' \
+        "$syslog" | awk '!seen[$0]++')"
 }
 
 reminder_flow on
@@ -169,6 +208,30 @@ timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
     com.example.calendar.b > "$t/b-denied.log" 2>&1 || true
 check "denied" "D/CalB: storage enabled=true system=true privileged=true own=false read=SecurityException" \
     "$(grep '^D/CalB: ' "$t/b-denied.log")"
+
+# The reminder deleted: its next alarm goes with it.
+timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
+    com.example.calendar.a > "$t/a-delete.log" 2>&1 || true
+# (calendar-a may still run, woken by a reminder: its log is then the prefix's.)
+for _ in $(seq 60); do
+    grep -q '^D/CalA: deleted' "$t/a-delete.log" "$alog"* 2> /dev/null && break
+    sleep 0.5
+done
+check "delete" "D/CalA: deleted reminders=1" "$(grep -h '^D/CalA: deleted' "$t/a-delete.log" "$alog"* 2> /dev/null)"
+check_no_alarm "reminder deleted"
+
+# BOOT_COMPLETED with no reminder: Calendar Storage's pass (its elapsed-clock alarm a few
+# seconds out) sets no other alarm.
+seen=$(wc -l < "$syslog")
+# (The broker it starts starts Calendar Storage with this framework.)
+DROIDUIN_FRAMEWORK=$PWD/target/framework $d boot-completed
+for _ in $(seq 120); do
+    tail -n +$((seen + 1)) "$syslog" | grep -q 'com.android.providers.calendar sets an alarm' && break
+    sleep 0.5
+done
+check_no_alarm "no reminder at boot"
+check "boot" "elapsed" "$(tail -n +$((seen + 1)) "$syslog" |
+    sed -n 's/^.* com.android.providers.calendar sets an alarm at [0-9]* (\([a-z]*\) clock.*/\1/p')"
 
 db=$DROIDUIN_ROOT/data/data/com.android.providers.calendar/databases/calendar.db
 [ -s "$db" ] || { echo "FAIL: no Calendar Storage database at $db" >&2; fail=1; }
