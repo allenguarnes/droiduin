@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Derived from AOSP frameworks/base/core/java/android/widget/TextView.java @ android-15.0.0_r36 (text appearance attributes and their reading and applying, typeface from attributes, the layout core: makeNewLayout, makeSingleLayout, onMeasure, getDesiredHeight, checkForRelayout, hint layout, layout alignment, text direction, vertical offsets, baseline, onDraw's clip and offsets; bringPointIntoView, extended paddings, ems widths, baseline heights, search results, moveCursorToVisibleOffset, setExtractedText, isSuggestionsEnabled; the editor hooks: onTouchEvent, performLongClick, the context menu, isFromPrimePointer, showUIForTouchScreen, the selection and clipboard capability checks, isPositionVisible and the coordinate helpers)
+// Derived from AOSP frameworks/base/core/java/android/widget/TextView.java @ android-15.0.0_r36 (text appearance attributes and their reading and applying, typeface from attributes, the layout core: makeNewLayout, makeSingleLayout, onMeasure, getDesiredHeight, checkForRelayout, hint layout, layout alignment, text direction, vertical offsets, baseline, onDraw's clip and offsets; bringPointIntoView, extended paddings, ems widths, baseline heights, search results, moveCursorToVisibleOffset, setExtractedText, isSuggestionsEnabled; the editor hooks: onTouchEvent, performLongClick, the context menu, isFromPrimePointer, showUIForTouchScreen, the selection and clipboard capability checks, isPositionVisible and the coordinate helpers; the Enter handling of doKeyDown/onKeyUp, shouldAdvanceFocusOnEnter, getActionIdForEnterEvent, setInputType's single-line rule)
 
 package android.widget;
 

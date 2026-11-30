@@ -38,6 +38,14 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/content/SyncContext.java                   frameworks/base core/java/android/content/SyncContext.java
   framework/src/android/content/RestrictionEntry.java              frameworks/base core/java/android/content/RestrictionEntry.java
   framework/src/android/content/RestrictionsManager.java           frameworks/base core/java/android/content/RestrictionsManager.java, services/restrictions/java/com/android/server/restrictions/RestrictionsManagerService.java
+  framework/src/android/media/session/MediaSessionManager.java    frameworks/base media/java/android/media/session/MediaSessionManager.java, services/core/java/com/android/server/media/MediaSessionService.java
+  framework/src/android/os/DropBoxManager.java                     frameworks/base core/java/android/os/DropBoxManager.java, services/core/java/com/android/server/DropBoxManagerService.java
+  framework/src/android/media/projection/MediaProjectionManager.java  frameworks/base media/java/android/media/projection/MediaProjectionManager.java
+  framework/src/android/media/projection/MediaProjectionConfig.java   frameworks/base media/java/android/media/projection/MediaProjectionConfig.java
+  framework/src/android/view/textservice/TextServicesManager.java  frameworks/base core/java/android/view/textservice/TextServicesManager.java, services/core/java/com/android/server/textservices/TextServicesManagerService.java
+  framework/src/android/view/textservice/SpellCheckerSession.java  frameworks/base core/java/android/view/textservice/SpellCheckerSession.java
+  framework/src/android/companion/virtual/VirtualDeviceManager.java  frameworks/base core/java/android/companion/virtual/VirtualDeviceManager.java
+  framework/src/android/app/GameManager.java                       frameworks/base core/java/android/app/GameManager.java, services/core/java/com/android/server/app/GameManagerService.java
   framework/src/android/os/Looper.java                      frameworks/base core/java/android/os/Looper.java
   framework/src/android/os/Handler.java                     frameworks/base core/java/android/os/Handler.java
   framework/src/android/os/Message.java                     frameworks/base core/java/android/os/Message.java
