@@ -183,7 +183,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     /** The {@link #setActionBar} toolbar's bar, else the window decor's (null without one). */
     public android.app.ActionBar getActionBar() {
-        return mActionBar != null ? mActionBar : mWindow.getWindowActionBar();
+        // Cast through Object: returning the ToolbarActionBar as an ActionBar would have the
+        // verifier load both (and the AOT recording link them) for every app, bar or not.
+        return mActionBar != null
+                ? (android.app.ActionBar) (Object) mActionBar : mWindow.getWindowActionBar();
     }
     public final android.app.Application getApplication() {
         return mApplication;

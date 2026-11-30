@@ -389,9 +389,17 @@ public final class DecorView extends FrameLayout {
         return startActionMode(this, callback, type);
     }
 
+    /*
+     * The action mode classes (StandaloneActionMode, FloatingActionMode, ActionBarContextView
+     * and the menus they reach) are cast through Object where they become ActionModes,
+     * Callback2s or Views: checking them against those types would have the verifier load
+     * them all when DecorView links, and the AOT recording link them in turn, for every app,
+     * action modes or not.
+     */
     private ActionMode startActionMode(View originatingView, ActionMode.Callback callback,
             int type) {
-        ActionMode.Callback2 wrappedCallback = new ActionModeCallback2Wrapper(callback);
+        ActionMode.Callback2 wrappedCallback =
+                (ActionMode.Callback2) (Object) new ActionModeCallback2Wrapper(callback);
         ActionMode mode = null;
         if (mWindow.getCallback() != null) {
             try {
@@ -515,7 +523,7 @@ public final class DecorView extends FrameLayout {
                                 "actionModePopupWindowStyle"));
                 mPrimaryActionModePopup.setWindowLayoutType(
                         WindowManager.LayoutParams.TYPE_APPLICATION);
-                mPrimaryActionModePopup.setContentView(mPrimaryActionModeView);
+                mPrimaryActionModePopup.setContentView((View) (Object) mPrimaryActionModeView);
                 mPrimaryActionModePopup.setWidth(LayoutParams.MATCH_PARENT);
 
                 actionBarContext.getTheme().resolveAttribute(
@@ -564,10 +572,9 @@ public final class DecorView extends FrameLayout {
         }
         if (mPrimaryActionModeView != null) {
             mPrimaryActionModeView.killMode();
-            ActionMode mode = new StandaloneActionMode(
+            return (ActionMode) (Object) new StandaloneActionMode(
                     mPrimaryActionModeView.getContext(), mPrimaryActionModeView,
                     callback, mPrimaryActionModePopup == null);
-            return mode;
         }
         return null;
     }
@@ -634,7 +641,7 @@ public final class DecorView extends FrameLayout {
                     return true;
                 }
             };
-        return mode;
+        return (ActionMode) (Object) mode;
     }
 
     private void setHandledFloatingActionMode(ActionMode mode) {
