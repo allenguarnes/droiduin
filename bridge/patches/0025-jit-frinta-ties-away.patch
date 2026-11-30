@@ -74,7 +74,7 @@ Reason: Lite and heavy JIT: FRINTA and FCVTAS/FCVTAU add copysign(pred(0.5), x) 
        GenRaw<x86_64::PshufdXRegXRegImm>(half.machine_reg(), half.machine_reg(), int8_t{0x00});
        GenRaw<x86_64::PorXRegXReg>(sign.machine_reg(), half.machine_reg());
        // gate = (|x| < 2^23) ? all-ones : 0, via thresh > |x| (signed PCMPGTD).
-@@ -12364,7 +12364,7 @@ void HeavyOptimizerFrontend::AdvSimdScalarTwoRegMiscLowering(const Decoder::AdvS
+@@ -12364,7 +12364,7 @@ void HeavyOptimizerFrontend::AdvSimdScalarTwoRegMisc(const Decoder::AdvSimdScala
      GenRaw<x86_64::PcmpeqdXRegXReg>(copysign.machine_reg(), copysign.machine_reg());
      GenRaw<x86_64::PslldXRegImm>(copysign.machine_reg(), int8_t{31});        // 0x80000000
      GenRaw<x86_64::PandXRegXReg>(copysign.machine_reg(), xn.machine_reg());  // sign bit
