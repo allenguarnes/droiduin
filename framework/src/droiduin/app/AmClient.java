@@ -82,6 +82,11 @@ public final class AmClient {
     static final int REGISTER_OBSERVER = 42;
     static final int UNREGISTER_OBSERVER = 43;
     static final int NOTIFY_CHANGE = 44;
+    // The alarm manager (crates/system/src/broker/am/alarms.rs).
+    static final int ALARM_SET = 45;
+    static final int ALARM_CANCEL = 46;
+    static final int NEXT_ALARM_CLOCK = 47;
+    // 48: BOOT_COMPLETED, the system's alone.
 
     // Its calls to an application thread...
     static final int SCHEDULE_START_SERVICE = 1;
@@ -655,5 +660,61 @@ public final class AmClient {
         Parcel p = Parcel.obtain();
         p.writeStrongBinder(token);
         return callInt(PENDING_CANCEL, p, RESULT_OK) != RESULT_DENIED;
+    }
+
+    // ---- Alarms (crates/system/src/broker/am/alarms.rs) ----
+
+    /**
+     * Sets an alarm in droiduin-system for the PendingIntent record {@code operation} (an
+     * alarm clock's show intent {@code show}, if {@code clock}): the status;
+     * {@code RESULT_NOT_FOUND} when the broker keeps no record of it, or can't be reached.
+     */
+    public static int setAlarm(IBinder operation, int type, long trigger, long interval,
+            boolean clock, IBinder show) {
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(operation);
+        p.writeInt(type);
+        p.writeLong(trigger);
+        p.writeLong(interval);
+        p.writeInt(clock ? 1 : 0);
+        if (clock) {
+            p.writeStrongBinder(show);
+        }
+        return callInt(ALARM_SET, p, RESULT_NOT_FOUND);
+    }
+
+    /**
+     * Cancels this app's alarms in droiduin-system for the record {@code operation}, all of
+     * them for null; false when it can't be reached.
+     */
+    public static boolean cancelAlarm(IBinder operation) {
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(operation);
+        return callInt(ALARM_CANCEL, p, RESULT_FAILED) != RESULT_FAILED;
+    }
+
+    /**
+     * The earliest alarm clock droiduin-system holds, of any app: its trigger time and show
+     * intent (null for none); null for no alarm clock, or no broker.
+     */
+    public static Object[] nextAlarmClock() {
+        Parcel p = Parcel.obtain();
+        try {
+            Parcel reply = call(NEXT_ALARM_CLOCK, p);
+            try {
+                if (reply.readInt() != 1) {
+                    return null;
+                }
+                long trigger = reply.readLong();
+                return new Object[] {trigger,
+                        android.app.PendingIntent.readPendingIntentOrNullFromParcel(reply)};
+            } finally {
+                reply.recycle();
+            }
+        } catch (RemoteException | RuntimeException e) {
+            return null;
+        } finally {
+            p.recycle();
+        }
     }
 }

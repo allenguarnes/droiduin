@@ -1,0 +1,72 @@
+package com.example.alarms;
+
+import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.util.Log;
+
+/**
+ * First run: sets alarms with broadcast PendingIntents to {@link Fired} (A on the wall clock,
+ * B and C on the elapsed clock) and an alarm clock, then exits. Second run, a new process:
+ * finds the records the first one made (droiduin-system keeps them for the alarms), cancels C
+ * and the alarm clock through equal PendingIntents made anew, and exits. A and B fire later,
+ * into a process started for them.
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "Alarms";
+    /** Wall-clock alarm A, elapsed alarms B and C (canceled), ms after the first run. */
+    static final long A = 25_000;
+    static final long B = 27_000;
+    static final long C = 29_000;
+    static final long CLOCK = 3_600_000;
+
+    /** Set in this process's activity: a receiver in a process started for it sees false. */
+    static boolean sStarted;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        sStarted = true;
+        SharedPreferences prefs = getSharedPreferences("runs", MODE_PRIVATE);
+        int run = prefs.getInt("run", 0) + 1;
+        prefs.edit().putInt("run", run).commit();
+        AlarmManager am = getSystemService(AlarmManager.class);
+        long now = System.currentTimeMillis();
+        long up = SystemClock.elapsedRealtime();
+        if (run == 1) {
+            am.set(AlarmManager.RTC, now + A, fire("A", 0));
+            am.setExact(AlarmManager.ELAPSED_REALTIME, up + B, fire("B", 0));
+            am.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, up + C,
+                    fire("C", 0));
+            AlarmManager.AlarmClockInfo info =
+                    new AlarmManager.AlarmClockInfo(now + CLOCK, show());
+            am.setAlarmClock(info, fire("clock", 0));
+            AlarmManager.AlarmClockInfo next = am.getNextAlarmClock();
+            Log.d(TAG, "set next=" + (next != null && next.getTriggerTime() == now + CLOCK)
+                    + " show=" + (next != null && show().equals(next.getShowIntent())));
+        } else {
+            Log.d(TAG, "found A=" + (fire("A", PendingIntent.FLAG_NO_CREATE) != null)
+                    + " C=" + (fire("C", PendingIntent.FLAG_NO_CREATE) != null)
+                    + " none=" + (fire("none", PendingIntent.FLAG_NO_CREATE) != null));
+            am.cancel(fire("C", 0));
+            am.cancel(fire("clock", 0));
+            Log.d(TAG, "canceled next=" + am.getNextAlarmClock());
+        }
+        finish();
+    }
+
+    private PendingIntent fire(String which, int flags) {
+        Intent intent = new Intent(this, Fired.class).setAction("com.example.alarms." + which)
+                .putExtra("which", which);
+        return PendingIntent.getBroadcast(this, 0, intent, PendingIntent.FLAG_IMMUTABLE | flags);
+    }
+
+    private PendingIntent show() {
+        return PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
+                PendingIntent.FLAG_IMMUTABLE);
+    }
+}

@@ -47,6 +47,7 @@ use std::{
     os::fd::{AsFd, BorrowedFd, OwnedFd},
 };
 
+pub(crate) use am::alarms::ALARM_TIMER;
 use rustix::{
     event::epoll,
     net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags},
@@ -173,8 +174,8 @@ impl Broker {
         }
     }
 
-    /// No app is connected (nothing can be in flight, no service is registered) and none
-    /// the broker started is still coming.
+    /// No app is connected (nothing can be in flight, no service is registered), none the
+    /// broker started is still coming and no alarm is set.
     pub fn idle(&self) -> bool {
         self.conns.len() == 0 && !self.am.waiting()
     }
@@ -187,6 +188,12 @@ impl Broker {
     /// Fails what timed out by `now`.
     pub fn expire(&mut self, now: std::time::Instant) {
         self.am_expire(now);
+    }
+
+    /// An alarm timer ([`ALARM_TIMER`]) fired: sends the alarms due.
+    pub fn alarms_due(&mut self) {
+        self.am_alarms_due();
+        self.reap();
     }
 
     pub fn stats(&self) -> Stats {

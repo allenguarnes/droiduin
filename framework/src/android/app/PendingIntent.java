@@ -365,9 +365,10 @@ public final class PendingIntent implements android.os.Parcelable {
                     break;
                 }
             }
-            if ((flags & FLAG_NO_CREATE) != 0 && existing == null && kind != KIND_RESULT
-                    && android.os.ServiceManager.isConnected()) {
-                // One this app made in an earlier process may live on in droiduin-system.
+            if ((flags & FLAG_NO_CREATE) != 0 && existing == null && kind != KIND_RESULT) {
+                // One this app made in an earlier process may live on in droiduin-system (an
+                // alarm's, which apps look up this way after a restart): asked, connecting
+                // to it on first use.
                 android.os.IBinder token = droiduin.app.AmClient.registerPending(kind,
                         requestCode, flags, copies);
                 return token != null ? new PendingIntent(token) : null;
@@ -456,6 +457,34 @@ public final class PendingIntent implements android.os.Parcelable {
             sByRecord.put(record, this);
         }
         return record;
+    }
+
+    /**
+     * The token droiduin-system knows this one by, for the alarm manager: its record's
+     * (registered now if {@code create}, else only looked up), or another process's token as
+     * it came. Null when there is none: no broker, one from {@code createPendingResult}, a
+     * canceled one, or (not creating) no record.
+     */
+    android.os.IBinder alarmToken(boolean create) {
+        android.content.Intent[] intents;
+        synchronized (sAll) {
+            if (!(mToken instanceof Token)) {
+                return mToken;
+            }
+            if (mKind == KIND_RESULT || mCanceled) {
+                return null;
+            }
+            if (mRecord != null && mRecord.isBinderAlive()) {
+                return mRecord;
+            }
+            intents = mIntents;
+        }
+        if (create) {
+            android.os.IBinder token = remoteToken();
+            return token == mToken ? null : token;
+        }
+        return droiduin.app.AmClient.registerPending(mKind, mRequestCode,
+                mFlags | FLAG_NO_CREATE, intents);
     }
 
     /** A PendingIntent of another app, by its token. */

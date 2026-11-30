@@ -10,8 +10,9 @@
 //! Resource use: one thread, blocked in `epoll_wait` with no timeout while apps are
 //! connected (or until the activity manager's next deadline: an app start or a receiver
 //! timing out); frames are read into one reused buffer and forwarded without parsing parcel
-//! data, larger parcels as a descriptor. With no app connected for [`IDLE`], it exits;
-//! systemd (or the next app) starts it again on the next connection.
+//! data, larger parcels as a descriptor. Apps' alarms wake it through timer descriptors in
+//! the same epoll (`broker::ALARM_TIMER`). With no app connected and no alarm set for
+//! [`IDLE`], it exits; systemd (or the next app) starts it again on the next connection.
 //!
 //! It also exits once its socket's path no longer leads to it ([`SocketWatch`]): the runtime
 //! directory was removed (a test's, or the session's at logout), or another broker listens
@@ -45,7 +46,7 @@ use rustix::{
 };
 use system::client;
 
-use crate::broker::{Broker, Id};
+use crate::broker::{ALARM_TIMER, Broker, Id};
 
 /// How long the broker lingers with no app connected.
 const IDLE: Duration = Duration::from_secs(10);
@@ -144,6 +145,10 @@ fn run() -> io::Result<()> {
             let data = event.data.u64();
             if data == LISTENER {
                 accept(&listener, &mut broker, me);
+                continue;
+            }
+            if data == ALARM_TIMER {
+                broker.alarms_due();
                 continue;
             }
             if data == SOCKET_WATCH {

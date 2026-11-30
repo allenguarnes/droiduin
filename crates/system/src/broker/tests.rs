@@ -543,6 +543,11 @@ impl Data {
         self
     }
 
+    fn long(mut self, v: i64) -> Data {
+        self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+
     fn string(self, s: Option<&str>) -> Data {
         let Some(s) = s else { return self.int(-1) };
         let units: Vec<u16> = s.encode_utf16().collect();
@@ -1497,4 +1502,163 @@ fn a_grant_never_widens() {
     assert!(may_read(&mut b, "content://com.p.notes/n/2/a"));
     assert!(!may_read(&mut b, "content://com.p.notes/n/20"));
     assert!(!may_read(&mut b, "content://com.p.notes/n/2/../1x"));
+}
+
+// `AlarmManager` types.
+const RTC: i32 = 1;
+const ELAPSED: i32 = 3;
+
+/// `app` sets an alarm of `kind` at `trigger` (repeating every `interval` ms) for the record
+/// it holds as `token`; `clock`: an alarm clock, with its show intent's handle: the status.
+fn set_alarm(
+    b: &mut Broker,
+    app: &App,
+    token: u32,
+    (kind, trigger, interval): (i32, i64, i64),
+    clock: Option<Option<u32>>,
+) -> i32 {
+    let mut objects = vec![handle(token)];
+    let mut d = Data::default()
+        .int(0)
+        .int(kind)
+        .long(trigger)
+        .long(interval);
+    d = match clock {
+        None => d.int(0),
+        Some(None) => d.int(1).int(-1),
+        Some(Some(show)) => {
+            objects.push(handle(show));
+            d.int(1).int(1)
+        }
+    };
+    am_call(b, app, system::am::ALARM_SET, &objects, &d.0).0
+}
+
+fn cancel_alarm(b: &mut Broker, app: &App, token: u32) -> i32 {
+    am_call(
+        b,
+        app,
+        system::am::ALARM_CANCEL,
+        &[handle(token)],
+        &Data::default().int(0).0,
+    )
+    .0
+}
+
+#[test]
+fn alarms_outlive_their_setter_and_cancel_by_record() {
+    let mut b = broker();
+    let first = app(&mut b, 10_001, "com.c");
+    let (_, token) = register(&mut b, &first, "A", 0, b"x");
+    let later = (ELAPSED, i64::MAX / 2, 0);
+    assert_eq!(set_alarm(&mut b, &first, token, later, None), 0);
+    // Set again: one alarm, replaced.
+    assert_eq!(set_alarm(&mut b, &first, token, later, None), 0);
+    b.close(first.conn);
+    // The alarm holds the record, and the broker stays for it.
+    assert_eq!(b.stats().nodes, 1);
+    assert!(!b.idle());
+    // A later process finds the same record and cancels the alarm; another app can't.
+    let next = app(&mut b, 10_001, "com.c");
+    let (status, again) = register(&mut b, &next, "A", NO_CREATE, b"");
+    assert_eq!(status, 0);
+    let other = app(&mut b, 10_002, "com.o");
+    let to_other = share(&mut b, &other, 5, "svc", &next, "com.o");
+    pump(
+        &mut b,
+        &next,
+        call(to_other, 1, 1, 0),
+        &[handle(again)],
+        &[],
+    );
+    let (_, objects, _) = take(&other);
+    assert_eq!(cancel_alarm(&mut b, &other, objects[0].value as u32), 0);
+    b.close(other.conn);
+    b.close(next.conn);
+    assert_eq!(b.stats().nodes, 1, "the alarm still holds the record");
+    let last = app(&mut b, 10_001, "com.c");
+    let (_, again) = register(&mut b, &last, "A", NO_CREATE, b"");
+    assert_eq!(cancel_alarm(&mut b, &last, again), 0);
+    b.close(last.conn);
+    assert_eq!(b.stats().nodes, 0);
+    assert!(b.idle());
+}
+
+#[test]
+fn due_alarms_send_their_record_to_the_creators_process() {
+    let mut b = broker();
+    b.am.install(vec![("com.c", 10_001, system::index::Index::default())]);
+    let creator = app(&mut b, 10_001, "com.c");
+    attach(&mut b, &creator, 77);
+    let (_, once) = register(&mut b, &creator, "A", 0, b"");
+    let (_, every) = register(&mut b, &creator, "B", 0, b"");
+    assert_eq!(set_alarm(&mut b, &creator, once, (ELAPSED, 0, 0), None), 0);
+    assert_eq!(set_alarm(&mut b, &creator, every, (RTC, 0, 1), None), 0);
+    b.alarms_due();
+    for _ in 0..2 {
+        let (h, _, data) = take(&creator);
+        assert_eq!((h.kind, h.code, h.aux), (protocol::TRANSACTION, 8, 77));
+        // SCHEDULE_SEND_PENDING: the broadcast kind first.
+        assert_eq!(i32::from_le_bytes(data[..4].try_into().unwrap()), 2);
+    }
+    assert!(try_take(&creator).is_none());
+    // The repeating one is set again, a minute on at least: nothing more is due.
+    b.alarms_due();
+    assert!(try_take(&creator).is_none());
+    // Canceling the record drops its alarm.
+    let cancel = Data::default().int(0);
+    am_call(
+        &mut b,
+        &creator,
+        am::PENDING_CANCEL,
+        &[handle(every)],
+        &cancel.0,
+    );
+    b.close(creator.conn);
+    assert_eq!(b.stats().nodes, 0);
+    assert!(b.idle());
+}
+
+#[test]
+fn the_next_alarm_clock_is_the_earliest_of_any_app() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    let c = app(&mut b, 10_002, "com.c");
+    let (_, alarm) = register(&mut b, &a, "A", 0, b"");
+    let (_, show) = register(&mut b, &a, "S", 0, b"");
+    let next = |b: &mut Broker| {
+        let h = Header {
+            kind: protocol::TRANSACT,
+            code: system::am::NEXT_ALARM_CLOCK,
+            txn: 3,
+            ..Header::default()
+        };
+        pump(b, &c, h, &[], &[]);
+        let (_, objects, data) = take(&c);
+        (data, objects.len())
+    };
+    assert_eq!(next(&mut b), (0i32.to_le_bytes().to_vec(), 0));
+    let at = 4_102_444_800_000; // 2100
+    let clock = (RTC, at, 0);
+    assert_eq!(set_alarm(&mut b, &a, alarm, clock, Some(Some(show))), 0);
+    let (data, objects) = next(&mut b);
+    let want = Data::default().int(1).long(at).int(0);
+    assert_eq!((data, objects), (want.0, 1));
+    assert_eq!(cancel_alarm(&mut b, &a, alarm), 0);
+    assert_eq!(next(&mut b).1, 0);
+}
+
+#[test]
+fn only_the_system_says_the_session_started() {
+    let mut b = broker();
+    let a = app(&mut b, 10_001, "com.a");
+    assert_eq!(
+        am_call(&mut b, &a, system::am::BOOT_COMPLETED, &[], &[]).0,
+        -2
+    );
+    let system = app(&mut b, 1000, "android");
+    assert_eq!(
+        am_call(&mut b, &system, system::am::BOOT_COMPLETED, &[], &[]).0,
+        0
+    );
 }

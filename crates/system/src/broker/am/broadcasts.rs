@@ -341,18 +341,55 @@ impl Broker {
             action: Some(action.to_owned()),
             ..Intent::default()
         };
+        self.am_system_send(&intent, None, false, extras);
+    }
+
+    /// `BOOT_COMPLETED()`, the system's alone: the session started, as a phone's boot.
+    /// `LOCKED_BOOT_COMPLETED`, then `BOOT_COMPLETED`, go to every app with a receiver for
+    /// them that holds `RECEIVE_BOOT_COMPLETED`, running or not, as ordered broadcasts (AOSP
+    /// `UserController`), so apps start one at a time; the two run side by side, and an app
+    /// with receivers for both gets both in one process start. The status.
+    pub(super) fn am_boot_completed(&mut self, caller: &Caller) -> Vec<u8> {
+        if caller.uid != SYSTEM_UID {
+            return Writer::new().int(RESULT_DENIED).data.clone();
+        }
+        eprintln!("I/droiduin-system: the session started: sending BOOT_COMPLETED");
+        for action in [
+            "android.intent.action.LOCKED_BOOT_COMPLETED",
+            "android.intent.action.BOOT_COMPLETED",
+        ] {
+            let intent = Intent {
+                action: Some(action.to_owned()),
+                flags: FLAG_RECEIVER_INCLUDE_BACKGROUND,
+                ..Intent::default()
+            };
+            let permission = Some("android.permission.RECEIVE_BOOT_COMPLETED");
+            self.am_system_send(&intent, permission, true, &[]);
+        }
+        Writer::new().int(RESULT_OK).data.clone()
+    }
+
+    /// Sends `intent` with string `extras` from the system to the receivers it reaches that
+    /// hold `permission`; `ordered`: one receiver at a time, with no result receiver.
+    fn am_system_send(
+        &mut self,
+        intent: &Intent,
+        permission: Option<&str>,
+        ordered: bool,
+        extras: &[(&str, &str)],
+    ) {
         let system = Caller {
             conn: Id::from_u64(u64::MAX),
             uid: SYSTEM_UID,
             package: "android".to_owned(),
         };
-        let targets = self.am_receivers_for(&system, None, &intent, None);
+        let targets = self.am_receivers_for(&system, None, intent, permission);
         if targets.is_empty() {
             return;
         }
         let mut w = Writer::new();
-        write_intent(&mut w, &intent, None);
-        write_intent_parcel(&mut w, &intent);
+        write_intent(&mut w, intent, None);
+        write_intent_parcel(&mut w, intent);
         match extras.is_empty() {
             true => w.int(-1),
             false => w.string_bundle(extras),
@@ -362,7 +399,21 @@ impl Broker {
             objects: Vec::new(),
             fds: Vec::new(),
         };
-        self.am_deliver(targets, payload, 0);
+        if !ordered {
+            self.am_deliver(targets, payload, 0);
+            return;
+        }
+        let id = self.am.broadcasts.insert(Broadcast {
+            payload,
+            targets: targets.into_iter().map(|(_, t)| t).collect(),
+            current: None,
+            ordered: true,
+            result_code: 0,
+            result_data: None,
+            result_to: None,
+            deadline: None,
+        });
+        self.am_next_receiver(id);
     }
 
     /// The receivers `intent` from process `process` (null: the main one) of `caller` goes

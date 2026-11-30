@@ -7,6 +7,7 @@
 use std::{env, io, os::fd::OwnedFd};
 
 use prefix::{Prefix, packages};
+use system::{am, parcel::Reader};
 
 /// The system's uid (`Process.SYSTEM_UID`) and package, for the host's own calls.
 const SYSTEM_UID: u32 = 1000;
@@ -41,4 +42,26 @@ pub(crate) fn open_as(prefix: &Prefix, uid: u32, package: &str) -> io::Result<Ow
     // The opener's display, for apps the broker starts for this app's activity starts.
     let env = system::client::display_env();
     system::client::open(&socket, &broker, &log, uid, package, &env).map(|(conn, _pid)| conn)
+}
+
+/// `droiduin boot-completed`: tells the prefix's broker the user's session started, so it
+/// sends `BOOT_COMPLETED` to the apps that receive it (the login unit `droiduin-boot.service`).
+pub fn boot_completed(args: &[String]) -> crate::Result<()> {
+    if !args.is_empty() {
+        return Err(crate::USAGE.into());
+    }
+    send_boot_completed(&Prefix::from_env()?)?;
+    Ok(())
+}
+
+/// Asks the broker of `prefix` (started if none runs) to send `BOOT_COMPLETED`.
+pub(crate) fn send_boot_completed(prefix: &Prefix) -> io::Result<()> {
+    let conn = open_system(prefix)?;
+    let reply = am::call(&conn, am::BOOT_COMPLETED, &[])?;
+    match Reader::new(&reply).int() {
+        Some(am::RESULT_OK) => Ok(()),
+        s => Err(io::Error::other(format!(
+            "droiduin-system refused BOOT_COMPLETED ({s:?})"
+        ))),
+    }
 }

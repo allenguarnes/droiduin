@@ -58,11 +58,12 @@
 //! The parts: `services` (start, stop, bind), `broadcasts` (registered and manifest
 //! receivers, ordered results), `providers` (content providers and URI grants),
 //! `activities` (starts and results across apps, binder owners), `background` (which apps
-//! may start activities now), `pending` (`PendingIntent` records), `accounts` (the account
-//! manager), `observers` (content observers across apps).
+//! may start activities now), `pending` (`PendingIntent` records), `alarms` (the alarm
+//! manager), `accounts` (the account manager), `observers` (content observers across apps).
 
 mod accounts;
 mod activities;
+pub(crate) mod alarms;
 mod background;
 mod broadcasts;
 mod observers;
@@ -86,8 +87,8 @@ use system::accounts::{
     AUTHENTICATORS, TOKEN_INVALIDATE,
 };
 use system::am::{
-    FIRST_ISOLATED_UID, LAST_ISOLATED_UID, NOTIFY_CHANGE, REGISTER_OBSERVER, SET_COMPONENT_STATES,
-    UNREGISTER_OBSERVER, is_isolated,
+    BOOT_COMPLETED, FIRST_ISOLATED_UID, LAST_ISOLATED_UID, NOTIFY_CHANGE, REGISTER_OBSERVER,
+    SET_COMPONENT_STATES, UNREGISTER_OBSERVER, is_isolated,
 };
 use system::parcel;
 use system::{
@@ -116,7 +117,8 @@ use system::am::{
 };
 // 25 to 34 and 38 to 40: the account manager's (`system::accounts`); 35: providers'
 // `RELEASE_PROVIDER`; 36 and 37: `background`'s; 41: `SET_COMPONENT_STATES` (package
-// restrictions, `packages`); 42 to 44: `observers`'.
+// restrictions, `packages`); 42 to 44: `observers`'; 45 to 47: `alarms`'; 48:
+// `BOOT_COMPLETED` (`broadcasts`).
 
 // Calls from it: to an application thread...
 const SCHEDULE_START_SERVICE: u32 = 1;
@@ -241,6 +243,7 @@ pub(crate) struct Am {
     grants: Vec<providers::Grant>,
     results: Table<activities::ResultTo>,
     pending: Table<pending::Record>,
+    alarms: alarms::Alarms,
     accounts: accounts::Accounts,
     /// When each package's domains were last sent for a check ([`Broker::am_check_links`]).
     link_checks: HashMap<String, Instant>,
@@ -266,6 +269,7 @@ impl Am {
             grants: Vec::new(),
             results: Table::new(),
             pending: Table::new(),
+            alarms: alarms::Alarms::default(),
             accounts: accounts::Accounts::new(),
             link_checks: HashMap::new(),
             shown: HashMap::new(),
@@ -288,9 +292,10 @@ impl Am {
         self.packages.sees(from, to)
     }
 
-    /// Whether it waits for something with no app connected (a process it started).
+    /// Whether it waits for something with no app connected: a process it started, or an
+    /// alarm (`alarms`).
     pub fn waiting(&self) -> bool {
-        self.procs.values().any(|p| p.deadline.is_some())
+        self.procs.values().any(|p| p.deadline.is_some()) || self.alarms.any()
     }
 
     /// The next time [`Broker::am_expire`] has work.
@@ -426,6 +431,13 @@ impl Broker {
             REGISTER_OBSERVER => self.am_register_observer(&caller, frame, &mut r),
             UNREGISTER_OBSERVER => self.am_unregister_observer(&caller, frame, &mut r),
             NOTIFY_CHANGE => self.am_notify_change(&caller, &mut r),
+            alarms::ALARM_SET => self.am_alarm_set(&caller, frame, &mut r),
+            alarms::ALARM_CANCEL => self.am_alarm_cancel(&caller, frame, &mut r),
+            alarms::NEXT_ALARM_CLOCK => {
+                self.am_next_alarm_clock(&caller, h.txn);
+                return Ok(());
+            }
+            BOOT_COMPLETED => Some(self.am_boot_completed(&caller)),
             _ => None,
         };
         if oneway {

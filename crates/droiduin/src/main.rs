@@ -189,6 +189,8 @@ fn main() {
         Some("aot-cache") => cds::create(&args[1..]),
         // Internal: `setup` and `run` start it in the background.
         Some("aot-base") => cds::base::create(&args[1..]),
+        // Internal: the login unit `droiduin-boot.service` runs it.
+        Some("boot-completed") => broker::boot_completed(&args[1..]),
         // Internal: `install` and `aot-cache` run helpers through it.
         Some("confine") => sandbox::confine::run(&args[1..]),
         Some("clear-data") => install::clear_data(&args[1..]),

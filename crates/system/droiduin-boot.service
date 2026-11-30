@@ -1,0 +1,14 @@
+# Installed by `droiduin setup` (which fills in the path): at login, tells droiduin-system the
+# session started, so the Android apps that receive BOOT_COMPLETED get it and set their alarms
+# again, as on a phone's boot (alarms end with the broker, as Android's with a reboot).
+[Unit]
+Description=Droiduin: BOOT_COMPLETED to Android apps at login
+Requires=droiduin-system.socket
+After=droiduin-system.socket
+
+[Service]
+Type=oneshot
+ExecStart=@BIN@/droiduin boot-completed
+
+[Install]
+WantedBy=default.target

@@ -16,9 +16,13 @@
 # - calendar-b's observer hears the change (Calendar Storage notifies its root URI) and it
 #   reads the daily event's instances of the week from the other app's data: by range, by day
 #   and by search, the exception date left out (recurrence expansion);
-# - about 20 s later, Calendar Storage's alarm fires its reminder: the EVENT_REMINDER
-#   broadcast reaches calendar-b's receiver, which reads the alert, and wakes calendar-a,
-#   which no longer runs, in the background (FLAG_RECEIVER_INCLUDE_BACKGROUND);
+# - about 20 s later, Calendar Storage's alarm, which droiduin-system keeps after Calendar
+#   Storage's process exited idle, fires its reminder: the broker starts Calendar Storage in
+#   the background, the EVENT_REMINDER broadcast reaches calendar-b's receiver, which reads
+#   the alert, and wakes calendar-a, which no longer runs, in the background
+#   (FLAG_RECEIVER_INCLUDE_BACKGROUND). Calendar Storage, started cold for it, sets the
+#   reminder again (AOSP's rescheduleMissedAlarms: no app marked the alert fired), so it may
+#   come twice, as on a phone whose Calendar Storage process had been killed;
 # - with its calendar permission denied, calendar-b is refused reads;
 # - the database is the provider's own, under the prefix.
 set -eu
@@ -39,8 +43,10 @@ mkdir -p "$t"
 export DROIDUIN_ROOT="$t/prefix" XDG_DATA_HOME="$t/xdg-data"
 # The broker's socket and the sandbox's run dirs: never the desktop's (the gate gives each
 # step its own). A short path: socket paths under it must fit in sun_path.
+own_rt=""
 if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
-    export XDG_RUNTIME_DIR="$PWD/target/cal-rt"
+    own_rt="$PWD/target/cal-rt"
+    export XDG_RUNTIME_DIR="$own_rt"
     rm -rf "$XDG_RUNTIME_DIR"
     mkdir -m 700 "$XDG_RUNTIME_DIR"
 fi
@@ -54,7 +60,9 @@ $d install --framework target/framework tests/apks/calendar-b/build/calendar-b.a
 
 fail=0
 bpid=""
-trap '[ -z "$bpid" ] || kill "$bpid" 2> /dev/null || true' EXIT
+# The broker stays while Calendar Storage's alarms are set: it exits once its runtime dir goes
+# (the gate removes its own).
+trap '[ -z "$bpid" ] || kill "$bpid" 2> /dev/null || true; [ -z "$own_rt" ] || rm -rf "$own_rt"' EXIT
 check() { # check <name> <want> <got>
     if [ "$2" != "$3" ]; then
         echo "FAIL: $1" >&2
@@ -103,7 +111,7 @@ check "calendar-b" "D/CalB: observed content://com.android.calendar self=false i
 D/CalB: broadcast android.intent.action.EVENT_REMINDER com.android.calendar alarmTime=true
 D/CalB: reminder alert=Ping,1min
 D/CalB: done" "$(grep -e '^D/CalB: observed' -e '^D/CalB: broadcast' -e '^D/CalB: reminder' \
-    -e '^D/CalB: done' -e '^D/CalB: timeout' "$t/b.log")"
+    -e '^D/CalB: done' -e '^D/CalB: timeout' "$t/b.log" | awk '!seen[$0]++')"
 
 # calendar-a, gone since, was started in the background for the reminder.
 alog=$DROIDUIN_ROOT/log/com.example.calendar.a.log
@@ -112,7 +120,7 @@ for _ in $(seq 60); do
     sleep 0.5
 done
 check "calendar-a woken" "D/CalA: reminder android.intent.action.EVENT_REMINDER com.android.calendar alarmTime=true" \
-    "$(grep '^D/CalA: reminder' "$alog" 2> /dev/null)"
+    "$(grep '^D/CalA: reminder' "$alog" 2> /dev/null | sort -u)"
 
 # Don't allow: reads are refused.
 printf '[app."com.example.calendar.b"]\ncalendar = "deny"\n' >> "$DROIDUIN_ROOT/data/system/permissions.toml"
@@ -123,9 +131,6 @@ check "denied" "D/CalB: storage enabled=true read=SecurityException" \
 
 db=$DROIDUIN_ROOT/data/data/com.android.providers.calendar/databases/calendar.db
 [ -s "$db" ] || { echo "FAIL: no Calendar Storage database at $db" >&2; fail=1; }
-
-# Calendar Storage stays while its alarms are pending: stopped here, as Force stop does.
-$d stop com.android.providers.calendar > /dev/null 2>&1 || true
 
 if [ $fail -ne 0 ]; then
     for f in "$t"/*.log "$DROIDUIN_ROOT"/log/*.log*; do

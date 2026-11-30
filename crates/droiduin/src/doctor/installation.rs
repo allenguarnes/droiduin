@@ -348,8 +348,8 @@ fn broker_units(ctx: &Context) -> Check {
     .fix(move || {
         let written = setup::broker_units(&bin);
         match written.len() {
-            2 => Ok(format!(
-                "Wrote {} and enabled droiduin-system.socket",
+            3 => Ok(format!(
+                "Wrote {} and enabled droiduin-system.socket and droiduin-boot.service",
                 names.join(", ")
             )),
             _ => Err("the units were not written".into()),

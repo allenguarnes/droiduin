@@ -2,8 +2,8 @@
 //! creator (uid and package), the kind (activity, broadcast, service, foreground service),
 //! the request code, the flags and the intents. The record's token is a binder the broker owns
 //! ([`Node::record`](crate::broker::Node)); apps hold it through handles, so a record lives
-//! while some process (or a request the broker keeps) holds it, its creator's included, and
-//! goes with the last holder, as Android forgets a `PendingIntent` nothing references. Nothing
+//! while some process (or a request or alarm the broker keeps) holds it, its creator's
+//! included, and goes with the last holder, as Android forgets a `PendingIntent` nothing references. Nothing
 //! is written to disk: records end with the broker, as Android's end with a reboot.
 //!
 //! A creator registers its `PendingIntent` when it first leaves its process
@@ -23,7 +23,8 @@
 //! A broadcast or service is handed to the creator's process
 //! ([`SCHEDULE_SEND_PENDING`](super::SCHEDULE_SEND_PENDING)), started in the background when
 //! it doesn't run, which sends it as itself, so its own receivers (registered ones included)
-//! and services get it as from itself and other apps as from it. Only the creator cancels.
+//! and services get it as from itself and other apps as from it. Only the creator cancels;
+//! canceling drops the record's alarms (`alarms`), as Android's cancel listener does.
 //! Every holder may ask the kind, flags and creator ([`PENDING_INFO`](super::PENDING_INFO)).
 
 use std::{ops::Range, os::fd::OwnedFd};
@@ -72,6 +73,9 @@ pub(crate) struct Record {
     node: Id,
     canceled: bool,
 }
+
+/// Gives the node an activity's result goes to, asked only for an activity.
+type ResultTo<'a> = &'a dyn Fn(&mut Broker) -> Option<Id>;
 
 /// A registration's kind, request code, flags, intents and where the intents' data starts.
 type Registration = (i32, i32, u32, Vec<(Intent, Range<usize>)>, usize);
@@ -232,7 +236,12 @@ impl Broker {
     }
 
     /// The record whose token is object entry `index` of `frame` (a handle `conn` holds).
-    fn am_record_of(&self, conn: Id, frame: &protocol::Frame, index: Option<usize>) -> Option<Id> {
+    pub(super) fn am_record_of(
+        &self,
+        conn: Id,
+        frame: &protocol::Frame,
+        index: Option<usize>,
+    ) -> Option<Id> {
         let o = frame.objects().nth(index?)?;
         if o.kind != protocol::HANDLE {
             return None;
@@ -269,12 +278,7 @@ impl Broker {
         if x.canceled {
             return status(RESULT_FAILED);
         }
-        let (kind, flags) = (x.kind, x.flags);
-        let creator = Caller {
-            conn: caller.conn,
-            uid: x.creator_uid,
-            package: x.creator.clone(),
-        };
+        let flags = x.flags;
         let (base, range) = x.intents[x.intents.len() - 1].clone();
         let fill = fill.filter(|_| flags & FLAG_IMMUTABLE == 0);
         let mut intent = base;
@@ -299,13 +303,57 @@ impl Broker {
                 }));
             payload.fds.extend(extra.fds);
         }
+        let result = |b: &mut Broker| b.am_node(caller.conn, frame, result_index);
+        status(self.am_pending_dispatch(
+            caller,
+            id,
+            (intent, payload),
+            permission.as_deref(),
+            (&result, request_code),
+        ))
+    }
+
+    /// Fires record `id` for `sender` as the alarm manager does: no fill-in, result or
+    /// permission. The status (`RESULT_FAILED`: canceled).
+    pub(super) fn am_pending_fire(&mut self, sender: &Caller, id: Id) -> i32 {
+        let Some(x) = self.am.pending.get(id).filter(|x| !x.canceled) else {
+            return RESULT_FAILED;
+        };
+        let (intent, range) = x.intents[x.intents.len() - 1].clone();
+        let Some(payload) = self.am_pending_copy(id, &intent, range, false) else {
+            return RESULT_FAILED;
+        };
+        self.am_pending_dispatch(sender, id, (intent, payload), None, (&|_| None, -1))
+    }
+
+    /// Delivers record `id`'s merged `intent` and its `payload` for `sender`, acting as the
+    /// creator (see the module docs); an activity's result goes to the node `result` gives,
+    /// under its request code. A one-shot record is canceled. The status.
+    fn am_pending_dispatch(
+        &mut self,
+        sender: &Caller,
+        id: Id,
+        (intent, payload): (Intent, Payload),
+        permission: Option<&str>,
+        (result, request_code): (ResultTo<'_>, i32),
+    ) -> i32 {
+        let Some(x) = self.am.pending.get(id) else {
+            self.am_release(payload);
+            return RESULT_FAILED;
+        };
+        let (kind, flags) = (x.kind, x.flags);
+        let creator = Caller {
+            conn: sender.conn,
+            uid: x.creator_uid,
+            package: x.creator.clone(),
+        };
         if flags & FLAG_ONE_SHOT != 0 {
             self.am_pending_cancel_record(id);
         }
         if crate::verbose() {
             eprintln!(
                 "I/droiduin-system: {} sends a PendingIntent of {} (kind {kind})",
-                caller.package, creator.package
+                sender.package, creator.package
             );
         }
         if kind == KIND_ACTIVITY {
@@ -313,27 +361,27 @@ impl Broker {
                 Ok(t) => t,
                 Err(s) => {
                     self.am_release(payload);
-                    return status(s);
+                    return s;
                 }
             };
-            let result_node = self.am_node(caller.conn, frame, result_index);
-            if !self.am_may_start(caller, Some(&creator.package), (&target.0, &target.1)) {
+            let result_node = result(self);
+            if !self.am_may_start(sender, Some(&creator.package), (&target.0, &target.1)) {
                 self.am_release(payload);
-                self.am_start_blocked(caller.conn, result_node, request_code);
-                return status(RESULT_OK);
+                self.am_start_blocked(sender.conn, result_node, request_code);
+                return RESULT_OK;
             }
             self.am_launch_activity(
                 &creator,
                 &intent,
                 (&target.0, &target.1),
                 payload,
-                (result_node, &caller.package),
+                (result_node, &sender.package),
                 request_code,
                 None,
             );
         } else {
             let mut head = Writer::new();
-            head.int(kind).string(permission.as_deref());
+            head.int(kind).string(permission);
             self.am_schedule_for(
                 &creator.package,
                 Outgoing {
@@ -343,10 +391,10 @@ impl Broker {
                     binding: None,
                     display: None,
                 },
-                caller.conn,
+                sender.conn,
             );
         }
-        status(RESULT_OK)
+        RESULT_OK
     }
 
     /// A delivery of record `id`'s Intent parcel at `range` under summary `intent` (with
@@ -432,8 +480,17 @@ impl Broker {
         Some(Writer::new().int(status).data.clone())
     }
 
+    /// Record `id`'s token, while it is not canceled.
+    pub(super) fn am_pending_live(&self, id: Id) -> Option<Id> {
+        self.am
+            .pending
+            .get(id)
+            .filter(|x| !x.canceled)
+            .map(|x| x.node)
+    }
+
     /// Cancels record `id`: later sends fail and registrations make a new one; its intents
-    /// go now, the record when nothing holds its token.
+    /// and alarms go now, the record when nothing holds its token.
     fn am_pending_cancel_record(&mut self, id: Id) {
         let Some(x) = self.am.pending.get_mut(id) else {
             return;
@@ -441,6 +498,7 @@ impl Broker {
         x.canceled = true;
         let payload = std::mem::replace(&mut x.payload, empty());
         self.am_release(payload);
+        self.am_alarms_remove(|a| a.record == id);
     }
 
     /// Record `id`'s token was freed: nothing holds it any more.

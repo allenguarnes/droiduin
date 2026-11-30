@@ -15,7 +15,8 @@
 //! For the user's own prefix (no `DROIDUIN_ROOT`) with a systemd user instance, the broker's
 //! socket and service units go to `$XDG_CONFIG_HOME/systemd/user` (default
 //! `~/.config/systemd/user`) and the socket is enabled and started: the first app to connect
-//! starts the broker. Without systemd, or for another prefix, the first app starts it itself
+//! starts the broker. The login unit `droiduin-boot.service` goes there too, enabled: at each
+//! login it runs `droiduin boot-completed`. Without systemd, or for another prefix, the first app starts it itself
 //! (`system::client`).
 //!
 //! Installed apps' desktop entries are then rewritten by the installed binary
@@ -33,7 +34,8 @@
 //! system update ([`restart_background`]): apps not in use (no window, no foreground service)
 //! are stopped and start again, on this version, when something needs them; the broker is
 //! stopped (apps connect to the next one, which systemd's socket or the next app starts, and
-//! register again, as after a broker crash). Apps in use keep running and are listed, to be
+//! register again, as after a broker crash), and the new broker sends `BOOT_COMPLETED`, so
+//! apps set the alarms the old one held again. Apps in use keep running and are listed, to be
 //! restarted by the user.
 
 use std::{
@@ -52,6 +54,7 @@ const ICON: &str = include_str!("../../../assets/icon.svg");
 const MIME: &str = include_str!("../../hub/droiduin-mime.xml");
 const BROKER_SOCKET: &str = include_str!("../../system/droiduin-system.socket");
 const BROKER_SERVICE: &str = include_str!("../../system/droiduin-system.service");
+const BOOT_SERVICE: &str = include_str!("../../system/droiduin-boot.service");
 
 pub fn run(args: &[String]) -> Result<()> {
     let exe = crate::self_exe()?;
@@ -274,10 +277,17 @@ fn restart_background(prefix: &Prefix) {
             in_use.push(package.name);
         }
     }
-    for pid in broker_pids(&prefix.root) {
+    let brokers = broker_pids(&prefix.root);
+    for &pid in &brokers {
         // SAFETY: kill(2) of this user's droiduin-system of this prefix (`broker_pids`).
         unsafe { libc::kill(pid, libc::SIGTERM) };
         println!("Restarted droiduin-system (apps connect to the new one)");
+    }
+    // Apps' alarms ended with it: the new one tells apps it booted, so they set them again.
+    if !brokers.is_empty()
+        && let Err(e) = crate::broker::send_boot_completed(prefix)
+    {
+        eprintln!("droiduin: no BOOT_COMPLETED after the update: {e}");
     }
     if !in_use.is_empty() {
         println!(
@@ -394,18 +404,21 @@ pub(crate) fn broker_units_dir() -> Option<PathBuf> {
 }
 
 /// The broker's units for the binaries in `bin`: file names and contents.
-pub(crate) fn broker_unit_files(bin: &Path) -> [(&'static str, String); 2] {
+pub(crate) fn broker_unit_files(bin: &Path) -> [(&'static str, String); 3] {
+    let bin = bin.display().to_string();
     [
         ("droiduin-system.socket", BROKER_SOCKET.to_owned()),
         (
             "droiduin-system.service",
-            BROKER_SERVICE.replace("@BIN@", &bin.display().to_string()),
+            BROKER_SERVICE.replace("@BIN@", &bin),
         ),
+        ("droiduin-boot.service", BOOT_SERVICE.replace("@BIN@", &bin)),
     ]
 }
 
-/// Installs and starts the broker's systemd user units (socket activation), when the user
-/// has a systemd instance; the units written. Failures leave the on-demand start in place.
+/// Installs and starts the broker's systemd user units (socket activation), and enables the
+/// login unit (`droiduin boot-completed` at each login), when the user has a systemd
+/// instance; the units written. Failures leave the on-demand start in place.
 pub(crate) fn broker_units(bin: &Path) -> Vec<PathBuf> {
     let systemctl = |args: &[&str]| {
         Command::new("systemctl")
@@ -440,6 +453,9 @@ pub(crate) fn broker_units(bin: &Path) -> Vec<PathBuf> {
     if !(systemctl(&["daemon-reload"]) && systemctl(&["enable", "--now", "droiduin-system.socket"]))
     {
         eprintln!("droiduin: droiduin-system.socket was not started; apps start the broker");
+    }
+    if !systemctl(&["enable", "droiduin-boot.service"]) {
+        eprintln!("droiduin: droiduin-boot.service was not enabled; apps get no BOOT_COMPLETED");
     }
     written
 }

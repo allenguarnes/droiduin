@@ -500,9 +500,6 @@ public class CalendarProvider2 extends SQLiteContentProvider implements OnAccoun
     @Override
     public boolean onCreate() {
         super.onCreate();
-        // Droiduin: alarms live in this process (Android's AlarmManagerService keeps them for
-        // it), so the process stays while a reminder or alarm check is pending.
-        droiduin.app.AppThread.keepForAlarms();
         try {
             return initialize();
         } catch (RuntimeException e) {

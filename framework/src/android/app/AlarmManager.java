@@ -1,14 +1,19 @@
 package android.app;
 
 /**
- * The {@code alarm} service, in process: alarms fire on the main thread while the app runs
- * and are gone when it exits (nothing wakes the device or starts the app). An alarm with a
- * PendingIntent sends it; one with a listener calls it on its handler or executor. Setting an
- * alarm for the same PendingIntent or listener replaces it, as on Android. Every alarm is
- * exact; windows and idle allowances do not matter here. A PendingIntent's alarm is replaced or
- * cancelled by any equal PendingIntent (the same record), as on Android. A process that asks
- * for it (Calendar Storage, whose reminders are its alarms) stays while an alarm is pending
- * ({@code droiduin.app.AppThread#keepForAlarms}).
+ * The {@code alarm} service. As Android's AlarmManagerService keeps them in the system server,
+ * alarms with a PendingIntent live in droiduin-system (crates/system/src/broker/am/alarms.rs):
+ * they fire after this process exited too, the broker sending the PendingIntent as this app
+ * (a broadcast or service starts the creator's process in the background when it doesn't
+ * run). Their identity is the PendingIntent record's: an equal PendingIntent, made again in a
+ * later process, replaces or cancels the alarm, as on Android. A process that sets one
+ * attaches to the broker, so alarms due while it runs reach it.
+ *
+ * <p>Listener alarms ({@link OnAlarmListener}) stay in the process, as on Android, where they
+ * die with it: they fire on their handler or executor while the app runs. So do PendingIntent
+ * alarms the broker keeps no record of (one from {@code createPendingResult}, or no broker).
+ * Every alarm is exact; windows and idle allowances do not matter here, and nothing wakes the
+ * machine.
  */
 public class AlarmManager {
     public static final String ACTION_NEXT_ALARM_CLOCK_CHANGED = "android.app.action.NEXT_ALARM_CLOCK_CHANGED";
@@ -33,6 +38,10 @@ public class AlarmManager {
             throw new NullPointerException("cancel() called with a null PendingIntent");
         }
         remove(p0);
+        android.os.IBinder token = p0.alarmToken(false);
+        if (token != null) {
+            droiduin.app.AmClient.cancelAlarm(token);
+        }
     }
     public void cancel(android.app.AlarmManager.OnAlarmListener p0) {
         if (p0 == null) {
@@ -47,18 +56,23 @@ public class AlarmManager {
             }
             mAlarms.clear();
         }
+        droiduin.app.AmClient.cancelAlarm(null);
     }
     public android.app.AlarmManager.AlarmClockInfo getNextAlarmClock() {
+        AlarmClockInfo next = null;
+        Object[] system = droiduin.app.AmClient.nextAlarmClock();
+        if (system != null) {
+            next = new AlarmClockInfo((Long) system[0], (PendingIntent) system[1]);
+        }
         synchronized (mAlarms) {
-            AlarmClockInfo next = null;
             for (Alarm a : mAlarms) {
                 if (a.clock != null && (next == null
                         || a.clock.getTriggerTime() < next.getTriggerTime())) {
                     next = a.clock;
                 }
             }
-            return next;
         }
+        return next;
     }
     public void set(int p0, long p1, android.app.PendingIntent p2) {
         schedule(p0, p1, 0, p2, null, null, null);
@@ -143,7 +157,10 @@ public class AlarmManager {
         return sInstance;
     }
 
-    /** One alarm: posted on the handler until it fires (and again, if it repeats). */
+    /**
+     * One alarm kept in this process: posted on the handler until it fires (and again, if it
+     * repeats).
+     */
     private final class Alarm implements Runnable {
         final int type;
         long trigger;
@@ -182,7 +199,6 @@ public class AlarmManager {
                     mAlarms.remove(this);
                 }
             }
-            droiduin.app.AppThread.alarmsChanged();
             if (operation != null) {
                 try {
                     operation.send();
@@ -206,13 +222,33 @@ public class AlarmManager {
             throw new NullPointerException("Alarm needs a PendingIntent or a listener");
         }
         remove(operation != null ? operation : listener);
+        if (operation != null && setInSystem(type, trigger, interval, operation, clock)) {
+            return;
+        }
         Alarm alarm = new Alarm(type, trigger, interval, operation, listener, handler, executor,
                 clock);
         synchronized (mAlarms) {
             mAlarms.add(alarm);
             post(alarm);
         }
-        droiduin.app.AppThread.alarmsChanged();
+    }
+
+    /** Sets {@code operation}'s alarm in droiduin-system; false when the broker can't keep it. */
+    private static boolean setInSystem(int type, long trigger, long interval,
+            PendingIntent operation, AlarmClockInfo clock) {
+        android.os.IBinder token = operation.alarmToken(true);
+        if (token == null) {
+            return false;
+        }
+        PendingIntent show = clock != null ? clock.getShowIntent() : null;
+        droiduin.app.AppThread.alarmSet();
+        int status = droiduin.app.AmClient.setAlarm(token, type, trigger, interval,
+                clock != null, show != null ? show.alarmToken(true) : null);
+        if (status == droiduin.app.AmClient.RESULT_DENIED) {
+            throw new IllegalStateException("Maximum limit of concurrent alarms 500 reached");
+        }
+        // A canceled PendingIntent sets nothing (its sends would fail).
+        return status != droiduin.app.AmClient.RESULT_NOT_FOUND;
     }
 
     private void schedule(int type, long trigger, long interval, PendingIntent operation,
@@ -235,22 +271,6 @@ public class AlarmManager {
                     mAlarms.remove(i);
                 }
             }
-        }
-        droiduin.app.AppThread.alarmsChanged();
-    }
-
-    /** Whether the process's alarm service has an alarm pending. */
-    @droiduin.Internal
-    public static boolean anyPending() {
-        AlarmManager am;
-        synchronized (AlarmManager.class) {
-            am = sInstance;
-        }
-        if (am == null) {
-            return false;
-        }
-        synchronized (am.mAlarms) {
-            return !am.mAlarms.isEmpty();
         }
     }
 

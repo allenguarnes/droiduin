@@ -54,6 +54,17 @@ pub const SET_COMPONENT_STATES: u32 = 41;
 pub const REGISTER_OBSERVER: u32 = 42;
 pub const UNREGISTER_OBSERVER: u32 = 43;
 pub const NOTIFY_CHANGE: u32 = 44;
+/// The alarm manager (the broker's `alarms`): `ALARM_SET(operation, type, triggerAtMillis,
+/// intervalMillis, isAlarmClock, [showIntent])` and `ALARM_CANCEL(operation)` (null: all the
+/// caller's), answered with a status; `NEXT_ALARM_CLOCK()`, answered with 1, the trigger time and the show intent (or
+/// 0 for none).
+pub const ALARM_SET: u32 = 45;
+pub const ALARM_CANCEL: u32 = 46;
+pub const NEXT_ALARM_CLOCK: u32 = 47;
+/// `BOOT_COMPLETED()`: the user's session started (the system's alone, `droiduin
+/// boot-completed`): `LOCKED_BOOT_COMPLETED` and `BOOT_COMPLETED` go to the apps that receive
+/// them; the status.
+pub const BOOT_COMPLETED: u32 = 48;
 
 /// Android's isolated uids (`Process.FIRST_ISOLATED_UID`..`LAST_ISOLATED_UID`, user 0): the
 /// broker gives one to each isolated service process it starts.

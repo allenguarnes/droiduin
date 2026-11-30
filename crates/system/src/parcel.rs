@@ -1,5 +1,5 @@
 //! The few `android.os.Parcel` items the broker's activity manager (and host-side clients of
-//! it, as `accounts`) read and write themselves: 32-bit integers, strings (UTF-16 with a
+//! it, as `accounts`) read and write themselves: 32- and 64-bit integers, strings (UTF-16 with a
 //! length prefix, NUL-terminated, padded to 4 bytes) and object references (an index into the
 //! frame's object entries, -1 for null). Everything else in a request (the intent's own
 //! parcel, which always comes last) is forwarded untouched.
@@ -33,6 +33,12 @@ impl<'a> Reader<'a> {
         let b = self.data.get(self.pos..self.pos + 4)?;
         self.pos += 4;
         Some(i32::from_le_bytes(b.try_into().ok()?))
+    }
+
+    pub fn long(&mut self) -> Option<i64> {
+        let b = self.data.get(self.pos..self.pos + 8)?;
+        self.pos += 8;
+        Some(i64::from_le_bytes(b.try_into().ok()?))
     }
 
     /// A string; `Some(None)` for a null one.
@@ -84,6 +90,11 @@ impl Writer {
     }
 
     pub fn int(&mut self, v: i32) -> &mut Writer {
+        self.data.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+
+    pub fn long(&mut self, v: i64) -> &mut Writer {
         self.data.extend_from_slice(&v.to_le_bytes());
         self
     }
@@ -151,12 +162,14 @@ mod tests {
     fn round_trips() {
         let mut w = Writer::new();
         w.int(7)
+            .long(-1 << 40)
             .string(Some("héllo"))
             .string(None)
             .string(Some(""))
             .object(Some(2));
         let mut r = Reader::new(&w.data);
         assert_eq!(r.int(), Some(7));
+        assert_eq!(r.long(), Some(-1 << 40));
         assert_eq!(r.string(), Some(Some("héllo".into())));
         assert_eq!(r.string(), Some(None));
         assert_eq!(r.string(), Some(Some(String::new())));

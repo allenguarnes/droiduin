@@ -1,0 +1,96 @@
+#!/bin/sh
+# End-to-end alarms kept by droiduin-system (crates/system/src/broker/am/alarms.rs), as
+# Android's AlarmManagerService keeps them: installs the alarms test app into a fresh prefix,
+# then:
+# - a first run sets alarms with broadcast PendingIntents (A on the wall clock, B and C on the
+#   elapsed clock) and an alarm clock, which getNextAlarmClock answers, and exits;
+# - a second run, a new process, finds A's and C's records (the broker holds them for the
+#   alarms), cancels C and the alarm clock with equal PendingIntents made anew, and exits;
+# - A and B fire after the app exited: the broker starts it in the background and its
+#   receiver gets them; C never fires;
+# - `droiduin boot-completed` (the login unit's command) sends BOOT_COMPLETED: the app, not
+#   running, is started for its receiver.
+set -eu
+cd "$(dirname "$0")/../.."
+export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
+# Apps the broker starts inherit its environment: never a window on the desktop.
+unset WAYLAND_DISPLAY DISPLAY
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+[ -f target/framework/priv-app/CalendarProvider.apk ] || sh framework/res/build.sh > /dev/null
+sh tests/apks/alarms/build.sh > /dev/null
+sh tests/build.sh -p droiduin -p system
+
+t=$PWD/target/framework-tests/alarms
+rm -rf "$t"
+mkdir -p "$t"
+export DROIDUIN_ROOT="$t/prefix" XDG_DATA_HOME="$t/xdg-data"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$t/no-session-bus"
+# The broker's socket: never the desktop's (the gate gives each step its own runtime dir).
+# A short path: socket paths under it must fit in sun_path. The broker stays while alarms
+# are set (Calendar Storage sets one on BOOT_COMPLETED): it exits once its runtime dir goes.
+own_rt=""
+if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
+    own_rt=/run/user/$(id -u)/droiduin-alarms.$$
+    export XDG_RUNTIME_DIR="$own_rt"
+    mkdir -m 700 "$XDG_RUNTIME_DIR"
+fi
+trap '[ -z "$own_rt" ] || rm -rf "$own_rt"' EXIT
+# Full logs for the next hour: the background runs log their lines.
+mkdir -p "$DROIDUIN_ROOT/data/system"
+printf '[droiduin]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) \
+    > "$DROIDUIN_ROOT/data/system/settings.toml"
+d="target/debug/droiduin"
+$d install --framework target/framework tests/apks/alarms/build/alarms.apk > /dev/null 2>&1
+
+fail=0
+check() { # check <name> <want> <got>
+    if [ "$2" != "$3" ]; then
+        echo "FAIL: $1" >&2
+        printf '%s\n' "$2" > "$t/want.txt"
+        printf '%s\n' "$3" > "$t/got.txt"
+        diff -u "$t/want.txt" "$t/got.txt" >&2 || true
+        fail=1
+    fi
+}
+run() { # run <log>
+    timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
+        com.example.alarms > "$t/$1" 2>&1 || {
+        echo "FAIL: run $1 exited nonzero:" >&2
+        cat "$t/$1" >&2
+        exit 1
+    }
+}
+
+start=$(date +%s)
+run first.log
+check "first run" "D/Alarms: set next=true show=true" "$(grep '^D/Alarms: ' "$t/first.log")"
+run second.log
+check "second run" "D/Alarms: found A=true C=true none=false
+D/Alarms: canceled next=null" "$(grep '^D/Alarms: ' "$t/second.log")"
+
+# A and B (25 and 27 s after the first run), with C's time (29 s) and a margin passed.
+alog=$DROIDUIN_ROOT/log/com.example.alarms.log
+while [ $(($(date +%s) - start)) -lt 36 ]; do
+    sleep 1
+done
+check "fired" "D/Alarms: fired A fresh=true
+D/Alarms: fired B fresh=true" "$(grep '^D/Alarms: fired' "$alog" 2> /dev/null)"
+
+$d boot-completed
+for _ in $(seq 120); do
+    grep -q '^D/Alarms: boot' "$alog" 2> /dev/null && break
+    sleep 0.5
+done
+check "boot" "D/Alarms: boot android.intent.action.BOOT_COMPLETED fresh=true" \
+    "$(grep '^D/Alarms: boot' "$alog" 2> /dev/null)"
+
+if [ $fail -ne 0 ]; then
+    for f in "$t"/*.log "$DROIDUIN_ROOT"/log/*.log*; do
+        echo "--- $f" >&2
+        grep -e Alarms -e AppThread -e droiduin-system -e Exception -e '^W/' -e '^E/' "$f" \
+            | head -60 >&2 || true
+    done
+    exit 1
+fi
+echo "alarms: all checks passed"
