@@ -147,8 +147,21 @@ impl Shaped {
 
     /// Union of the glyph ink bounds at the layout size, relative to the run origin.
     pub fn ink_bounds(&self) -> Rect {
+        // Per-glyph bounds, reused: text is measured for every bound view. A long text's
+        // buffer is not kept.
+        thread_local! {
+            static BOUNDS: std::cell::RefCell<Vec<Rect>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        BOUNDS.with_borrow_mut(|bounds| {
+            let r = self.ink_bounds_in(bounds);
+            bounds.clear();
+            bounds.shrink_to(1024);
+            r
+        })
+    }
+
+    fn ink_bounds_in(&self, bounds: &mut Vec<Rect>) -> Rect {
         let mut out = Rect::new_empty();
-        let mut bounds = Vec::new();
         for r in &self.runs {
             let glyphs = &self.glyphs[r.start..r.end];
             bounds.clear();
@@ -159,7 +172,7 @@ impl Shaped {
             // so bounds are taken unemboldened and grown here.
             let bold = f.is_embolden().then(|| fonts::embolden_strength(f.size()));
             f.set_embolden(false);
-            f.get_bounds(glyphs, &mut bounds, None);
+            f.get_bounds(glyphs, bounds, None);
             if let Some(s) = bold {
                 // Skia's glyph bounds are the emboldened outline's, rounded out.
                 for (b, &g) in bounds.iter_mut().zip(glyphs) {
