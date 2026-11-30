@@ -1775,6 +1775,11 @@ public class ContactsProvider2 extends AbstractContactsProvider
         switchToContactMode();
         switch (task) {
             case BACKGROUND_TASK_INITIALIZE: {
+                // Droiduin: which app each account's contacts belong to (StoreOwners), in the
+                // store allowed apps share.
+                if (!PrivateStore.isPrivate(getContext())) {
+                    droiduin.app.StoreOwners.createTable(mContactsHelper.getWritableDatabase());
+                }
                 mContactsHelper.updatePhoneAccountHandleMigrationPendingStatus();
                 initForDefaultLocale();
                 mReadAccessLatch.countDown();
@@ -2484,6 +2489,20 @@ public class ContactsProvider2 extends AbstractContactsProvider
             return Bundle.EMPTY;
         }
         switchToContactMode();
+        if (droiduin.app.StoreOwners.OWNED.equals(method)) {
+            // Droiduin: the calling app's accounts, found for those that came before the
+            // owners table by their authenticators.
+            final SQLiteDatabase db = mContactsHelper.getWritableDatabase();
+            if (arg != null && arg.equals(getCallingPackage())) {
+                droiduin.app.StoreOwners.backfill(db, getContext(), "SELECT DISTINCT"
+                        + " a.account_name, a.account_type FROM " + Tables.ACCOUNTS + " a"
+                        + " LEFT JOIN " + droiduin.app.StoreOwners.TABLE + " o USING"
+                        + " (account_name, account_type) WHERE o.package IS NULL"
+                        + " AND a.account_name IS NOT NULL AND a.account_type IS NOT NULL",
+                        null);
+            }
+            return droiduin.app.StoreOwners.owned(db, getCallingPackage(), arg);
+        }
         if (Authorization.AUTHORIZATION_METHOD.equals(method)) {
             Uri uri = extras.getParcelable(Authorization.KEY_URI_TO_AUTHORIZE);
 
@@ -3293,6 +3312,7 @@ public class ContactsProvider2 extends AbstractContactsProvider
         // Insert the new entry.
         final SQLiteDatabase db = mDbHelper.get().getWritableDatabase();
         final long rawContactId = db.insert(Tables.RAW_CONTACTS, RawContacts.CONTACT_ID, values);
+        recordAccountOwner(accountId);
 
         final int aggregationMode = getIntValue(values, RawContacts.AGGREGATION_MODE,
                 RawContacts.AGGREGATION_MODE_DEFAULT);
@@ -3310,6 +3330,25 @@ public class ContactsProvider2 extends AbstractContactsProvider
 
         mProviderStatusUpdateNeeded = true;
         return rawContactId;
+    }
+
+    /**
+     * Droiduin: the account's first raw contact or group in the store allowed apps share makes
+     * the caller its owner ({@link droiduin.app.StoreOwners}).
+     */
+    private void recordAccountOwner(long accountId) {
+        if (inProfileMode() || PrivateStore.isPrivate(getContext())) {
+            return;
+        }
+        final SQLiteDatabase db = mDbHelper.get().getWritableDatabase();
+        try (Cursor c = db.rawQuery("SELECT " + AccountsColumns.ACCOUNT_NAME + ", "
+                + AccountsColumns.ACCOUNT_TYPE + " FROM " + Tables.ACCOUNTS + " WHERE "
+                + AccountsColumns._ID + " = ?", new String[] {Long.toString(accountId)})) {
+            if (c.moveToFirst()) {
+                droiduin.app.StoreOwners.record(db, c.getString(0), c.getString(1),
+                        getCallingPackage());
+            }
+        }
     }
 
     private void addAutoAddMembership(long rawContactId) {
@@ -3654,6 +3693,7 @@ public class ContactsProvider2 extends AbstractContactsProvider
         // Insert the new entry.
         final SQLiteDatabase db = mDbHelper.get().getWritableDatabase();
         final long groupId = db.insert(Tables.GROUPS, Groups.TITLE, values);
+        recordAccountOwner(accountId);
 
         final boolean isFavoritesGroup = flagIsSet(values, Groups.FAVORITES);
         if (!callerIsSyncAdapter && isFavoritesGroup) {
@@ -5576,9 +5616,12 @@ public class ContactsProvider2 extends AbstractContactsProvider
                 // Find the accounts that have been removed.
                 final List<AccountWithDataSet> accountsWithDataSetsToDelete = Lists.newArrayList();
                 for (AccountWithDataSet knownAccountWithDataSet : knownAccountsWithDataSets) {
+                    // Droiduin: a private store keeps what may only be out of its sight.
                     if (knownAccountWithDataSet.isLocalAccount()
                             || knownAccountWithDataSet.inSystemAccounts(systemAccounts)
-                            || knownAccountWithDataSet.inSimAccounts(simAccounts)) {
+                            || knownAccountWithDataSet.inSimAccounts(simAccounts)
+                            || PrivateStore.outOfSight(getContext(),
+                                    knownAccountWithDataSet.getAccountType())) {
                         continue;
                     }
                     accountsWithDataSetsToDelete.add(knownAccountWithDataSet);

@@ -19,7 +19,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * does one enabled after the start ({@code setComponentEnabledSetting}, by the app or before
  * its start: Meta's apps enable their providers so). Then
  * {@link android.content.ContentResolver} finds a provider by authority here, falling back to
- * the app's private calendar ({@link PrivateCalendar}), the built-in system providers, then other apps' (through droiduin-system,
+ * the app's private calendar, contacts or call log ({@link PrivateStores}), the built-in system
+ * providers, then other apps' (through droiduin-system,
  * {@link RemoteProviders}), whose changes observers here hear and whose observers hear this
  * app's exported providers' changes ({@link RemoteObservers}).
  */
@@ -151,8 +152,8 @@ public final class Providers {
     }
 
     /**
-     * The provider for {@code authority}: the app's own, else the app's private calendar
-     * ({@link PrivateCalendar}), else Android's built-in one ({@link SystemProviders}), else
+     * The provider for {@code authority}: the app's own, else the app's private store
+     * ({@link PrivateStores}), else Android's built-in one ({@link SystemProviders}), else
      * another app's ({@link RemoteProviders}), else null.
      */
     public static ContentProvider get(String authority) {
@@ -167,7 +168,7 @@ public final class Providers {
     private static ContentProvider inProcess(String authority) {
         ContentProvider provider = local(authority);
         if (provider == null) {
-            provider = PrivateCalendar.get(authority);
+            provider = PrivateStores.get(authority);
         }
         return provider != null ? provider : SystemProviders.get(authority);
     }
@@ -198,12 +199,12 @@ public final class Providers {
      * Whether other processes may use the provider of {@code authority}, so their observers
      * hear its changes ({@link RemoteObservers}): another process's (another app's, or the
      * app's own elsewhere), or this process's when it is exported or the app has other
-     * processes; not the built-in providers, settings and the app's private calendar, which
+     * processes; not the built-in providers, settings and the app's private stores, which
      * each process answers itself.
      */
     static boolean isShared(String authority) {
         if (authority.equals("settings") || SystemProviders.get(authority) != null
-                || PrivateCalendar.serves(authority)) {
+                || PrivateStores.serves(authority)) {
             return false;
         }
         Boolean exported = sExported.get(authority);

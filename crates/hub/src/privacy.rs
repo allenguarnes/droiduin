@@ -145,8 +145,9 @@ fn grant_meaning(group: Group) -> &'static str {
     match group {
         Group::Location => "Allowed privately, apps see your custom location instead of yours.",
         Group::Contacts => {
-            "Allowed privately, apps share Droiduin's own contacts storage, never your \
-             desktop's contacts."
+            "Allowed, apps share Droiduin's own contacts storage, never your desktop's \
+             contacts. Allowed privately, each app gets contacts of its own that no other app \
+             sees."
         }
         Group::Calendar => {
             "Allowed, apps share Droiduin's own calendar storage, never your desktop's \
@@ -154,7 +155,8 @@ fn grant_meaning(group: Group) -> &'static str {
              app sees."
         }
         Group::CallLog => {
-            "Allowed privately, apps share Droiduin's own call log: this computer makes no calls."
+            "Allowed, apps share Droiduin's own call log: this computer makes no calls. \
+             Allowed privately, each app gets a call log of its own that no other app sees."
         }
         Group::Phone => "This computer has no phone: apps see none.",
         Group::Sms => "Allowed privately, apps see no messages.",

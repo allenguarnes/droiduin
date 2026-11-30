@@ -797,10 +797,10 @@ public class MainActivity extends Activity {
 
     /**
      * Android's built-in providers: contract URIs, empty cursors (default and requested
-     * projections), contract MIME types, writes dropped, files never found; Contacts Storage
-     * (a real provider in its own process) refuses what the app may not do: call log reads
-     * (the app doesn't ask for the call log); its empty contacts it may read. The test denies
-     * the calendar, so no Calendar Storage is installed: no calendar provider at all.
+     * projections), contract MIME types, writes dropped, files never found; its empty
+     * contacts it may read (allowed privately: a store of its own). The test denies the
+     * calendar, and no app is allowed the calendar, contacts or call log, so no Calendar or
+     * Contacts Storage is installed: no calendar or call log provider at all.
      */
     private void systemProviders() {
         ContentResolver cr = getContentResolver();

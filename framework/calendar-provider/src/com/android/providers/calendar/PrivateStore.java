@@ -11,7 +11,7 @@ import java.io.File;
 
 /**
  * Droiduin: Calendar Storage's provider as the private store of an app allowed its calendar
- * privately, which the framework ({@code droiduin.app.PrivateCalendar}) runs in the app's own
+ * privately, which the framework ({@code droiduin.app.PrivateStores}) runs in the app's own
  * process: the same code over a database in a directory of the app's data dir, its context
  * the app's ({@link StoreContext}), its alarms the app's own. Not part of Calendar Storage
  * itself.
@@ -19,8 +19,11 @@ import java.io.File;
 public final class PrivateStore {
     private PrivateStore() {}
 
-    /** A private store over {@code dir}'s {@code calendar.db}, attached to {@code app}. */
-    public static ContentProvider open(Context app, File dir) {
+    /**
+     * A private store over {@code dir}'s {@code calendar.db}, attached to {@code app}; for
+     * {@code authority}, the calendar's.
+     */
+    public static ContentProvider open(Context app, File dir, String authority) {
         StoreContext context = new StoreContext(app, dir);
         CalendarProvider2 provider = new CalendarProvider2();
         ProviderInfo info = new ProviderInfo();
@@ -68,10 +71,10 @@ public final class PrivateStore {
 
     /**
      * Moves the app's calendars to {@code own}, its private store, from {@code shared}
-     * ({@code toPrivate}), or back. The summary.
+     * ({@code toPrivate}), or back; {@code authority} is the calendar's. The summary.
      */
-    public static String move(Context app, ContentProvider own, ContentProvider shared,
-            boolean toPrivate) {
+    public static String move(Context app, String authority, ContentProvider own,
+            ContentProvider shared, boolean toPrivate) {
         return StoreMove.move(app.getPackageName(), own, shared, toPrivate);
     }
 
