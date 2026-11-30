@@ -2,7 +2,8 @@
 with a certificate, a DNS over TLS one (RFC 7858). Nothing is forwarded anywhere.
 
 Arguments: <port file> <plain zone> [<cert.pem> <key.pem> <tls zone>]. A zone is
-"name=address,..." (IPv4 or IPv6 addresses; a name may repeat). The port file gets
+"name=address,..." (IPv4 or IPv6 addresses; a name may repeat), or "name>target" (an alias:
+a CNAME record, then the target's addresses). The port file gets
 "plain <port>" and "tls <port>" lines once both listen. Each query logs one line:
 "<plain|tls> <name> <type number> @<seconds since start>" (tls adds
 "sni=<server name|->").
@@ -30,9 +31,17 @@ def log(line):
 def zone(text):
     out = {}
     for entry in filter(None, text.split(",")):
+        if ">" in entry:
+            name, target = entry.split(">")
+            out.setdefault(name.lower(), []).append(target.lower())
+            continue
         name, address = entry.split("=")
         out.setdefault(name.lower(), []).append(ipaddress.ip_address(address))
     return out
+
+
+def encode(name):
+    return b"".join(bytes([len(l)]) + l.encode("ascii") for l in name.split(".")) + b"\0"
 
 
 def question(msg):
@@ -49,13 +58,24 @@ def question(msg):
 def answer(msg, records):
     name, qtype, end = question(msg)
     found = records.get(name)
-    ips = [ip for ip in found or [] if (ip.version, qtype) in ((4, 1), (6, 28))]
     rcode = 0 if found is not None else 3
     flags = 0x8180 | (msg[2] & 0x01) << 8 | rcode
-    head = msg[:2] + struct.pack("!HHHHH", flags, 1, len(ips), 0, 0)
     body = msg[12:end]
-    for ip in ips:
-        body += b"\xc0\x0c" + struct.pack("!HHIH", qtype, 1, 60, len(ip.packed)) + ip.packed
+    count = 0
+    owner = b"\xc0\x0c"
+    # An alias first: its CNAME record, then its target's addresses under the target's name.
+    aliases = [t for t in found or [] if isinstance(t, str)]
+    if aliases:
+        target = encode(aliases[0])
+        body += owner + struct.pack("!HHIH", 5, 1, 60, len(target)) + target
+        count += 1
+        owner, found = target, records.get(aliases[0], [])
+    for ip in found or []:
+        if isinstance(ip, str) or (ip.version, qtype) not in ((4, 1), (6, 28)):
+            continue
+        body += owner + struct.pack("!HHIH", qtype, 1, 60, len(ip.packed)) + ip.packed
+        count += 1
+    head = msg[:2] + struct.pack("!HHHHH", flags, 1, count, 0, 0)
     return head + body, name, qtype
 
 

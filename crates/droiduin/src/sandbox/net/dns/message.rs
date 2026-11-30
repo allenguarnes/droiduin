@@ -21,6 +21,7 @@ const BLOCKED_TTL: u32 = 2;
 pub(super) const TYPE_A: u16 = 1;
 pub(super) const TYPE_AAAA: u16 = 28;
 const TYPE_OPT: u16 = 41;
+const TYPE_CNAME: u16 = 5;
 const CLASS_IN: u16 = 1;
 
 pub(super) const NOERROR: u8 = 0;
@@ -250,6 +251,28 @@ pub(super) fn addresses(answer: &[u8]) -> (Vec<IpAddr>, u32) {
     (out, ttl)
 }
 
+/// The names an answer's CNAME records point to (lower case): the aliases a lookup went
+/// through, which a blocklist may name where the question's name it doesn't.
+pub(super) fn cname_targets(answer: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let (Some(q), Some(count)) = (question(answer), u16_at(answer, 6)) else {
+        return out;
+    };
+    let mut at = q.end;
+    for _ in 0..count {
+        let Some((end, kind, _, data)) = record(answer, at) else {
+            break;
+        };
+        if kind == TYPE_CNAME
+            && let Some((name, _)) = read_name(answer, end - data.len())
+        {
+            out.push(name);
+        }
+        at = end;
+    }
+    out
+}
+
 /// A query for `name`'s records of `qtype`, recursion desired, with `id`.
 pub(super) fn query(id: u16, name: &str, qtype: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER + name.len() + 6);
@@ -337,6 +360,36 @@ pub(super) mod tests {
             &a,
             &question(&query(1, "other.example", TYPE_A)).unwrap()
         ));
+    }
+
+    #[test]
+    fn cname_chains() {
+        let q = query(3, "www.site.test", TYPE_A);
+        // www.site.test CNAME tracker.ads.test (its labels after a pointer to "test"),
+        // tracker.ads.test A 192.0.2.9.
+        let tail = HEADER + 1 + 3 + 1 + 4; // "test" in the question
+        let mut target = vec![7];
+        target.extend(b"tracker");
+        target.push(3);
+        target.extend(b"ads");
+        target.extend([0xc0, tail as u8]);
+        let mut a = reply(
+            &q,
+            &question(&q).unwrap(),
+            NOERROR,
+            &[(TYPE_CNAME, 60, &target)],
+        );
+        let target_at = a.len() - target.len();
+        a.extend([0xc0, target_at as u8]);
+        a.extend(TYPE_A.to_be_bytes());
+        a.extend(CLASS_IN.to_be_bytes());
+        a.extend(60u32.to_be_bytes());
+        a.extend(4u16.to_be_bytes());
+        a.extend([192, 0, 2, 9]);
+        a[7] = 2;
+        assert_eq!(cname_targets(&a), ["tracker.ads.test"]);
+        assert_eq!(addresses(&a).0, ["192.0.2.9".parse::<IpAddr>().unwrap()]);
+        assert!(cname_targets(&answer(&q, &[])).is_empty());
     }
 
     #[test]

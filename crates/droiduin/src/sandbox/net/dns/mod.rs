@@ -17,7 +17,8 @@
 //!   (`settings::blocklist`), mapped read-only, so the page cache holds one copy.
 //! - **What it answers.** A query for a blocked name (the manual rules, the subscription
 //!   lists; not for an exempted app) gets `0.0.0.0` or `::` ([`message::blocked`]) with a
-//!   2-second TTL, as AdAway-style and Pi-hole's default blockers answer: apps fail at once
+//!   2-second TTL, as AdAway-style and Pi-hole's default blockers answer (and so does an
+//!   answer whose CNAME chain goes through a blocked name, [`message::cname_targets`]): apps fail at once
 //!   (the broker refuses connections there), never retry other search domains or servers
 //!   as NXDOMAIN or a failure would make some do, and unblocking applies within seconds.
 //!   Everything else goes upstream ([`upstream`]): the covering VPN's DNS servers, else the
@@ -448,10 +449,37 @@ impl Resolver {
 
     fn deliver_done(&mut self, log: &Activity) {
         for (origin, answer) in self.upstream.take_done() {
-            if origin != Origin::Provider && log.on() {
-                record(&answer, log);
-            }
+            let answer = match origin {
+                Origin::Provider => answer,
+                _ => self.block_aliases(answer, log),
+            };
             self.deliver(origin, answer);
+        }
+    }
+
+    /// An upstream answer for the app, logged; blocked (as a blocked name's) when a name its
+    /// CNAME chain goes through is blocked (a tracker behind a first-party alias).
+    fn block_aliases(&self, answer: Vec<u8>, log: &Activity) -> Vec<u8> {
+        let alias = match self.filter.on {
+            true => message::cname_targets(&answer)
+                .into_iter()
+                .find(|n| self.filter.blocks(n)),
+            false => None,
+        };
+        match (alias, message::question(&answer)) {
+            (Some(alias), Some(q)) => {
+                if crate::run::verbose() {
+                    eprintln!("D/droiduin: DNS: blocked {} (alias of {})", alias, q.name);
+                }
+                log.query(&q.name, q.qtype, Answer::Blocked, &[]);
+                message::blocked(&answer, &q)
+            }
+            _ => {
+                if log.on() {
+                    record(&answer, log);
+                }
+                answer
+            }
         }
     }
 

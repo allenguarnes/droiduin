@@ -16,6 +16,8 @@
 #  5. host name bad.test (same server, a certificate for another name): lookups fail, as in
 #     Android's strict mode;
 #  6. Private DNS off again: plain answers again;
+#  6b. an alias: cdn.a.test is a CNAME of edge.tracker.test; blocking *.tracker.test blocks
+#     the lookup of cdn.a.test too (the answer's CNAME chain goes through a blocked name);
 #  7. network access off (the hub's switch): the app is stopped; launched again (its own UDP
 #     sockets, in its namespace, reach the resolver directly), its lookups are refused and
 #     the server sees none of them (no DNS tunnel out of an app without network access);
@@ -92,6 +94,7 @@ openssl x509 -req -in "$work/req.pem" -CA "$work/ca.pem" -CAkey "$work/ca-key.pe
 
 plain_zone=a.test=192.0.2.10,ads.test=192.0.2.66,x.wild.test=192.0.2.30
 plain_zone=$plain_zone,dot.test=127.0.0.1,bad.test=127.0.0.1
+plain_zone=$plain_zone,cdn.a.test\>edge.tracker.test,edge.tracker.test=192.0.2.44
 tls_zone=a.test=192.0.2.20,ads.test=192.0.2.67,x.wild.test=192.0.2.31
 python3 -I -u tests/framework/dns-server.py "$work/ports" "$plain_zone" \
     "$work/cert.pem" "$work/key.pem" "$tls_zone" > "$work/server.log" 2>&1 &
@@ -120,11 +123,11 @@ settings() {
     } > "$permissions.new"
     mv "$permissions.new" "$permissions"
 }
-# launch <log>: starts the probe in the background.
+# launch <log> [names]: starts the probe in the background.
 launch() {
     SSL_CERT_FILE=$work/ca.pem "$d" run --framework target/framework -J-Ddroiduin.headless=1 \
         -J-Dsun.net.inetaddr.ttl=0 -J-Dsun.net.inetaddr.negative.ttl=0 "$pkg" \
-        --component "$pkg.MainActivity" --extra names=a.test,ads.test,x.wild.test \
+        --component "$pkg.MainActivity" --extra "names=${2:-a.test,ads.test,x.wild.test}" \
         > "$work/$1" 2>&1 &
     app=$!
     applog=$1
@@ -170,6 +173,14 @@ grep -q 'Private DNS: bad.test at 127.0.0.1' "$work/app.log" || fail "no strict 
 # 6.
 settings off "bad.test:$tls" ""
 expect 'a.test=192.0.2.10 ads.test=192.0.2.66 x.wild.test=192.0.2.30'
+# 6b.
+kill "$app" && wait "$app" 2> /dev/null || true
+launch cname.log cdn.a.test
+expect 'cdn.a.test=192.0.2.44'
+settings off "" "*.tracker.test"
+expect "cdn.a.test=$sinkhole"
+grep -q 'DNS: blocked edge.tracker.test (alias of cdn.a.test)' "$work/cname.log" ||
+    fail "no blocked alias logged"
 # 7.
 settings off "" "" false
 i=0
