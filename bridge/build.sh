@@ -27,13 +27,15 @@ FMT=12.0.0; GTEST=1.17.0
 # guest libraries Digitalis builds itself are used; see the guest system step below.
 PREBUILTS=android17-2026-11-23-5d66dd11
 PREBUILTS_SHA256=682125b347789f65559669d3cfccb6ce84b59900c9923b89d3c092a19b8e7725
+# Digitalis' sources come from Digitalis first, then from the fork Droiduin keeps: the same
+# commit, and a byte-identical copy of the prebuilts release file as a release asset.
+# DROIDUIN_BRIDGE_TEST_UPSTREAM replaces Digitalis' address (tests: an unreachable upstream).
+UPSTREAM=${DROIDUIN_BRIDGE_TEST_UPSTREAM:-https://github.com/DigitalisX64}
+FORK=https://github.com/allenguarnes/platform_frameworks_libs_binary_translation
 
 [ "${1:-}" = clean ] && rm -rf "$SRC" "$OUT"
 
-fetch() { # url sha256 dest
-  [ -f "$3" ] || { mkdir -p "$(dirname "$3")"; curl -fsSL "$1" -o "$3.tmp"; mv "$3.tmp" "$3"; }
-  echo "$2  $3" | sha256sum -c --quiet
-}
+. "$B/tools/fetch.sh"
 aosp_file() { # project path dest-in-src sha256
   d=$W/dl/aosp/$1/$2
   [ -f "$d" ] || { mkdir -p "$(dirname "$d")"
@@ -44,20 +46,20 @@ aosp_file() { # project path dest-in-src sha256
 
 if [ ! -f "$SRC/.done" ]; then
   rm -rf "$SRC"; mkdir -p "$SRC"
-  export_git() { # url commit dest-in-src [path]: the commit id pins the content
-    g=$W/dl/git/$(basename "$1").git
-    [ -d "$g" ] || git init -q --bare "$g"
-    git -C "$g" cat-file -e "$2^{commit}" 2>/dev/null || git -C "$g" fetch -q --depth 1 "$1" "$2"
-    mkdir -p "$SRC/$3"; git -C "$g" archive "$2" ${4:-} | tar -x -C "$SRC/$3"
+  export_git() { # name commit dest-in-src path(or "") url...
+    g=$W/dl/git/$1.git c=$2 d=$3 p=$4; shift 4
+    git_commit "$g" "$c" "$@"
+    mkdir -p "$SRC/$d"; git -C "$g" archive "$c" $p | tar -x -C "$SRC/$d"
   }
-  export_git https://github.com/DigitalisX64/platform_frameworks_libs_binary_translation $DIGITALIS_BT frameworks/libs/binary_translation
-  export_git https://android.googlesource.com/platform/frameworks/libs/native_bridge_support $NBS frameworks/libs/native_bridge_support
-  export_git https://android.googlesource.com/platform/system/libbase $LIBBASE system/libbase
-  export_git https://android.googlesource.com/platform/system/logging $LOGGING system/logging liblog
+  export_git platform_frameworks_libs_binary_translation $DIGITALIS_BT frameworks/libs/binary_translation "" \
+    "$UPSTREAM/platform_frameworks_libs_binary_translation" "$FORK"
+  export_git native_bridge_support $NBS frameworks/libs/native_bridge_support "" https://android.googlesource.com/platform/frameworks/libs/native_bridge_support
+  export_git libbase $LIBBASE system/libbase "" https://android.googlesource.com/platform/system/libbase
+  export_git logging $LOGGING system/logging liblog https://android.googlesource.com/platform/system/logging
   # third-party sources (permissive): fmtlib (MIT) for libbase, googletest (BSD-3) for the host tests
-  fetch https://github.com/fmtlib/fmt/archive/refs/tags/$FMT.tar.gz aa3e8fbb6a0066c03454434add1f1fc23299e85758ceec0d7d2d974431481e40 "$W/dl/fmt-$FMT.tar.gz"
+  fetch "$W/dl/fmt-$FMT.tar.gz" aa3e8fbb6a0066c03454434add1f1fc23299e85758ceec0d7d2d974431481e40 https://github.com/fmtlib/fmt/archive/refs/tags/$FMT.tar.gz
   mkdir -p "$SRC/external/fmtlib"; tar -xzf "$W/dl/fmt-$FMT.tar.gz" -C "$SRC/external/fmtlib" --strip-components=1
-  fetch https://github.com/google/googletest/archive/refs/tags/v$GTEST.tar.gz 65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c "$W/dl/googletest-$GTEST.tar.gz"
+  fetch "$W/dl/googletest-$GTEST.tar.gz" 65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c https://github.com/google/googletest/archive/refs/tags/v$GTEST.tar.gz
   mkdir -p "$SRC/external/googletest"; tar -xzf "$W/dl/googletest-$GTEST.tar.gz" -C "$SRC/external/googletest" --strip-components=1
   . "$B/tools/aosp_headers.sh"
   . "$B/tools/ndk_headers.sh"
@@ -87,7 +89,8 @@ fi
 GSYS=$W/guest_system
 if [ ! -f "$GSYS/.done" ]; then
   P=digitalis-prebuilts-$PREBUILTS.tar.gz
-  fetch "https://github.com/DigitalisX64/digitalis-prebuilts/releases/download/$PREBUILTS/$P" $PREBUILTS_SHA256 "$W/dl/prebuilts/$P"
+  fetch "$W/dl/prebuilts/$P" $PREBUILTS_SHA256 "$UPSTREAM/digitalis-prebuilts/releases/download/$PREBUILTS/$P" \
+    "$FORK/releases/download/digitalis-prebuilts-$PREBUILTS/$P"
   mkdir -p "$GSYS"
   tar -xzf "$W/dl/prebuilts/$P" -C "$GSYS" --strip-components=1 \
     --exclude='libandroidicu.so' --exclude='libicu.so' --exclude='libicui18n.so' --exclude='libicuuc.so' \
@@ -101,8 +104,8 @@ fi
 # ---- toolchain: system clang + libc++ unpacked from Arch packages (nothing installed system-wide)
 LIBCXX=$W/libcxx/usr
 if [ ! -d "$LIBCXX/include/c++/v1" ]; then
-  fetch https://archive.archlinux.org/packages/l/libc++/libc++-23.1.3-4-x86_64.pkg.tar.zst 6140cad76b857d018f9daf09e2e3515a4a719e32f26efc8e968744c67e0557c0 "$W/libcxx/libc++-23.1.3-4-x86_64.pkg.tar.zst"
-  fetch https://archive.archlinux.org/packages/l/libc++abi/libc++abi-23.1.3-4-x86_64.pkg.tar.zst 0a2ad7aa4e5c04339574e2e74b2558d060776912f8ac1879e878c44be30ed901 "$W/libcxx/libc++abi-23.1.3-4-x86_64.pkg.tar.zst"
+  fetch "$W/libcxx/libc++-23.1.3-4-x86_64.pkg.tar.zst" 6140cad76b857d018f9daf09e2e3515a4a719e32f26efc8e968744c67e0557c0 https://archive.archlinux.org/packages/l/libc++/libc++-23.1.3-4-x86_64.pkg.tar.zst
+  fetch "$W/libcxx/libc++abi-23.1.3-4-x86_64.pkg.tar.zst" 0a2ad7aa4e5c04339574e2e74b2558d060776912f8ac1879e878c44be30ed901 https://archive.archlinux.org/packages/l/libc++abi/libc++abi-23.1.3-4-x86_64.pkg.tar.zst
   for f in "$W"/libcxx/*.pkg.tar.zst; do tar --zstd -xf "$f" -C "$W/libcxx" usr; done
 fi
 # Soong's global host flags that change semantics (cc/config/global.go): Berberis relies on them,

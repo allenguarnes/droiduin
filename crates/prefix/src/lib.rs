@@ -5,6 +5,8 @@
 //! bin/                   droiduin, droiduin-hub, droiduin-webview (written by `droiduin setup`)
 //! components/<name>/     hub-managed components, e.g. cef/ (see `components`)
 //! system/framework/      framework.jar, framework-res.apk, fonts/, priv-app/ (unless --framework names another dir)
+//! system/bridge/         the arm64 bridge's build scripts and sources (the source tree's bridge/, written by setup)
+//! cache/arm64-bridge-build/  `droiduin component build arm64-bridge`'s work directory (its downloads stay for the next build)
 //! data/app/<pkg>/        base.apk (installed apps), classes.jar + its stamp, aot-<id>.aot (droiduin's AOT cache)
 //! data/data/<pkg>/       the app's own files
 //! data/data/<pkg>/.droiduin_launch.{lock,sock}  the app's running instance (`instance`)
@@ -23,6 +25,7 @@
 //! microG's reserved package names and pinned certificate (`microg`), and the preinstalled
 //! system packages (`preinstalled`).
 
+pub mod arm64_bridge;
 pub mod components;
 pub mod instance;
 pub mod last_exit;
@@ -127,6 +130,12 @@ impl Prefix {
     /// The prefix's own framework directory: framework.jar, framework-res.apk and fonts/.
     pub fn system_framework(&self) -> PathBuf {
         self.root.join("system/framework")
+    }
+
+    /// `system/bridge/`: the arm64 bridge's build scripts and sources (the source tree's
+    /// `bridge/`), from which `droiduin component build arm64-bridge` builds the component.
+    pub fn system_bridge(&self) -> PathBuf {
+        self.root.join("system/bridge")
     }
 
     /// The directory holding framework.jar and framework-res.apk: `dir` if given, else the

@@ -1,5 +1,6 @@
-//! Doctor's checks of the hub's components: the WebView (CEF), the natural voices (Kokoro) and
-//! microG, installed or not, and installs with parts missing. Doctor never installs or
+//! Doctor's checks of the hub's components: the WebView (CEF), the natural voices (Kokoro),
+//! microG and ARM translation (the arm64 bridge), installed or not, and installs with parts
+//! missing; and ARM translation turned on without its component. Doctor never installs or
 //! repairs them: the hub's Components page manages them, which every hint points to.
 
 use std::{fs, path::Path};
@@ -16,7 +17,13 @@ const KOKORO_DIR: &str = "components/speech/kokoro";
 
 pub(super) fn checks(ctx: &Context) -> Vec<Check> {
     let installed = prefix::packages::read(&ctx.prefix.packages_list()).unwrap_or_default();
-    vec![cef(ctx), natural_voices(ctx), microg(&installed)]
+    let arm = crate::arm64_bridge::switch_on(&ctx.prefix, None);
+    vec![
+        cef(ctx),
+        natural_voices(ctx),
+        microg(&installed),
+        arm_translation(arm, active(&ctx.prefix.arm64_bridge())),
+    ]
 }
 
 fn new(
@@ -152,4 +159,69 @@ fn microg(installed: &[Package]) -> Check {
     }
     let version = &ours[0].version_name;
     new(id, title, name, Status::Ok, format!("{version} installed"))
+}
+
+/// ARM translation's component (`version`, as [`active`] gives it) and its switch (`on`).
+fn arm_translation(on: bool, version: Result<Option<String>, String>) -> Check {
+    let (id, title, name) = ("arm-translation", "ARM translation", "arm");
+    const GET: &str = "Build or install it on the Hub's Components page (ARM translation), or \
+        run `droiduin component build arm64-bridge`";
+    match (version, on) {
+        (Ok(Some(v)), true) => new(id, title, name, Status::Ok, format!("{v} installed, on")),
+        (Ok(Some(v)), false) => new(
+            id,
+            title,
+            name,
+            Status::Info,
+            format!("{v} installed, off (Hub: Developer → Experimental)"),
+        ),
+        (Ok(None), true) => new(
+            id,
+            title,
+            name,
+            Status::Warn,
+            "ARM translation is on but its component isn't installed: apps built only for ARM \
+             phones don't install or start"
+                .into(),
+        )
+        .hint(GET),
+        (Ok(None), false) => new(
+            id,
+            title,
+            name,
+            Status::Info,
+            "off, not installed: apps built only for ARM phones don't install".into(),
+        ),
+        (Err(e), _) => new(id, title, name, Status::Warn, format!("broken: {e}")).hint(GET),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arm_translation_on_without_its_component_warns() {
+        let c = arm_translation(true, Ok(None));
+        assert_eq!(c.status, Status::Warn);
+        assert!(
+            c.detail
+                .starts_with("ARM translation is on but its component isn't installed")
+        );
+        assert!(
+            c.hint
+                .unwrap()
+                .contains("droiduin component build arm64-bridge")
+        );
+        assert_eq!(c.component, Some("arm"));
+        assert_eq!(arm_translation(false, Ok(None)).status, Status::Info);
+        assert_eq!(
+            arm_translation(true, Ok(Some("1.0".into()))).status,
+            Status::Ok
+        );
+        assert_eq!(
+            arm_translation(true, Err("gone".into())).status,
+            Status::Warn
+        );
+    }
 }

@@ -18,6 +18,7 @@ pub(super) fn optional(ctx: &Context) -> Vec<Check> {
         ffmpeg(),
         fdk_aac(),
         pipewire(),
+        libpulse(has_libpulse()),
         sandbox(ctx),
         security_context(ctx),
         keyring(),
@@ -135,6 +136,28 @@ fn fdk_aac() -> Check {
              at all",
         )
         .hint("Install libfdk-aac (fdk-aac) from your distribution"),
+    }
+}
+
+/// Whether libpulse loads: the WebView helper's Chromium plays and records through it.
+fn has_libpulse() -> bool {
+    // SAFETY: libpulse's initializers only set up its own state.
+    unsafe { libloading::Library::new("libpulse.so.0") }.is_ok()
+}
+
+fn libpulse(found: bool) -> Check {
+    let new =
+        |status, detail: &str| Check::new("libpulse", Group::Optional, "libpulse", status, detail);
+    match found {
+        true => new(Status::Ok, "libpulse.so.0 (sound of web pages inside apps)"),
+        false => new(
+            Status::Warn,
+            "libpulse.so.0 not found: web pages inside apps will be silent",
+        )
+        .hint(
+            "Install libpulse (Arch: libpulse; Fedora: pulseaudio-libs; Debian and Ubuntu: \
+             libpulse0)",
+        ),
     }
 }
 
@@ -264,4 +287,18 @@ fn secret_service(bus: &mut Connection) -> std::io::Result<bool> {
     let names = bus.call(dbus, path, dbus, "ListActivatableNames", &[])?;
     Ok(matches!(names.first(), Some(Value::Array(names))
         if names.iter().any(|n| matches!(n, Value::Str(s) if s == NAME))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_libpulse_says_web_pages_are_silent() {
+        let c = libpulse(false);
+        assert_eq!(c.status, Status::Warn);
+        assert!(c.detail.contains("web pages inside apps will be silent"));
+        assert!(c.hint.unwrap().contains("pulseaudio-libs"));
+        assert_eq!(libpulse(true).status, Status::Ok);
+    }
 }

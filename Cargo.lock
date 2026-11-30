@@ -3158,7 +3158,6 @@ dependencies = [
  "pipewire",
  "prefix",
  "rustix",
- "ruzstd",
  "serde_json",
  "settings",
  "sha1_smol",
@@ -5378,6 +5377,9 @@ name = "prefix"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "ruzstd",
+ "sha2 0.10.9",
+ "tar",
 ]
 
 [[package]]

@@ -9,3 +9,6 @@ publish = false
 [dependencies]
 # O_NOFOLLOW, for files in dirs an app can write.
 libc = { version = "0.2", default-features = false }
+ruzstd = { version = "0.8.2", default-features = false, features = ["std"] }
+sha2 = { version = "0.10.9", default-features = false, features = ["std"] }
+tar = { version = "0.4.46", default-features = false }

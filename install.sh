@@ -2,6 +2,9 @@
 # Builds Droiduin from this checkout and installs it into the prefix ($DROIDUIN_ROOT,
 # default ~/.droiduin) with `droiduin setup`. Run it again after pulling to update:
 # the installation is replaced in place, and installed apps and their data stay.
+#   ./install.sh [--with-arm-translation]
+# --with-arm-translation then builds and installs ARM translation's component (a few
+# minutes; see `droiduin component build arm64-bridge`), as the Hub's Components page does.
 set -eu
 cd "$(dirname "$0")"
 
@@ -15,6 +18,13 @@ if [ -z "${DROIDUIN_BUILD_LOCK:-}" ]; then
     DROIDUIN_BUILD_LOCK=1 exec flock -o target/.build.lock sh ./install.sh "$@"
 fi
 die() { echo "install.sh: $*" >&2; exit 1; }
+arm=
+for arg; do
+    case $arg in
+        --with-arm-translation) arm=1 ;;
+        *) die "unknown option $arg (usage: ./install.sh [--with-arm-translation])" ;;
+    esac
+done
 command -v cargo > /dev/null || die "cargo not found: install Rust (https://rustup.rs)"
 command -v javac > /dev/null || die "javac not found: install JDK 25 and put it on PATH"
 # Droiduin runs apps on JDK 25 or newer (its AOT cache), found through JAVA_HOME, else PATH.
@@ -31,3 +41,4 @@ sh framework/build.sh            # Droiduin's Android framework
 sh framework/res/build.sh        # Android's system resources (needs aapt2)
 sh framework/fonts/build.sh      # bundled fonts
 target/release/droiduin setup
+[ -z "$arm" ] || target/release/droiduin component build arm64-bridge

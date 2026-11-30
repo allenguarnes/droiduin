@@ -38,5 +38,4 @@ serde_json = { version = "1", default-features = false, features = ["std"] }
 sha1_smol = { version = "1.0.1", default-features = false, features = ["std"] }
 tar = { version = "0.4.46", default-features = false }
 # The ARM translation component's archive (.tar.zst): a decoder only, in Rust.
-ruzstd = { version = "0.8.2", default-features = false, features = ["std"] }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier"] }

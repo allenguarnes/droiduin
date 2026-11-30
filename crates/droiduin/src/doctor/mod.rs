@@ -6,11 +6,13 @@
 //! the user can do, and, when Droiduin can repair it safely, a fix. Checks only read: no
 //! broker, app or JVM is started, and no D-Bus service is activated. The groups:
 //! - `host.rs`: the machine and session (required: platform, Wayland, the JDK; optional:
-//!   FFmpeg, FDK AAC, PipeWire, the sandbox, the display's security context, the keyring);
+//!   FFmpeg, FDK AAC, PipeWire, libpulse, the sandbox, the display's security context, the
+//!   keyring);
 //! - `installation.rs`: the prefix, its framework and binaries (required), and what setup
 //!   puts on the desktop and in systemd (install);
-//! - `components.rs`: the hub's components (CEF, the natural voices, microG), installed or
-//!   not, and broken installs; doctor never installs them (the hub's Components page does);
+//! - `components.rs`: the hub's components (CEF, the natural voices, microG, ARM
+//!   translation), installed or not, broken installs, and ARM translation on without its
+//!   component; doctor never installs them (the hub's Components page does);
 //! - `apps.rs`: installed apps' files, desktop entries and caches, and data
 //!   left by uninstalled apps (reported, never deleted).
 //!
@@ -112,7 +114,7 @@ pub(crate) struct Check {
     status: Status,
     detail: String,
     hint: Option<String>,
-    /// The hub component the check is about: `cef`, `natural` or `microg`.
+    /// The hub component the check is about: `cef`, `natural`, `microg` or `arm`.
     component: Option<&'static str>,
     fix: Option<Fix>,
     /// After `--fix`: what the fix did.

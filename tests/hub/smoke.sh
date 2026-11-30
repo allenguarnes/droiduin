@@ -713,9 +713,14 @@ grep -q '^com\.example\.intents	' "$root/prefix/data/system/packages.list" || {
 # Run 11: the ARM translation component, from a stand-in archive (a version directory with
 # the library Droiduin loads and SHA256SUMS, as bridge/package.sh makes; the run skips
 # without zstd): `--page components:arm` opens Components at its entry, where "Install from
-# file…" (406,279; DROIDUIN_ARM_COMPONENT_ARCHIVE names the file instead of a file dialog)
-# checks and installs it, Check files (661,279) finds it intact and Remove (755,279) removes
-# it. An archive with a changed file is refused and installs nothing.
+# file…" (601,279; DROIDUIN_ARM_COMPONENT_ARCHIVE names the file instead of a file dialog)
+# checks and installs it, Check files (856,279) finds it intact and Remove (950,279)
+# removes it. Then "Build ARM translation" (422,279) runs `droiduin component build
+# arm64-bridge` with a stand-in for the real build (DROIDUIN_ARM_BUILD_STANDIN: it prints a
+# line and leaves the archive where package.sh would), which installs it through the same
+# checked path and leaves no work files. A stand-in that never ends is cancelled
+# (993,318): its process is gone and nothing is installed. An archive with a
+# changed file is refused and installs nothing.
 if command -v zstd > /dev/null; then
     arm=$root/arm
     mkdir -p "$arm/9.9/lib"
@@ -724,23 +729,45 @@ if command -v zstd > /dev/null; then
     tar -C "$arm" -cf - 9.9 | zstd -q -o "$arm/good.tar.zst"
     echo changed > "$arm/9.9/lib/libdroiduin_arm64_bridge.so"
     tar -C "$arm" -cf - 9.9 | zstd -q -o "$arm/bad.tar.zst"
+    printf '#!/bin/sh\necho stand-in build output\nmkdir -p "$DROIDUIN_BRIDGE_DIR/component"\ncp %s "$DROIDUIN_BRIDGE_DIR/component/"\n' \
+        "$arm/good.tar.zst" > "$arm/build.sh"
+    printf '#!/bin/sh\necho $$ > %s\necho stand-in build running\nexec sleep 600\n' "$arm/hang.pid" > "$arm/hang.sh"
     cat > "$root/arm-bad.steps" << EOF
 wait-log "^hub: components: showing arm" 20000
 wait 1200
-click 406 279
+click 601 279
 wait-log "^hub: components: Failed: lib/libdroiduin_arm64_bridge.so: SHA-256 "
 EOF
     cat > "$root/arm.steps" << EOF
 wait-log "^hub: components: showing arm" 20000
 wait 1200
-click 406 279
+click 601 279
 wait-log "^hub: components: ARM translation 9.9 installed"
 wait 800
 screenshot $root/components-arm.png
-click 661 279
+click 856 279
 wait-log "^hub: components: All files are intact"
-click 755 279
+click 950 279
 wait-log "^hub: components: ARM translation removed"
+EOF
+    cat > "$root/arm-build.steps" << EOF
+wait-log "^hub: components: showing arm" 20000
+wait 1200
+click 422 279
+wait-log "^hub: components: ARM translation 9.9 installed"
+wait 800
+click 950 279
+wait-log "^hub: components: ARM translation removed"
+EOF
+    cat > "$root/arm-cancel.steps" << EOF
+wait-log "^hub: components: showing arm" 20000
+wait 1200
+click 422 279
+wait-log "^hub: components: building ARM translation"
+wait 1500
+screenshot $root/components-arm-build.png
+click 993 318
+wait-log "^hub: components: Build cancelled" 20000
 EOF
     saved_env=$hub_env
     hub_env="$saved_env DROIDUIN_ARM_COMPONENT_ARCHIVE=$arm/bad.tar.zst"
@@ -749,10 +776,20 @@ EOF
         { echo "FAIL: a changed ARM translation archive left files" >&2; exit 1; }
     hub_env="$saved_env DROIDUIN_ARM_COMPONENT_ARCHIVE=$arm/good.tar.zst"
     run_hub arm --page components:arm
-    hub_env=$saved_env
+    hub_env="$saved_env DROIDUIN_ARM_BUILD_STANDIN=$arm/build.sh"
+    run_hub arm-build --page components:arm
     [ ! -e "$root/prefix/components/arm64-bridge/current" ] &&
         [ ! -d "$root/prefix/components/arm64-bridge/9.9" ] ||
         { echo "FAIL: the ARM translation component was not removed" >&2; exit 1; }
+    [ -z "$(ls "$root/prefix/cache/arm64-bridge-build")" ] ||
+        { echo "FAIL: the build left its work files" >&2; exit 1; }
+    hub_env="$saved_env DROIDUIN_ARM_BUILD_STANDIN=$arm/hang.sh"
+    run_hub arm-cancel --page components:arm
+    hub_env=$saved_env
+    ! kill -0 "$(cat "$arm/hang.pid")" 2> /dev/null ||
+        { echo "FAIL: a cancelled build kept running" >&2; exit 1; }
+    [ ! -e "$root/prefix/components/arm64-bridge/current" ] ||
+        { echo "FAIL: a cancelled build installed the component" >&2; exit 1; }
 else
     echo "skip: ARM translation component run (no zstd)"
 fi

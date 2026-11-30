@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use crate::{
     apps::ShowComponent,
-    components::{microg, natural},
+    components::{arm, microg, natural},
     paths,
     ui::{self, Card, Page, Row},
 };
@@ -169,6 +169,7 @@ fn check(v: &Value) -> Result<Check, String> {
         Some("cef") => Some("webview"),
         Some("natural") => Some(natural::KEY),
         Some("microg") => Some(microg::KEY),
+        Some("arm") => Some(arm::KEY),
         _ => None,
     };
     Ok(Check {

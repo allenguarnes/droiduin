@@ -1,23 +1,33 @@
 //! The ARM translation component (`components/arm64-bridge`): the translator that runs
 //! native code built only for ARM phones, and the ARM system libraries that code needs.
 //! Used when ARM translation is on (the Developer page's Experimental section, which links
-//! here while the component is missing). For now it is installed from a file, the archive
-//! the source tree's `bridge/package.sh` makes (`install`); a download is offered once one is
-//! published ([`DOWNLOAD`]). Check its files, remove it; and the credits of what it holds.
+//! here while the component is missing). For now it is built on this computer ([`build`]:
+//! `droiduin component build arm64-bridge`, with its progress and output) or installed from
+//! a file, the archive the source tree's `bridge/package.sh` makes
+//! (`prefix::arm64_bridge`); a download is offered once one is published ([`DOWNLOAD`]).
+//! Check its files, remove it; and the credits of what it holds.
 //!
 //! `DROIDUIN_ARM_COMPONENT_ARCHIVE` names the archive "Install from file…" installs without
-//! asking for one (tests). Log lines start with `hub: components`.
+//! asking for one, and `DROIDUIN_ARM_BUILD_STANDIN` (read by the command) a script the build
+//! runs instead of the real one (tests). Log lines start with `hub: components`.
 
-mod install;
+mod build;
 
-use std::path::Path;
+use std::{collections::VecDeque, path::Path};
 
-use gpui::{Context, Entity, PathPromptOptions, SharedString, Window};
-use gpui_component::{
-    Disableable as _, IconName,
-    button::{Button, ButtonVariants as _},
+use gpui::{
+    Context, Entity, ParentElement as _, PathPromptOptions, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder as _,
 };
-use prefix::components::Component;
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, IconName, Sizable as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    label::Label,
+    spinner::Spinner,
+    v_flex,
+};
+use prefix::{arm64_bridge as install, components::Component};
 
 use super::{
     ComponentsPage,
@@ -40,7 +50,21 @@ pub struct Arm {
     prefs: Entity<Prefs>,
     /// The last job's result.
     message: Option<SharedString>,
+    /// The running build.
+    building: Option<Building>,
+    /// The last lines of the running or last failed build's output.
+    log: VecDeque<SharedString>,
 }
+
+struct Building {
+    pid: u32,
+    /// Its current step (the command's last `== <step>` line).
+    step: SharedString,
+    cancelled: bool,
+}
+
+/// How many of the build's last output lines are shown.
+const LOG_LINES: usize = 12;
 
 /// What the component holds, with its licenses.
 const CREDITS: [Credit; 4] = [
@@ -76,6 +100,72 @@ impl Arm {
             component: prefix.arm64_bridge(),
             prefs,
             message: None,
+            building: None,
+            log: VecDeque::new(),
+        }
+    }
+
+    fn build(page: &mut ComponentsPage, cx: &mut Context<ComponentsPage>) {
+        let arm = &mut page.arm;
+        if arm.building.is_some() {
+            return;
+        }
+        eprintln!("hub: components: building ARM translation");
+        let (pid, reports) = match build::start() {
+            Ok(started) => started,
+            Err(e) => return arm.report(Err(format!("couldn't start the build: {e}"))),
+        };
+        arm.building = Some(Building {
+            pid,
+            step: "Starting".into(),
+            cancelled: false,
+        });
+        arm.message = None;
+        arm.log.clear();
+        cx.spawn(async move |this, cx| {
+            while let Ok(report) = reports.recv().await {
+                let alive = this.update(cx, |p, cx| {
+                    let arm = &mut p.arm;
+                    match report {
+                        build::Report::Line(line) => {
+                            if let (Some(step), Some(b)) =
+                                (line.strip_prefix("== "), &mut arm.building)
+                            {
+                                b.step = step.to_owned().into();
+                            }
+                            if arm.log.len() == LOG_LINES {
+                                arm.log.pop_front();
+                            }
+                            arm.log.push_back(line.into());
+                        }
+                        build::Report::Done(result) => {
+                            let cancelled = arm.building.take().is_some_and(|b| b.cancelled);
+                            match (result, cancelled) {
+                                (Ok(line), _) => {
+                                    arm.log.clear();
+                                    arm.report(Ok(line));
+                                }
+                                (Err(_), true) => arm.report(Ok("Build cancelled".into())),
+                                (Err(e), false) => arm.report(Err(e)),
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cancel_build(&mut self) {
+        if let Some(b) = &mut self.building {
+            eprintln!("hub: components: cancelling the ARM translation build");
+            b.cancelled = true;
+            build::cancel(b.pid);
         }
     }
 
@@ -141,6 +231,7 @@ impl Arm {
     pub fn card(&self, cx: &mut Context<ComponentsPage>) -> ComponentCard {
         let version = self.component.current();
         let installed = version.is_some();
+        let busy = self.building.is_some();
         let on = self.prefs.read(cx).store().arm_translation();
         let status = match installed {
             true => Status::Installed,
@@ -162,10 +253,20 @@ impl Arm {
             cx,
         )))
         .action(
+            Button::new("arm-build")
+                .icon(IconName::Settings)
+                .label("Build ARM translation")
+                .primary()
+                .disabled(busy)
+                .tooltip("Builds it on this computer from its pinned sources (a few minutes)")
+                .on_click(cx.listener(|p, _, _, cx| Self::build(p, cx))),
+        )
+        .action(
             Button::new("arm-install-file")
                 .icon(IconName::FolderOpen)
                 .label("Install from file…")
-                .primary()
+                .outline()
+                .disabled(busy)
                 .on_click(cx.listener(|p, _, window, cx| {
                     p.arm.pick_and_install(window, cx);
                     cx.notify();
@@ -185,6 +286,7 @@ impl Arm {
                     Button::new("arm-verify")
                         .label("Check files")
                         .outline()
+                        .disabled(busy)
                         .on_click(cx.listener(|p, _, _, cx| {
                             p.arm.verify();
                             cx.notify();
@@ -194,6 +296,7 @@ impl Arm {
                     Button::new("arm-remove")
                         .label("Remove")
                         .outline()
+                        .disabled(busy)
                         .on_click(cx.listener(|p, _, _, cx| {
                             p.arm.remove();
                             cx.notify();
@@ -201,13 +304,50 @@ impl Arm {
                 );
         }
         let message = self.message.clone().or_else(|| {
-            DOWNLOAD.is_none().then(|| {
-                "No download is published yet: install the archive built from Droiduin's \
-                 source (bridge/package.sh)."
+            (DOWNLOAD.is_none() && !busy).then(|| {
+                "No download is published yet: build it on this computer (a few minutes; it \
+                 needs clang, LLVM, make, Python 3, zstd, git, curl and patch, and downloads \
+                 its pinned sources), or install an archive made from Droiduin's source \
+                 (bridge/package.sh)."
                     .into()
             })
         });
-        card.message(message).credits(
+        let progress = self.building.as_ref().map(|b| {
+            let can_cancel = !b.cancelled && &*b.step != "Installing";
+            h_flex()
+                .gap_2()
+                .child(Spinner::new().small())
+                .child(Label::new(format!("{}…", b.step)).text_sm())
+                .when(can_cancel, |d| {
+                    d.child(
+                        Button::new("arm-build-cancel")
+                            .label("Cancel")
+                            .small()
+                            .ghost()
+                            .ml_auto()
+                            .on_click(cx.listener(|p, _, _, cx| {
+                                p.arm.cancel_build();
+                                cx.notify();
+                            })),
+                    )
+                })
+        });
+        let log = (!self.log.is_empty()).then(|| {
+            let theme = cx.theme();
+            v_flex()
+                .px_4()
+                .py_2()
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .font_family(theme.mono_font_family.clone())
+                .text_xs()
+                .children(self.log.iter().map(|l| div().child(l.clone())))
+        });
+        let progress = match (progress, log) {
+            (None, None) => None,
+            (p, l) => Some(v_flex().gap_2().children(p).children(l)),
+        };
+        card.progress(progress).message(message).credits(
             "Built from the Android Open Source Project and the Digitalis project's sources.",
             &CREDITS,
         )
