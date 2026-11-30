@@ -120,6 +120,7 @@ framework/window-extensions/ the androidx.window.extensions shared library (Jetp
 framework/window-sidecar/ the androidx.window.sidecar shared library (the extensions' legacy predecessor), a jar beside framework.jar
 framework/jdk-http/ the http: handler that extends the JDK's internal one (cleartext policy), compiled on its own
 framework/res/      build of Android's system resources, with Droiduin's device overlay (overlay/: values a desktop window needs, such as zero status and navigation bar heights)
+framework/calendar-provider/  Calendar Storage (com.android.providers.calendar): AOSP's CalendarProvider2, built as a code-less preinstalled system APK (target/framework/priv-app/) whose code is a jar next to framework.jar
 framework/fonts/    fetch of the bundled fonts (those AOSP's fonts.xml names) and the hyphenation patterns
 framework/aot-base.classlist  the classes in the shared startup archive (regenerate with tests/bench/aot-base-classes.sh)
 bridge/            the arm64 bridge (ARM translation, in development; not part of the normal build): the out-of-Soong build of Berberis' arm64 -> x86_64 runtime for a glibc host from pinned sources (build.sh, patches/, tools/), our glibc host layer, JNI entry library and the proxies that route guest NDK libraries to Droiduin's NDK shim (glibc_host/, glibc_host/proxy_ndk/), and the component packaging (package.sh)
