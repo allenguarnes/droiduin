@@ -27,8 +27,8 @@ import java.util.Iterator;
  *
  * <p>After droiduin-system restarts (it exited or crashed while this process ran), the
  * connection is opened again ({@link android.os.ServiceManager}) and {@link #reconnected}
- * registers again what the broker forgot: the application thread, runtime receivers and
- * bindings to other apps' services. URI grants and calls in flight are lost (calls fail
+ * registers again what the broker forgot: the application thread, runtime receivers,
+ * content observers and bindings to other apps' services. URI grants and calls in flight are lost (calls fail
  * with {@code DeadObjectException}), as on Android when its system server dies.
  */
 public final class AmClient {
@@ -78,6 +78,10 @@ public final class AmClient {
     // 40: the "grant credentials" prompt's, the system's alone.
     // Package restrictions (crates/system/src/component_states.rs).
     static final int SET_COMPONENT_STATES = 41;
+    // Content observers across apps (crates/system/src/broker/am/observers.rs).
+    static final int REGISTER_OBSERVER = 42;
+    static final int UNREGISTER_OBSERVER = 43;
+    static final int NOTIFY_CHANGE = 44;
 
     // Its calls to an application thread...
     static final int SCHEDULE_START_SERVICE = 1;
@@ -116,6 +120,7 @@ public final class AmClient {
     public static void reconnected() {
         Log.i(TAG, "Connected to droiduin-system again: registering again");
         RemoteBroadcasts.reregister();
+        RemoteObservers.reregister();
         // Before attaching: the new broker's work, which comes right after the attach, must
         // not be taken for bindings the old one left behind.
         RemoteServices.reconnected();

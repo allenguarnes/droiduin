@@ -1492,12 +1492,16 @@ fn add_on_tag() -> Tag {
     Tag::secondary().small().child("Add-on")
 }
 
-/// The installed packages; none (logged) if the list is unreadable.
+/// The installed packages; none (logged) if the list is unreadable. Droiduin's preinstalled
+/// system packages (Calendar Storage) are part of Droiduin, not apps the user manages: left
+/// out, as Android's app list hides its system apps.
 fn read(list: &Path) -> Vec<Package> {
-    packages::read(list).unwrap_or_else(|e| {
+    let mut all = packages::read(list).unwrap_or_else(|e| {
         eprintln!("hub: {e}");
         Vec::new()
-    })
+    });
+    all.retain(|p| !prefix::preinstalled::is(&p.name, p.installer.as_deref()));
+    all
 }
 
 /// The line under an app's name: package name, version, and for an add-on the app that

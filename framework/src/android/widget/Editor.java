@@ -1645,16 +1645,6 @@ final class Editor {
         return layout.getOffsetForHorizontal(line, horiz);
     }
 
-    /**
-     * AOSP {@code View.transformFromViewToWindowSpace}, for translations only (View has no
-     * such method here).
-     */
-    private static void transformFromViewToWindowSpace(View view, int[] inOutLocation) {
-        final int[] location = new int[2];
-        view.getLocationInWindow(location);
-        inOutLocation[0] += location[0];
-        inOutLocation[1] += location[1];
-    }
 
     private static int locationOnScreenY(View view) {
         final int[] location = new int[2];
@@ -2419,7 +2409,7 @@ final class Editor {
                 if (shouldShow()) {
                     // Transform to the window coordinates to follow the view tranformation.
                     final int[] pts = { mPositionX + mHotspotX + getHorizontalOffset(), mPositionY};
-                    transformFromViewToWindowSpace(mTextView, pts);
+                    mTextView.transformFromViewToWindowSpace(pts);
                     pts[0] -= mHotspotX + getHorizontalOffset();
 
                     if (isShowing()) {

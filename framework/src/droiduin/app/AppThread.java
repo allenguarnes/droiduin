@@ -272,7 +272,28 @@ public final class AppThread extends Binder {
     /** Main thread: nothing of its own needs the process, bindings to it aside. */
     private static boolean nothingRuns() {
         return sReceivers == 0 && !inUse() && !AccountSessions.running()
-                && !Services.anyStarted();
+                && !Services.anyStarted()
+                && !(sKeepForAlarms && android.app.AlarmManager.anyPending());
+    }
+
+    /** The process stays while it has an alarm pending ({@link #keepForAlarms}). */
+    private static volatile boolean sKeepForAlarms;
+
+    /**
+     * Keeps this process while its alarm service has an alarm pending: alarms live in the
+     * process (android.app.AlarmManager), so one that must fire though nothing else needs the
+     * process (Calendar Storage's reminders, which Android's system AlarmManager keeps) needs
+     * its process kept. Apps don't call this: their alarms end with their process, as before.
+     */
+    public static void keepForAlarms() {
+        sKeepForAlarms = true;
+    }
+
+    /** An alarm was set, fired or cancelled (any thread). */
+    public static void alarmsChanged() {
+        if (sKeepForAlarms) {
+            idle();
+        }
     }
 
     /** Main thread: tells the broker the process is busy again once it is (class doc). */

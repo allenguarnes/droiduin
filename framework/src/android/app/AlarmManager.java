@@ -5,7 +5,10 @@ package android.app;
  * and are gone when it exits (nothing wakes the device or starts the app). An alarm with a
  * PendingIntent sends it; one with a listener calls it on its handler or executor. Setting an
  * alarm for the same PendingIntent or listener replaces it, as on Android. Every alarm is
- * exact; windows and idle allowances do not matter here.
+ * exact; windows and idle allowances do not matter here. A PendingIntent's alarm is replaced or
+ * cancelled by any equal PendingIntent (the same record), as on Android. A process that asks
+ * for it (Calendar Storage, whose reminders are its alarms) stays while an alarm is pending
+ * ({@code droiduin.app.AppThread#keepForAlarms}).
  */
 public class AlarmManager {
     public static final String ACTION_NEXT_ALARM_CLOCK_CHANGED = "android.app.action.NEXT_ALARM_CLOCK_CHANGED";
@@ -179,6 +182,7 @@ public class AlarmManager {
                     mAlarms.remove(this);
                 }
             }
+            droiduin.app.AppThread.alarmsChanged();
             if (operation != null) {
                 try {
                     operation.send();
@@ -208,6 +212,7 @@ public class AlarmManager {
             mAlarms.add(alarm);
             post(alarm);
         }
+        droiduin.app.AppThread.alarmsChanged();
     }
 
     private void schedule(int type, long trigger, long interval, PendingIntent operation,
@@ -225,11 +230,27 @@ public class AlarmManager {
         synchronized (mAlarms) {
             for (int i = mAlarms.size() - 1; i >= 0; i--) {
                 Alarm a = mAlarms.get(i);
-                if (a.operation == target || a.listener == target) {
+                if (a.operation != null && a.operation.equals(target) || a.listener == target) {
                     mHandler.removeCallbacks(a);
                     mAlarms.remove(i);
                 }
             }
+        }
+        droiduin.app.AppThread.alarmsChanged();
+    }
+
+    /** Whether the process's alarm service has an alarm pending. */
+    @droiduin.Internal
+    public static boolean anyPending() {
+        AlarmManager am;
+        synchronized (AlarmManager.class) {
+            am = sInstance;
+        }
+        if (am == null) {
+            return false;
+        }
+        synchronized (am.mAlarms) {
+            return !am.mAlarms.isEmpty();
         }
     }
 

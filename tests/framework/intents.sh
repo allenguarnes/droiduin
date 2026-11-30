@@ -43,7 +43,7 @@
 #  6. `--view myscheme://quit` makes the app finish, and the process ends.
 #  7. Settings and Android's resolver: Calendar Storage's app details, started by the name
 #     resolveActivity gave (com.android.settings' InstalledAppDetails, as Business Calendar
-#     does), open the app's own page in the hub (it sees no such package), never throwing.
+#     does), open the app's own page in the hub (a preinstalled system package has none), never throwing.
 #     Then, in a headless cage (tools/wl-inject), com.example.intents.PICK, which ViewActivity
 #     and ChoiceActivity both take: it resolves to Android's resolver, Droiduin's dialog asks
 #     which (through the sandbox's host process), and the second row picked with the keyboard

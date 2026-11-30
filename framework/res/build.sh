@@ -158,3 +158,24 @@ mkdir -p "$OUT_DIR"
     die "aapt2 link failed"
 mv "$OUT.tmp" "$OUT"
 echo "wrote $OUT"
+
+# ------------------------------------------------------ preinstalled packages
+# Calendar Storage (framework/calendar-provider): AOSP's CalendarProvider package with
+# Droiduin's manifest, linked against the framework-res just built. It has no dex: its code is
+# priv-app/CalendarProvider.jar beside it, which framework/build.sh builds. Every prefix gets
+# it preinstalled (crates/droiduin/src/preinstalled.rs).
+CAL_SRC=$ROOT/framework/calendar-provider
+CAL_WORK=$WORK/calendar-provider
+CAL_OUT=$OUT_DIR/priv-app/CalendarProvider.apk
+rm -rf "$CAL_WORK"
+mkdir -p "$CAL_WORK/flat" "$(dirname "$CAL_OUT")"
+compile "$CAL_SRC/res" "$CAL_WORK/flat"
+"$AAPT2" link -o "$CAL_OUT.tmp" \
+    --manifest "$CAL_SRC/AndroidManifest.xml" \
+    -I "$OUT" \
+    --min-sdk-version "$SDK_INT" --target-sdk-version "$SDK_INT" \
+    --version-code "$SDK_INT" --version-name "$SDK_NAME" \
+    "$CAL_WORK"/flat/*.flat ||
+    die "aapt2 link failed for $CAL_SRC"
+mv "$CAL_OUT.tmp" "$CAL_OUT"
+echo "wrote $CAL_OUT"

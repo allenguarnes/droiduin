@@ -58,6 +58,7 @@ mod parent_window;
 mod pinned_shortcuts;
 mod pipewire_loop;
 mod playback;
+mod preinstalled;
 mod print;
 mod proc_view;
 mod redact;

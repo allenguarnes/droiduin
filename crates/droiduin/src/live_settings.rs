@@ -178,6 +178,11 @@ pub(crate) fn set_package(package: String) {
 /// runtime permissions have none recorded yet).
 pub(crate) fn declare(declared: Vec<Group>) -> io::Result<()> {
     let package = package().ok_or_else(|| io::Error::other("no package"))?;
+    // A preinstalled package holds what it requests (the broker grants it): nothing for the
+    // user to answer. Its name is reserved, so no app is it.
+    if prefix::preinstalled::is_reserved(package) {
+        return Ok(());
+    }
     let known = with(|s| s.permissions.apps.get(package).map(|a| a.declared.clone()));
     if known.flatten().as_ref() == Some(&declared) {
         return Ok(());

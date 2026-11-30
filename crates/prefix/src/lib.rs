@@ -4,7 +4,7 @@
 //! ```text
 //! bin/                   droiduin, droiduin-hub, droiduin-webview (written by `droiduin setup`)
 //! components/<name>/     hub-managed components, e.g. cef/ (see `components`)
-//! system/framework/      framework.jar, framework-res.apk, fonts/ (unless --framework names another dir)
+//! system/framework/      framework.jar, framework-res.apk, fonts/, priv-app/ (unless --framework names another dir)
 //! data/app/<pkg>/        base.apk (installed apps), classes.jar + its stamp, aot-<id>.aot (droiduin's AOT cache)
 //! data/data/<pkg>/       the app's own files
 //! data/data/<pkg>/.droiduin_launch.{lock,sock}  the app's running instance (`instance`)
@@ -20,7 +20,8 @@
 //! ```
 //!
 //! Also shared: the desktop's URI scheme handlers and default applications (`mimeapps`), and
-//! microG's reserved package names and pinned certificate (`microg`).
+//! microG's reserved package names and pinned certificate (`microg`), and the preinstalled
+//! system packages (`preinstalled`).
 
 pub mod components;
 pub mod instance;
@@ -29,6 +30,7 @@ pub mod logs;
 pub mod microg;
 pub mod mimeapps;
 pub mod packages;
+pub mod preinstalled;
 
 use std::{
     env, fs, io,

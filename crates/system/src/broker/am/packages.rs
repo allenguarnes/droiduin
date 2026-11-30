@@ -46,8 +46,8 @@ pub(crate) struct Package {
 }
 
 impl Package {
-    /// Whether it is a system package of Droiduin's: microG's from the hub
-    /// (`permissions::registration_rank`).
+    /// Whether it is a system package of Droiduin's: microG's from the hub, or a preinstalled
+    /// one (`permissions::registration_rank`).
     pub fn system(&self) -> bool {
         !permissions::registration_rank(&self.name, self.installer.as_deref(), self.uid).0
     }
@@ -424,6 +424,12 @@ impl Packages {
         if !caller.index.uses.iter().any(|u| u == permission) {
             return false;
         }
+        // A preinstalled package holds what it requests, as Android's default grants (runtime
+        // permissions) and privileged allowlist (GET_ACCOUNTS_PRIVILEGED...) give its own
+        // system apps: Calendar Storage must see every account to keep their calendars.
+        if prefix::preinstalled::is(&caller.name, caller.installer.as_deref()) {
+            return true;
+        }
         let target_sdk = caller.index.target_sdk;
         if let Some(group) = Group::of(permission) {
             let user = self
@@ -574,9 +580,15 @@ mod tests {
             ],
             ..Index::default()
         };
+        let calendar = prefix::preinstalled::PACKAGES[0].0;
+        let mut preinstalled = Package::of(calendar, 10003, uses(35), &[]);
+        preinstalled.installer = Some(prefix::preinstalled::INSTALLER.into());
         let p = Packages::of(vec![
             Package::of("new", 10001, uses(35), &["signer k1"]),
             Package::of("old", 10002, uses(22), &["signer k1"]),
+            preinstalled,
+            // Its name from another installer is an ordinary app.
+            Package::of(calendar, 10004, uses(35), &[]),
         ]);
         // Without the platform's table, platform-looking names count as normal ones.
         assert!(p.holds(10001, Some("android.permission.X"), None));
@@ -601,6 +613,12 @@ mod tests {
         assert!(!p.holds(10001, Some("android.permission.X"), None));
         // Not answered yet: the default "new requests" answer (Allow privately) grants it.
         assert!(p.holds(10001, Some("android.permission.CAMERA"), None));
+        // A preinstalled package holds what it requests, signature permissions and real data
+        // included, but nothing else.
+        assert!(p.holds(10003, Some("android.permission.INSTALL_PACKAGES"), None));
+        assert!(p.holds_real(10003, "android.permission.CAMERA"));
+        assert!(!p.holds(10003, Some("android.permission.READ_SMS"), None));
+        assert!(!p.holds(10004, Some("android.permission.INSTALL_PACKAGES"), None));
     }
 
     /// A malicious app registering names other apps own: an account type (Google's, whose

@@ -90,6 +90,11 @@ pub fn run(args: &[String]) -> Result<()> {
     if list.is_file() {
         installed.push(copy_file(&list, &framework.join("aot-base.classlist"))?);
     }
+    // Droiduin's preinstalled packages (Calendar Storage), installed below.
+    let priv_app = source.join("priv-app");
+    if priv_app.is_dir() {
+        installed.push(copy_dir(&priv_app, &framework.join("priv-app"))?);
+    }
     let fonts = source.join("fonts");
     if fonts.is_dir() {
         installed.push(copy_dir(&fonts, &framework.join("fonts"))?);
@@ -154,6 +159,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Err(e) = packages::update(&prefix.packages_list(), |_| ()) {
         eprintln!("droiduin: packages were not given uids: {e}");
     }
+    crate::preinstalled::ensure(&prefix, &framework);
     // Packages installed before component indexes get theirs (the broker reads them).
     for package in packages::read(&prefix.packages_list()).unwrap_or_default() {
         crate::components::ensure(package.apk.as_ref(), &prefix.app_dir(&package.name));

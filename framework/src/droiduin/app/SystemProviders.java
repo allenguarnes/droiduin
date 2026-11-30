@@ -13,8 +13,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Android's built-in content providers. Contacts, call log, user dictionary, calendar,
- * blocked numbers and SMS/MMS are inert and empty. No host data is exposed: every query returns an
+ * Android's built-in content providers. Contacts, call log, user dictionary, blocked numbers
+ * and SMS/MMS are inert and empty. No host data is exposed: every query returns an
  * empty cursor whose columns are the requested projection, or the table's usual columns when
  * the projection is null, so loaders and {@code getColumnIndexOrThrow} work. {@code getType}
  * returns the contract MIME types. Writes are dropped the way a provider that refuses them
@@ -23,7 +23,9 @@ import java.util.Map;
  * {@code SecurityException}. Files are never found. {@link Providers#get} falls back to these
  * after the app's own providers. Media has a real provider over the shared storage the app
  * sees, {@link MediaProvider}, and documents picked from the desktop have one,
- * {@link HostDocumentsProvider}, under ExternalStorageProvider's authority.
+ * {@link HostDocumentsProvider}, under ExternalStorageProvider's authority. The calendar is no
+ * stand-in: Calendar Storage, a preinstalled package, serves every app from its own process
+ * ({@link RemoteProviders}).
  */
 final class SystemProviders {
     private SystemProviders() {}
@@ -171,10 +173,6 @@ final class SystemProviders {
             + " lookup_uri matched_number normalized_number photo_id photo_uri formatted_number"
             + " features data_usage subscription_component_name subscription_id transcription"
             + " via_number post_dial_digits phone_account_address last_modified";
-    private static final String EVENT = "_id calendar_id title description eventLocation"
-            + " dtstart dtend duration allDay eventTimezone eventEndTimezone rrule rdate exrule"
-            + " exdate eventColor displayColor availability hasAlarm hasAttendeeData organizer"
-            + " deleted accessLevel";
     private static final String SMS = "_id thread_id address person date date_sent protocol"
             + " read status type reply_path_present subject body service_center locked sub_id"
             + " error_code creator seen";
@@ -239,25 +237,6 @@ final class SystemProviders {
                     new Table("words", "vnd.android.cursor.dir/vnd.google.userword",
                             "vnd.android.cursor.item/vnd.google.userword",
                             "_id word frequency locale appid shortcut")),
-            "com.android.calendar", new EmptyProvider(
-                    new Table("calendars", null, null, "_id account_name account_type name"
-                            + " calendar_displayName calendar_color calendar_access_level"
-                            + " ownerAccount visible sync_events calendar_timezone isPrimary"),
-                    new Table("events", "vnd.android.cursor.dir/event",
-                            "vnd.android.cursor.item/event", EVENT),
-                    new Table("instances", "vnd.android.cursor.dir/event-instance", null,
-                            "_id event_id begin end startDay endDay startMinute endMinute"
-                            + " calendar_id title description eventLocation allDay"
-                            + " eventTimezone displayColor availability hasAlarm"),
-                    new Table("attendees", null, null, "_id event_id attendeeName"
-                            + " attendeeEmail attendeeRelationship attendeeType attendeeStatus"),
-                    new Table("reminders", "vnd.android.cursor.dir/reminder",
-                            "vnd.android.cursor.item/reminder", "_id event_id minutes method"),
-                    new Table("calendar_alerts", "vnd.android.cursor.dir/calendar-alert",
-                            "vnd.android.cursor.item/calendar-alert",
-                            "_id event_id begin end alarmTime state minutes"),
-                    new Table("colors", null, null,
-                            "_id account_name account_type color_type color_index color")),
             "com.android.blockednumber", new EmptyProvider(
                     new Table("blocked", "vnd.android.cursor.dir/blocked_number",
                             "vnd.android.cursor.item/blocked_number",

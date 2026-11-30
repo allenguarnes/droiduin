@@ -48,6 +48,12 @@ pub const MAY_START_ACTIVITY: u32 = 37;
 /// `SET_COMPONENT_STATES(n, then n times class, state)`: the calling app's own components'
 /// enabled states (`crate::component_states`); the reply's status.
 pub const SET_COMPONENT_STATES: u32 = 41;
+/// Content observers across apps (the broker's `observers`):
+/// `REGISTER_OBSERVER(observer, uri, descendants)` and `UNREGISTER_OBSERVER(observer)`, and
+/// the one-way `NOTIFY_CHANGE(uri, flags)`.
+pub const REGISTER_OBSERVER: u32 = 42;
+pub const UNREGISTER_OBSERVER: u32 = 43;
+pub const NOTIFY_CHANGE: u32 = 44;
 
 /// Android's isolated uids (`Process.FIRST_ISOLATED_UID`..`LAST_ISOLATED_UID`, user 0): the
 /// broker gives one to each isolated service process it starts.

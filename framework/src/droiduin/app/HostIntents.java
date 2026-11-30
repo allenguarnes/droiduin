@@ -271,9 +271,10 @@ public final class HostIntents {
 
     /**
      * The hub page for a settings action (without its prefix), or null. An app's page is for
-     * {@code packageName}, the app asking, when the intent names a package it doesn't see
-     * (Android's own, as Business Calendar's Calendar Storage): its page in the hub is where
-     * the user changes what the app may do.
+     * {@code packageName}, the app asking, when the intent names a package it doesn't see or
+     * a preinstalled system package the hub has no page for (Android's own, as Business
+     * Calendar's Calendar Storage): its page in the hub is where the user changes what the app
+     * may do.
      */
     private static String hubPage(String action, Intent intent, String packageName) {
         return switch (action) {
@@ -285,7 +286,8 @@ public final class HostIntents {
                     "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", "REQUEST_SCHEDULE_EXACT_ALARM",
                     "MANAGE_APP_USE_FULL_SCREEN_INTENT" -> {
                 String pkg = packageOf(intent);
-                yield pkg == null ? "apps" : "app:" + (sees(pkg, packageName) ? pkg : packageName);
+                yield pkg == null ? "apps" : "app:" + (sees(pkg, packageName)
+                        && !InstalledPackages.preinstalled(pkg) ? pkg : packageName);
             }
             case "APPLICATION_SETTINGS", "MANAGE_APPLICATIONS_SETTINGS",
                     "MANAGE_ALL_APPLICATIONS_SETTINGS", "MANAGE_DEFAULT_APPS_SETTINGS",

@@ -102,9 +102,21 @@ cp framework/aot-base.classlist "$out/"
 # extensions (AOSP frameworks/base/libs/WindowManager/Jetpack and its androidx interfaces).
 # androidx.window.sidecar: framework/window-sidecar, their legacy predecessor, with the
 # extensions' common classes (androidx/window/common) in its jar too, as AOSP builds both.
+# com.android.providers.calendar: framework/calendar-provider, the code of Calendar Storage
+# (AOSP packages/providers/CalendarProvider with frameworks/opt/calendar's calendarcommon2),
+# whose package framework/res/build.sh builds and every prefix gets preinstalled. No shared
+# library: its jar goes beside that APK, priv-app/CalendarProvider.jar, on that package's class
+# path only (crates/droiduin/src/manifest.rs).
 # A library's compile-only/ holds stand-ins (annotations) its sources need only to compile.
 libs="org.apache.http.legacy:apache-http com.android.location.provider:location-provider
-androidx.window.extensions:window-extensions androidx.window.sidecar:window-sidecar"
+androidx.window.extensions:window-extensions androidx.window.sidecar:window-sidecar
+com.android.providers.calendar:calendar-provider"
+lib_jar() { # lib_jar <lib>: where its jar goes
+    case $1 in
+    com.android.providers.calendar) echo "$out/priv-app/CalendarProvider.jar" ;;
+    *) echo "$out/$1.jar" ;;
+    esac
+}
 for entry in $libs; do
     lib=${entry%%:*}
     dir=framework/${entry#*:}
@@ -114,7 +126,8 @@ for entry in $libs; do
         srcs="$srcs framework/window-extensions/src/androidx/window/common"
         stubs=framework/window-extensions/compile-only
     fi
-    rm -rf "$out/$lib" "$out/$lib.jar" "$out/$lib.compile-only" && mkdir -p "$out/$lib"
+    jar=$(lib_jar "$lib")
+    rm -rf "$out/$lib" "$out/$lib.jar" "$jar" "$out/$lib.compile-only" && mkdir -p "$out/$lib"
     cp=$out/framework.jar
     if [ -d "$stubs" ]; then
         javac --release 21 -encoding UTF-8 -nowarn -implicit:none -d "$out/$lib.compile-only" \
@@ -128,12 +141,14 @@ for entry in $libs; do
     # framework.jar comes first on the class path: a class in both would be silently shadowed.
     dup=$(cd "$out/$lib" && find . -name '*.class' -exec test -e "../classes/{}" \; -print)
     [ -z "$dup" ] || { echo "$lib duplicates framework classes: $dup" >&2; exit 1; }
-    jar --create --file "$out/$lib.jar" -C "$out/$lib" .
+    mkdir -p "$(dirname "$jar")"
+    jar --create --file "$jar" -C "$out/$lib" .
 done
 
 ms=$(( ($(date +%s%N) - start) / 1000000 ))
 echo "$out/framework.jar: $(stat -c %s "$out/framework.jar") bytes, ${ms} ms"
 for entry in $libs; do
     lib=${entry%%:*}
-    echo "$out/$lib.jar: $(stat -c %s "$out/$lib.jar") bytes"
+    jar=$(lib_jar "$lib")
+    echo "$jar: $(stat -c %s "$jar") bytes"
 done

@@ -3,7 +3,8 @@
 //! Signatures are verified (`apk::signing`, `apk::jar`): an APK whose signatures don't verify
 //! ([`Broken`]) fails to install, so no app can claim another's certificate (its updates, its
 //! signature permissions, microG's trust in Google's apps). Also the install-time rule for
-//! microG's reserved package names (`prefix::microg`).
+//! microG's and the preinstalled packages' reserved names (`prefix::microg`,
+//! `prefix::preinstalled`).
 //!
 //! The user, never an app, may override two refusals for one install ([`Overrides`]): install
 //! an APK whose signature doesn't verify as unsigned ([`strip`]: no certificate stored, so it
@@ -17,7 +18,7 @@ use std::{
     path::Path,
 };
 
-use prefix::microg;
+use prefix::{microg, preinstalled};
 use sha2::{Digest as _, Sha256};
 use zip::ZipArchive;
 
@@ -182,14 +183,33 @@ pub(crate) fn may_replace(installed: &str, new: &str) -> bool {
         .any(|h| h == cert)
 }
 
-/// Refuses system package names, and microG's (`prefix::microg`) unless the hub's Components page
+/// Refuses system package names; the preinstalled ones (`prefix::preinstalled`) unless
+/// Droiduin itself installs them (`installer` is [`preinstalled::INSTALLER`], see
+/// `crate::preinstalled`); microG's (`prefix::microg`) unless the hub's Components page
 /// installs them (`installer` is [`microg::INSTALLER`]) and `apk` has one signer, microG's
-/// pinned certificate; and refuses that installer for any other package.
+/// pinned certificate; and refuses those installers for any other package.
 pub(crate) fn check_reserved(package: &str, installer: Option<&str>, apk: &Path) -> Result<()> {
     // The platform package and Droiduin's own system packages (the desktop's browser and
     // input method), which the framework answers for: an app must never pass for them.
     if package == "android" || package == "droiduin" || package.starts_with("droiduin.") {
         return Err(format!("{package} is the name of a system package").into());
+    }
+    match (
+        preinstalled::is_reserved(package),
+        installer == Some(preinstalled::INSTALLER),
+    ) {
+        (true, true) => return Ok(()),
+        (true, false) => {
+            return Err(format!("{package} is the name of a system package").into());
+        }
+        (false, true) => {
+            return Err(format!(
+                "{package}: installer {} is only for Droiduin's own packages",
+                preinstalled::INSTALLER
+            )
+            .into());
+        }
+        (false, false) => {}
     }
     if !microg::is_reserved(package) {
         return match installer == Some(microg::INSTALLER) {
@@ -577,5 +597,24 @@ mod tests {
         );
         // The component's installer gets as far as reading the signer.
         assert!(check_reserved(gms, Some(microg::INSTALLER), apk).is_err());
+    }
+
+    #[test]
+    fn reserves_preinstalled_names_for_droiduin() {
+        let apk = Path::new("/nonexistent.apk");
+        let calendar = preinstalled::PACKAGES[0].0;
+        assert!(check_reserved(calendar, Some(preinstalled::INSTALLER), apk).is_ok());
+        for installer in [None, Some("com.example.store"), Some(microg::INSTALLER)] {
+            let e = check_reserved(calendar, installer, apk)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("system package"), "{e}");
+        }
+        let e = check_reserved("com.example.app", Some(preinstalled::INSTALLER), apk);
+        assert!(
+            e.unwrap_err()
+                .to_string()
+                .contains("only for Droiduin's own")
+        );
     }
 }

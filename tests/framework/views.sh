@@ -221,6 +221,7 @@ D/Views: overlayMove attached=2 detached=0 now=true moved=true
 D/Views: rtlPadding left=8,10 start=12,2
 D/Views: clippedNodes half=80-100,true out=false unclipped=true
 D/Views: nodeText CANCEL own=Cancel
+D/Views: transformedLocation window=true screen=true surface=true global=true local=true detached=0,0 at=165,38/165,38
 D/Views: textAppearance button weight=500 bold=false caps=true shown=OK boldCaps weight=700 bold=true caps=true direct weight=400 bold=false caps=false
 D/Views: textMaxLines lines=4,4 height=true,true maxLines=2 maxHeight=-1
 D/Views: textHint taller=true height=true lines=1

@@ -372,6 +372,12 @@ public class Intent implements java.lang.Cloneable, android.os.Parcelable {
     public static final int FLAG_GRANT_READ_URI_PERMISSION = 1;
     public static final int FLAG_GRANT_WRITE_URI_PERMISSION = 2;
     public static final int FLAG_INCLUDE_STOPPED_PACKAGES = 32;
+    /**
+     * AOSP's hidden flag: the broadcast also reaches manifest receivers of apps that don't
+     * run (no Android 8 limit on implicit broadcasts); CalendarContract's reminders carry it.
+     */
+    @droiduin.Internal
+    public static final int FLAG_RECEIVER_INCLUDE_BACKGROUND = 0x01000000;
     public static final int FLAG_RECEIVER_FOREGROUND = 268435456;
     public static final int FLAG_RECEIVER_NO_ABORT = 134217728;
     public static final int FLAG_RECEIVER_REGISTERED_ONLY = 1073741824;
