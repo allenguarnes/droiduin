@@ -9,8 +9,9 @@
 #  1. Without consent, VpnService.prepare returns the confirmation intent; headless, the
 #     consent dialog can't show and the result is "cancelled". In a headless cage
 #     (tools/wl-inject), Droiduin's dialog (droiduin system-dialog, outside the app) shows; OK
-#     stores the consent (vpn = "true" in permissions.toml), the app gets RESULT_OK and its
-#     VPN comes up; closing the app takes the VPN down.
+#     stores the consent (vpn = "true" in permissions.toml), the app (paused under the
+#     dialog) gets RESULT_OK, then resumes, and its VPN comes up; closing the app takes the
+#     VPN down.
 #  2. With consent, the VPN app prepares at once and establishes; the Builder's rules hold (host bits in a route,
 #     unknown apps, allowed and disallowed lists exclusive); protect() succeeds and its own
 #     sockets stay off the tunnel.
@@ -149,6 +150,11 @@ target/debug/wl-inject --size 480x800 --log "$work/dialog.log" --script "$work/s
     "$d" run --framework target/framework -J-Ddroiduin.density=1 com.example.vpn \
     --action com.example.vpn.START > "$work/wl-inject.log" 2>&1 || fail "dialog: wl-inject failed"
 has dialog.log "D/Vpn: consent ok"
+# Under the dialog, as under Android's ConfirmDialog activity: paused, not stopped; the
+# result comes before it resumes.
+got=$(grep -e '^D/Vpn: \(resume\|pause\|stop\|consent\)' "$work/dialog.log" | head -n 4 | tr '\n' ' ')
+[ "$got" = "D/Vpn: resume D/Vpn: pause D/Vpn: consent ok D/Vpn: resume " ] ||
+    fail "dialog: the caller's lifecycle: $got"
 has dialog.log "D/Vpn: established"
 grep -qx 'vpn = "true"' "$permissions" || fail "the consent was not stored"
 i=0

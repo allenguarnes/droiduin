@@ -356,9 +356,13 @@ impl Display {
             self.state.menu = None;
         }
         let s = &mut self.state;
-        let Some(w) = s.windows.get_mut(id as usize).and_then(Option::take) else {
+        let Some(mut w) = s.windows.get_mut(id as usize).and_then(Option::take) else {
             return;
         };
+        // Its foreign ties go while the toplevel is still there: a modal child's
+        // `unset_modal` must reach the compositor before the toplevel's destroy
+        // (`super::foreign`).
+        drop(std::mem::take(&mut w.links));
         if s.key_focus == Some(id) {
             s.key_focus = None;
         }

@@ -6,7 +6,10 @@
 # - the service's app asks to be the autofill service (Settings.ACTION_REQUEST_SET_AUTOFILL_
 #   SERVICE): Droiduin's dialog (droiduin system-dialog, outside its sandbox) asks, OK sets
 #   Settings.Secure autofill_service in the prefix's settings.toml, the app gets RESULT_OK and
-#   sees its service enabled;
+#   sees its service enabled; as under Android's full-screen Settings picker, the app stops
+#   while the dialog is up (it goes to the background) and starts again after, the result
+#   coming before onResume, so its check on coming to the foreground (as Bitwarden's) finds
+#   autofill on;
 # - the form's username field gets focus: the service gets a fill request from the form's
 #   real package and activity, without the password the user typed (none yet), and its
 #   datasets show in the picker, a window of the service's process (the form hears
@@ -140,7 +143,20 @@ wait-exit 30000
 STEPS
 cage choose "$t/steps-choose" com.example.autofill.provider
 check "service chosen" "D/AfProvider: supported true enabled false
-D/AfProvider: set service result -1 enabled true component ComponentInfo{com.example.autofill.provider/com.example.autofill.provider.FixtureService}" \
+D/AfProvider: foreground: autofill off
+D/AfProvider: start
+D/AfProvider: resume
+D/AfProvider: pause
+D/AfProvider: background
+D/AfProvider: stop
+D/AfProvider: restart
+D/AfProvider: foreground: autofill on
+D/AfProvider: start
+D/AfProvider: set service result -1 enabled true component ComponentInfo{com.example.autofill.provider/com.example.autofill.provider.FixtureService}
+D/AfProvider: resume
+D/AfProvider: pause
+D/AfProvider: background
+D/AfProvider: stop" \
     "$(grep '^D/AfProvider: ' "$t/choose.log")"
 check "setting" 'autofill_service = "com.example.autofill.provider/com.example.autofill.provider.FixtureService"' \
     "$(grep '^autofill_service' "$DROIDUIN_ROOT/data/system/settings.toml")"

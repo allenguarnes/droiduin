@@ -24,7 +24,9 @@ import java.util.List;
  * ({@link HostIntents}) or, for Android's document picker, the desktop's file chooser
  * ({@link DocumentPicker}), or for a media store request, the media provider
  * ({@link MediaProvider#runRequest}), or for {@code VpnService.prepare}'s confirmation,
- * Droiduin's VPN consent dialog ({@link android.net.VpnService#confirm}); a web link goes to another app approved for its host
+ * Droiduin's VPN consent dialog ({@link android.net.VpnService#confirm}), which stands in for
+ * Android's activity over the caller ({@link #startOutside}); a web link goes to another app
+ * approved for its host
  * (App Links, {@link RemoteActivities}) before the host's browser; else it throws
  * {@link ActivityNotFoundException}, as Android does; the launch itself runs from the main
  * loop, after the caller returns. Android's chooser
@@ -119,6 +121,8 @@ public final class ActivityTask {
     private boolean mHidden;
     /** The window is hidden but its Activities keep running: the app plays media. */
     private boolean mKeptForMedia;
+    /** What runs outside the app over records of the task ({@link #startOutside}). */
+    private final ArrayList<Outside> mOutside = new ArrayList<>();
     /**
      * The organizer is deciding the layout ({@link TaskLayout.Organizer}): the bounds it sets
      * apply together, by its caller, after it returns.
@@ -590,16 +594,15 @@ public final class ActivityTask {
                 return;
             }
             // Consent asked outside the app: VpnService.prepare's confirmation (Droiduin's
-            // dialog), and screen capture's, declined at once (no capture here).
+            // dialog), and screen capture's, declined at once (no capture here). Android's
+            // are dialog activities over the caller: it pauses meanwhile.
             final boolean vpn = android.net.VpnService.isConfirmation(intent);
             if (!blocked && n == 1 && (vpn || android.media.projection.MediaProjectionManager
                     .isConsent(intent))) {
+                final Outside outside = startOutside(caller, requestCode, false);
                 Thread t = new Thread(() -> {
                     boolean agreed = vpn && android.net.VpnService.confirm();
-                    if (requestCode >= 0 && caller != null) {
-                        postResult(caller, requestCode,
-                                agreed ? Activity.RESULT_OK : Activity.RESULT_CANCELED, null);
-                    }
+                    outside.finish(agreed ? Activity.RESULT_OK : Activity.RESULT_CANCELED, null);
                 }, "Consent");
                 t.setDaemon(true);
                 t.start();
@@ -735,6 +738,123 @@ public final class ActivityTask {
                 task.deliverResult(caller, requestCode, resultCode, data);
             }
         });
+    }
+
+    /**
+     * Something outside the app (Droiduin's dialog, in a process of its own) stands in for the
+     * activity Android starts over the task for {@code caller}'s intent: a dialog activity
+     * (VPN consent) or, {@code opaque}, a full-screen one (Settings' autofill service
+     * picker). As under that activity, {@code caller} (null: the resumed Activity) pauses
+     * and, {@code opaque}, stops too (its state saved; apps watching the process lifecycle
+     * see it go to the background), from the main loop. {@link Outside#finish} ends it.
+     * Any thread.
+     */
+    static Outside startOutside(Activity caller, int requestCode, boolean opaque) {
+        final ActivityTask task = sCurrent;
+        final Outside outside = new Outside(task, caller, requestCode, opaque);
+        if (task != null) {
+            task.mMain.post(() -> task.cover(outside));
+        }
+        return outside;
+    }
+
+    /** A stand-in outside the app for an activity over the task ({@link #startOutside}). */
+    static final class Outside {
+        private final ActivityTask mTask;
+        private final Activity mCaller;
+        private final int mRequestCode;
+        private final boolean mOpaque;
+        /** The record it covers, once covered (main thread). */
+        private Launcher mRecord;
+        private final java.util.concurrent.atomic.AtomicBoolean mFinished =
+                new java.util.concurrent.atomic.AtomicBoolean();
+
+        private Outside(ActivityTask task, Activity caller, int requestCode, boolean opaque) {
+            mTask = task;
+            mCaller = caller;
+            mRequestCode = requestCode;
+            mOpaque = opaque;
+        }
+
+        /**
+         * It ended with {@code resultCode} and {@code data}, as Android's activity finishing:
+         * from the main loop, the caller gets them in {@code onActivityResult} (when it asked
+         * for a result), after {@code onRestart}/{@code onStart} and before
+         * {@code onResume}, and the window asks for focus again. Any thread; once.
+         */
+        void finish(int resultCode, Intent data) {
+            final ActivityTask task = mTask;
+            if (task != null && mFinished.compareAndSet(false, true)) {
+                task.mMain.post(() -> task.uncover(this, resultCode, data));
+            }
+        }
+    }
+
+    private void cover(Outside o) {
+        Launcher r = o.mCaller != null ? recordOf(o.mCaller) : resumed();
+        if (r == null || !r.isActive() || mRemoving) {
+            return;
+        }
+        o.mRecord = r;
+        mOutside.add(o);
+        r.pause();
+        if (o.mOpaque) {
+            r.stop();
+        }
+    }
+
+    private void uncover(Outside o, int resultCode, Intent data) {
+        mOutside.remove(o);
+        Launcher r = o.mRecord;
+        if (r == null) {
+            // Nothing was covered (the caller had gone, or none was resumed).
+            if (o.mCaller != null && o.mRequestCode >= 0) {
+                deliverResult(o.mCaller, o.mRequestCode, resultCode, data);
+            }
+            return;
+        }
+        if (!mStack.contains(r)) {
+            return;
+        }
+        if (o.mCaller != null && o.mRequestCode >= 0) {
+            r.addResult(o.mRequestCode, resultCode, data);
+        }
+        if (r.isResumed()) {
+            r.pause();
+            r.resume();
+        } else if (r == top()) {
+            if (!mHidden && !mRemoving) {
+                resumeTop(r);
+                activate();
+            }
+        } else {
+            updateVisibility(null);
+        }
+    }
+
+    /** What outside the app covers {@code r} (an opaque one first), or null. */
+    private Outside coverOf(Launcher r) {
+        Outside found = null;
+        for (Outside o : mOutside) {
+            if (o.mRecord == r && (found == null || o.mOpaque)) {
+                found = o;
+            }
+        }
+        return found;
+    }
+
+    /**
+     * Resumes {@code top}, the task's top record, unless something outside the app still
+     * covers it ({@link #startOutside}): then it is only started again under a dialog, and
+     * stays stopped under a full-screen one.
+     */
+    private void resumeTop(Launcher top) {
+        Outside o = coverOf(top);
+        if (o == null) {
+            top.resume();
+        } else if (!o.mOpaque) {
+            top.restart();
+        }
     }
 
     private void deliverResult(Activity caller, int requestCode, int resultCode, Intent data) {
@@ -875,7 +995,7 @@ public final class ActivityTask {
             if (oldTop != null) {
                 oldTop.pause();
             }
-            newTop.resume();
+            resumeTop(newTop);
         }
         ArrayList<Launcher> removed = new ArrayList<>(records);
         updateVisibility(removed);
@@ -1082,7 +1202,7 @@ public final class ActivityTask {
                 mStack.get(i).restart();
             }
         }
-        top().resume();
+        resumeTop(top());
     }
 
     /** A record nothing shows of: covered by the opaque ones above it. */
@@ -1320,6 +1440,12 @@ public final class ActivityTask {
             }
         }
         return null;
+    }
+
+    /** The record of {@code activity}, or null. */
+    private Launcher recordOf(Activity activity) {
+        int i = indexOf(activity);
+        return i >= 0 ? mStack.get(i) : null;
     }
 
     private int indexOf(Activity activity) {

@@ -20,7 +20,8 @@
 //! click or a tap on a button, or Enter on the one Tab and the arrow keys moved to, prints
 //! that option's index on stdout and ends the process;
 //! Escape or closing the window ends it with nothing printed. Without a display it prints
-//! nothing either.
+//! nothing either. Before the process ends the window goes, its modal tie first
+//! (`super::foreign`), so the compositor stops dimming the app's window at once.
 //!
 //! Buttons take no press, tap or key until [`ARM_DELAY`] after the dialog is first drawn:
 //! an app can make the dialog appear under the pointer while the user clicks in its own
@@ -136,6 +137,22 @@ fn show(
     if let Some(handle) = parent {
         display.set_foreign_parent(window, Some(handle), true);
     }
+    let answer = answer(&mut display, window, title, dialog, &layout, dark);
+    // Its modal tie goes first (`Display::destroy_window`), sent before the process ends.
+    display.destroy_window(window);
+    display.flush()?;
+    answer
+}
+
+/// Runs `window` until the user answers ([`show`]).
+fn answer(
+    display: &mut Display,
+    window: super::WindowId,
+    title: &str,
+    dialog: &look::Dialog,
+    layout: &look::Layout,
+    dark: bool,
+) -> Result<Option<usize>> {
     let epoll = epoll::create(epoll::CreateFlags::CLOEXEC)?;
     epoll::add(
         &epoll,
@@ -224,7 +241,7 @@ fn show(
             && let Some(canvas) = display.begin_frame(window)?
         {
             canvas.scale((size.density, size.density));
-            look::draw(canvas, dialog, &layout, state, dark);
+            look::draw(canvas, dialog, layout, state, dark);
             display.present(window, &[])?;
             dirty = false;
             if !shown {
