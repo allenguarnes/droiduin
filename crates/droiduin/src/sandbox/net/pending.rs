@@ -5,8 +5,10 @@
 //! never blocks in one: it starts the call non-blocking, polls the socket (for `POLLOUT`, or
 //! what the handshake waits for), and answers then, or at the socket's send timeout
 //! (`SO_SNDTIMEO`) as the kernel's blocking call would; a proxied connection at
-//! [`super::socks::TIMEOUT`] at the latest, failing with `ETIMEDOUT`. A call the activity
-//! log follows is logged with its answer ([`super::activity`]).
+//! [`super::socks::TIMEOUT`] at the latest, failing with `ETIMEDOUT`. A Unix `connect()` to a
+//! server whose backlog is full has nothing to poll for (room in a backlog wakes no poller):
+//! it is tried again every [`UNIX_RETRY`]. A call the activity log follows is logged with its
+//! answer ([`super::activity`]).
 
 use std::{
     os::fd::{AsRawFd as _, OwnedFd},
@@ -15,6 +17,7 @@ use std::{
 
 use super::{
     activity::{Activity, Destination},
+    connect,
     seccomp::{self, Outcome},
     send::Send,
     socks::{self, Handshake, Progress},
@@ -34,7 +37,16 @@ enum Then {
     Send(Send),
     /// Goes on with the SOCKS handshake, waiting for these events.
     Socks(Box<Handshake>, i16),
+    /// Tries a Unix `connect()` to `address` again when [`Pending::retry`] comes (`file`:
+    /// the socket file it names, open meanwhile).
+    UnixConnect {
+        address: Vec<u8>,
+        _file: Option<OwnedFd>,
+    },
 }
+
+/// How often a Unix `connect()` to a full backlog is tried again.
+const UNIX_RETRY: Duration = Duration::from_millis(20);
 
 /// A call waiting for its socket (see the module docs).
 pub(super) struct Pending {
@@ -45,12 +57,31 @@ pub(super) struct Pending {
     then: Then,
     /// Where it goes, for the activity log, and whether the app has network access.
     log: Option<(Destination, bool)>,
+    /// When to try again (a Unix `connect()`), whatever the socket says.
+    retry: Option<Instant>,
 }
 
 impl Pending {
     /// A connection being made on `socket` for notification `id`.
     pub(super) fn connect(listener: &OwnedFd, id: u64, socket: OwnedFd) -> Result<Pending, i32> {
         Pending::new(listener, id, socket, Then::Connected)
+    }
+
+    /// A blocking Unix `connect()` of `socket` to `address` whose server's backlog is full.
+    pub(super) fn unix_connect(
+        listener: &OwnedFd,
+        id: u64,
+        socket: OwnedFd,
+        address: Vec<u8>,
+        file: Option<OwnedFd>,
+    ) -> Result<Pending, i32> {
+        let then = Then::UnixConnect {
+            address,
+            _file: file,
+        };
+        let mut p = Pending::new(listener, id, socket, then)?;
+        p.retry = Some(Instant::now() + UNIX_RETRY);
+        Ok(p)
     }
 
     /// A send on `socket` that would block.
@@ -90,6 +121,7 @@ impl Pending {
             socket,
             then,
             log: None,
+            retry: None,
         })
     }
 
@@ -112,16 +144,27 @@ impl Pending {
         &self.socket
     }
 
-    /// What to poll it for.
+    /// What to poll it for (nothing for a Unix `connect()`: it is retried).
     pub(super) fn events(&self) -> i16 {
         match &self.then {
             Then::Socks(_, events) => *events,
+            Then::UnixConnect { .. } => 0,
             _ => libc::POLLOUT,
         }
     }
 
     pub(super) fn deadline(&self) -> Option<Instant> {
         self.deadline
+    }
+
+    /// When the broker next looks at it: its retry or its deadline.
+    pub(super) fn wake(&self) -> Option<Instant> {
+        self.retry.into_iter().chain(self.deadline).min()
+    }
+
+    /// Whether its retry is due at `now`.
+    pub(super) fn retry_due(&self, now: Instant) -> bool {
+        self.retry.is_some_and(|at| now >= at)
     }
 
     /// The socket is writable: answers, or (a send with more to go) waits again.
@@ -145,6 +188,15 @@ impl Pending {
                 }
                 Progress::Done(result) => socks::finish(&self.socket, result),
             },
+            Then::UnixConnect { address, .. } => {
+                match connect::without_blocking(&self.socket, address).1 {
+                    Err(libc::EAGAIN) => {
+                        self.retry = Some(Instant::now() + UNIX_RETRY);
+                        return Some(self);
+                    }
+                    result => result,
+                }
+            }
         };
         self.answer(result, activity);
         None
@@ -158,6 +210,7 @@ impl Pending {
             Then::Connected => Err(libc::EINPROGRESS),
             Then::Send(send) => send.timed_out(),
             Then::Socks(..) => socks::finish(&self.socket, Err(libc::ETIMEDOUT)),
+            Then::UnixConnect { .. } => Err(libc::EAGAIN),
         };
         self.answer(result, activity);
     }

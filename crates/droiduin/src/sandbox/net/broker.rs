@@ -307,7 +307,7 @@ impl Broker {
     /// The poll timeout (ms, -1 for none): when a burst of host changes is over, or a
     /// pending connection times out.
     pub(in crate::sandbox) fn timeout(&self) -> i32 {
-        let deadlines = self.pending.iter().filter_map(Pending::deadline);
+        let deadlines = self.pending.iter().filter_map(Pending::wake);
         let dns = self.resolver.as_ref().and_then(Resolver::deadline);
         self.settle
             .into_iter()
@@ -427,7 +427,7 @@ impl Broker {
         let pending = std::mem::take(&mut self.pending);
         for (i, p) in pending.into_iter().enumerate() {
             let ready = ready.get(i).copied().unwrap_or(false);
-            if ready {
+            if ready || p.retry_due(now) {
                 self.pending.extend(p.ready(&self.activity));
             } else if p.deadline().is_some_and(|d| now >= d) {
                 p.expire(&self.activity);

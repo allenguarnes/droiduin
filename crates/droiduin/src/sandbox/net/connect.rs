@@ -22,7 +22,9 @@
 //!   nss-resolve then gives way to the resolv.conf naming them.
 //!   Abstract and unnamed addresses, and other families (netlink), are the socket's own
 //!   namespace's, so they connect as given. The server sees the broker as the connecting
-//!   process (`SO_PEERCRED`'s pid), of the same user.
+//!   process (`SO_PEERCRED`'s pid), of the same user. The connection is made non-blocking:
+//!   on a blocking socket, a server whose backlog is full has the answer wait, retried, up
+//!   to the socket's send timeout (`EAGAIN` then, as the kernel's).
 //!
 //! Specs: connect(2), unix(7), openat2(2), seccomp_unotify(2).
 
@@ -102,8 +104,10 @@ pub(super) fn connect(listener: &OwnedFd, req: &libc::seccomp_notif, cx: &Contex
             };
             log_step(cx, to, step)
         }
-        // `_file` keeps a resolved Unix socket file open for the call.
-        Ok(Prepared::Other(socket, address, _file)) => Step::Done(plain(&socket, &address)),
+        // `file` keeps a resolved Unix socket file open for the call.
+        Ok(Prepared::Other(socket, address, file)) => {
+            start_other(listener, req.id, socket, address, file)
+        }
         Err(errno) => Step::Done(Err(errno)),
     }
 }
@@ -236,18 +240,7 @@ fn proxy_for<'a>(
 /// Connects IPv4/IPv6 `socket` to `address`: non-blocking whatever the app set, and on a
 /// blocking socket the answer waits ([`Pending`]).
 fn start(listener: &OwnedFd, id: u64, socket: OwnedFd, address: &[u8]) -> Step {
-    // SAFETY: fcntl(2) F_GETFL on a descriptor we own.
-    let flags = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFL) };
-    let blocking = flags >= 0 && flags & libc::O_NONBLOCK == 0;
-    if blocking {
-        // SAFETY: fcntl(2) F_SETFL with the flags just read and O_NONBLOCK.
-        unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
-    }
-    let result = plain(&socket, address);
-    if blocking {
-        // SAFETY: fcntl(2) F_SETFL restoring the app's flags.
-        unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, flags) };
-    }
+    let (blocking, result) = without_blocking(&socket, address);
     match result {
         Err(libc::EINPROGRESS | libc::EALREADY) if blocking => {
             match Pending::connect(listener, id, socket) {
@@ -257,6 +250,46 @@ fn start(listener: &OwnedFd, id: u64, socket: OwnedFd, address: &[u8]) -> Step {
         }
         r => Step::Done(r),
     }
+}
+
+/// Connects another socket (Unix, netlink) to `address`, non-blocking whatever the app set,
+/// so a server's full backlog never holds up the broker: a blocking Unix socket's call then
+/// waits for room, retried ([`Pending::unix_connect`]; a backlog's room can't be polled for).
+fn start_other(
+    listener: &OwnedFd,
+    id: u64,
+    socket: OwnedFd,
+    address: Vec<u8>,
+    file: Option<OwnedFd>,
+) -> Step {
+    let (blocking, result) = without_blocking(&socket, &address);
+    match result {
+        Err(libc::EAGAIN) if blocking && seccomp::domain(&socket) == Some(libc::AF_UNIX) => {
+            match Pending::unix_connect(listener, id, socket, address, file) {
+                Ok(p) => Step::Wait(p),
+                Err(e) => Step::Done(Err(e)),
+            }
+        }
+        r => Step::Done(r),
+    }
+}
+
+/// connect(2) of `socket` to `address` with `O_NONBLOCK` for the call (its open file
+/// description is the app's: its flags are restored after); whether the app's socket blocks.
+pub(super) fn without_blocking(socket: &OwnedFd, address: &[u8]) -> (bool, Outcome) {
+    // SAFETY: fcntl(2) F_GETFL on a descriptor we own.
+    let flags = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFL) };
+    let blocking = flags >= 0 && flags & libc::O_NONBLOCK == 0;
+    if blocking {
+        // SAFETY: fcntl(2) F_SETFL with the flags just read and O_NONBLOCK.
+        unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    }
+    let result = plain(socket, address);
+    if blocking {
+        // SAFETY: fcntl(2) F_SETFL restoring the app's flags.
+        unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFL, flags) };
+    }
+    (blocking, result)
 }
 
 /// connect(2) of `socket` to `address` here.
