@@ -40,6 +40,10 @@ final class Cookies {
         Log.d(TAG, "cookies removed has=" + cookies.hasCookies());
         cookies.setCookie(URL, "again=1");
         Log.d(TAG, "cookies set has=" + cookies.hasCookies());
+        // As apps pass them (Roblox: "www.roblox.com/"): no scheme means http.
+        cookies.setCookie("127.0.0.1/", "bare=1",
+                set -> Log.d(TAG, "cookies bare callback " + set));
+        Log.d(TAG, "cookies bare get=" + cookies.getCookie("127.0.0.1"));
         cookies.flush();
         cookies.removeAllCookies(any -> {
             Log.d(TAG, "cookies callback " + any + " has=" + cookies.hasCookies());

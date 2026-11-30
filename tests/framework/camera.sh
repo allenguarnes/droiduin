@@ -41,6 +41,13 @@
 # a 720p preview into a SurfaceView plus a YUV analysis reader; scrolling the SurfaceView out
 # of view (the compositor then sends its subsurface no frame callbacks) leaves the analysis
 # at (at least 70% of) its rate. Both rates are printed.
+# Selfie preview (live, the stand-in camera, -Dcamera.only=selfie, at density 2 in a 900x1600
+# window): two 600x600 boxes on black show a 640x480 preview center-cropped, one as CameraX's
+# PreviewView does it (a SurfaceView the camera resolution's size in pixels, scaled and moved
+# by its view transform), one as Persona's Camera2PreviewView (a SurfaceView laid out larger
+# than its parent); the pixels must show each box filled and nothing outside it, on cage's
+# pixman renderer (droiduin draws in software) and on a GPU cage (Vulkan) when the machine has
+# a render node (a GPU cage that cannot start is a skip).
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -58,7 +65,9 @@ mkdir -p "$root"
 checks=0
 
 # run <name> <answer|-> <expect> [VAR=value]...: one run with the camera answer stored (none
-# for -), headless, or with CAMERA_LIVE set inside a headless cage; its log in $root/<name>.log.
+# for -), headless, or with CAMERA_LIVE set inside a headless cage (CAMERA_STEPS: its script,
+# CAMERA_RENDERER: cage's renderer, CAMERA_SCALE: output scale and density); its log in
+# $root/<name>.log.
 run() {
     name=$1 answer=$2 expect=$3
     shift 3
@@ -74,9 +83,12 @@ run() {
         -J-Dcamera.expect="$expect" ${CAMERA_PERF:+-J-Dcamera.perf=1} \
         ${CAMERA_ONLY:+-J-Dcamera.only=$CAMERA_ONLY}
     if [ -n "${CAMERA_LIVE:-}" ]; then
-        printf 'wait-log "^D/Camera: done" 60000\nwait-exit 30000\n' > "$root/$name.steps"
-        timeout -k 10 120 target/debug/wl-inject --size 420x900 --log "$root/$name.log" \
-            --script "$root/$name.steps" -- "$@" -J-Ddroiduin.density=1 "$apk" \
+        printf '%s\nwait-log "^D/Camera: done" 60000\nwait-exit 30000\n' \
+            "${CAMERA_STEPS:-}" > "$root/$name.steps"
+        scale=${CAMERA_SCALE:-1}
+        timeout -k 10 120 target/debug/wl-inject --renderer "${CAMERA_RENDERER:-pixman}" \
+            --size "${CAMERA_SIZE:-420x900}" --scale "$scale" --log "$root/$name.log" \
+            --script "$root/$name.steps" -- "$@" -J-Ddroiduin.density="$scale" "$apk" \
             > "$root/$name.inject" 2>&1
     else
         timeout 120 "$@" -J-Ddroiduin.headless=1 "$apk" > "$root/$name.log" 2>&1
@@ -124,6 +136,44 @@ EOF
 
 run none allow placeholder
 expect none "$(placeholder_lines)"
+
+# Selfie preview: see the header. Inside each box (100..700 x 200..800 and 100..700 x
+# 900..1500): the placeholder's background at the corners, its lens (lighter) at the center;
+# black just outside.
+selfie_steps() {
+    echo 'wait-log "^D/Camera: selfie shown" 60000'
+    echo 'wait 500'
+    echo "screenshot $root/$1.png"
+    for top in 200 900; do
+        bottom=$((top + 600)) middle=$((top + 300))
+        for at in "103 $((top + 3))" "697 $((top + 3))" "103 $((bottom - 3))" \
+            "697 $((bottom - 3))"; do
+            echo "expect-pixel $at #303030 8"
+        done
+        echo "expect-pixel 400 $middle #606060 8"
+        for at in "97 $middle" "703 $middle" "400 $((top - 3))" "400 $((bottom + 3))"; do
+            echo "expect-pixel $at #000000 8"
+        done
+    done
+}
+# selfie <cage renderer>
+selfie() {
+    CAMERA_LIVE=1 CAMERA_ONLY=selfie CAMERA_SIZE=900x1600 CAMERA_SCALE=2 \
+        CAMERA_RENDERER=$1 CAMERA_STEPS=$(selfie_steps "selfie-$1") \
+        run "selfie-$1" allow placeholder
+}
+selfie pixman
+checks=$((checks + 1))
+if ! ls /dev/dri/renderD* > /dev/null 2>&1; then
+    echo "skip: selfie preview on a GPU cage (no render node)"
+elif (selfie gles2) 2> "$root/selfie-gles2.err"; then
+    checks=$((checks + 1))
+elif ! grep -q 'D/Camera' "$root/selfie-gles2.log" 2> /dev/null; then
+    echo "skip: selfie preview on a GPU cage (cage did not start; see $root/selfie-gles2.inject)"
+else
+    cat "$root/selfie-gles2.err" >&2
+    exit 1
+fi
 
 if ! command -v pipewire > /dev/null || ! command -v pw-link > /dev/null \
     || ! command -v dbus-daemon > /dev/null; then

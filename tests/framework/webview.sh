@@ -61,7 +61,8 @@
 #    it: onRenderProcessGone fires and the page shows again in a new helper.
 #    The cookies run (MainActivity -> Cookies, headless) starts its helper 4 s late:
 #    CookieManager calls made meanwhile still apply in call order, each seen by the next
-#    (set then get, removeAllCookies then hasCookies, a removeAllCookies callback after it).
+#    (set then get, removeAllCookies then hasCookies, a removeAllCookies callback after it);
+#    a URL without a scheme (as apps pass them) means http, and setCookie's callback says true.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -983,6 +984,8 @@ DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" timeout 120 "$late/droid
 check "$log" "set then get, while starting" '^D/WebTest: cookies pairs 20/20$'
 check "$log" "removeAllCookies then hasCookies" '^D/WebTest: cookies removed has=false$'
 check "$log" "setCookie then hasCookies" '^D/WebTest: cookies set has=true$'
+check "$log" "setCookie without a scheme" '^D/WebTest: cookies bare get=again=1; bare=1$'
+check "$log" "setCookie callback without a scheme" '^D/WebTest: cookies bare callback true$'
 check "$log" "removeAllCookies callback after the removal" '^D/WebTest: cookies callback true has=false$'
 if grep -q -e 'no answer to a cookie request' -e 'Exception' -e 'FATAL' "$log"; then
     fail "a cookie request timed out or an exception was logged" "$log"

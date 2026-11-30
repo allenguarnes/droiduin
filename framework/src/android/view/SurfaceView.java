@@ -5,6 +5,7 @@ import android.graphics.Canvas;
 import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.util.AttributeSet;
 
 import droiduin.display.Subsurface;
@@ -19,7 +20,9 @@ import java.util.ArrayList;
  *
  * <p>The surface follows the view on every traversal (a pre-draw listener, as AOSP's): it is
  * created once the view is attached, shown and laid out, moved and resized with it (the
- * buffer is the view's size, or {@link SurfaceHolder#setFixedSize}, scaled to the view), and
+ * buffer is the view's size, or {@link SurfaceHolder#setFixedSize}, scaled to the view's
+ * bounds in the window after its and its ancestors' transforms, as hwui places it: CameraX's
+ * PreviewView sizes the view to the camera resolution, then scales and moves it), and
  * destroyed when the view is hidden or detached, or its window's Activity stops (its window
  * covered or hidden: {@code surfaceDestroyed} before {@code onStop}; created again after it
  * restarts). Callbacks run on the main thread: created,
@@ -42,7 +45,9 @@ public class SurfaceView extends View {
     private final ArrayList<SurfaceHolder.Callback> mCallbacks = new ArrayList<>();
     private final Surface mSurface = new Surface();
     private final Rect mSurfaceFrame = new Rect();
-    private final int[] mLocation = new int[2];
+    /** The view's bounds in the window, transforms applied. */
+    private final Rect mBounds = new Rect();
+    private final RectF mMapped = new RectF();
     /** The view's visible rect in the window (cut by its ancestors); empty when none. */
     private final Rect mVisible = new Rect();
     private final Rect mPlacedVisible = new Rect();
@@ -213,7 +218,7 @@ public class SurfaceView extends View {
             }
             return;
         }
-        getLocationInWindow(mLocation);
+        windowBounds(mBounds);
         // Wayland doesn't clip a subsurface to its window (the window grows instead), nor to
         // the view's ancestors: the surface shows only this part.
         if (!getGlobalVisibleRect(mVisible)) {
@@ -230,17 +235,20 @@ public class SurfaceView extends View {
         }
         // Android's surfaces are opaque unless the format has alpha (TRANSLUCENT, RGBA_8888).
         final boolean opaque = !PixelFormat.formatHasAlpha(mFormat);
-        if (created || resized || mLocation[0] != mPlacedX || mLocation[1] != mPlacedY
-                || width != mPlacedWidth || height != mPlacedHeight || mZOnTop != mPlacedAbove
-                || opaque != mPlacedOpaque || !mVisible.equals(mPlacedVisible)) {
-            Subsurface.place(mNative, mRoot, mLocation[0], mLocation[1], width, height,
-                    bufferWidth, bufferHeight, mZOnTop, opaque, mVisible);
+        final int placedWidth = mBounds.width();
+        final int placedHeight = mBounds.height();
+        if (created || resized || mBounds.left != mPlacedX || mBounds.top != mPlacedY
+                || placedWidth != mPlacedWidth || placedHeight != mPlacedHeight
+                || mZOnTop != mPlacedAbove || opaque != mPlacedOpaque
+                || !mVisible.equals(mPlacedVisible)) {
+            Subsurface.place(mNative, mRoot, mBounds.left, mBounds.top, placedWidth,
+                    placedHeight, bufferWidth, bufferHeight, mZOnTop, opaque, mVisible);
             mPlacedVisible.set(mVisible);
             mPlacedOpaque = opaque;
-            mPlacedX = mLocation[0];
-            mPlacedY = mLocation[1];
-            mPlacedWidth = width;
-            mPlacedHeight = height;
+            mPlacedX = mBounds.left;
+            mPlacedY = mBounds.top;
+            mPlacedWidth = placedWidth;
+            mPlacedHeight = placedHeight;
             mPlacedAbove = mZOnTop;
             updateLayer();
         }
@@ -273,6 +281,36 @@ public class SurfaceView extends View {
         if (!mDrawFinished && mNative != 0) {
             mDrawFinished = true;
             invalidate();
+        }
+    }
+
+    /**
+     * The view's bounds in window coordinates through its own and every ancestor's transform
+     * (hwui's SurfaceView position update): the mapped bounding rect, rounded when the
+     * transforms only translate, rounded out otherwise.
+     */
+    private void windowBounds(Rect out) {
+        final RectF r = mMapped;
+        r.set(0, 0, getWidth(), getHeight());
+        boolean translateOnly = true;
+        View v = this;
+        while (true) {
+            if (!v.isTransformIdentity()) {
+                v.getMatrix().mapRect(r);
+                translateOnly &= v.getScaleX() == 1f && v.getScaleY() == 1f
+                        && v.getRotation() == 0 && v.getRotationX() == 0 && v.getRotationY() == 0;
+            }
+            r.offset(v.mLeft, v.mTop);
+            if (!(v.mParent instanceof View)) {
+                break;
+            }
+            v = (View) v.mParent;
+            r.offset(-v.mScrollX, -v.mScrollY);
+        }
+        if (translateOnly) {
+            r.round(out);
+        } else {
+            r.roundOut(out);
         }
     }
 
