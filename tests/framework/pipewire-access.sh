@@ -30,6 +30,9 @@ root=$PWD/target/framework-tests/pipewire-access
 apk=$PWD/tests/apks/exec/build/exec.apk
 rm -rf "$root"
 mkdir -p "$root"
+# The private PipeWire can abort while it shuts down; keep that out of the host's core dump
+# store.
+ulimit -c 0
 # The daemon's, WirePlumber's and the app's runtime dir: short (socket paths), ours alone.
 rt=/run/user/$(id -u)/droiduin-pwa-$$
 mkdir -p "$rt"

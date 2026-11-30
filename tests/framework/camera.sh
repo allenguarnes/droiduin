@@ -132,6 +132,10 @@ if ! command -v pipewire > /dev/null || ! command -v pw-link > /dev/null \
     exit 0
 fi
 
+# PipeWire's videotestsrc aborts while the daemon shuts down; keep that out of the host's
+# core dump store.
+ulimit -c 0
+
 # A private PipeWire: its own runtime dir (short, for the socket path), no D-Bus, and only a
 # test source with the Camera role (with $2 = none: no source; a client adds one).
 pw=$(mktemp -d "${TMPDIR:-/tmp}/droiduin-pw.XXXXXX")
