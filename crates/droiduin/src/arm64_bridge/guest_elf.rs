@@ -1,5 +1,6 @@
 //! What the launcher reads of an arm64 library file itself: whether it is one, its exported
-//! `Java_*` functions' names and the libraries it needs. The guest linker maps and links the
+//! `Java_*` functions' names and the libraries it needs (and of a library of the device's ABI
+//! at install: what it needs, for `crate::native_libs::plan`). The guest linker maps and links the
 //! file; this only lists names, from the section headers (`.dynsym`, `.dynamic` and their
 //! string table), so nothing is mapped or trusted beyond bounds-checked reads.
 //!
@@ -33,21 +34,26 @@ pub(super) fn is_arm64(path: &Path) -> bool {
 pub(super) struct Symbols {
     /// Defined symbols named `Java_*`.
     pub jni: Vec<String>,
+    /// Whether it defines `JNI_OnLoad`.
+    pub on_load: bool,
     /// `DT_NEEDED` names.
     pub needed: Vec<String>,
 }
 
 /// Reads the arm64 library at `path`.
 pub(super) fn read(path: &Path) -> io::Result<Symbols> {
-    parse(&std::fs::read(path)?).ok_or_else(|| io::ErrorKind::InvalidData.into())
+    let data = std::fs::read(path)?;
+    (arm64_header(&data).then(|| parse(&data)).flatten())
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
-fn parse(data: &[u8]) -> Option<Symbols> {
+/// Reads a 64-bit little-endian ELF library of any machine.
+pub(super) fn parse(data: &[u8]) -> Option<Symbols> {
     let get = |at: usize, len: usize| data.get(at..at.checked_add(len)?);
     let u16_at = |at| Some(u16::from_le_bytes(get(at, 2)?.try_into().ok()?));
     let u32_at = |at| Some(u32::from_le_bytes(get(at, 4)?.try_into().ok()?));
     let u64_at = |at| Some(u64::from_le_bytes(get(at, 8)?.try_into().ok()?));
-    arm64_header(data).then_some(())?;
+    (data.get(..6)? == [0x7f, b'E', b'L', b'F', 2, 1]).then_some(())?;
     let (shoff, shentsize, shnum) = (u64_at(0x28)? as usize, u16_at(0x3a)?, u16_at(0x3c)?);
     (shentsize as usize >= 0x40).then_some(())?;
     // (type, offset, size, link) of section `i`.
@@ -70,6 +76,7 @@ fn parse(data: &[u8]) -> Option<Symbols> {
     };
     let mut symbols = Symbols {
         jni: Vec::new(),
+        on_load: false,
         needed: Vec::new(),
     };
     for i in 0..shnum as usize {
@@ -81,9 +88,11 @@ fn parse(data: &[u8]) -> Option<Symbols> {
                     let shndx = u16::from_le_bytes([sym[6], sym[7]]);
                     if shndx != SHN_UNDEF
                         && let Some(name) = string(link, name)
-                        && name.starts_with("Java_")
                     {
-                        symbols.jni.push(name.to_owned());
+                        symbols.on_load |= name == "JNI_OnLoad";
+                        if name.starts_with("Java_") {
+                            symbols.jni.push(name.to_owned());
+                        }
                     }
                 }
             }
@@ -150,10 +159,12 @@ mod tests {
         let symbols = parse(&data).unwrap();
         assert_eq!(symbols.jni, ["Java_a_B_c"]);
         assert_eq!(symbols.needed, ["libc.so"]);
-        // Another machine's library, and one cut short, are refused.
+        assert!(!symbols.on_load);
+        // Another machine's library is read, but is not arm64's; one cut short is refused.
         let mut x86 = data.clone();
         x86[18] = 62;
-        assert!(parse(&x86).is_none());
+        assert_eq!(parse(&x86).unwrap().needed, ["libc.so"]);
+        assert!(!arm64_header(&x86));
         assert!(parse(&data[..data.len() - 0x41]).is_none());
     }
 }

@@ -1,14 +1,17 @@
 //! The Appearance and Developer pages: controls bound to the settings store through
 //! [`Prefs`]. Each control writes its key at once; "follow host" switches show what the
 //! desktop currently says. Developer holds Background caching too (`settings::background`),
-//! as Android's developer options hold its background process limit.
+//! as Android's developer options hold its background process limit, and Experimental, with
+//! the ARM translation switch (`Store::arm_translation`), which links to the Components page
+//! while its component is missing.
 
 use gpui::{
-    AppContext as _, Context, Entity, Hsla, IntoElement, ParentElement as _, Render, Rgba,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+    AppContext as _, Context, Entity, EventEmitter, Hsla, IntoElement, ParentElement as _, Render,
+    Rgba, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::{
     ActiveTheme as _, Sizable as _,
+    button::Button,
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     h_flex,
     slider::{SliderEvent, SliderState},
@@ -18,6 +21,7 @@ use gpui_component::{
 use settings::{BackgroundCaching, Effective, NightMode, Pref, Renderer, Store, background};
 
 use crate::{
+    apps::ShowComponent,
     prefs::Prefs,
     ui::{self, Card, Page, Row},
 };
@@ -305,6 +309,8 @@ const SCALES: [Scale; 3] = [
 
 pub struct DeveloperPage {
     prefs: Entity<Prefs>,
+    /// The ARM translation component.
+    arm: prefix::components::Component,
     /// One slider per entry of `SCALES`.
     scales: [Entity<SliderState>; 3],
     density: Entity<SliderState>,
@@ -335,8 +341,15 @@ const CACHING_CONS: &str = "Con: each cached app keeps a whole Java runtime in m
     automatically when free memory falls below 2 GiB. Apps whose window you closed are never \
     kept.";
 
+impl EventEmitter<ShowComponent> for DeveloperPage {}
+
 impl DeveloperPage {
-    pub fn new(prefs: Entity<Prefs>, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        prefix: &prefix::Prefix,
+        prefs: Entity<Prefs>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let eff = prefs.read(cx).effective().clone();
         let mut subs = vec![cx.observe(&prefs, |_, _, cx| cx.notify())];
         let scales = SCALES.each_ref().map(|scale| {
@@ -372,6 +385,7 @@ impl DeveloperPage {
         subs.push(sub);
         DeveloperPage {
             prefs,
+            arm: prefix.arm64_bridge(),
             scales,
             density,
             cached_processes,
@@ -439,6 +453,61 @@ impl DeveloperPage {
         )
         .child(card)
     }
+
+    /// Experimental: the ARM translation switch, what it does, and its component's state,
+    /// with a way to the Components page while that is missing.
+    fn experimental_section(&self, on: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let prefs = self.prefs.clone();
+        let switch = Switch::new("arm-translation")
+            .checked(on)
+            .accessibility_label("ARM translation")
+            .on_click(move |on: &bool, _: &mut Window, cx: &mut gpui::App| {
+                let on = *on;
+                eprintln!("hub: ARM translation = {on}");
+                prefs.update(cx, |p, cx| p.edit(cx, |s| s.set_arm_translation(on)));
+            });
+        let version = self.arm.current();
+        let component = Row::new("ARM translation component")
+            .description(match &version {
+                Some(v) => format!("Installed ({v})."),
+                None => "Not installed. ARM translation does nothing without it.".to_owned(),
+            })
+            .control(
+                Button::new("arm-component")
+                    .label(match version {
+                        Some(_) => "Components",
+                        None => "Install…",
+                    })
+                    .small()
+                    .outline()
+                    .accessibility_label("ARM translation component on the Components page")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(ShowComponent(crate::components::arm::KEY))
+                    })),
+            );
+        let card = Card::new()
+            .child(
+                Row::new("ARM translation")
+                    .description(
+                        "Runs apps, and parts of apps, that were built only for ARM phones \
+                         through a translator. Off by default.",
+                    )
+                    .control(switch)
+                    .below(ui::muted(
+                        "Translated code is slower than apps built for PCs, and some apps \
+                         won't work. Apps with a PC (x86_64) build still use that. Needs the \
+                         ARM translation component.",
+                        cx,
+                    )),
+            )
+            .child(component);
+        ui::section(
+            "Experimental",
+            "Features that are not finished. They may break apps.",
+            cx,
+        )
+        .child(card)
+    }
 }
 
 /// The renderer choices, in order: value, id, label.
@@ -460,6 +529,7 @@ impl Render for DeveloperPage {
         let renderer = eff.renderer;
         let full_logs_until = p.store().full_logs_until();
         let caching = p.store().background_caching();
+        let arm_translation = p.store().arm_translation();
         let overridden = p
             .store()
             .get(settings::Namespace::Global, "activity_manager_constants")
@@ -538,6 +608,7 @@ impl Render for DeveloperPage {
                     },
                 ))),
             )
+            .child(self.experimental_section(arm_translation, cx))
     }
 }
 

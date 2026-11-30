@@ -196,8 +196,8 @@ extern "system" fn load<'l>(
         Err(_) => return 0,
     };
     art_jni(&env);
-    if arm64_bridge::is_guest(Path::new(&path)) {
-        return load_arm64(&mut env, &path, &loader);
+    if let Some(guest) = arm64_bridge::guest_file(Path::new(&path)) {
+        return load_arm64(&mut env, &guest, &loader);
     }
     let t0 = Instant::now();
     let loaded = match ndk::load(Path::new(&path)) {
@@ -239,11 +239,11 @@ extern "system" fn load<'l>(
 
 /// [`load`] for an arm64 library, through the bridge: the same result, the `JNI_OnLoad` being
 /// host code that runs the guest's.
-fn load_arm64(env: &mut JNIEnv, path: &str, loader: &JObject) -> jlong {
+fn load_arm64(env: &mut JNIEnv, path: &Path, loader: &JObject) -> jlong {
     let loaded = env
         .get_java_vm()
         .map_err(|e| e.to_string())
-        .and_then(|vm| arm64_bridge::load(vm.get_java_vm_pointer(), Path::new(path)));
+        .and_then(|vm| arm64_bridge::load(vm.get_java_vm_pointer(), path));
     let loaded = match loaded {
         Ok(l) => l,
         Err(e) => {
@@ -256,6 +256,7 @@ fn load_arm64(env: &mut JNIEnv, path: &str, loader: &JObject) -> jlong {
         .collect();
     if let Err(e) = bind_found(env, loader, found) {
         if !env.exception_check().unwrap_or(false) {
+            let path = path.display();
             throw_link_error(env, &format!("binding natives of {path} failed: {e}"));
         }
         return 0;
@@ -277,7 +278,7 @@ extern "system" fn activity_load<'l>(
         Err(_) => return 0,
     };
     art_jni(&env);
-    if arm64_bridge::is_guest(Path::new(&path)) {
+    if arm64_bridge::guest_file(Path::new(&path)).is_some() {
         throw_link_error(
             &mut env,
             &format!("dlopen failed: {path}: NativeActivity needs ARM translation"),

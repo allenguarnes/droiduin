@@ -214,17 +214,25 @@ fn finish_load(
 /// The extracted copy of a library Android's linker would load straight from an APK
 /// (`<app dir>/<name>.apk!/lib/<abi>/<lib>.so`, what apps with uncompressed libraries, such
 /// as SoLoader's, pass to `System.load`): install extracts this ABI's libraries of every
-/// APK of the app to `<app dir>/lib/` (`install`). `None` for any other path.
-fn in_apk(path: &Path) -> Option<PathBuf> {
+/// APK of the app to `<app dir>/lib/` (`install`), and the `arm64-v8a` ones an app runs
+/// through the arm64 bridge beside them to `lib/arm64/`, or in their place
+/// (`crate::arm64_bridge`). `None` for any other path.
+pub(crate) fn in_apk(path: &Path) -> Option<PathBuf> {
+    use crate::arm64_bridge::{ABI as ARM64, HYBRID_DIR};
     let s = path.to_str()?;
     let (apk, inner) = s.split_once("!/")?;
     let (dir, apk_name) = apk.rsplit_once('/')?;
-    let name = inner
-        .strip_prefix("lib/")?
-        .strip_prefix(crate::device::ABI)?
-        .strip_prefix('/')?;
-    (apk_name.ends_with(".apk") && !name.contains('/'))
-        .then(|| Path::new(dir).join("lib").join(name))
+    let (abi, name) = inner.strip_prefix("lib/")?.split_once('/')?;
+    (apk_name.ends_with(".apk") && !name.contains('/')).then_some(())?;
+    let lib = Path::new(dir).join("lib");
+    match abi {
+        crate::device::ABI => Some(lib.join(name)),
+        // Where it is: a file of another ABI's name here is that library for this device.
+        ARM64 => [lib.join(HYBRID_DIR).join(name), lib.join(name)]
+            .into_iter()
+            .find(|p| crate::arm64_bridge::is_guest(p)),
+        _ => None,
+    }
 }
 
 /// Maps the libraries `new[0]` (the root, mapped) needs that are not loaded yet (into `new`),

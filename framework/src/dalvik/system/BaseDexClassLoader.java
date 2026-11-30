@@ -225,6 +225,14 @@ public class BaseDexClassLoader extends ClassLoader {
                 return lib.getPath();
             }
         }
+        // A library the app has for ARM only, which the arm64 bridge runs: installs put
+        // those in arm64/ of the app's library directory.
+        for (File dir : pathList.nativeLibraryDirectories()) {
+            File lib = new File(new File(dir, "arm64"), file);
+            if (lib.isFile()) {
+                return lib.getPath();
+            }
+        }
         return null;
     }
 
