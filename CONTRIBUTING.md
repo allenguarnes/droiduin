@@ -12,7 +12,7 @@ Start from the README's requirements. [`install.sh`](install.sh) lists the indiv
 - `cargo-deny` (`cargo install cargo-deny`), for the license check in `tests/gate.sh`;
 - the `aarch64-unknown-linux-gnu` Rust target (`rustup target add aarch64-unknown-linux-gnu`), for the gate's ARM64 build check, `tests/aarch64.sh` (skipped without it; it downloads a Debian arm64 sysroot into `target/` once). x86_64 is the supported platform; the check only keeps the tree building for ARM64. `sh tests/aarch64.sh --test` also runs the NDK loader's unit tests under `qemu-aarch64-static`;
 - optionally **weston**, for the floating-window checks in `tests/framework/windows.sh`, `prompt.sh`, `caption.sh` and `gl.sh` (skipped without it);
-- optionally **kwin_wayland** (KDE Plasma), for `tests/framework/parent-windows.sh`, which checks that system dialogs and other apps' activities open as modal children of the app's window (skipped without it);
+- optionally **kwin_wayland** (KDE Plasma), for `tests/framework/parent-windows.sh`, which checks that system dialogs and other apps' activities open as modal children of the app's window, and `tests/framework/pointer-capture.sh` (pointer lock and relative motion, which cage lacks; both skipped without it);
 - `libclang`, only to regenerate the CEF bindings with `tools/cefgen`.
 
 The Hub (`crates/hub`) and `tools/cefgen` are outside the workspace's default members (the Hub pulls in GPUI, about 500 crates): a plain `cargo build`, `cargo test` or `cargo clippy` skips them, so build, test and lint them with `-p hub` (`-p cefgen`).
@@ -123,7 +123,7 @@ framework/res/      build of Android's system resources, with Droiduin's device 
 framework/fonts/    fetch of the bundled fonts (those AOSP's fonts.xml names) and the hyphenation patterns
 framework/aot-base.classlist  the classes in the shared startup archive (regenerate with tests/bench/aot-base-classes.sh)
 bridge/            the arm64 bridge (ARM translation, in development; not part of the normal build): the out-of-Soong build of Berberis' arm64 -> x86_64 runtime for a glibc host from pinned sources (build.sh, patches/, tools/), our glibc host layer, JNI entry library and the proxies that route guest NDK libraries to Droiduin's NDK shim (glibc_host/, glibc_host/proxy_ndk/), and the component packaging (package.sh)
-tools/wl-inject/    test tool: drives an app inside a headless cage with real Wayland input
+tools/wl-inject/    test tool: drives an app inside a headless cage with real Wayland input (plus `kwin-input`, fake input for headless KWin when a test needs protocols cage lacks)
 tools/cefgen/       generates the CEF C API bindings
 tools/glgen/        generates the JNI side of android.opengl.GLES* from AOSP's GLES classes
 tests/              end-to-end tests (framework/, hub/, translate/), benchmarks (bench/), the compatibility survey (compat/) and the visual-fidelity harness (fidelity/); see Testing
