@@ -13,6 +13,7 @@ mod assets;
 mod palette;
 mod style;
 mod xml;
+mod zip_index;
 
 pub(crate) use palette::install as install_palette;
 

@@ -1263,6 +1263,15 @@ public final class ActivityTask {
                 mStack.get(i).stop();
             }
         }
+        // The process shows no UI now (dialogs and popups are on the task's window).
+        ArrayList<Activity> created = new ArrayList<>();
+        for (int i = 0; i < mStack.size(); i++) {
+            Activity activity = mStack.get(i).activity();
+            if (activity != null) {
+                created.add(activity);
+            }
+        }
+        MemoryTrim.uiHidden(created);
     }
 
     /** Shown again after {@link #hide}: the visible Activities restart, the top resumes. */

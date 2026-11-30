@@ -11,6 +11,8 @@ ash = { version = "0.38", default-features = false, features = ["loaded", "std"]
 claxon = { version = "0.4.3", default-features = false }
 dbus-lite = { version = "0.1.0", path = "../dbus-lite" }
 dex2class = { version = "0.1.0", path = "../dex2class" }
+# Inflates APK entries (natives/resources/zip_index.rs); already in the build through zip.
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 hayro = { version = "0.9.0", default-features = false, features = ["embed-cmaps", "embed-fonts"] }
 hound = { version = "3.5.1", default-features = false }
 jni = "0.21"

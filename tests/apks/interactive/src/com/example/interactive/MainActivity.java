@@ -912,4 +912,10 @@ public class MainActivity extends Activity {
         super.onRestart();
         Log.d("Life", "restart");
     }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        Log.d("Life", "trim " + level);
+    }
 }
