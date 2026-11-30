@@ -251,14 +251,17 @@ pub(crate) fn synthetic_inits(app: &App) -> Vec<SyntheticInit> {
     let workers = std::thread::available_parallelism()
         .map_or(1, |p| p.get())
         .min(classes.len().max(1));
-    let classes = &classes;
+    let (classes, voids) = (
+        &classes,
+        &app.dexes.iter().map(void_proto).collect::<Vec<_>>(),
+    );
     let mut out: Vec<SyntheticInit> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..workers)
             .map(|w| {
                 s.spawn(move || {
                     let mut out = Vec::new();
                     for &(d, def) in classes.iter().skip(w).step_by(workers) {
-                        class_inits(app, d, def, &mut out);
+                        class_inits(app, d, def, voids, &mut out);
                     }
                     out
                 })
@@ -273,8 +276,15 @@ pub(crate) fn synthetic_inits(app: &App) -> Vec<SyntheticInit> {
     out
 }
 
-/// Appends to `out` the constructors class `def` of dex `d` needs added, unsorted.
-fn class_inits(app: &App, d: usize, def: &ClassDef, out: &mut Vec<SyntheticInit>) {
+/// Appends to `out` the constructors class `def` of dex `d` needs added, unsorted. `voids`:
+/// each dex's [`void_proto`].
+fn class_inits(
+    app: &App,
+    d: usize,
+    def: &ClassDef,
+    voids: &[Option<u32>],
+    out: &mut Vec<SyntheticInit>,
+) {
     let dex = &app.dexes[d];
     let mut add = |class: u32, markers: u8, dex: usize, proto: u32| {
         let desc = meta::method_descriptor(&app.dexes[dex], proto).unwrap_or_default();
@@ -393,7 +403,7 @@ fn class_inits(app: &App, d: usize, def: &ClassDef, out: &mut Vec<SyntheticInit>
             }
             // Outside the app: its no-argument constructor, which `Object` has.
             None => {
-                if let Some(p) = void_proto(&app.dexes[cd]) {
+                if let Some(p) = voids[cd] {
                     add_bypasses(app, &mut add, class, k, cd, p);
                 }
                 break;
