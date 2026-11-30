@@ -1,0 +1,524 @@
+Reason: Decode and run the ARMv8.0 scalar Advanced SIMD forms that raised SIGILL (FCVTNS/NU/PS/PU/MS/MU, FRECPX, CMxx/FCMxx against zero, ABS/NEG D, SUQADD/USQADD, SQDMULL/SQDMLAL/SQDMLSL scalar and by element); FCVTMS/MU no longer run as FCVTZS/ZU
+
+--- a/frameworks/libs/binary_translation/cpu_emulation/decoder/arm64_test/arm64_decoder_undefined_baseline.txt
++++ b/frameworks/libs/binary_translation/cpu_emulation/decoder/arm64_test/arm64_decoder_undefined_baseline.txt
+@@ -8,13 +8,11 @@
+ # the corpus because it is harvested from current libraries, which contain
+ # runtime-dispatched code paths for CPUs that have those features.
+ #
+-# Three groups here are NOT extensions but genuine gaps in implemented
++# Two groups here are NOT extensions but genuine gaps in implemented
+ # territory, verified by hand:
+ #   * fmaxv / fminv / fmaxnmv --- the FP16 (half-precision) across-lane forms.
+ #     The .4S forms decode and execute; the Q=0, sz=0 half-precision forms
+ #     (e.g. 0x0e30f800) do not.
+-#   * sqdmull / sqdmlal / sqdmlsl --- the SCALAR forms (top byte 0x5e/0x5f,
+-#     e.g. 0x5e77d12e). The vector three-different forms decode.
+ #   * mrs / msr --- specific system registers, not the instructions as a whole;
+ #     MSR-immediate to a PSTATE field is covered by MsrImmediatePstateIsNop.
+ #
+@@ -111,9 +109,6 @@ smlsll
+ smop4a
+ smopa
+ smops
+-sqdmlal
+-sqdmlsl
+-sqdmull
+ sqrshr
+ st1b
+ st1d
+--- a/frameworks/libs/binary_translation/cpu_emulation/decoder/include/berberis/decoder/arm64/decoder.h
++++ b/frameworks/libs/binary_translation/cpu_emulation/decoder/include/berberis/decoder/arm64/decoder.h
+@@ -1534,6 +1534,14 @@ class Decoder {
+     kSqxtn,   // SQXTN  (scalar): signed saturating extract narrow         (opcode=10100, U=0; size ∈ {B,H,S})
+     kUqxtn,   // UQXTN  (scalar): unsigned saturating extract narrow       (opcode=10100, U=1; size ∈ {B,H,S})
+     kFcvtxn,  // FCVTXN (scalar): FP64→FP32 round-to-odd narrow             (opcode=10110, U=1; size=01)
++    // FP → int with an explicit rounding: N(earest even), P(lus inf), M(inus inf). sz=size&1.
++    kFcvtns, kFcvtnu, kFcvtps, kFcvtpu, kFcvtms, kFcvtmu,
++    kFrecpx,  // FRECPX (opcode=11111, U=0, size=1x)
++    // Integer compares against zero, ABS, NEG: size=11 (D) only.
++    kCmgtZero, kCmgeZero, kCmeqZero, kCmleZero, kCmltZero, kAbs, kNeg,
++    // FP compares against zero: size=1x, sz=size&1.
++    kFcmgtZero, kFcmgeZero, kFcmeqZero, kFcmleZero, kFcmltZero,
++    kSuqadd, kUsqadd,  // opcode=00011: saturating accumulate, all sizes
+   };
+ 
+   struct AdvSimdScalarTwoRegMiscArgs {
+@@ -1864,6 +1872,8 @@ class Decoder {
+     kSqdmulhScalarIdx,
+     kSqrdmulhScalarIdx,
+     kSqdmullScalarIdx,
++    kSqdmlalScalarIdx,  // opcode=0011: Vd = SignedSat(Vd + SignedSat(2*Vn*Vm[i]))
++    kSqdmlslScalarIdx,  // opcode=0111: Vd = SignedSat(Vd - SignedSat(2*Vn*Vm[i]))
+   };
+ 
+   struct AdvSimdScalarXIdxArgs {
+@@ -3096,6 +3106,36 @@ class Decoder {
+       return;
+     }
+ 
++    // AdvSIMD scalar three different: 01 U 11110 size 1 Rm opcode 00 Rn Rd. Only SQDMLAL (1001),
++    // SQDMLSL (1011), SQDMULL (1101) with U=0, size H or S exist; each is its by-element twin
++    // reading lane 0 of Vm, so it goes to the same consumer with index 0.
++    if (!bit31 && GetBits<30, 1>() && GetBits<24, 5>() == 0b11110 && GetBits<21, 1>() &&
++        GetBits<10, 2>() == 0b00) {
++      uint8_t size = GetBits<22, 2>();
++      uint8_t opcode = GetBits<12, 4>();
++      AdvSimdScalarXIdxOpcode op;
++      if (GetBits<29, 1>() || (size != 0b01 && size != 0b10)) {
++        Undefined();
++        return;
++      } else if (opcode == 0b1001) {
++        op = AdvSimdScalarXIdxOpcode::kSqdmlalScalarIdx;
++      } else if (opcode == 0b1011) {
++        op = AdvSimdScalarXIdxOpcode::kSqdmlslScalarIdx;
++      } else if (opcode == 0b1101) {
++        op = AdvSimdScalarXIdxOpcode::kSqdmullScalarIdx;
++      } else {
++        Undefined();
++        return;
++      }
++      insn_consumer_->AdvSimdScalarXIndexedElement({.opcode = op,
++                                                    .rd = static_cast<uint8_t>(GetBits<0, 5>()),
++                                                    .rn = static_cast<uint8_t>(GetBits<5, 5>()),
++                                                    .rm = static_cast<uint8_t>(GetBits<16, 5>()),
++                                                    .index = 0,
++                                                    .size = size});
++      return;
++    }
++
+     // AdvSIMD scalar copy (DUP scalar / MOV Vd, Vn[index]):
+     //   bit31=0, bit30=1, op=bit29=0, bits[28:24]=11110, bits[23:21]=000,
+     //   bit15=0, imm4=bits[14:11]=0000, bit10=1
+@@ -5660,19 +5700,59 @@ class Decoder {
+                : AdvSimdScalarTwoRegMiscOpcode::kFcvtas;
+         break;
+       case 0b11011:
+-        // FCVTZS (U=0) / FCVTZU (U=1): float → integer, round toward zero.
+-        // Per ARM ARM "AdvSIMD scalar two-register miscellaneous (FP)" table,
+-        // the real FCVTZS/FCVTZU encoding uses a=bit23=1 (size ∈ {10, 11}
+-        // where sz=bit22 selects single vs double).  bit23=0 is the
+-        // unimplemented FCVTMS/FCVTMU (round toward -inf) — accept both
+-        // bit23 values to preserve pre-existing dispatch surface (the legacy
+-        // bit23=0 path silently produced truncate-toward-zero semantics; we
+-        // keep that to avoid disturbing any test that hit it), and route
+-        // both to kFcvtzs/kFcvtzu.  The interpreter handler reads only the
+-        // sz bit (size & 1) to choose single (0) vs double (1).
+-        // llvm-mc-21 check: fcvtzs s1, s0 → 0x5ea1b801 (bit23=1, sz=0).
+-        op = u ? AdvSimdScalarTwoRegMiscOpcode::kFcvtzu
+-               : AdvSimdScalarTwoRegMiscOpcode::kFcvtzs;
++        // bit23=1: FCVTZS/FCVTZU (toward zero); bit23=0: FCVTMS/FCVTMU (toward -inf).
++        // sz=bit22 selects single vs double. fcvtzs s1, s0 → 0x5ea1b801.
++        if (size & 0b10) {
++          op = u ? AdvSimdScalarTwoRegMiscOpcode::kFcvtzu
++                 : AdvSimdScalarTwoRegMiscOpcode::kFcvtzs;
++        } else {
++          op = u ? AdvSimdScalarTwoRegMiscOpcode::kFcvtmu
++                 : AdvSimdScalarTwoRegMiscOpcode::kFcvtms;
++        }
++        break;
++      case 0b11010:
++        // bit23=0: FCVTNS/FCVTNU (nearest even); bit23=1: FCVTPS/FCVTPU (toward +inf).
++        if (size & 0b10) {
++          op = u ? AdvSimdScalarTwoRegMiscOpcode::kFcvtpu
++                 : AdvSimdScalarTwoRegMiscOpcode::kFcvtps;
++        } else {
++          op = u ? AdvSimdScalarTwoRegMiscOpcode::kFcvtnu
++                 : AdvSimdScalarTwoRegMiscOpcode::kFcvtns;
++        }
++        break;
++      case 0b11111:
++        if (u || !(size & 0b10)) { Undefined(); return; }
++        op = AdvSimdScalarTwoRegMiscOpcode::kFrecpx;
++        break;
++      case 0b01000:
++      case 0b01001:
++      case 0b01010:
++      case 0b01011: {
++        // CMGT/CMGE (01000), CMEQ/CMLE (01001), CMLT (01010, U=0), ABS/NEG (01011) #0: D only.
++        if (size != 0b11 || (opcode == 0b01010 && u)) { Undefined(); return; }
++        using O = AdvSimdScalarTwoRegMiscOpcode;
++        static constexpr O kOps[4][2] = {{O::kCmgtZero, O::kCmgeZero},
++                                         {O::kCmeqZero, O::kCmleZero},
++                                         {O::kCmltZero, O::kCmltZero},
++                                         {O::kAbs, O::kNeg}};
++        op = kOps[opcode & 3][u];
++        break;
++      }
++      case 0b01100:
++      case 0b01101:
++      case 0b01110: {
++        // FCMGT/FCMGE (01100), FCMEQ/FCMLE (01101), FCMLT (01110, U=0) #0.0: size=1x.
++        if (!(size & 0b10) || (opcode == 0b01110 && u)) { Undefined(); return; }
++        using O = AdvSimdScalarTwoRegMiscOpcode;
++        static constexpr O kOps[3][2] = {{O::kFcmgtZero, O::kFcmgeZero},
++                                         {O::kFcmeqZero, O::kFcmleZero},
++                                         {O::kFcmltZero, O::kFcmltZero}};
++        op = kOps[opcode - 0b01100][u];
++        break;
++      }
++      case 0b00011:
++        op = u ? AdvSimdScalarTwoRegMiscOpcode::kUsqadd
++               : AdvSimdScalarTwoRegMiscOpcode::kSuqadd;
+         break;
+       // scalar SQABS / SQNEG / SQXTUN / FCVTXN.
+       // Scalar twins of the vector ops at the same opcode bits (00111,
+@@ -6625,6 +6705,10 @@ class Decoder {
+     } else if (!u && opcode == 0b1011) {
+       if (size != 0b01 && size != 0b10) { Undefined(); return; }
+       op = AdvSimdScalarXIdxOpcode::kSqdmullScalarIdx;
++    } else if (!u && (opcode == 0b0011 || opcode == 0b0111)) {
++      if (size != 0b01 && size != 0b10) { Undefined(); return; }
++      op = opcode == 0b0011 ? AdvSimdScalarXIdxOpcode::kSqdmlalScalarIdx
++                            : AdvSimdScalarXIdxOpcode::kSqdmlslScalarIdx;
+     } else {
+       // Genuinely unallocated encodings — raise SIGILL.
+       Undefined();
+@@ -6679,7 +6763,9 @@ class Decoder {
+                 op == AdvSimdScalarXIdxOpcode::kSqrdmlshScalarIdx ||
+                 op == AdvSimdScalarXIdxOpcode::kSqdmulhScalarIdx ||
+                 op == AdvSimdScalarXIdxOpcode::kSqrdmulhScalarIdx ||
+-                op == AdvSimdScalarXIdxOpcode::kSqdmullScalarIdx)) {
++                op == AdvSimdScalarXIdxOpcode::kSqdmullScalarIdx ||
++                op == AdvSimdScalarXIdxOpcode::kSqdmlalScalarIdx ||
++                op == AdvSimdScalarXIdxOpcode::kSqdmlslScalarIdx)) {
+       // H form: 8 lanes in Vm.8H, index = H:L:M, Vm restricted to V0..V15.
+       rm = Rm4;
+       index = static_cast<uint8_t>((H << 2) | (L << 1) | M);
+--- a/frameworks/libs/binary_translation/cpu_emulation/interpreter/arm64/interpreter.h
++++ b/frameworks/libs/binary_translation/cpu_emulation/interpreter/arm64/interpreter.h
+@@ -5926,149 +5926,118 @@ class Interpreter {
+         }
+         break;
+       }
+-      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtzu: {
+-        // Real FCVTZS/FCVTZU encoding has bit23=1 (size ∈ {10, 11}); the
+-        // legacy bit23=0 path is still routed here (see decoder).  Either
+-        // way only the sz bit (size & 1) chooses single vs double.
+-        if ((args.size & 1) == 0) {
+-          // FCVTZU Sd, Sn: float32 → uint32, round toward zero
+-          float fval;
+-          memcpy(&fval, &src, sizeof(fval));
+-          uint32_t ival;
+-          if (std::isnan(fval) || fval < 0.0f) {
+-            ival = 0;
+-          } else if (fval >= static_cast<float>(UINT32_MAX)) {
+-            ival = UINT32_MAX;
+-          } else {
+-            ival = static_cast<uint32_t>(fval);
+-          }
+-          memcpy(&result, &ival, sizeof(ival));
+-        } else {
+-          // FCVTZU Dd, Dn: float64 → uint64, round toward zero
+-          double fval;
+-          memcpy(&fval, &src, sizeof(fval));
+-          uint64_t ival;
+-          if (std::isnan(fval) || fval < 0.0) {
+-            ival = 0;
+-          } else if (fval >= static_cast<double>(UINT64_MAX)) {
+-            ival = UINT64_MAX;
+-          } else {
+-            ival = static_cast<uint64_t>(fval);
+-          }
+-          memcpy(&result, &ival, sizeof(ival));
+-        }
+-        break;
+-      }
+-      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtzs: {
+-        // See FCVTZU note above: only the sz bit (size & 1) is load-bearing.
+-        if ((args.size & 1) == 0) {
+-          // FCVTZS Sd, Sn: float32 → int32, round toward zero
+-          float fval;
+-          memcpy(&fval, &src, sizeof(fval));
+-          int32_t ival;
+-          if (std::isnan(fval)) {
+-            ival = 0;
+-          } else if (fval >= static_cast<float>(INT32_MAX)) {
+-            ival = INT32_MAX;
+-          } else if (fval <= static_cast<float>(INT32_MIN)) {
+-            ival = INT32_MIN;
+-          } else {
+-            ival = static_cast<int32_t>(fval);
+-          }
+-          uint32_t uval;
+-          memcpy(&uval, &ival, sizeof(uval));
+-          memcpy(&result, &uval, sizeof(uval));
+-        } else {
+-          // FCVTZS Dd, Dn: float64 → int64, round toward zero
+-          double fval;
+-          memcpy(&fval, &src, sizeof(fval));
+-          int64_t ival;
+-          if (std::isnan(fval)) {
+-            ival = 0;
+-          } else if (fval >= static_cast<double>(INT64_MAX)) {
+-            ival = INT64_MAX;
+-          } else if (fval <= static_cast<double>(INT64_MIN)) {
+-            ival = INT64_MIN;
+-          } else {
+-            ival = static_cast<int64_t>(fval);
+-          }
+-          uint64_t uval;
+-          memcpy(&uval, &ival, sizeof(uval));
+-          memcpy(&result, &uval, sizeof(uval));
+-        }
+-        break;
+-      }
+-      // scalar FCVTAS / FCVTAU.
+-      // Single-lane collapse of vector kFcvtasV/kFcvtauV. std::round() is
+-      // round-to-nearest with ties-away-from-zero, which matches the ARM ARM
+-      // FCVTAS/FCVTAU semantics. NaN → 0 (signed) / 0 (unsigned). Out-of-range
+-      // saturates to INT_MAX/MIN or UINT_MAX. sz=args.size&1 chooses single
+-      // (0) vs double (1); the decoder pins bit23=0 so args.size ∈ {0, 1}.
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtzs:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtzu:
+       case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtas:
+-      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtau: {
+-        bool is_unsigned =
+-            (args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtau);
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtau:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtns:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtnu:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtps:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtpu:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtms:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcvtmu: {
++        using O = Decoder::AdvSimdScalarTwoRegMiscOpcode;
++        O o = args.opcode;
++        bool is_unsigned = o == O::kFcvtzu || o == O::kFcvtau || o == O::kFcvtnu ||
++                           o == O::kFcvtpu || o == O::kFcvtmu;
++        FpRound rmode = (o == O::kFcvtzs || o == O::kFcvtzu)   ? FpRound::kZero
++                        : (o == O::kFcvtas || o == O::kFcvtau) ? FpRound::kTiesAway
++                        : (o == O::kFcvtns || o == O::kFcvtnu) ? FpRound::kNearest
++                        : (o == O::kFcvtps || o == O::kFcvtpu) ? FpRound::kPlusInf
++                                                               : FpRound::kMinusInf;
+         if ((args.size & 1) == 0) {
+-          float fval;
+-          memcpy(&fval, &src, sizeof(fval));
+-          float r = std::isnan(fval) ? fval : std::round(fval);
+-          if (is_unsigned) {
+-            uint32_t ival;
+-            if (std::isnan(fval) || r < 0.0f) {
+-              ival = 0;
+-            } else if (r >= static_cast<float>(UINT32_MAX)) {
+-              ival = UINT32_MAX;
+-            } else {
+-              ival = static_cast<uint32_t>(r);
+-            }
+-            memcpy(&result, &ival, sizeof(ival));
+-          } else {
+-            int32_t ival;
+-            if (std::isnan(fval)) {
+-              ival = 0;
+-            } else if (r >= static_cast<float>(INT32_MAX)) {
+-              ival = INT32_MAX;
+-            } else if (r <= static_cast<float>(INT32_MIN)) {
+-              ival = INT32_MIN;
+-            } else {
+-              ival = static_cast<int32_t>(r);
+-            }
+-            uint32_t uval;
+-            memcpy(&uval, &ival, sizeof(uval));
+-            memcpy(&result, &uval, sizeof(uval));
+-          }
++          float f;
++          memcpy(&f, &src, sizeof(f));
++          result = FpToInt(f, 32, is_unsigned, rmode);
+         } else {
+-          double fval;
+-          memcpy(&fval, &src, sizeof(fval));
+-          double r = std::isnan(fval) ? fval : std::round(fval);
+-          if (is_unsigned) {
+-            uint64_t ival;
+-            if (std::isnan(fval) || r < 0.0) {
+-              ival = 0;
+-            } else if (r >= static_cast<double>(UINT64_MAX)) {
+-              ival = UINT64_MAX;
+-            } else {
+-              ival = static_cast<uint64_t>(r);
+-            }
+-            memcpy(&result, &ival, sizeof(ival));
+-          } else {
+-            int64_t ival;
+-            if (std::isnan(fval)) {
+-              ival = 0;
+-            } else if (r >= static_cast<double>(INT64_MAX)) {
+-              ival = INT64_MAX;
+-            } else if (r <= static_cast<double>(INT64_MIN)) {
+-              ival = INT64_MIN;
+-            } else {
+-              ival = static_cast<int64_t>(r);
+-            }
+-            uint64_t uval;
+-            memcpy(&uval, &ival, sizeof(uval));
+-            memcpy(&result, &uval, sizeof(uval));
+-          }
++          double d;
++          memcpy(&d, &src, sizeof(d));
++          result = FpToInt(d, 64, is_unsigned, rmode);
+         }
+         break;
+       }
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFrecpx: {
++        // Arm ARM FPRecpX: sign kept, exponent inverted (0 -> max-1), fraction zeroed.
++        if ((args.size & 1) == 0) {
++          uint32_t x = static_cast<uint32_t>(src);
++          uint32_t exp = (x >> 23) & 0xff;
++          result = (exp == 0xff && (x & 0x7fffff)) ? FpProcessNaN32(x)
++                   : (x & 0x80000000u) | ((exp == 0 ? 0xfeu : (~exp & 0xff)) << 23);
++        } else {
++          uint64_t x = static_cast<uint64_t>(src);
++          uint64_t exp = (x >> 52) & 0x7ff;
++          result = (exp == 0x7ff && (x & ((uint64_t{1} << 52) - 1))) ? FpProcessNaN64(x)
++                   : (x & (uint64_t{1} << 63)) | ((exp == 0 ? 0x7feu : (~exp & 0x7ff)) << 52);
++        }
++        break;
++      }
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kCmgtZero:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kCmgeZero:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kCmeqZero:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kCmleZero:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kCmltZero:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kAbs:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kNeg: {
++        using O = Decoder::AdvSimdScalarTwoRegMiscOpcode;
++        int64_t x = static_cast<int64_t>(src);
++        bool c = false;
++        switch (args.opcode) {
++          case O::kCmgtZero: c = x > 0; break;
++          case O::kCmgeZero: c = x >= 0; break;
++          case O::kCmeqZero: c = x == 0; break;
++          case O::kCmleZero: c = x <= 0; break;
++          case O::kCmltZero: c = x < 0; break;
++          default: break;
++        }
++        uint64_t u = static_cast<uint64_t>(x);
++        result = args.opcode == O::kAbs   ? (x < 0 ? 0 - u : u)
++                 : args.opcode == O::kNeg ? 0 - u
++                 : c                      ? ~uint64_t{0}
++                                          : 0;
++        break;
++      }
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcmgtZero:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcmgeZero:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcmeqZero:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcmleZero:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kFcmltZero: {
++        using O = Decoder::AdvSimdScalarTwoRegMiscOpcode;
++        bool is_double = (args.size & 1) != 0;
++        double x;  // FP32 -> FP64 is exact, so the comparison is the same
++        if (is_double) {
++          memcpy(&x, &src, sizeof(x));
++        } else {
++          float f;
++          memcpy(&f, &src, sizeof(f));
++          x = f;
++        }
++        bool c = args.opcode == O::kFcmgtZero   ? x > 0.0
++                 : args.opcode == O::kFcmgeZero ? x >= 0.0
++                 : args.opcode == O::kFcmeqZero ? x == 0.0
++                 : args.opcode == O::kFcmleZero ? x <= 0.0
++                                                : x < 0.0;
++        result = c ? (is_double ? ~uint64_t{0} : uint64_t{0xffffffff}) : 0;
++        break;
++      }
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kSuqadd:
++      case Decoder::AdvSimdScalarTwoRegMiscOpcode::kUsqadd: {
++        // SUQADD: signed Vd + unsigned Vn, signed saturation; USQADD the reverse.
++        unsigned bits = 8u << args.size;
++        uint64_t mask = ElementMask(static_cast<uint8_t>(1u << args.size));
++        uint64_t n = static_cast<uint64_t>(src) & mask;
++        uint64_t d = static_cast<uint64_t>(state_->cpu.v[args.rd]) & mask;
++        bool is_usqadd = args.opcode == Decoder::AdvSimdScalarTwoRegMiscOpcode::kUsqadd;
++        __int128_t sum = is_usqadd ? __int128_t{d} + SignExtendElem(n, bits)
++                                   : SignExtendElem(d, bits) + __int128_t{n};
++        __int128_t lo = is_usqadd ? 0 : -(__int128_t{1} << (bits - 1));
++        __int128_t hi = is_usqadd ? (__int128_t{1} << bits) - 1 : (__int128_t{1} << (bits - 1)) - 1;
++        if (sum < lo || sum > hi) {
++          sum = sum < lo ? lo : hi;
++          SetFpsrQc();
++        }
++        result = static_cast<uint64_t>(sum) & mask;
++        break;
++      }
+       // scalar twins of vector SQABS / SQNEG / SQXTUN / FCVTXN.
+       // Each is the single-lane collapse of the corresponding vector op
+       // implemented in AdvSimdTwoRegMisc above; the result is the lane
+@@ -8790,7 +8759,8 @@ class Interpreter {
+     // multiply long: the doubled product widened to 2x the element width; only
+     // (INT_MIN_in, INT_MIN_in) saturates (to INT_MAX_out). Mirrors the
+     // three-different SQDMULL, single lane, reading Vm.lane[index].
+-    if (args.opcode == Op::kSqdmullScalarIdx) {
++    if (args.opcode == Op::kSqdmullScalarIdx || args.opcode == Op::kSqdmlalScalarIdx ||
++        args.opcode == Op::kSqdmlslScalarIdx) {
+       if (args.size != 0b01 && args.size != 0b10) {
+         Undefined();
+         return;
+@@ -8810,10 +8780,20 @@ class Interpreter {
+       const int64_t int_min_in = -(int64_t{1} << (in_esize * 8 - 1));
+       const int64_t int_max_out =
+           (out_esize == 8) ? INT64_MAX : ((int64_t{1} << (out_esize * 8 - 1)) - 1);
+-      const int64_t doubled =
+-          (sn == int_min_in && sm == int_min_in) ? int_max_out : (2 * sn * sm);
++      const bool product_sat = sn == int_min_in && sm == int_min_in;
++      int64_t doubled = product_sat ? int_max_out : (2 * sn * sm);
++      if (product_sat) SetFpsrQc();
+       const uint64_t out_mask =
+           (out_esize == 8) ? ~uint64_t{0} : ((uint64_t{1} << (out_esize * 8)) - 1);
++      if (args.opcode != Op::kSqdmullScalarIdx) {
++        const int out_shift = 64 - out_esize * 8;
++        const uint64_t d_u = static_cast<uint64_t>(state_->cpu.v[args.rd]);
++        const __int128 acc = static_cast<int64_t>(d_u << out_shift) >> out_shift;
++        const __int128 sum = args.opcode == Op::kSqdmlalScalarIdx ? acc + doubled : acc - doubled;
++        const __int128 hi = int_max_out, lo = -hi - 1;
++        doubled = static_cast<int64_t>(sum > hi ? hi : sum < lo ? lo : sum);
++        if (sum > hi || sum < lo) SetFpsrQc();
++      }
+       state_->cpu.v[args.rd] =
+           static_cast<__uint128_t>(static_cast<uint64_t>(doubled) & out_mask);
+       return;
+@@ -9755,6 +9735,45 @@ class Interpreter {
+     return static_cast<int64_t>(x << (64 - bits)) >> (64 - bits);
+   }
+ 
++  // Arm ARM FPProcessNaN: a NaN operand becomes quiet.
++  static uint64_t FpProcessNaN32(uint32_t x) { return x | 0x00400000u; }
++  static uint64_t FpProcessNaN64(uint64_t x) { return x | (uint64_t{1} << 51); }
++
++  // FPSR.QC: cumulative saturation flag, set by every saturating integer op that saturates.
++  void SetFpsrQc() { state_->cpu.emulated_fpsr |= uint32_t{1} << 27; }
++
++  enum class FpRound { kNearest, kPlusInf, kMinusInf, kZero, kTiesAway };
++
++  template <typename F>
++  static F FpRoundToIntegral(F v, FpRound r) {
++    switch (r) {
++      case FpRound::kNearest: return __builtin_roundeven(v);
++      case FpRound::kPlusInf: return std::ceil(v);
++      case FpRound::kMinusInf: return std::floor(v);
++      case FpRound::kZero: return std::trunc(v);
++      case FpRound::kTiesAway: return std::round(v);
++    }
++    return v;
++  }
++
++  // Arm ARM FPToFixed with fbits=0: round, then saturate to a `bits`-wide (un)signed
++  // integer; NaN gives 0. Returns the integer's bits, zero-extended.
++  template <typename F>
++  static uint64_t FpToInt(F v, unsigned bits, bool is_unsigned, FpRound r) {
++    if (v != v) return 0;
++    F x = FpRoundToIntegral(v, r);
++    F lim = std::ldexp(F{1}, static_cast<int>(bits) - (is_unsigned ? 0 : 1));  // 2^bits or 2^(bits-1)
++    uint64_t mask = bits == 64 ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
++    if (is_unsigned) {
++      if (x <= F{0}) return 0;
++      if (x >= lim) return mask;
++      return static_cast<uint64_t>(x);
++    }
++    if (x >= lim) return mask >> 1;
++    if (x < -lim) return (mask >> 1) + 1;
++    return static_cast<uint64_t>(static_cast<int64_t>(x)) & mask;
++  }
++
+   // Clamp a signed value to the inclusive [min, max] range.
+   static int64_t SatClampSigned(int64_t value, int64_t min, int64_t max) {
+     if (value > max) return max;

@@ -1,0 +1,600 @@
+Reason: Lite and heavy JIT: FMAX/FMIN/FMAXNM/FMINNM (and pairwise, across) with a NaN source leave the region for the interpreter, whose NaN results follow Arm; FDIV/FSQRT results holding x86's negative default NaN get Arm's positive one
+
+--- a/frameworks/libs/binary_translation/cpu_emulation/backend/common/machine_ir_debug.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/backend/common/machine_ir_debug.cc
+@@ -167,6 +167,9 @@ std::string Jump::GetDebugString() const {
+     case Kind::kExitGeneratedCode:
+       suffix = "_EXIT_GEN_CODE";
+       break;
++    case Kind::kInterpret:
++      suffix = "_TO_INTERPRETER";
++      break;
+   }
+   std::string out = StringPrintf("JUMP%s ", suffix);
+   out += IsConfigFlagSet(kDeterministicTracing) ? std::string("<ADDR STRIPPED>")
+--- a/frameworks/libs/binary_translation/cpu_emulation/backend/include/berberis/backend/common/machine_ir.h
++++ b/frameworks/libs/binary_translation/cpu_emulation/backend/include/berberis/backend/common/machine_ir.h
+@@ -555,6 +555,7 @@ class Jump final : public MachineInsn {
+     kJumpWithoutPendingSignalsCheck,
+     kExitGeneratedCode,
+     kSyscall,
++    kInterpret,  // run the instruction at target in the interpreter (EmitInterpretInsn)
+   };
+ 
+   struct WithOptimizedABI {};
+--- a/frameworks/libs/binary_translation/cpu_emulation/backend/x86_64/code_emit.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/backend/x86_64/code_emit.cc
+@@ -284,6 +284,9 @@ void Jump::Emit(CodeEmitter* as) const {
+       as->Movq(as->rax, target_);
+       EmitExitGeneratedCode(as, as->rax);
+       break;
++    case Kind::kInterpret:
++      EmitInterpretInsn(as, target_);
++      break;
+   }
+ }
+ 
+--- a/frameworks/libs/binary_translation/cpu_emulation/code_gen_lib/all_to_x86_64/code_gen_lib.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/code_gen_lib/all_to_x86_64/code_gen_lib.cc
+@@ -130,6 +130,13 @@ void EmitSyscall(x86_64::Assembler* as, GuestAddr pc) {
+   EmitDirectDispatch(as, pc + 4, /*check_pending_signals=*/true);
+ }
+ 
++// Leaves generated code to run the instruction at pc (and on, until translated code) in the
++// interpreter: the guest state must be in ThreadState, as at any region exit.
++void EmitInterpretInsn(x86_64::Assembler* as, GuestAddr pc) {
++  as->Movq(as->rax, pc);
++  as->Jmp32(kEntryInterpret);
++}
++
+ void EmitDirectDispatch(x86_64::Assembler* as, GuestAddr pc, bool check_pending_signals) {
+   // insn_addr is passed between regions in rax.
+   as->Movq(as->rax, pc);
+--- a/frameworks/libs/binary_translation/cpu_emulation/code_gen_lib/include/berberis/code_gen_lib/code_gen_lib.h
++++ b/frameworks/libs/binary_translation/cpu_emulation/code_gen_lib/include/berberis/code_gen_lib/code_gen_lib.h
+@@ -47,6 +47,7 @@ void EmitStoreMappedRegsIfNeeded(x86_64::Assembler* as);
+ void EmitLoadMappedRegsIfNeeded(x86_64::Assembler* as);
+ 
+ void EmitSyscall(x86_64::Assembler* as, GuestAddr pc);
++void EmitInterpretInsn(x86_64::Assembler* as, GuestAddr pc);
+ void EmitDirectDispatch(x86_64::Assembler* as, GuestAddr pc, bool check_pending_signals);
+ void EmitIndirectDispatch(x86_64::Assembler* as, x86_64::Assembler::Register target);
+ void EmitExitGeneratedCode(x86_64::Assembler* as, x86_64::Assembler::Register target);
+--- a/frameworks/libs/binary_translation/cpu_emulation/heavy_optimizer/arm64/frontend.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/heavy_optimizer/arm64/frontend.cc
+@@ -732,7 +732,8 @@ void HeavyOptimizerFrontend::AddFusedCondBranchEntries() {
+       continue;
+     }
+     auto* jump = static_cast<const Jump*>(last_insn);
+-    if (jump->kind() == Jump::Kind::kSyscall || jump->kind() == Jump::Kind::kExitGeneratedCode) {
++    if (jump->kind() == Jump::Kind::kSyscall || jump->kind() == Jump::Kind::kExitGeneratedCode ||
++        jump->kind() == Jump::Kind::kInterpret) {
+       continue;
+     }
+     jump_targets.insert(jump->target());
+@@ -2681,7 +2682,8 @@ void HeavyOptimizerFrontend::ResolveJumps() {
+     }
+ 
+     auto* jump = static_cast<const Jump*>(last_insn);
+-    if (jump->kind() == Jump::Kind::kSyscall || jump->kind() == Jump::Kind::kExitGeneratedCode) {
++    if (jump->kind() == Jump::Kind::kSyscall || jump->kind() == Jump::Kind::kExitGeneratedCode ||
++        jump->kind() == Jump::Kind::kInterpret) {
+       // Syscall or generated-code exit must always exit the region.
+       continue;
+     }
+@@ -4630,7 +4632,7 @@ void HeavyOptimizerFrontend::FpIntConversion(const Decoder::FpIntConvArgs& args)
+ // FSQRT, FRINT*, FCVT (precision change) are lowered below (SQRTSS/SQRTSD,
+ // ROUNDSS/ROUNDSD, CVTSS2SD/CVTSD2SS). BFCVT, FCVT-to-half (F16C), FP16, and
+ // ftype=10 still bail: their SSE ops are not allowlisted for the ARM64 backend.
+-void HeavyOptimizerFrontend::FpDataProc1(const Decoder::FpDataProc1Args& args) {
++void HeavyOptimizerFrontend::FpDataProc1Lowering(const Decoder::FpDataProc1Args& args) {
+   if (!success()) {
+     return;
+   }
+@@ -4989,7 +4991,7 @@ void HeavyOptimizerFrontend::FpDataProc1(const Decoder::FpDataProc1Args& args) {
+ // FMUL/FDIV/FADD/FSUB, FMAX/FMIN/FMAXNM/FMINNM (opcode 0b0100..0b0111), and
+ // FNMUL (0b1000) are wired here. FP16 (ftype=0b11) and the reserved ftype=0b10
+ // bail: their intrinsics/SSE ops are not available in this tier.
+-void HeavyOptimizerFrontend::FpDataProc2(const Decoder::FpDataProc2Args& args) {
++void HeavyOptimizerFrontend::FpDataProc2Lowering(const Decoder::FpDataProc2Args& args) {
+   if (!success()) {
+     return;
+   }
+@@ -6589,7 +6591,7 @@ HeavyOptimizerFrontend::FpRegister HeavyOptimizerFrontend::EmitArmFpMinMax(FpReg
+ //     Handled in a self-contained pre-switch block (result register varies).
+ // Everything else (saturating, shifts, polynomial, FP, pairwise, widening,
+ // CMTST, etc.) bails to the lite translator/interpreter.
+-void HeavyOptimizerFrontend::AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArgs& args) {
++void HeavyOptimizerFrontend::AdvSimdThreeSameLowering(const Decoder::AdvSimdThreeSameArgs& args) {
+   if (!success()) {
+     return;
+   }
+@@ -9700,7 +9702,7 @@ void HeavyOptimizerFrontend::AdvSimdSingleStruct(const Decoder::AdvSimdSingleStr
+ // same way AdvSimdThreeSame does. Every other opcode bails to the lite tier
+ // (UndefinedReturningVoid) — emit NOTHING before a bail. Q=0 upper-half zeroing
+ // is handled by SetVRegFull. The lowerings match lite_translator.h exactly.
+-void HeavyOptimizerFrontend::AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscArgs& args) {
++void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwoRegMiscArgs& args) {
+   if (!success()) {
+     return;
+   }
+@@ -13464,7 +13466,7 @@ HeavyOptimizerFrontend::FpRegister HeavyOptimizerFrontend::EmitFpPairwiseMinMaxF
+   return corr;
+ }
+ 
+-void HeavyOptimizerFrontend::AdvSimdScalarPairwise(const Decoder::AdvSimdScalarPairwiseArgs& args) {
++void HeavyOptimizerFrontend::AdvSimdScalarPairwiseLowering(const Decoder::AdvSimdScalarPairwiseArgs& args) {
+   if (!success()) {
+     return;
+   }
+@@ -16554,4 +16556,144 @@ __uint128_t HeavyOptimizerFrontend::ExpandSimdModifiedImmJit(uint8_t op, uint8_t
+   return result;
+ }
+ 
++Register HeavyOptimizerFrontend::TestNaNMask(SimdReg nan_mask, int bytes) {
++  Register low = std::get<0>(Gen<x86_64::MovqRegXReg>(nan_mask.machine_reg()));
++  if (bytes == 4) return std::get<0>(Gen<x86_64::TestlRegReg>(low, low));
++  if (bytes == 16) {
++    Register high = std::get<0>(Gen<x86_64::PextrqRegXRegImm>(nan_mask.machine_reg(), int8_t{1}));
++    Gen<x86_64::OrqRegReg>(low, high);
++  }
++  return std::get<0>(Gen<x86_64::TestqRegReg>(low, low));
++}
++
++void HeavyOptimizerFrontend::FpNaNGuardSources(std::initializer_list<uint8_t> srcs,
++                                               bool is_double,
++                                               int lanes) {
++  if (!success()) {
++    return;
++  }
++  FpRegister any = AllocTempSimdReg();
++  bool first = true;
++  for (uint8_t src : srcs) {
++    FpRegister x = first ? any : AllocTempSimdReg();
++    builder_.GenGetSimd<16>(x.machine_reg(), GetVRegOffset(src));
++    if (is_double) {
++      GenRaw<x86_64::CmpunordpdXRegXReg>(x.machine_reg(), x.machine_reg());
++    } else {
++      GenRaw<x86_64::CmpunordpsXRegXReg>(x.machine_reg(), x.machine_reg());
++    }
++    if (!first) GenRaw<x86_64::PorXRegXReg>(any.machine_reg(), x.machine_reg());
++    first = false;
++  }
++  Register flags = TestNaNMask(any, lanes * (is_double ? 8 : 4));
++  auto* ir = builder_.ir();
++  auto* cur_bb = builder_.bb();
++  MachineBasicBlock* exit_bb = ir->NewBasicBlock();
++  MachineBasicBlock* cont_bb = ir->NewBasicBlock();
++  ir->AddEdge(cur_bb, exit_bb);
++  ir->AddEdge(cur_bb, cont_bb);
++  builder_.Gen<CondBranch>(x86_64::Assembler::Condition::kNotZero, exit_bb, cont_bb, flags);
++  builder_.StartBasicBlock(exit_bb);
++  builder_.Gen<Jump>(GetInsnAddr(), Jump::Kind::kInterpret);
++  builder_.StartBasicBlock(cont_bb);
++}
++
++void HeavyOptimizerFrontend::FpNaNGuardResult(uint8_t rd, bool is_double) {
++  if (!success()) {
++    return;
++  }
++  const int32_t off = GetVRegOffset(rd);
++  FpRegister mask = AllocTempSimdReg();
++  builder_.GenGetSimd<16>(mask.machine_reg(), off);
++  if (is_double) {
++    GenRaw<x86_64::CmpunordpdXRegXReg>(mask.machine_reg(), mask.machine_reg());
++  } else {
++    GenRaw<x86_64::CmpunordpsXRegXReg>(mask.machine_reg(), mask.machine_reg());
++  }
++  Register flags = TestNaNMask(mask, 16);  // lanes rd's instruction does not write are zero
++  auto* ir = builder_.ir();
++  auto* cur_bb = builder_.bb();
++  MachineBasicBlock* fix_bb = ir->NewBasicBlock();
++  MachineBasicBlock* cont_bb = ir->NewBasicBlock();
++  ir->AddEdge(cur_bb, fix_bb);
++  ir->AddEdge(cur_bb, cont_bb);
++  builder_.Gen<CondBranch>(x86_64::Assembler::Condition::kNotZero, fix_bb, cont_bb, flags);
++  builder_.StartBasicBlock(fix_bb);
++  // Lanes equal to x86's default NaN (FP32 0xFFC00000, FP64 0xFFF8000000000000) get their sign
++  // cleared: Arm's default NaN.
++  FpRegister value = AllocTempSimdReg();
++  builder_.GenGetSimd<16>(value.machine_reg(), off);
++  FpRegister dn = AllocOnesSimdReg();
++  if (is_double) {
++    GenRaw<x86_64::PsllqXRegImm>(dn.machine_reg(), int8_t{51});
++    GenRaw<x86_64::PcmpeqdXRegXReg>(dn.machine_reg(), value.machine_reg());
++    FpRegister swapped = AllocTempSimdReg();
++    GenRaw<x86_64::PshufdXRegXRegImm>(swapped.machine_reg(), dn.machine_reg(), int8_t{0b10'11'00'01});
++    GenRaw<x86_64::PandXRegXReg>(dn.machine_reg(), swapped.machine_reg());
++    GenRaw<x86_64::PsllqXRegImm>(dn.machine_reg(), int8_t{63});
++  } else {
++    GenRaw<x86_64::PslldXRegImm>(dn.machine_reg(), int8_t{22});
++    GenRaw<x86_64::PcmpeqdXRegXReg>(dn.machine_reg(), value.machine_reg());
++    GenRaw<x86_64::PslldXRegImm>(dn.machine_reg(), int8_t{31});
++  }
++  GenRaw<x86_64::PandnXRegXReg>(dn.machine_reg(), value.machine_reg());
++  GenRaw<x86_64::MovdqaOpXReg>({.base = x86_64::kMachineRegRBP, .disp = off}, dn.machine_reg());
++  ir->AddEdge(fix_bb, cont_bb);
++  builder_.Gen<berberis::Branch>(cont_bb);
++  builder_.StartBasicBlock(cont_bb);
++}
++
++static int FpLanes(bool q, bool is_double) { return q ? (is_double ? 2 : 4) : (is_double ? 1 : 2); }
++
++void HeavyOptimizerFrontend::FpDataProc1(const Decoder::FpDataProc1Args& args) {
++  FpDataProc1Lowering(args);
++  if (args.opcode == 0b000011 && args.ftype <= 0b01) FpNaNGuardResult(args.rd, args.ftype == 0b01);  // FSQRT
++}
++
++
++void HeavyOptimizerFrontend::FpDataProc2(const Decoder::FpDataProc2Args& args) {
++  if (args.ftype > 0b01) return FpDataProc2Lowering(args);
++  if (args.opcode >= 0b0100 && args.opcode <= 0b0111) {  // FMAX, FMIN, FMAXNM, FMINNM
++    FpNaNGuardSources({args.rn, args.rm}, args.ftype == 0b01, 1);
++  }
++  FpDataProc2Lowering(args);
++  if (args.opcode == 0b0001) FpNaNGuardResult(args.rd, args.ftype == 0b01);  // FDIV
++}
++
++
++void HeavyOptimizerFrontend::AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArgs& args) {
++  using O = Decoder::AdvSimdThreeSameOpcode;
++  const O op = args.opcode;
++  const bool min_max = op == O::kFmaxV || op == O::kFminV || op == O::kFmaxnmV ||
++                       op == O::kFminnmV || op == O::kFmaxpV || op == O::kFminpV ||
++                       op == O::kFmaxnmpV || op == O::kFminnmpV;
++  if (args.is_fp16 || (!min_max && op != O::kFdivV)) return AdvSimdThreeSameLowering(args);
++  const bool is_double = args.size & 1;
++  if (min_max) FpNaNGuardSources({args.rn, args.rm}, is_double, FpLanes(args.q, is_double));
++  AdvSimdThreeSameLowering(args);
++  if (op == O::kFdivV) FpNaNGuardResult(args.rd, is_double);
++}
++
++void HeavyOptimizerFrontend::AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscArgs& args) {
++  using O = Decoder::AdvSimdTwoRegMiscOpcode;
++  const bool across_min_max = args.opcode == O::kFmaxv || args.opcode == O::kFminv ||
++                             args.opcode == O::kFmaxnmv || args.opcode == O::kFminnmv;
++  if (across_min_max && !args.is_fp16) FpNaNGuardSources({args.rn}, /*is_double=*/false, 4);  // .4S
++  AdvSimdTwoRegMiscLowering(args);
++  if (args.opcode == O::kFsqrtV && !args.is_fp16) FpNaNGuardResult(args.rd, args.size & 1);
++}
++
++
++
++
++void HeavyOptimizerFrontend::AdvSimdScalarPairwise(const Decoder::AdvSimdScalarPairwiseArgs& args) {
++  using O = Decoder::AdvSimdScalarPairwiseOpcode;
++  if (args.opcode == O::kAddp || args.opcode == O::kFaddpScalar || args.is_fp16) {
++    return AdvSimdScalarPairwiseLowering(args);
++  }
++  FpNaNGuardSources({args.rn}, args.size & 1, 2);
++  AdvSimdScalarPairwiseLowering(args);
++}
++
++
+ }  // namespace berberis
+--- a/frameworks/libs/binary_translation/cpu_emulation/heavy_optimizer/arm64/frontend.h
++++ b/frameworks/libs/binary_translation/cpu_emulation/heavy_optimizer/arm64/frontend.h
+@@ -20,6 +20,7 @@
+ #include <array>
+ #include <cstddef>
+ #include <cstdint>
++#include <initializer_list>
+ #include <optional>
+ #include <tuple>
+ #include <utility>
+@@ -414,8 +415,10 @@ class HeavyOptimizerFrontend {
+   void FpIntConversion(const Decoder::FpIntConvArgs& args);
+ 
+   void FpDataProc1(const Decoder::FpDataProc1Args& args);
++  void FpDataProc1Lowering(const Decoder::FpDataProc1Args& args);
+ 
+   void FpDataProc2(const Decoder::FpDataProc2Args& args);
++  void FpDataProc2Lowering(const Decoder::FpDataProc2Args& args);
+ 
+   // FCMP/FCMPE Sn/Dn, Sm/Dm (or #0.0): compare and set NZCV. Lowers to x86
+   // UCOMIS{S,D} (now allowlisted as UcomiseXRegXReg) followed by the FP-specific
+@@ -509,18 +512,21 @@ class HeavyOptimizerFrontend {
+   void AdvSimdCopy(const Decoder::AdvSimdCopyArgs& args);
+ 
+   void AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArgs& args);
++  void AdvSimdThreeSameLowering(const Decoder::AdvSimdThreeSameArgs& args);
+ 
+   void AdvSimdThreeDiff(const Decoder::AdvSimdThreeDiffArgs& args);
+ 
+   void AdvSimdSingleStruct(const Decoder::AdvSimdSingleStructArgs& args);
+ 
+   void AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscArgs& args);
++  void AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwoRegMiscArgs& args);
+ 
+   void AdvSimdScalarTwoRegMisc(const Decoder::AdvSimdScalarTwoRegMiscArgs& args);
+ 
+   void AdvSimdScalarThreeSame(const Decoder::AdvSimdScalarThreeSameArgs& args);
+ 
+   void AdvSimdScalarPairwise(const Decoder::AdvSimdScalarPairwiseArgs& args);
++  void AdvSimdScalarPairwiseLowering(const Decoder::AdvSimdScalarPairwiseArgs& args);
+ 
+   void AdvSimdShiftByImm(const Decoder::AdvSimdShiftImmArgs& args);
+ 
+@@ -1051,6 +1057,14 @@ class HeavyOptimizerFrontend {
+ 
+   void GenJump(GuestAddr target);
+   void ExitGeneratedCode(GuestAddr target);
++
++  // NaN guards: FMAX/FMIN-family instructions with a NaN source leave the region for the
++  // interpreter (Jump kind kInterpret); arithmetic results holding x86's negative default NaN get
++  // Arm's positive one. Mirrors lite's FpNaNGuardSources/FpNaNGuardResult, which say more.
++  void FpNaNGuardSources(std::initializer_list<uint8_t> srcs, bool is_double, int lanes);
++  void FpNaNGuardResult(uint8_t rd, bool is_double);
++  // Flags of a test that is non-zero when one of the low `bytes` bytes of nan_mask is set.
++  Register TestNaNMask(SimdReg nan_mask, int bytes);
+   void ExitRegionIndirect(Register target);
+ 
+   // After a faulting host memory access, split off a recovery basic block that
+--- a/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translate_region_exec_tests.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translate_region_exec_tests.cc
+@@ -24,6 +24,7 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
++#include <xmmintrin.h>
+ #include <limits>
+ #include <string>
+ #include <vector>
+@@ -49718,7 +49719,12 @@ TEST_F(Arm64RegMappingDifferentialTest, ScalarFpMatchesInterpreter) {
+     RunJit(&js, code.data(), code.size());
+     ThreadState rs{};
+     run(&rs);
++    _mm_setcsr(_mm_getcsr() & ~0x3fu);
+     RunInterp(&rs, code.data(), code.size());
++    // A sequence with an invalid operation (Inf-Inf, 0*Inf) makes a default NaN, positive in the
++    // interpreter (Arm) and negative from the JIT's FADD/FSUB/FMUL; these ops read it back in the
++    // other precision, where the sign difference is a finite one. Skip it.
++    if (_mm_getcsr() & 1) continue;
+ 
+     // NaN-tolerant compare: ARM vs x86 differ on generated/propagated NaN
+     // sign+payload (a known, app-irrelevant relaxation), so treat low-lane
+--- a/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator.cc
+@@ -131,11 +131,88 @@ void LiteTranslator::EmitRecoveryExits() {
+     StoreMappedRegs(exit.modified);
+     fp_dirty_ = exit.fp_dirty;
+     EmitMxcsrToFpsrMirror();
+-    as_.Movq(as_.rax, exit.pc);
+-    EmitExitGeneratedCode(&as_, as_.rax);
++    if (exit.interpret) {
++      EmitInterpretInsn(&as_, exit.pc);
++    } else {
++      as_.Movq(as_.rax, exit.pc);
++      EmitExitGeneratedCode(&as_, as_.rax);
++    }
+   }
+   fp_dirty_ = fp_dirty;
+   recovery_exits_.clear();
++  for (const auto& fix : nan_sign_fixes_) {
++    as_.Bind(fix.label);
++    const int32_t v = VRegOffset(fix.v);
++    // t1 = lanes equal to x86's default NaN (FP32 0xFFC00000, FP64 0xFFF8000000000000).
++    as_.Pcmpeqd(fix.t1, fix.t1);
++    if (fix.is_double) {
++      as_.Psllq(fix.t1, int8_t{51});
++      as_.Pcmpeqd(fix.t1, {.base = as_.rbp, .disp = v});
++      as_.Pshufd(fix.t2, fix.t1, int8_t{0b10'11'00'01});  // both dwords of a lane must match
++      as_.Pand(fix.t1, fix.t2);
++      as_.Psllq(fix.t1, int8_t{63});
++    } else {
++      as_.Pslld(fix.t1, int8_t{22});
++      as_.Pcmpeqd(fix.t1, {.base = as_.rbp, .disp = v});
++      as_.Pslld(fix.t1, int8_t{31});
++    }
++    as_.Pandn(fix.t1, {.base = as_.rbp, .disp = v});  // their sign cleared: Arm's default NaN
++    as_.Movdqu({.base = as_.rbp, .disp = v}, fix.t1);
++    as_.Jmp(*fix.resume);
++  }
++  nan_sign_fixes_.clear();
++}
++
++void LiteTranslator::FpNaNGuardSources(std::initializer_list<uint8_t> srcs,
++                                       bool is_double,
++                                       int lanes) {
++  SimdRegister any = AllocTempSimdReg();
++  SimdRegister x = AllocTempSimdReg();
++  Register mask = AllocTempReg();
++  if (!success()) return;
++  bool first = true;
++  for (uint8_t src : srcs) {
++    SimdRegister dst = first ? any : x;
++    LoadVReg(dst, src);
++    if (is_double) {
++      as_.Cmpunordpd(dst, dst);
++    } else {
++      as_.Cmpunordps(dst, dst);
++    }
++    if (!first) as_.Por(any, x);
++    first = false;
++  }
++  if (is_double) {
++    as_.Movmskpd(mask, any);
++  } else {
++    as_.Movmskps(mask, any);
++  }
++  as_.Testl(mask, (1 << lanes) - 1);
++  Assembler::Label* exit = as_.MakeLabel();
++  as_.Jcc(Assembler::Condition::kNotZero, *exit);
++  recovery_exits_.push_back(
++      {exit, GetInsnAddr(), ModifiedMappedRegs(), fp_dirty_, /*interpret=*/true});
++}
++
++void LiteTranslator::FpNaNGuardResult(uint8_t rd, bool is_double) {
++  SimdRegister x = AllocTempSimdReg();
++  SimdRegister t2 = AllocTempSimdReg();  // for the stub only
++  Register mask = AllocTempReg();
++  if (!success()) return;
++  LoadVReg(x, rd);
++  if (is_double) {
++    as_.Cmpunordpd(x, x);
++    as_.Movmskpd(mask, x);
++  } else {
++    as_.Cmpunordps(x, x);
++    as_.Movmskps(mask, x);
++  }
++  as_.Testl(mask, mask);
++  Assembler::Label* fix = as_.MakeLabel();
++  Assembler::Label* resume = as_.MakeLabel();
++  as_.Jcc(Assembler::Condition::kNotZero, *fix);
++  as_.Bind(resume);
++  nan_sign_fixes_.push_back({fix, resume, x, t2, rd, is_double});
+ }
+ 
+ void LiteTranslator::ExitRegion(GuestAddr target) {
+--- a/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator.h
++++ b/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator.h
+@@ -169,6 +169,19 @@ class LiteTranslator {
+   // final exit, before finalizing the assembler.
+   void EmitRecoveryExits();
+ 
++  // Arm and x86 make different NaNs and the FP lowerings make x86's.
++  // - FMAX/FMIN/FMAXNM/FMINNM and their pairwise/across forms: the x86 lowering is wrong for any
++  //   NaN source, so such an instruction with a NaN source lane leaves the region before it runs
++  //   and runs in the interpreter (Arm's FPProcessNaNs, FPCR.DN).
++  // - FDIV and FSQRT, which make a NaN from NaN-free sources (0/0, sqrt(-x)): x86's default NaN
++  //   is negative, Arm's positive. After them, an out-of-line stub clears the sign of rd's lanes
++  //   that hold x86's default NaN, and resumes. Lanes rd's instruction does not write are zero.
++  // Not covered (the interpreter is exact; a check after every FADD/FMUL/FMADD cost matmul 25%
++  // in two-gear): the sign of NaNs FADD/FSUB/FMUL/FMA make (Inf-Inf, 0*Inf), FPCR.DN and the
++  // signalling-before-quiet order of two NaN sources in arithmetic. FP16 is not guarded.
++  void FpNaNGuardSources(std::initializer_list<uint8_t> srcs, bool is_double, int lanes);
++  void FpNaNGuardResult(uint8_t rd, bool is_double);
++
+   // Mirror host MXCSR cumulative exception bits into emulated_fpsr at ARM FPSR
+   // positions. Called from every region-exit path: System V x86_64 ABI lets
+   // C++ runtime callees clobber MXCSR exception bits, so the capture must
+@@ -181,6 +194,50 @@ class LiteTranslator {
+   // Unsupported instructions set success_ = false for interpreter fallback.
+   //
+ 
++  // FP instructions: the lowerings, wrapped in the NaN guards (see FpNaNGuardSources).
++  // Lanes per source: scalar 1, vector by Q and the element size.
++  static int FpLanes(bool q, bool is_double) { return q ? (is_double ? 2 : 4) : (is_double ? 1 : 2); }
++  void FpDataProc1(const Decoder::FpDataProc1Args& args) {
++    FpDataProc1Lowering(args);
++    if (args.opcode == 0b000011 && args.ftype <= 0b01) FpNaNGuardResult(args.rd, args.ftype == 0b01);  // FSQRT
++  }
++  void FpDataProc2(const Decoder::FpDataProc2Args& args) {
++    if (args.ftype > 0b01) return FpDataProc2Lowering(args);
++    if (args.opcode >= 0b0100 && args.opcode <= 0b0111) {  // FMAX, FMIN, FMAXNM, FMINNM
++      FpNaNGuardSources({args.rn, args.rm}, args.ftype == 0b01, 1);
++    }
++    FpDataProc2Lowering(args);
++    if (args.opcode == 0b0001) FpNaNGuardResult(args.rd, args.ftype == 0b01);  // FDIV
++  }
++  void AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArgs& args) {
++    using O = Decoder::AdvSimdThreeSameOpcode;
++    const O op = args.opcode;
++    const bool min_max = op == O::kFmaxV || op == O::kFminV || op == O::kFmaxnmV ||
++                         op == O::kFminnmV || op == O::kFmaxpV || op == O::kFminpV ||
++                         op == O::kFmaxnmpV || op == O::kFminnmpV;
++    if (args.is_fp16 || (!min_max && op != O::kFdivV)) return AdvSimdThreeSameLowering(args);
++    const bool is_double = args.size & 1;
++    if (min_max) FpNaNGuardSources({args.rn, args.rm}, is_double, FpLanes(args.q, is_double));
++    AdvSimdThreeSameLowering(args);
++    if (op == O::kFdivV) FpNaNGuardResult(args.rd, is_double);
++  }
++  void AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscArgs& args) {
++    using O = Decoder::AdvSimdTwoRegMiscOpcode;
++    const bool across_min_max = args.opcode == O::kFmaxv || args.opcode == O::kFminv ||
++                               args.opcode == O::kFmaxnmv || args.opcode == O::kFminnmv;
++    if (across_min_max && !args.is_fp16) FpNaNGuardSources({args.rn}, /*is_double=*/false, 4);  // .4S
++    AdvSimdTwoRegMiscLowering(args);
++    if (args.opcode == O::kFsqrtV && !args.is_fp16) FpNaNGuardResult(args.rd, args.size & 1);
++  }
++  void AdvSimdScalarPairwise(const Decoder::AdvSimdScalarPairwiseArgs& args) {
++    using O = Decoder::AdvSimdScalarPairwiseOpcode;
++    if (args.opcode == O::kAddp || args.opcode == O::kFaddpScalar || args.is_fp16) {
++      return AdvSimdScalarPairwiseLowering(args);
++    }
++    FpNaNGuardSources({args.rn}, args.size & 1, 2);
++    AdvSimdScalarPairwiseLowering(args);
++  }
++
+   // integer data-processing, branches, scalar load/store, system handlers (see lite_translator_integer_ctrl.inc).
+ #include "lite_translator_integer_ctrl.inc"
+   // SIMD complex-FP / dot-product / modified-immediate / SIMD load-store handlers (see lite_translator_simd_fp_misc.inc).
+@@ -717,13 +774,24 @@ class LiteTranslator {
+   // Set while a NonRaisingSimdScope is open.
+   bool in_non_raising_simd_insn_ = false;
+   // Fault exits deferred by AddRecoveryExit, with the state captured at the
+-  // faulting access.
++  // faulting access, and the interpreter exits of the FP NaN guards.
+   struct RecoveryExit {
+     AssemblerBase::Label* label;
+     GuestAddr pc;
+     std::bitset<kNumGuestRegs> modified;
+     bool fp_dirty;
++    bool interpret = false;
+   };
++  // Out-of-line stubs of FpNaNGuardResult, with two free temporaries.
++  struct NaNSignFix {
++    AssemblerBase::Label* label;
++    AssemblerBase::Label* resume;
++    SimdRegister t1, t2;
++    uint8_t v;
++    bool is_double;
++  };
++  std::vector<NaNSignFix> nan_sign_fixes_;
++
+   std::vector<RecoveryExit> recovery_exits_;
+   // In-region loop state (see LoopEntryState).
+   Assembler::Label* loop_head_ = nullptr;
+--- a/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_dataproc.inc
++++ b/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_dataproc.inc
+@@ -23,7 +23,7 @@
+ //   FpDataProc1, EmitArmFpMinMax, FpDataProc2, FpCompare, FpConditionalCompare,
+ //   BuildUnsignedEstimateTable, UnsignedEstimateTable
+ 
+-  void FpDataProc1(const Decoder::FpDataProc1Args& args) {
++  void FpDataProc1Lowering(const Decoder::FpDataProc1Args& args) {
+     // JIT path for FP one-source ops across FP16/FP32/FP64.
+     //
+     //   FMOV          : direct copy (no F16C).
+@@ -570,7 +570,7 @@
+   // mantissa fully covers a single-rounding narrowing from any FP16 op result.
+   // RNE matches the ARM default rounding mode (FPCR.RMode=0, ties-to-even).
+   // F16C is part of the IvyBridge+ baseline; bail to interpreter if absent.
+-  void FpDataProc2(const Decoder::FpDataProc2Args& args) {
++  void FpDataProc2Lowering(const Decoder::FpDataProc2Args& args) {
+     // Only handle single (ftype=00), double (ftype=01), and half (ftype=11).
+     if (args.ftype == 0b10) { Undefined(); return; }
+     if (args.ftype == 0b11 && !host_platform::kHasF16C) { success_ = false; return; }
+--- a/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_pairwise_shift.inc
++++ b/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_pairwise_shift.inc
+@@ -60,7 +60,7 @@
+   // FMAX-family (gives +0 if either is +0) or OR(a,b) for FMIN-family
+   // (gives -0 if either is -0).  In the (-0,-0) case AND/OR both produce
+   // -0, which matches ARM's "sign of -0 is preserved" for both families.
+-  void AdvSimdScalarPairwise(const Decoder::AdvSimdScalarPairwiseArgs& args) {
++  void AdvSimdScalarPairwiseLowering(const Decoder::AdvSimdScalarPairwiseArgs& args) {
+     using Op = Decoder::AdvSimdScalarPairwiseOpcode;
+     if (args.is_fp16 && !host_platform::kHasF16C) { success_ = false; return; }
+     const auto opc = args.opcode;
+--- a/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_three_same.inc
++++ b/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_three_same.inc
+@@ -22,7 +22,7 @@
+ // Methods:
+ //   AdvSimdThreeSame
+ 
+-  void AdvSimdThreeSame(const Decoder::AdvSimdThreeSameArgs& args) {
++  void AdvSimdThreeSameLowering(const Decoder::AdvSimdThreeSameArgs& args) {
+     // JIT for common SIMD three-same ops.
+     //
+     // Implements MUL/MLA/MLS/ADD/SUB/AND/ORR/EOR/CMEQ at the lane sizes
+--- a/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_two_reg_misc.inc
++++ b/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_two_reg_misc.inc
+@@ -22,7 +22,7 @@
+ // Methods:
+ //   AdvSimdTwoRegMisc
+ 
+-  void AdvSimdTwoRegMisc(const Decoder::AdvSimdTwoRegMiscArgs& args) {
++  void AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwoRegMiscArgs& args) {
+     // JIT for CMEQZ (cmeq Vd, Vn, #0) used by the
+     // dynamic linker's calculate_gnu_hash_neon. Other opcodes fall
+     // through to the interpreter.

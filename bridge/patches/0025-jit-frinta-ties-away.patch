@@ -1,0 +1,226 @@
+Reason: Lite and heavy JIT: FRINTA and FCVTAS/FCVTAU add copysign(pred(0.5), x) before truncating, not copysign(0.5, x), which rounded 0.49999... to 1 and -0.49999... to -1
+
+--- a/frameworks/libs/binary_translation/cpu_emulation/heavy_optimizer/arm64/frontend.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/heavy_optimizer/arm64/frontend.cc
+@@ -1536,7 +1536,7 @@ void HeavyOptimizerFrontend::EmitFcvtz(const Decoder::FpIntConvArgs& args,
+       GenRaw<x86_64::PsllqXRegImm>(sign.machine_reg(), int8_t{63});  // 0x8000...0
+       GenRaw<x86_64::PandXRegXReg>(sign.machine_reg(), xmm.machine_reg());
+       GenRaw<x86_64::MovqXRegReg>(half.machine_reg(),
+-                                  GetImm(uint64_t{0x3FE0000000000000}));  // 0.5d
++                                  GetImm(uint64_t{0x3FDFFFFFFFFFFFFF}));  // pred(0.5d): 0.5 rounds 0.4999.. up
+       GenRaw<x86_64::PorXRegXReg>(sign.machine_reg(), half.machine_reg());
+       // gate = (|x| < 2^52) ? all-ones : 0, via thresh > |x|.
+       GenRaw<x86_64::PcmpeqdXRegXReg>(absx.machine_reg(), absx.machine_reg());
+@@ -1552,7 +1552,7 @@ void HeavyOptimizerFrontend::EmitFcvtz(const Decoder::FpIntConvArgs& args,
+       GenRaw<x86_64::PcmpeqdXRegXReg>(sign.machine_reg(), sign.machine_reg());
+       GenRaw<x86_64::PslldXRegImm>(sign.machine_reg(), int8_t{31});  // 0x80000000
+       GenRaw<x86_64::PandXRegXReg>(sign.machine_reg(), xmm.machine_reg());
+-      GenRaw<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3F000000}));  // 0.5f
++      GenRaw<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3EFFFFFF}));  // pred(0.5f): 0.5 rounds 0.4999.. up
+       GenRaw<x86_64::PorXRegXReg>(sign.machine_reg(), half.machine_reg());
+       // |x| = x & 0x7FFFFFFF; gate the addend to 0 where |x| >= 2^23.
+       GenRaw<x86_64::PcmpeqdXRegXReg>(absx.machine_reg(), absx.machine_reg());
+@@ -4687,7 +4687,7 @@ void HeavyOptimizerFrontend::FpDataProc1Lowering(const Decoder::FpDataProc1Args&
+       GenRaw<x86_64::MovdqaXRegXReg>(addend.machine_reg(), w.machine_reg());
+       GenRaw<x86_64::PandXRegXReg>(addend.machine_reg(), signbit.machine_reg());  // sign of x
+       FpRegister halfc = AllocTempSimdReg();
+-      GenRaw<x86_64::MovdXRegReg>(halfc.machine_reg(), GetImm(uint64_t{0x3F000000u}));  // 0.5f
++      GenRaw<x86_64::MovdXRegReg>(halfc.machine_reg(), GetImm(uint64_t{0x3EFFFFFFu}));  // pred(0.5f): 0.5 rounds 0.4999.. up
+       GenRaw<x86_64::PorXRegXReg>(addend.machine_reg(), halfc.machine_reg());  // copysign(0.5,x)
+       GenRaw<x86_64::AddssXRegXReg>(w.machine_reg(), addend.machine_reg());
+       GenRaw<x86_64::RoundpsXRegXRegImm>(w.machine_reg(), w.machine_reg(), int8_t{0x03});
+@@ -4911,7 +4911,7 @@ void HeavyOptimizerFrontend::FpDataProc1Lowering(const Decoder::FpDataProc1Args&
+       GenRaw<x86_64::PsllqXRegImm>(sign.machine_reg(), int8_t{63});  // 0x8000...0
+       GenRaw<x86_64::PandXRegXReg>(sign.machine_reg(), val.machine_reg());
+       GenRaw<x86_64::MovqXRegReg>(half.machine_reg(),
+-                                  GetImm(uint64_t{0x3FE0000000000000}));  // 0.5d
++                                  GetImm(uint64_t{0x3FDFFFFFFFFFFFFF}));  // pred(0.5d): 0.5 rounds 0.4999.. up
+       GenRaw<x86_64::PorXRegXReg>(sign.machine_reg(), half.machine_reg());
+       // gate = (|x| < 2^52) ? all-ones : 0, via thresh > |x|.
+       GenRaw<x86_64::PcmpeqdXRegXReg>(absx.machine_reg(), absx.machine_reg());
+@@ -4928,7 +4928,7 @@ void HeavyOptimizerFrontend::FpDataProc1Lowering(const Decoder::FpDataProc1Args&
+       GenRaw<x86_64::PcmpeqdXRegXReg>(sign.machine_reg(), sign.machine_reg());
+       GenRaw<x86_64::PslldXRegImm>(sign.machine_reg(), int8_t{31});  // 0x80000000
+       GenRaw<x86_64::PandXRegXReg>(sign.machine_reg(), val.machine_reg());
+-      GenRaw<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3F000000}));  // 0.5f
++      GenRaw<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3EFFFFFF}));  // pred(0.5f): 0.5 rounds 0.4999.. up
+       GenRaw<x86_64::PorXRegXReg>(sign.machine_reg(), half.machine_reg());
+       // gate = (|x| < 2^23) ? all-ones : 0, via thresh > |x|.
+       GenRaw<x86_64::PcmpeqdXRegXReg>(absx.machine_reg(), absx.machine_reg());
+@@ -11302,7 +11302,7 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+       GenRaw<x86_64::PcmpeqdXRegXReg>(copysign.machine_reg(), copysign.machine_reg());
+       GenRaw<x86_64::PslldXRegImm>(copysign.machine_reg(), int8_t{31});        // 0x80000000
+       GenRaw<x86_64::PandXRegXReg>(copysign.machine_reg(), xn.machine_reg());  // sign bit
+-      Register gp_half = std::get<0>(Gen<x86_64::MovlRegImm>(static_cast<int32_t>(0x3F000000)));  // 0.5
++      Register gp_half = std::get<0>(Gen<x86_64::MovlRegImm>(static_cast<int32_t>(0x3EFFFFFF)));  // pred(0.5): 0.5 rounds 0.4999.. up
+       GenRaw<x86_64::MovdXRegReg>(half.machine_reg(), gp_half);
+       GenRaw<x86_64::PshufdXRegXRegImm>(half.machine_reg(), half.machine_reg(), int8_t{0x00});
+       GenRaw<x86_64::PorXRegXReg>(copysign.machine_reg(), half.machine_reg());  // sign|0.5
+@@ -11490,7 +11490,7 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+         FpRegister smask = AllocOnesSimdReg();
+         GenRaw<x86_64::PslldXRegImm>(smask.machine_reg(), int8_t{31});  // 0x80000000/dword
+         FpRegister half = AllocTempSimdReg();
+-        GenRaw<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3F000000}));  // 0.5f
++        GenRaw<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3EFFFFFF}));  // pred(0.5f): 0.5 rounds 0.4999.. up
+         GenRaw<x86_64::PshufdXRegXRegImm>(half.machine_reg(), half.machine_reg(), int8_t{0x00});
+         auto rinta = [&](FpRegister x) {
+           FpRegister t = AllocTempSimdReg();
+@@ -11519,7 +11519,7 @@ void HeavyOptimizerFrontend::AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwo
+       GenRaw<x86_64::PcmpeqdXRegXReg>(sign.machine_reg(), sign.machine_reg());
+       GenRaw<x86_64::PslldXRegImm>(sign.machine_reg(), int8_t{31});  // 0x80000000
+       GenRaw<x86_64::PandXRegXReg>(sign.machine_reg(), xn.machine_reg());
+-      GenRaw<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3F000000}));  // 0.5f
++      GenRaw<x86_64::MovdXRegReg>(half.machine_reg(), GetImm(uint64_t{0x3EFFFFFF}));  // pred(0.5f): 0.5 rounds 0.4999.. up
+       GenRaw<x86_64::PshufdXRegXRegImm>(half.machine_reg(), half.machine_reg(), int8_t{0x00});
+       GenRaw<x86_64::PorXRegXReg>(sign.machine_reg(), half.machine_reg());
+       // gate = (|x| < 2^23) ? all-ones : 0, via thresh > |x| (signed PCMPGTD).
+@@ -12364,7 +12364,7 @@ void HeavyOptimizerFrontend::AdvSimdScalarTwoRegMisc(const Decoder::AdvSimdScala
+     GenRaw<x86_64::PcmpeqdXRegXReg>(copysign.machine_reg(), copysign.machine_reg());
+     GenRaw<x86_64::PslldXRegImm>(copysign.machine_reg(), int8_t{31});        // 0x80000000
+     GenRaw<x86_64::PandXRegXReg>(copysign.machine_reg(), xn.machine_reg());  // sign bit
+-    Register gp_half = std::get<0>(Gen<x86_64::MovlRegImm>(static_cast<int32_t>(0x3F000000)));  // 0.5
++    Register gp_half = std::get<0>(Gen<x86_64::MovlRegImm>(static_cast<int32_t>(0x3EFFFFFF)));  // pred(0.5): 0.5 rounds 0.4999.. up
+     GenRaw<x86_64::MovdXRegReg>(half.machine_reg(), gp_half);
+     GenRaw<x86_64::PshufdXRegXRegImm>(half.machine_reg(), half.machine_reg(), int8_t{0x00});
+     GenRaw<x86_64::PorXRegXReg>(copysign.machine_reg(), half.machine_reg());  // sign|0.5
+--- a/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_dataproc.inc
++++ b/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_dataproc.inc
+@@ -140,11 +140,11 @@
+         Register tmp = AllocTempReg();
+         // bits-of-copysign(0.5_fp32, src_fp16): sign of FP16 src shifted to
+         // FP32 sign-bit position, OR'd with the FP32 mantissa/exponent bits
+-        // of +0.5 (0x3F000000).
++        // of pred(0.5) (0x3EFFFFFF).
+         as_.Movzxwl(tmp, {.base = Assembler::rbp, .disp = src_offset});
+         as_.Andl(tmp, int32_t{0x00008000});
+         as_.Shll(tmp, int8_t{16});
+-        as_.Orl(tmp, int32_t{0x3F000000});
++        as_.Orl(tmp, int32_t{0x3EFFFFFF});  // the float below 0.5 (see FRINTA FP32 below)
+         as_.Movd(xmm_half, tmp);
+         as_.Pxor(xmm_val, xmm_val);
+         as_.Pinsrw(xmm_val, {.base = Assembler::rbp, .disp = src_offset},
+@@ -332,16 +332,17 @@
+         // FP64: high 32 bits hold sign+exp; low 32 of 0.5_fp64 are zero.
+         as_.Movl(tmp, {.base = Assembler::rbp, .disp = src_offset + 4});
+         as_.Andl(tmp, static_cast<int32_t>(0x80000000));  // sign bit only
+-        as_.Orl(tmp, int32_t{0x3FE00000});                 // |= high32(0.5d)
+-        as_.Pxor(xmm_half, xmm_half);
+-        as_.Pinsrd(xmm_half, tmp, int8_t{1});              // copysign(0.5d, src)
++        as_.Orl(tmp, int32_t{0x3FDFFFFF});                 // |= high32(pred(0.5d))
++        as_.Pcmpeqd(xmm_half, xmm_half);                   // low32(pred(0.5d)) = ~0
++        as_.Pinsrd(xmm_half, tmp, int8_t{1});              // copysign(pred(0.5d), src)
+         as_.Addsd(xmm_val, xmm_half);
+       } else {
+         // FP32: one word holds sign+exp+mantissa.
+         as_.Movl(tmp, {.base = Assembler::rbp, .disp = src_offset});
+         as_.Andl(tmp, static_cast<int32_t>(0x80000000));  // sign bit only
+-        as_.Orl(tmp, int32_t{0x3F000000});                 // |= bits of +0.5
+-        as_.Movd(xmm_half, tmp);                           // copysign(0.5, src)
++        // Adding the float just below 0.5 (adding 0.5 itself would round 0.49999997 up to 1).
++        as_.Orl(tmp, int32_t{0x3EFFFFFF});                 // |= bits of pred(0.5)
++        as_.Movd(xmm_half, tmp);                           // copysign(pred(0.5), src)
+         as_.Addss(xmm_val, xmm_half);
+       }
+       as_.Bind(skip_add);
+--- a/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_scalar.inc
++++ b/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_fp_scalar.inc
+@@ -1241,20 +1241,21 @@
+       }
+ 
+       // |x| < threshold: build copysign(0.5, x) in half_xmm, add to xmm.
+-      // FP32 bits of copysign(0.5, x) = (bits(x) & 0x80000000) | 0x3F000000.
+-      // FP64 high 32 bits = (high32(bits(x)) & 0x80000000) | 0x3FE00000;
+-      // low 32 bits are 0.  Mirrors the FRINTA pattern at line ~5400.
++      // Adds copysign(pred(0.5), x): adding 0.5 itself would round 0.4999... up to 1.
++      // FP32 bits = (bits(x) & 0x80000000) | 0x3EFFFFFF.
++      // FP64 high 32 bits = (high32(bits(x)) & 0x80000000) | 0x3FDFFFFF;
++      // low 32 bits are all ones.  Mirrors the FRINTA pattern at line ~5400.
+       if (args.ftype == 0b00) {
+         as_.Movd(tmp, xmm);
+         as_.Andl(tmp, static_cast<int32_t>(0x80000000));
+-        as_.Orl(tmp, int32_t{0x3F000000});
++        as_.Orl(tmp, int32_t{0x3EFFFFFF});  // pred(0.5): 0.5 would round 0.49999997 up
+         as_.Movd(half_xmm, tmp);
+         as_.Addss(xmm, half_xmm);
+       } else {
+         as_.Movl(tmp, {.base = Assembler::rbp, .disp = src_off + 4});
+         as_.Andl(tmp, static_cast<int32_t>(0x80000000));
+-        as_.Orl(tmp, int32_t{0x3FE00000});
+-        as_.Pxor(half_xmm, half_xmm);
++        as_.Orl(tmp, int32_t{0x3FDFFFFF});  // high32(pred(0.5d))
++        as_.Pcmpeqd(half_xmm, half_xmm);    // low32(pred(0.5d)) = ~0
+         as_.Pinsrd(half_xmm, tmp, int8_t{1});
+         as_.Addsd(xmm, half_xmm);
+       }
+--- a/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_two_reg_misc.inc
++++ b/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_scalar_two_reg_misc.inc
+@@ -335,9 +335,9 @@
+         else as_.Pslld(copysign, int8_t{31});             // 0x80000000
+         as_.Pand(copysign, xn);
+         if (is_double) {
+-          as_.Movq(gp_half, int64_t{0x3FE0000000000000LL});  // 0.5 (FP64)
+-        } else {
+-          as_.Movl(gp_half, int32_t{0x3F000000});             // 0.5 (FP32)
++          as_.Movq(gp_half, int64_t{0x3FDFFFFFFFFFFFFFLL});  // pred(0.5) (FP64): 0.5 would
++        } else {                                               // round 0.4999... up to 1
++          as_.Movl(gp_half, int32_t{0x3EFFFFFF});             // pred(0.5) (FP32)
+         }
+         if (is_double) as_.Movq(half, gp_half);
+         else as_.Movd(half, gp_half);
+--- a/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_two_reg_misc.inc
++++ b/frameworks/libs/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translator_simd_two_reg_misc.inc
+@@ -1530,8 +1530,8 @@
+           // Build FP32 sign-bit broadcast mask.
+           as_.Pcmpeqd(smask, smask);
+           as_.Pslld(smask, int8_t{31});
+-          // Build 0.5 (FP32) broadcast across all 4 dwords.
+-          as_.Movl(gp_half, int32_t{0x3F000000});
++          // Build pred(0.5) (FP32) broadcast across all 4 dwords (0.5 would round 0.4999.. up).
++          as_.Movl(gp_half, int32_t{0x3EFFFFFF});
+           as_.Movd(half, gp_half);
+           as_.Pshufd(half, half, static_cast<int8_t>(0x00));
+           if (!args.q) {
+@@ -1614,20 +1614,20 @@
+           as_.Pslld(copysign, int8_t{31});
+         }
+         as_.Pand(copysign, xn);
+-        // Build per-lane 0.5 broadcast in half (FP32: 0x3F000000, FP64:
+-        // 0x3FE0000000000000).  Move via a GP scratch -> Movd/Movq -> Pshufd.
++        // Build per-lane pred(0.5) broadcast in half (FP32: 0x3EFFFFFF, FP64:
++        // 0x3FDFFFFFFFFFFFFF).  Move via a GP scratch -> Movd/Movq -> Pshufd.
+         Register gp_half = AllocTempReg();
+         if (gp_half == no_register) { Undefined(); return; }
+         if (is_double) {
+-          as_.Movq(gp_half, int64_t{0x3FE0000000000000LL});
++          as_.Movq(gp_half, int64_t{0x3FDFFFFFFFFFFFFFLL});  // pred(0.5): 0.5 rounds 0.4999.. up
+           as_.Movq(half, gp_half);
+           // imm=0x44 = 01_00_01_00 -> broadcast low 64 bits across both
+           // 64-bit lanes of the XMM.
+           as_.Pshufd(half, half, static_cast<int8_t>(0x44));
+         } else {
+-          as_.Movl(gp_half, int32_t{0x3F000000});
++          as_.Movl(gp_half, int32_t{0x3EFFFFFF});  // pred(0.5)
+           as_.Movd(half, gp_half);
+-          // imm=0x00 broadcasts the low dword across all 4 dwords.
++          // imm=0x00 broadcast the low dword across all 4 dwords.
+           as_.Pshufd(half, half, static_cast<int8_t>(0x00));
+         }
+         // copysign |= half  -> per-lane sign(xn) * 0.5.
+@@ -2211,7 +2211,7 @@
+           as_.Pcmpeqd(copysign, copysign);
+           as_.Psllq(copysign, int8_t{63});                 // 0x8000.. per lane
+           as_.Pand(copysign, xn);                          // sign bit of xn
+-          as_.Movq(gp_half, int64_t{0x3FE0000000000000LL});  // 0.5 (FP64)
++          as_.Movq(gp_half, int64_t{0x3FDFFFFFFFFFFFFFLL});  // pred(0.5): 0.5 rounds 0.4999.. up
+           as_.Movq(half, gp_half);
+           as_.Pshufd(half, half, static_cast<int8_t>(0x44));
+           as_.Por(copysign, half);                          // sign(xn) | 0.5
+@@ -2322,7 +2322,7 @@
+         as_.Pcmpeqd(copysign, copysign);
+         as_.Pslld(copysign, int8_t{31});                  // 0x80000000 per lane
+         as_.Pand(copysign, xn);                            // sign bit of xn
+-        as_.Movl(gp_half, int32_t{0x3F000000});            // 0.5 (FP32)
++        as_.Movl(gp_half, int32_t{0x3EFFFFFF});            // pred(0.5): 0.5 rounds 0.4999.. up
+         as_.Movd(half, gp_half);
+         as_.Pshufd(half, half, static_cast<int8_t>(0x00));
+         as_.Por(copysign, half);                           // sign(xn) | 0.5
