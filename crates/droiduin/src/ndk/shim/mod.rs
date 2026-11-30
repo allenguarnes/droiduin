@@ -7,7 +7,7 @@
 //! [`android`], [`shared_memory`], [`hardware_buffer`], [`configuration`], [`bitmap`],
 //! [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`], [`choreographer`],
 //! [`trace`], [`sensor`], [`font`], [`surface_control`]; libsync, [`sync`]; [`egl`] (with [`buffer_texture`]);
-//! [`vulkan`]; [`opensles`]; [`aaudio`]; [`media`]; the unwinder, [`unwind`]; ICU's libraries
+//! [`vulkan`]; [`opensles`] (also libOpenMAXAL); [`aaudio`]; [`media`]; the unwinder, [`unwind`]; ICU's libraries
 //! bind to the host's ICU only, [`icu`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
 //! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
@@ -156,7 +156,7 @@ const fn sys(name: &'static str, host: Option<&'static str>) -> SystemLib {
 }
 
 /// The NDK's stable system libraries that apps link against and we provide.
-static SYSTEM_LIBS: [SystemLib; 21] = [
+static SYSTEM_LIBS: [SystemLib; 22] = [
     sys("libc.so", Some("libc.so.6")),
     sys("libm.so", Some("libm.so.6")),
     // glibc 2.34+ has dlopen and friends in libc; ours come from the translated table.
@@ -176,6 +176,8 @@ static SYSTEM_LIBS: [SystemLib; 21] = [
     sys("libGLESv2.so", Some("libGLESv2.so.2")),
     sys("libGLESv3.so", Some("libGLESv2.so.2")),
     sys("libOpenSLES.so", None),
+    // OpenMAX AL shares OpenSL ES's engine, as in Android's implementation.
+    sys("libOpenMAXAL.so", None),
     sys("libaaudio.so", None),
     sys("libmediandk.so", None),
     sys("libsync.so", None),
