@@ -17,27 +17,37 @@ const ENTRY_FLAG_COMPLEX: u16 = 0x0001;
 pub(super) const ENTRY_FLAG_COMPACT: u16 = 0x0008;
 
 /// One `ResTable_type` chunk: the entries of one type for one configuration.
-pub(crate) struct TypeChunk<'a> {
-    pub config: Config,
+/// Holds offsets, not borrows: the table passes the chunk's bytes to each
+/// method, so the thousands of these in a table (one per type and
+/// configuration) take 24 bytes each.
+pub(crate) struct TypeChunk {
+    /// Offset of the chunk in its `resources.arsc`.
+    pub start: u32,
+    pub len: u32,
+    entries_start: u32,
+    entry_count: u32,
+    /// Start of the entry index (the header size).
+    index_start: u16,
+    /// Index of the configuration in the table's distinct configurations.
+    pub config: u16,
     /// Index of the package chunk whose key pool names these entries.
     pub chunk: u16,
-    data: &'a [u8],
-    offset: usize,
-    /// Start of the entry index (the header size).
-    index_start: usize,
     flags: u8,
-    entry_count: u32,
-    entries_start: usize,
 }
 
-impl<'a> TypeChunk<'a> {
-    pub fn parse(c: Chunk<'a>, chunk: u16) -> Result<TypeChunk<'a>> {
+impl TypeChunk {
+    /// The chunk and its `ResTable_config` bytes (from its size field, not yet
+    /// validated); `config` is filled in by the caller.
+    pub fn parse<'a>(c: Chunk<'a>, chunk: u16) -> Result<(TypeChunk, &'a [u8])> {
         let h = c.header();
         let truncated = || c.err("truncated ResTable_type header");
         let flags = u8_at(h, 9).ok_or_else(truncated)?;
         let entry_count = u32_at(h, 12).ok_or_else(truncated)?;
-        let entries_start = u32_at(h, 16).ok_or_else(truncated)? as usize;
-        let config = Config::parse(h.get(20..).ok_or_else(truncated)?, c.offset + 20)?;
+        let entries_start = u32_at(h, 16).ok_or_else(truncated)?;
+        let config = h.get(20..).ok_or_else(truncated)?;
+        let config = config
+            .get(..u32_at(config, 0).ok_or_else(truncated)? as usize)
+            .ok_or(c.err("ResTable_config past chunk end"))?;
         let width = if flags & FLAG_OFFSET16 != 0 && flags & FLAG_SPARSE == 0 {
             2
         } else {
@@ -46,29 +56,39 @@ impl<'a> TypeChunk<'a> {
         let index_end = (entry_count as usize)
             .checked_mul(width)
             .and_then(|n| n.checked_add(c.header_size));
-        if index_end.is_none_or(|e| e > entries_start) || entries_start > c.data.len() {
+        if index_end.is_none_or(|e| e > entries_start as usize)
+            || entries_start as usize > c.data.len()
+        {
             return Err(c.err("ResTable_type entry index past entries start"));
         }
-        Ok(TypeChunk {
-            config,
-            chunk,
-            data: c.data,
-            offset: c.offset,
-            index_start: c.header_size,
-            flags,
-            entry_count,
+        let (Ok(start), Ok(len), Ok(index_start)) = (
+            u32::try_from(c.offset),
+            u32::try_from(c.data.len()),
+            u16::try_from(c.header_size),
+        ) else {
+            return Err(c.err("ResTable_type too large"));
+        };
+        let t = TypeChunk {
+            start,
+            len,
             entries_start,
-        })
+            entry_count,
+            index_start,
+            config: 0,
+            chunk,
+            flags,
+        };
+        Ok((t, config))
     }
 
     fn err(&self, what: &'static str, off: usize) -> Error {
-        Error::new(what, self.offset + off)
+        Error::new(what, self.start as usize + off)
     }
 
     /// Offset (within the chunk) of entry `idx`, or `None` when this
     /// configuration has no such entry.
-    pub fn entry_offset(&self, idx: u16) -> Result<Option<usize>> {
-        let base = self.index_start;
+    pub fn entry_offset(&self, data: &[u8], idx: u16) -> Result<Option<usize>> {
+        let base = self.index_start as usize;
         let rel = if self.flags & FLAG_SPARSE != 0 {
             // Sorted (index u16, offset/4 u16) pairs.
             let (mut lo, mut hi) = (0usize, self.entry_count as usize);
@@ -76,9 +96,9 @@ impl<'a> TypeChunk<'a> {
             while lo < hi {
                 let mid = (lo + hi) / 2;
                 let at = base + mid * 4;
-                let i = u16_at(self.data, at).unwrap_or(0);
+                let i = u16_at(data, at).unwrap_or(0);
                 if i == idx {
-                    found = Some(u16_at(self.data, at + 2).unwrap_or(0) as usize * 4);
+                    found = Some(u16_at(data, at + 2).unwrap_or(0) as usize * 4);
                     break;
                 } else if i < idx {
                     lo = mid + 1;
@@ -93,27 +113,29 @@ impl<'a> TypeChunk<'a> {
         } else if idx as u32 >= self.entry_count {
             return Ok(None);
         } else if self.flags & FLAG_OFFSET16 != 0 {
-            match u16_at(self.data, base + idx as usize * 2).unwrap_or(NO_ENTRY16) {
+            match u16_at(data, base + idx as usize * 2).unwrap_or(NO_ENTRY16) {
                 NO_ENTRY16 => return Ok(None),
                 r => r as usize * 4,
             }
         } else {
-            match u32_at(self.data, base + idx as usize * 4).unwrap_or(NO_ENTRY) {
+            match u32_at(data, base + idx as usize * 4).unwrap_or(NO_ENTRY) {
                 NO_ENTRY => return Ok(None),
                 r => r as usize,
             }
         };
-        let off = self
-            .entries_start
+        let off = (self.entries_start as usize)
             .checked_add(rel)
-            .filter(|&o| o < self.data.len());
+            .filter(|&o| o < data.len());
         off.map(Some)
             .ok_or(self.err("entry offset past chunk end", 0))
     }
 
     /// `(entry index, offset)` of every entry present in this configuration.
-    pub fn entries(&self) -> impl Iterator<Item = Result<(u16, usize)>> + '_ {
-        let base = self.index_start;
+    pub fn entries<'d>(
+        &'d self,
+        data: &'d [u8],
+    ) -> impl Iterator<Item = Result<(u16, usize)>> + 'd {
+        let base = self.index_start as usize;
         let sparse = self.flags & FLAG_SPARSE != 0;
         let n = if sparse {
             self.entry_count
@@ -122,21 +144,21 @@ impl<'a> TypeChunk<'a> {
         };
         (0..n).filter_map(move |i| {
             let idx = if sparse {
-                u16_at(self.data, base + i as usize * 4).unwrap_or(0)
+                u16_at(data, base + i as usize * 4).unwrap_or(0)
             } else {
                 i as u16
             };
-            self.entry_offset(idx)
+            self.entry_offset(data, idx)
                 .transpose()
                 .map(|r| r.map(|off| (idx, off)))
         })
     }
 
     /// One past the highest entry index this chunk can hold.
-    pub fn id_limit(&self) -> u32 {
+    pub fn id_limit(&self, data: &[u8]) -> u32 {
         if self.flags & FLAG_SPARSE != 0 {
             match self.entry_count.checked_sub(1) {
-                Some(last) => u16_at(self.data, self.index_start + last as usize * 4)
+                Some(last) => u16_at(data, self.index_start as usize + last as usize * 4)
                     .map_or(0, |i| i as u32 + 1),
                 None => 0,
             }
@@ -146,8 +168,7 @@ impl<'a> TypeChunk<'a> {
     }
 
     /// Key-pool index of the entry at `off`, without decoding its value.
-    pub fn key_at(&self, off: usize) -> Result<u32> {
-        let d = self.data;
+    pub fn key_at(&self, d: &[u8], off: usize) -> Result<u32> {
         let flags = u16_at(d, off + 2).ok_or(self.err("truncated entry", off))?;
         let key = if flags & ENTRY_FLAG_COMPACT != 0 {
             u16_at(d, off).map(u32::from)
@@ -160,13 +181,14 @@ impl<'a> TypeChunk<'a> {
     /// Decodes the entry at `off`; `table` is the index of the arsc whose
     /// global pool is `strings`.
     pub fn entry<'t>(
-        &'t self,
+        &self,
+        d: &'t [u8],
+        config: &'t Config,
         off: usize,
         keys: &'t StringPool<'t>,
         strings: &'t StringPool<'t>,
         table: u16,
     ) -> Result<Entry<'t>> {
-        let d = self.data;
         let trunc = || self.err("truncated entry", off);
         let flags = u16_at(d, off + 2).ok_or_else(trunc)?;
         let (key, data) = if flags & ENTRY_FLAG_COMPACT != 0 {
@@ -193,12 +215,12 @@ impl<'a> TypeChunk<'a> {
             } else {
                 (
                     key,
-                    EntryData::Value(Value::parse(d, off + size, self.offset)?),
+                    EntryData::Value(Value::parse(d, off + size, self.start as usize)?),
                 )
             }
         };
         Ok(Entry {
-            config: &self.config,
+            config,
             flags,
             key,
             data,

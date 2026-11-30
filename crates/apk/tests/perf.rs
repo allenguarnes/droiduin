@@ -1,5 +1,6 @@
 //! Performance checks on the framework resources: lookups and XML parsing
-//! never allocate (counting allocator), and `--ignored` release timings:
+//! never allocate (counting allocator), and `--ignored` release timings and
+//! the heap the index keeps:
 //! `cargo test -p apk --release --test perf -- --ignored --nocapture`.
 
 mod common;
@@ -14,16 +15,20 @@ use apk::{Config, Event, ResourceTable, XmlParser};
 struct Counting;
 
 static ALLOCS: AtomicUsize = AtomicUsize::new(0);
+/// Bytes currently allocated.
+static LIVE: AtomicUsize = AtomicUsize::new(0);
 
 // SAFETY: forwards to the system allocator; only counts calls.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCS.fetch_add(1, Ordering::Relaxed);
+        LIVE.fetch_add(layout.size(), Ordering::Relaxed);
         // SAFETY: same contract as the caller's.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
         // SAFETY: same contract as the caller's.
         unsafe { System.dealloc(ptr, layout) }
     }
@@ -145,6 +150,10 @@ fn timings() {
     let _g = SERIAL.lock().unwrap();
     let fw = common::framework_arsc();
     let index = time(20, || ResourceTable::new(&[fw]).unwrap());
+    let before = LIVE.load(Ordering::SeqCst);
+    let kept = ResourceTable::new(&[fw]).unwrap();
+    let heap = LIVE.load(Ordering::SeqCst) - before;
+    drop(kept);
     let mut t = ResourceTable::new(&[fw]).unwrap();
     let dev = device();
     let set_config = time(20, || t.set_config(&dev));
@@ -196,7 +205,10 @@ fn timings() {
         fw.len() as f64 / 1e6,
         present.len()
     );
-    eprintln!("  index (ResourceTable::new): {index:?}");
+    eprintln!(
+        "  index (ResourceTable::new): {index:?}, {} KB of heap",
+        heap / 1024
+    );
     eprintln!("  set_config: {set_config:?}");
     eprintln!("  lookup + resolve, all resources: {per_lookup:?} each");
     eprintln!("  lookup + resolve, strings (~100 locales each): {per_string:?} each");

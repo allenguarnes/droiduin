@@ -4,13 +4,19 @@
 //! key pools, type specs, and type chunks (with their decoded configuration).
 //! Entries are decoded on lookup through the type chunk's entry index. A
 //! resource id `0xPPTTEEEE` reaches its type in O(1) through per-package
-//! type slots. See `ResTable_header`, `ResTable_package`, `ResTable_typeSpec`
+//! type slots. The index borrows the arsc bytes and holds offsets into them:
+//! one flat array of type chunks (24 bytes each) grouped by type, and each
+//! distinct configuration once (framework-res has ~4100 type chunks but ~10x
+//! fewer configurations). See `ResTable_header`, `ResTable_package`, `ResTable_typeSpec`
 //! in AOSP `ResourceTypes.h`, and `AssetManager2::FindEntry` for selection.
 
 mod entry;
 mod resolved_bag;
 
+use std::collections::HashMap;
 use std::fmt;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::Range;
 
 use crate::chunk::{
     Chunk, RES_STRING_POOL_TYPE, RES_TABLE_PACKAGE_TYPE, RES_TABLE_TYPE, RES_TABLE_TYPE_SPEC_TYPE,
@@ -26,6 +32,8 @@ pub use resolved_bag::{ResolvedBag, ResolvedBagEntry};
 /// Resource tables loaded together (e.g. framework `0x01` and app `0x7f`),
 /// borrowing the callers' `resources.arsc` bytes.
 pub struct ResourceTable<'a> {
+    /// Each loaded arsc, in [`new`](Self::new) order.
+    arscs: Vec<&'a [u8]>,
     /// Global string pool of each loaded arsc.
     pools: Vec<StringPool<'a>>,
     chunks: Vec<PackageChunk<'a>>,
@@ -33,6 +41,15 @@ pub struct ResourceTable<'a> {
     /// Package id to index + 1 into `packages`; 0 when absent.
     package_slots: [u8; 256],
     groups: Vec<TypeGroup<'a>>,
+    /// Type chunks of every group, each group's contiguous and in file order.
+    types: Vec<TypeChunk>,
+    /// Distinct configurations of `types`.
+    configs: Vec<Config>,
+    /// Whether `configs[i]` matches the device.
+    config_matches: Vec<bool>,
+    /// Indices into `types` whose configuration matches the device, per
+    /// group (`TypeGroup::matching`).
+    matching: Vec<u32>,
     device: Config,
 }
 
@@ -59,9 +76,42 @@ struct TypeGroup<'a> {
     chunk: u16,
     /// `ResTable_typeSpec` flags, one u32 per entry.
     spec_flags: &'a [u8],
-    types: Vec<TypeChunk<'a>>,
-    /// Indices into `types` whose configuration matches the device.
-    matching: Vec<u16>,
+    /// Range of `ResourceTable::types`.
+    types: Range<u32>,
+    /// Range of `ResourceTable::matching`.
+    matching: Range<u32>,
+}
+
+/// State used only while [`ResourceTable::new`] runs.
+#[derive(Default)]
+struct Builder<'a> {
+    /// `(group, type chunk)` in file order.
+    types: Vec<(u16, TypeChunk)>,
+    /// `ResTable_config` bytes seen to their index in `ResourceTable::configs`:
+    /// cheaper to hash than a parsed [`Config`], and a repeat is not parsed.
+    configs: HashMap<&'a [u8], u16, BuildHasherDefault<WordHasher>>,
+}
+
+/// FxHash-style hasher, 8 bytes per step: SipHash over the ~4000 config
+/// keys of framework-res doubled the time of [`ResourceTable::new`]. The keys
+/// come from the file, so a crafted one can only make the build slower.
+#[derive(Default)]
+struct WordHasher(u64);
+
+impl Hasher for WordHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        let mut tail = [0; 8];
+        tail[..rest.len()].copy_from_slice(rest);
+        for w in words.iter().chain([&tail]) {
+            self.0 = (self.0.rotate_left(5) ^ u64::from_le_bytes(*w))
+                .wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 /// A loaded package.
@@ -102,21 +152,42 @@ impl<'a> ResourceTable<'a> {
     /// [`set_config`](Self::set_config).
     pub fn new(arscs: &[&'a [u8]]) -> Result<ResourceTable<'a>> {
         let mut t = ResourceTable {
+            arscs: arscs.to_vec(),
             pools: Vec::with_capacity(arscs.len()),
             chunks: Vec::new(),
             packages: Vec::new(),
             package_slots: [0; 256],
             groups: Vec::new(),
+            types: Vec::new(),
+            configs: Vec::new(),
+            config_matches: Vec::new(),
+            matching: Vec::new(),
             device: Config::default(),
         };
+        let mut b = Builder::default();
         for arsc in arscs {
-            t.add(arsc)?;
+            t.add(arsc, &mut b)?;
         }
+        // Group the type chunks (a group's chunks may come from several
+        // package chunks); the sort is stable, so each stays in file order.
+        b.types.sort_by_key(|&(g, _)| g);
+        let mut at = 0;
+        for (i, g) in t.groups.iter_mut().enumerate() {
+            let n = b.types[at..]
+                .iter()
+                .take_while(|&&(gi, _)| gi as usize == i)
+                .count();
+            g.types = at as u32..(at + n) as u32;
+            at += n;
+        }
+        t.types = Vec::with_capacity(b.types.len());
+        t.types.extend(b.types.into_iter().map(|(_, tc)| tc));
+        t.configs.shrink_to_fit();
         t.set_config(&Config::default());
         Ok(t)
     }
 
-    fn add(&mut self, arsc: &'a [u8]) -> Result<()> {
+    fn add(&mut self, arsc: &'a [u8], b: &mut Builder<'a>) -> Result<()> {
         let root = Chunk::parse(arsc, 0)?;
         if root.ty != RES_TABLE_TYPE {
             return Err(root.err("not a resource table"));
@@ -135,7 +206,7 @@ impl<'a> ResourceTable<'a> {
                         self.pools.push(StringPool::empty());
                         have_pool = true;
                     }
-                    self.add_package(c, pool)?;
+                    self.add_package(c, pool, b)?;
                 }
                 _ => {}
             }
@@ -146,7 +217,7 @@ impl<'a> ResourceTable<'a> {
         Ok(())
     }
 
-    fn add_package(&mut self, c: Chunk<'a>, pool: u16) -> Result<()> {
+    fn add_package(&mut self, c: Chunk<'a>, pool: u16, b: &mut Builder<'a>) -> Result<()> {
         let h = c.header();
         let truncated = || c.err("truncated ResTable_package header");
         let id = u32_at(h, 8).ok_or_else(truncated)?;
@@ -217,6 +288,7 @@ impl<'a> ResourceTable<'a> {
                         })
                         .ok_or(child.err("type spec flags past chunk end"))?;
                     let g = self.group_mut(pkg, type_id, chunk_idx, child)?;
+                    let g = &mut self.groups[g as usize];
                     if g.spec_flags.is_empty() {
                         g.spec_flags = flags;
                     }
@@ -224,12 +296,19 @@ impl<'a> ResourceTable<'a> {
                 RES_TABLE_TYPE_TYPE => {
                     let type_id =
                         u8_at(child.header(), 8).ok_or(child.err("truncated ResTable_type"))?;
-                    let tc = TypeChunk::parse(child, chunk_idx)?;
+                    let (mut tc, config) = TypeChunk::parse(child, chunk_idx)?;
                     let g = self.group_mut(pkg, type_id, chunk_idx, child)?;
-                    if g.types.len() >= u16::MAX as usize {
-                        return Err(child.err("too many configurations"));
-                    }
-                    g.types.push(tc);
+                    tc.config = match b.configs.get(config) {
+                        Some(&i) => i,
+                        None => {
+                            let i = u16::try_from(self.configs.len())
+                                .map_err(|_| child.err("too many configurations"))?;
+                            self.configs.push(Config::parse(config, child.offset + 20)?);
+                            b.configs.insert(config, i);
+                            i
+                        }
+                    };
+                    b.types.push((g, tc));
                 }
                 _ => {}
             }
@@ -237,13 +316,7 @@ impl<'a> ResourceTable<'a> {
         Ok(())
     }
 
-    fn group_mut(
-        &mut self,
-        pkg: usize,
-        type_id: u8,
-        chunk: u16,
-        c: Chunk<'_>,
-    ) -> Result<&mut TypeGroup<'a>> {
+    fn group_mut(&mut self, pkg: usize, type_id: u8, chunk: u16, c: Chunk<'_>) -> Result<u16> {
         if type_id == 0 {
             return Err(c.err("type id 0"));
         }
@@ -256,22 +329,29 @@ impl<'a> ResourceTable<'a> {
                 id: type_id,
                 chunk,
                 spec_flags: &[],
-                types: Vec::new(),
-                matching: Vec::new(),
+                types: 0..0,
+                matching: 0..0,
             });
             *slot = self.groups.len() as u16;
         }
-        Ok(&mut self.groups[*slot as usize - 1])
+        Ok(*slot - 1)
     }
 
     /// Selects the device configuration used by [`entry`](Self::entry).
     pub fn set_config(&mut self, device: &Config) {
         self.device = *device;
+        self.config_matches.clear();
+        self.config_matches
+            .extend(self.configs.iter().map(|c| c.matches(device)));
+        self.matching.clear();
         for g in &mut self.groups {
-            g.matching.clear();
-            g.matching.extend(
-                (0..g.types.len() as u16).filter(|&i| g.types[i as usize].config.matches(device)),
+            let start = self.matching.len() as u32;
+            self.matching.extend(
+                g.types
+                    .clone()
+                    .filter(|&i| self.config_matches[self.types[i as usize].config as usize]),
             );
+            g.matching = start..self.matching.len() as u32;
         }
     }
 
@@ -298,10 +378,10 @@ impl<'a> ResourceTable<'a> {
             Ok(TypeInfo {
                 id: g.id,
                 name: self.type_name(g)?,
-                entry_count: g
-                    .types
+                entry_count: self
+                    .group_types(g)
                     .iter()
-                    .map(TypeChunk::id_limit)
+                    .map(|t| t.id_limit(self.type_bytes(t)))
                     .fold(spec_count, u32::max),
                 config_count: g.types.len(),
             })
@@ -326,9 +406,28 @@ impl<'a> ResourceTable<'a> {
         Some((self.groups.get((slot as usize).checked_sub(1)?)?, id as u16))
     }
 
-    fn make_entry<'t>(&'t self, t: &'t TypeChunk<'a>, off: usize) -> Result<Entry<'t>> {
+    fn group_types(&self, g: &TypeGroup<'_>) -> &[TypeChunk] {
+        &self.types[g.types.start as usize..g.types.end as usize]
+    }
+
+    /// The bytes of type chunk `t`.
+    fn type_bytes(&self, t: &TypeChunk) -> &'a [u8] {
+        let arsc = self.arscs[self.chunks[t.chunk as usize].pool as usize];
+        // In bounds: `TypeChunk::parse` took them from a chunk of this arsc.
+        &arsc[t.start as usize..t.start as usize + t.len as usize]
+    }
+
+    fn make_entry<'t>(&'t self, t: &TypeChunk, off: usize) -> Result<Entry<'t>> {
         let c = &self.chunks[t.chunk as usize];
-        t.entry(off, &c.key_strings, &self.pools[c.pool as usize], c.pool)
+        let config = &self.configs[t.config as usize];
+        t.entry(
+            self.type_bytes(t),
+            config,
+            off,
+            &c.key_strings,
+            &self.pools[c.pool as usize],
+            c.pool,
+        )
     }
 
     /// Global string pool of the `index`-th `resources.arsc` passed to [`new`](Self::new).
@@ -360,11 +459,14 @@ impl<'a> ResourceTable<'a> {
         let Some((g, e)) = self.group(id) else {
             return Ok(None);
         };
-        let mut best: Option<(&TypeChunk<'a>, usize)> = None;
-        for &i in &g.matching {
-            let t = &g.types[i as usize];
-            if let Some(off) = t.entry_offset(e)?
-                && best.is_none_or(|(b, _)| t.config.is_better_than(&b.config, device))
+        let mut best: Option<(&TypeChunk, usize)> = None;
+        for &i in &self.matching[g.matching.start as usize..g.matching.end as usize] {
+            let t = &self.types[i as usize];
+            if let Some(off) = t.entry_offset(self.type_bytes(t), e)?
+                && best.is_none_or(|(b, _)| {
+                    self.configs[t.config as usize]
+                        .is_better_than(&self.configs[b.config as usize], device)
+                })
             {
                 best = Some((t, off));
             }
@@ -375,14 +477,16 @@ impl<'a> ResourceTable<'a> {
     /// Every configuration's value of resource `id`, in file order.
     pub fn candidates(&self, id: u32) -> impl Iterator<Item = Result<Entry<'_>>> {
         let (types, e) = match self.group(id) {
-            Some((g, e)) => (&g.types[..], e),
+            Some((g, e)) => (self.group_types(g), e),
             None => (&[][..], 0),
         };
-        types.iter().filter_map(move |t| match t.entry_offset(e) {
-            Ok(Some(off)) => Some(self.make_entry(t, off)),
-            Ok(None) => None,
-            Err(err) => Some(Err(err)),
-        })
+        types
+            .iter()
+            .filter_map(move |t| match t.entry_offset(self.type_bytes(t), e) {
+                Ok(Some(off)) => Some(self.make_entry(t, off)),
+                Ok(None) => None,
+                Err(err) => Some(Err(err)),
+            })
     }
 
     /// `ResTable_typeSpec` flags of resource `id` (configuration-change bits,
@@ -397,15 +501,16 @@ impl<'a> ResourceTable<'a> {
         let Some((g, e)) = self.group(id) else {
             return Ok(None);
         };
-        for t in &g.types {
-            if let Some(off) = t.entry_offset(e)? {
+        for t in self.group_types(g) {
+            let d = self.type_bytes(t);
+            if let Some(off) = t.entry_offset(d, e)? {
                 let keys = &self.chunks[t.chunk as usize].key_strings;
                 let package =
                     &self.packages[self.package_slots[(id >> 24) as usize] as usize - 1].name;
                 return Ok(Some(ResourceName {
                     package,
                     type_name: self.type_name(g)?,
-                    entry: keys.get(t.key_at(off)?)?,
+                    entry: keys.get(t.key_at(d, off)?)?,
                 }));
             }
         }
@@ -433,7 +538,7 @@ impl<'a> ResourceTable<'a> {
             }
             // Key index per package chunk, looked up once.
             let mut key: Option<(u16, Option<u32>)> = None;
-            for t in &g.types {
+            for t in self.group_types(g) {
                 let k = match key {
                     Some((c, k)) if c == t.chunk => k,
                     _ => {
@@ -443,9 +548,10 @@ impl<'a> ResourceTable<'a> {
                     }
                 };
                 let Some(k) = k else { continue };
-                for e in t.entries() {
+                let d = self.type_bytes(t);
+                for e in t.entries(d) {
                     let (idx, off) = e?;
-                    if t.key_at(off)? == k {
+                    if t.key_at(d, off)? == k {
                         return Ok(Some(
                             (pkg.id as u32) << 24 | (g.id as u32) << 16 | idx as u32,
                         ));
