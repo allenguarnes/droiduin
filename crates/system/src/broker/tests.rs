@@ -1026,6 +1026,11 @@ fn app_with_env(b: &mut Broker, uid: u32, package: &str, env: &str) -> App {
 
 /// `client` starts com.p's activity com.p.Show (it is visible, so the start is allowed).
 fn start_show(b: &mut Broker, client: &App) {
+    start_show_from(b, client, None);
+}
+
+/// [`start_show`] from `client`'s window `window` (an xdg-foreign handle).
+fn start_show_from(b: &mut Broker, client: &App, window: Option<&str>) {
     let shown = Header {
         kind: protocol::TRANSACT,
         code: system::am::VISIBILITY,
@@ -1039,8 +1044,8 @@ fn start_show(b: &mut Broker, client: &App) {
     }
     // Flags, no categories, no fill-in; then the Intent parcel (a stand-in int).
     let summary = summary.int(0).int(0).int(-1).int(0);
-    // No result receiver, request code 0, the intent.
-    let mut data = Data::default().int(-1).int(0).0;
+    // No result receiver, request code 0, the caller's window, the intent.
+    let mut data = Data::default().int(-1).int(0).string(window).0;
     data.extend_from_slice(&summary.0);
     assert_eq!(am_call(b, client, am::START_ACTIVITY, &[], &data).0, 0);
 }
@@ -1113,7 +1118,32 @@ fn an_activity_pending_intent_sent_for_a_result_names_the_sender_as_caller() {
     assert_ne!(data[..8], [0; 8], "a result is expected");
     let (caller, at) = read_string(&data, 8);
     assert_eq!(caller, "com.c");
-    assert_eq!(read_string(&data, at).0, "com.p.Show");
+    let (class, at) = read_string(&data, at);
+    assert_eq!(class, "com.p.Show");
+    // A PendingIntent's sender names no window.
+    assert_eq!(data[at..at + 4], (-1i32).to_le_bytes());
+}
+
+/// The caller's window handle reaches the activity's process with the start, after the class:
+/// a window opened for it is the caller's child.
+#[test]
+fn an_activity_start_carries_the_callers_window() {
+    let (mut b, host, _) = host_and_client(exported(system::index::Kind::Activity, "com.p.Show"));
+    let shown = app_with_env(&mut b, 10_002, "com.c", "XDG_RUNTIME_DIR=/r");
+    start_show_from(&mut b, &shown, Some("a1b2-c3"));
+    let (h, _, data) = take(&host);
+    assert_eq!(h.code, 7, "SCHEDULE_ACTIVITY");
+    let (caller, at) = read_string(&data, 8);
+    assert_eq!(caller, "com.c");
+    let (class, at) = read_string(&data, at);
+    assert_eq!(class, "com.p.Show");
+    assert_eq!(read_string(&data, at).0, "a1b2-c3");
+    // An overlong one is dropped.
+    start_show_from(&mut b, &shown, Some(&"x".repeat(300)));
+    let (_, _, data) = take(&host);
+    let (_, at) = read_string(&data, 8);
+    let (_, at) = read_string(&data, at);
+    assert_eq!(data[at..at + 4], (-1i32).to_le_bytes());
 }
 
 #[test]

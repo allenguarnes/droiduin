@@ -13,6 +13,11 @@ import android.os.Parcel;
  * calls it with the activity's result (or {@code RESULT_CANCELED} if the other app's process
  * died first), which the caller gets in {@code onActivityResult}. The other side runs in
  * {@link Launcher#startForOtherApp} and {@link ActivityTask}.
+ *
+ * <p>A start Android puts in the caller's task (for a result, or from an Activity without
+ * {@code FLAG_ACTIVITY_NEW_TASK}) names the caller's window ({@link
+ * droiduin.display.Window#exportedHandle}): a window the other app opens for it is a modal
+ * child of the caller's, not a window of its own.
  */
 final class RemoteActivities {
     private RemoteActivities() {}
@@ -23,7 +28,10 @@ final class RemoteActivities {
      */
     static boolean start(Activity caller, Intent intent, int requestCode) {
         ResultTo to = caller != null && requestCode >= 0 ? new ResultTo(caller) : null;
-        int status = AmClient.startActivity(intent, to, requestCode);
+        boolean inTask = caller != null
+                && (requestCode >= 0 || (intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) == 0);
+        String window = inTask ? droiduin.display.Window.exportedHandle() : null;
+        int status = AmClient.startActivity(intent, to, requestCode, window);
         if (status == AmClient.RESULT_DENIED) {
             throw new SecurityException("Permission Denial: starting " + intent
                     + ": not exported, or a permission is required");

@@ -127,6 +127,10 @@ impl Toplevel {
         self.0.shell.xdg_surface().ack_configure(serial);
     }
 
+    pub(super) fn xdg_toplevel(&self) -> &XdgToplevel {
+        &self.0.toplevel
+    }
+
     pub(super) fn show_window_menu(&self, seat: &WlSeat, serial: u32, (x, y): (i32, i32)) {
         self.0.toplevel.show_window_menu(seat, serial, x, y);
     }

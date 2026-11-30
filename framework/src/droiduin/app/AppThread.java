@@ -424,6 +424,8 @@ public final class AppThread extends Binder {
                 long result = data.readLong();
                 String caller = data.readString();
                 String cls = data.readString();
+                // The caller's window, which a window opened for the activity is a child of.
+                String window = data.readString();
                 android.content.Intent intent = AmClient.readIntent(data, loader)
                         .setComponent(new android.content.ComponentName(pkg, cls));
                 // The caller's display, when this process has none (a broker of an older
@@ -432,7 +434,7 @@ public final class AppThread extends Binder {
                         ? data.readFileDescriptor() : null;
                 work = () -> {
                     droiduin.display.Window.offerDisplay(display);
-                    Launcher.startForOtherApp(intent, caller, result);
+                    Launcher.startForOtherApp(intent, caller, result, window);
                 };
             }
             case AmClient.SCHEDULE_ACCOUNT_SESSION -> {

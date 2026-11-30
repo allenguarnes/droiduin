@@ -294,11 +294,13 @@ public final class Window extends Surface implements FrameSink {
      * its first configure, which sets {@code resources}' metrics to the window's size and
      * density. Until the app's first frame, the toplevel shows the starting window of an
      * activity themed {@code theme} ({@link StartingWindow}; {@code appIcon} gives the app's
-     * icon) and, unless that activity is translucent, is opaque. Returns null when there is no
+     * icon) and, unless that activity is translucent, is opaque. With {@code parent} (another
+     * app's window handle, see {@link #exportedHandle}) the toplevel is a modal child of that
+     * window: an activity started in the other app's task. Returns null when there is no
      * display.
      */
     public static Window open(String title, String packageName, Resources resources, int theme,
-            java.util.function.IntSupplier appIcon) {
+            java.util.function.IntSupplier appIcon, String parent) {
         sAppLabel = title;
         // A new task: an end that waited for overlay windows is called off.
         sAfterOverlays = null;
@@ -322,6 +324,10 @@ public final class Window extends Surface implements FrameSink {
             return null;
         }
         sMain = w;
+        // Before its first buffer, so the compositor maps it over the caller.
+        if (parent != null) {
+            Bridge.setForeignParent(w.mId, parent);
+        }
         w.updateIdleInhibit();
         // Before the configure: the window's first buffer shows it.
         StartingWindow starting = StartingWindow.resolve(resources, theme, appIcon);
@@ -609,6 +615,15 @@ public final class Window extends Surface implements FrameSink {
         if (mId >= 0 && !mFocused) {
             Bridge.activate(mId);
         }
+    }
+
+    /**
+     * The handle of this process's task window for other processes (xdg-foreign): their
+     * dialogs, and activities this app starts in other apps' processes, attach to it. Null
+     * before the window is exported, or when the compositor can't tie windows together.
+     */
+    public static String exportedHandle() {
+        return Bridge.parentHandle();
     }
 
     /** Asks the compositor to minimize this window; nothing when there is no display. */

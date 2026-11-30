@@ -36,6 +36,8 @@
 #    width and height; a dialog-themed Activity floats centered over the one below (dimmed),
 #    wrapping its content, with its window shadow, and takes clicks in its own coordinates;
 #    a dialog over a translucent Activity dims both Activities once, by its theme's amount.
+#    With Droiduin's title bar, its Back finishes the dialog activity, not the task (one
+#    window for both), and the main Activity stays.
 # 2e. Stacking, live: a popup on the Activity is covered by a dialog opened after it (it
 #    becomes a subsurface below the dialog), a popup of the dialog is over the dialog, and a
 #    popup on the Activity opened after the dialog is below it; pixels are probed.
@@ -466,6 +468,26 @@ target/debug/wl-inject --size 420x900 --log "$dialogact" --script "$root/steps-d
     -J-Ddroiduin.density=1 -J-Dpopup.dialogactivity=1 "$apk" ||
     fail "live dialog activity" "$dialogact"
 cat "$dialogact" >> "$log"
+# Live with Droiduin's title bar (40 px; Back at 20,20): the dialog activity is in the task's
+# one window, so the bar's Back finishes it and the main Activity stays, undimmed, below the
+# bar; a second Back finishes the main Activity.
+dialogbar=$root/dialog-activity-bar.log
+cat > "$root/steps-dialog-activity-bar" <<STEPS
+wait-log "^D/Popup: dialog activity [0-9]" 30000
+wait 1000
+expect-pixel 1 41 #646464 4
+click 20 20
+wait-log "^D/Popup: dialog activity destroyed"
+wait 500
+expect-pixel 1 41 #fafafa 4
+click 20 20
+wait-exit 30000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$dialogbar" --script "$root/steps-dialog-activity-bar" -- \
+    env DROIDUIN_CAPTION=always DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.density=1 -J-Dpopup.dialogactivity=1 "$apk" ||
+    fail "dialog activity: the title bar's Back" "$dialogbar"
+cat "$dialogbar" >> "$log"
 
 # ---- 2e. stacking: popups and dialogs in Android's z-order ----
 # A popup on the Activity (green, 20..220 x 250..450), then a dialog (blue, 60..360 x
@@ -990,7 +1012,7 @@ fi
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 2500 ] && [ "$shown" -le 3200 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
-    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; popup screen locations headless/live; FixedSize dialog size, dialog-themed activity window headless/live; dialog from onCreate; action bar; window decor layouts" \
+    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; popup screen locations headless/live; FixedSize dialog size, dialog-themed activity window headless/live, title bar Back; dialog from onCreate; action bar; window decor layouts" \
     "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input; wrapped dialog 320 dp;" \
     "preferences: defaults, inflation, listeners, dependency, headers, list dialog, nested screen, ringtone, Back, two panes;" \
     "permission dialog answers)"

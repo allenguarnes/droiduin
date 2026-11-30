@@ -5,7 +5,7 @@
 //! never reaches the desktop's bus.
 //!
 //! The chooser opens in a folder the app can already see ([`start_folder`]); the user may
-//! still go anywhere.
+//! still go anywhere. It is a dialog of the app's window (`crate::parent_window`).
 //!
 //! The portal runs on the session bus, or on the bus `DROIDUIN_PORTAL_BUS` names (tests run a
 //! fake one on a private bus); under `DROIDUIN_HOST=none` only on the latter.
@@ -199,11 +199,13 @@ pub(crate) fn choose(request: &Request) -> io::Result<Vec<PathBuf>> {
             "SaveFile"
         }
     };
+    // Over the app's window, as Android's picker shows in the app's task.
+    let parent = crate::parent_window::portal();
     let (code, results) = portal_request(
         &mut conn,
         INTERFACE,
         method,
-        vec![Arg::Str(""), Arg::Str(&request.title)],
+        vec![Arg::Str(&parent), Arg::Str(&request.title)],
         options,
         &[],
     )?;

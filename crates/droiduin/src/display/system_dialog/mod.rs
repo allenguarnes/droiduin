@@ -1,5 +1,6 @@
-//! `droiduin system-dialog [--icon <png>] <title> <message> <emphasis> <hint> <option>...`
-//! (internal): a dialog of Droiduin's own, in a process and window of its own, for what
+//! `droiduin system-dialog [--parent <handle>] [--icon <png>] <title> <message> <emphasis>
+//! <hint> <option>...` (internal): a dialog of Droiduin's own, in a process and window of its
+//! own, for what
 //! Android asks in its system UI rather than in the app (the runtime permission prompt, the
 //! account chooser, the launcher's confirmation of a pinned shortcut, Credential Manager's
 //! selector):
@@ -7,7 +8,12 @@
 //! it outside the app's sandbox and acts on the answer.
 //!
 //! The window (`title`, the Hub's app id, so the desktop shows it as Droiduin's) is a fixed
-//! size, as a dialog: tiling compositors float it and cage centers it. It shows the icon
+//! size, as a dialog: tiling compositors float it and cage centers it. With `--parent` (the
+//! xdg-foreign handle of the asking app's window, `crate::parent_window`) it is a modal
+//! child of that window where the compositor ties windows of different processes
+//! (`super::foreign`): over the app, which takes no input until it is answered, as Android's
+//! dialog over the app. Only where it sits comes from the app: its text, drawing and input
+//! stay in this process. It shows the icon
 //! (a PNG file; none when it can't be read), `message`
 //! (its `emphasis` in bold; empty for none), `hint` under it (empty for none) and one button
 //! per option, stacked ([`look`]; an option `title\nsubtitle` is a two-line entry row). A
@@ -48,6 +54,10 @@ const KEY_UP: u32 = 103;
 const KEY_DOWN: u32 = 108;
 
 pub(crate) fn run(args: &[String]) -> Result<()> {
+    let (parent, args) = match args {
+        [flag, handle, rest @ ..] if flag == "--parent" => (Some(handle.as_str()), rest),
+        _ => (None, args),
+    };
     let (icon, args) = match args {
         [flag, path, rest @ ..] if flag == "--icon" => (look::icon(path), rest),
         _ => (None, args),
@@ -73,7 +83,7 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     let dark = live_settings::with(|s| s.effective.night_mode == settings::NightMode::Dark)
         .unwrap_or(false);
     let answer = match Display::connect(None) {
-        Ok(display) => show(display, title, &dialog, dark)?,
+        Ok(display) => show(display, title, &dialog, dark, parent)?,
         Err(e) => {
             eprintln!("W/SystemDialog: no display for \"{title}\": {e}");
             None
@@ -94,12 +104,14 @@ pub(crate) fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Shows `dialog` until the user answers: the option's index, `None` when dismissed.
+/// Shows `dialog` until the user answers: the option's index, `None` when dismissed. With
+/// `parent`, as a modal child of that foreign toplevel.
 fn show(
     mut display: Display,
     title: &str,
     dialog: &look::Dialog,
     dark: bool,
+    parent: Option<&str>,
 ) -> Result<Option<usize>> {
     let layout = dialog.layout();
     let size = (look::WIDTH as u32, layout.height as u32);
@@ -120,6 +132,10 @@ fn show(
         false,
         false,
     )?;
+    // Before its first buffer, so the compositor maps it over the app.
+    if let Some(handle) = parent {
+        display.set_foreign_parent(window, Some(handle), true);
+    }
     let epoll = epoll::create(epoll::CreateFlags::CLOEXEC)?;
     epoll::add(
         &epoll,

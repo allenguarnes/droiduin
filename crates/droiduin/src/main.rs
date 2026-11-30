@@ -54,6 +54,7 @@ mod native_libs;
 mod natives;
 mod ndk;
 mod open_uri;
+mod parent_window;
 mod pinned_shortcuts;
 mod pipewire_loop;
 mod playback;

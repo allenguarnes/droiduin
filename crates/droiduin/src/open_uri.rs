@@ -55,7 +55,7 @@ fn open_on_bus(uri: &str) -> io::Result<u64> {
         &mut conn,
         INTERFACE,
         "OpenURI",
-        vec![Arg::Str(""), Arg::Str(uri)],
+        vec![Arg::Str(&crate::parent_window::portal()), Arg::Str(uri)],
         Vec::new(),
         &[],
     )?;
