@@ -375,6 +375,8 @@ public final class ManifestInfo {
             // The application's window shape attributes, the default of its activities.
             android.content.pm.ActivityInfo appShape = new android.content.pm.ActivityInfo();
             appShape.resizeable = app.targetSdkVersion >= 24;
+            // The application's <meta-data>, for android.max_aspect.
+            ApplicationInfo appMeta = new ApplicationInfo();
             int type;
             while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
                 int depth = p.getDepth();
@@ -387,6 +389,9 @@ public final class ManifestInfo {
                     }
                 } else if (depth == 2 && type == XmlPullParser.END_TAG) {
                     inApplication = false;
+                } else if (depth == 3 && type == XmlPullParser.START_TAG && inApplication
+                        && aliases != null && p.getName().equals("meta-data")) {
+                    metaData(p, res, appMeta);
                 }
                 if (type == XmlPullParser.END_TAG) {
                     if (depth == 3 && info != null) {
@@ -416,8 +421,8 @@ public final class ManifestInfo {
                         aliases.add(alias);
                         android.content.pm.ActivityInfo a = (android.content.pm.ActivityInfo) info;
                         a.taskAffinity = app.packageName;
-                        a.maxAspectRatio = appShape.maxAspectRatio;
-                        a.minAspectRatio = appShape.minAspectRatio;
+                        a.maxAspectRatio = ASPECT_RATIO_NOT_SET;
+                        a.minAspectRatio = ASPECT_RATIO_NOT_SET;
                         a.resizeable = appShape.resizeable;
                     }
                     exported = null;
@@ -444,6 +449,12 @@ public final class ManifestInfo {
                     filters.add(filter);
                 } else if (info != null && depth == 5 && filter != null) {
                     filterElement(p, res, name, filter);
+                }
+            }
+            if (aliases != null) {
+                for (ComponentEntry e : out) {
+                    aspectRatios((android.content.pm.ActivityInfo) e.info, appShape,
+                            appMeta.metaData, app.targetSdkVersion);
                 }
             }
         } catch (Exception e) {
@@ -753,28 +764,79 @@ public final class ManifestInfo {
         }
     }
 
+    /** An activity's aspect ratio not given by its own attribute (AOSP ParsingUtils.NOT_SET). */
+    private static final float ASPECT_RATIO_NOT_SET = -1f;
+
+    /** Android's max aspect ratio for apps targeting below API 26 (16.7:9, the old CDD limit). */
+    private static final float DEFAULT_PRE_O_MAX_ASPECT_RATIO = 1.86f;
+
+    /** The meta-data that sets a max aspect ratio for an app or activity. */
+    private static final String METADATA_MAX_ASPECT_RATIO = "android.max_aspect";
+
     /**
      * {@code resizeableActivity}, {@code maxAspectRatio} or {@code minAspectRatio} of an
-     * {@code <activity>} or the {@code <application>}; other attributes are ignored.
+     * {@code <activity>} or the {@code <application>}; other attributes are ignored. A ratio
+     * that isn't a float leaves the field as it is (AOSP checks {@code TYPE_FLOAT}).
      */
     private static void shapeAttribute(XmlResourceParser p, int i,
             android.content.pm.ActivityInfo info) {
         switch (p.getAttributeNameResource(i)) {
             case android.R.attr.resizeableActivity ->
                     info.resizeable = p.getAttributeBooleanValue(i, true);
-            case android.R.attr.maxAspectRatio -> info.maxAspectRatio = floatValue(p, i);
-            case android.R.attr.minAspectRatio -> info.minAspectRatio = floatValue(p, i);
+            case android.R.attr.maxAspectRatio ->
+                    info.maxAspectRatio = floatValue(p, i, info.maxAspectRatio);
+            case android.R.attr.minAspectRatio ->
+                    info.minAspectRatio = floatValue(p, i, info.minAspectRatio);
             default -> { }
         }
     }
 
-    /** A float attribute; 0 (unset) when it is a reference or another type. */
-    private static float floatValue(XmlResourceParser p, int i) {
+    /** A float attribute; {@code fallback} when it is a reference or another type. */
+    private static float floatValue(XmlResourceParser p, int i, float fallback) {
         try {
-            return p.getAttributeFloatValue(i, 0f);
+            return p.getAttributeFloatValue(i, fallback);
         } catch (RuntimeException e) {
-            return 0f;
+            return fallback;
         }
+    }
+
+    /**
+     * Resolves an activity's aspect ratio limits once the whole {@code <application>} is read,
+     * as AOSP does (ParsedActivityUtils, ParsedActivityImpl.setMax/MinAspectRatio,
+     * ParsingPackageUtils.setMax/MinAspectRatio). A resizeable activity (explicitly, or by
+     * default from target SDK 24) has none: it can be put in any aspect ratio. Otherwise its own
+     * attribute wins; else for the max its {@code android.max_aspect} meta-data, the
+     * application's attribute, the application's meta-data, then 1.86 below target SDK 26; for
+     * the min the application's attribute. Values below 1 (other than 0) are ignored.
+     */
+    private static void aspectRatios(android.content.pm.ActivityInfo a,
+            android.content.pm.ActivityInfo appShape, android.os.Bundle appMeta, int targetSdk) {
+        if (a.resizeable) {
+            a.maxAspectRatio = 0f;
+            a.minAspectRatio = 0f;
+            return;
+        }
+        if (!validAspectRatio(a.maxAspectRatio)) {
+            float max = targetSdk < 26 ? DEFAULT_PRE_O_MAX_ASPECT_RATIO : 0f;
+            if (appShape.maxAspectRatio != 0f) {
+                max = appShape.maxAspectRatio;
+            } else if (appMeta != null && appMeta.containsKey(METADATA_MAX_ASPECT_RATIO)) {
+                max = appMeta.getFloat(METADATA_MAX_ASPECT_RATIO, max);
+            }
+            if (a.metaData != null) {
+                max = a.metaData.getFloat(METADATA_MAX_ASPECT_RATIO, max);
+            }
+            a.maxAspectRatio = validAspectRatio(max) ? max : 0f;
+        }
+        if (!validAspectRatio(a.minAspectRatio)) {
+            float min = appShape.minAspectRatio;
+            a.minAspectRatio = validAspectRatio(min) ? min : 0f;
+        }
+    }
+
+    /** Whether Android keeps {@code ratio} as an aspect ratio limit: 0 (none) or at least 1. */
+    private static boolean validAspectRatio(float ratio) {
+        return ratio == 0f || ratio >= 1f;
     }
 
     /**

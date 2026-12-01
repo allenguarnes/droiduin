@@ -14,7 +14,10 @@
 # 2. Auto (the default), in a 450x800 output (the default preset's size): a resizable
 #    activity fills the window; requesting landscape locks it to the default preset's shape
 #    turned (800:450 -> 450x253 at y=273); portrait again is the preset's own shape, which
-#    fits 450x800, so no bars.
+#    fits 450x800, so no bars. Its maxAspectRatio (1.5) is ignored, as Android ignores
+#    aspect limits of resizeable activities (max_aspect 0.0 in the lock lines). A
+#    non-resizeable activity with the same limit keeps it: the preset's shape clamped to
+#    1.5 is letterboxed (450x675 at y=62).
 # 3. Locked size 300x400: centered at its size (60,250).
 # 4. Overlay windows: the interactive APK's service (-Dinteractive.overlay) sees "display
 #    over other apps" granted (the app op; SYSTEM_ALERT_WINDOW itself is a signature permission
@@ -54,7 +57,7 @@ app='#edecf3'
 # run NAME MODE: runs the interactive APK with window mode MODE (none: the default;
 # default:MODE: no mode of its own, MODE as the default mode) and the steps in
 # $root/NAME.steps, in an output of $size (default 420x900), with the system property $prop
-# (default interactive.window=1).
+# (default interactive.window=1) and the extra run arguments $args (default none).
 run() {
     perms=$root/prefix/data/system/permissions.toml
     case $2 in
@@ -66,7 +69,7 @@ run() {
     target/debug/wl-inject --size "${size:-420x900}" --log "$log" --script "$root/$1.steps" -- \
         env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
         -J-Ddroiduin.density=1 -J-D"${prop:-interactive.window=1}" \
-        tests/apks/interactive/build/interactive.apk || {
+        tests/apks/interactive/build/interactive.apk ${args:-} || {
         echo "FAIL: $1: wl-inject failed; app log:" >&2
         grep -v '\[INFO\]' "$log" >&2 || true
         exit 1
@@ -173,6 +176,17 @@ window 0: lock Ratio(Ratio { w: 450, h: 800 }) (Shape { orientation: 1, min_aspe
 window 0: letterbox off
 450x800 dp, 450x800 px, view 450x800, portrait'
 
+cat > "$root/fixed.steps" << EOF
+wait-log "^D/Size: " 30000
+key Escape
+wait-exit 30000
+EOF
+size=450x800 args='--component com.example.interactive.FixedRatio' run fixed none
+expect fixed 'window 0: size mode auto (default), lock Free
+window 0: lock Ratio(Ratio { w: 1000, h: 1500 }) (Shape { orientation: -1, min_aspect: 0.0, max_aspect: 1.5, resizeable: false })
+window 0: letterbox 450x675 at 0,62 in 450x800 logical
+450x675 dp, 450x675 px, view 450x675, portrait'
+
 cat > "$root/size.steps" << EOF
 wait-log "^D/Size: 300x400 dp" 30000
 wait 300
@@ -264,4 +278,4 @@ window 0: lock Ratio(Ratio { w: 9, h: 16 }) (Shape { orientation: 1, min_aspect:
     floating=weston
 fi
 
-echo "ok: windows (locked ratio and size letterboxed in a forced size, the default mode for apps without their own, bars take no input, the app sees its content size; Auto locks a requested orientation; rotation turns the lock; overlay windows are desktop windows of their own that outlive the Activity; floating: $floating)"
+echo "ok: windows (locked ratio and size letterboxed in a forced size, the default mode for apps without their own, bars take no input, the app sees its content size; Auto locks a requested orientation and keeps aspect limits only for non-resizeable activities; rotation turns the lock; overlay windows are desktop windows of their own that outlive the Activity; floating: $floating)"
