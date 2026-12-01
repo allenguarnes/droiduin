@@ -99,6 +99,8 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     private int mPersistentDrawingCache = PERSISTENT_SCROLLING_CACHE;
     private View[] mChildren = new View[ARRAY_INITIAL_CAPACITY];
     private int mChildrenCount;
+    /** Children that have transient state ({@link #childHasTransientStateChanged}). */
+    private int mChildCountWithTransientState;
     private View mFocused;
     private OnHierarchyChangeListener mOnHierarchyChangeListener;
     /** First touch target in the linked list of touch targets. */
@@ -321,6 +323,10 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             child.dispatchAttachedToWindow(ai, getVisibility());
         }
         dispatchViewAdded(child);
+        // Last, as AOSP: a child may answer by replacing itself in this group (lazy stubs do).
+        if (child.hasTransientState()) {
+            childHasTransientStateChanged(child, true);
+        }
     }
 
     private void addInArray(View child, int index) {
@@ -460,6 +466,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         } else if (view.mAttachInfo != null) {
             view.dispatchDetachedFromWindow();
         }
+        if (view.hasTransientState()) {
+            childHasTransientStateChanged(view, false);
+        }
         removeFromArray(index, 1);
         if (clearChildFocus) {
             clearChildFocus(view);
@@ -491,6 +500,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                 addDisappearingView(view);
             } else if (detach) {
                 view.dispatchDetachedFromWindow();
+            }
+            if (view.hasTransientState()) {
+                childHasTransientStateChanged(view, false);
             }
             dispatchViewRemoved(view);
         }
@@ -533,6 +545,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             } else if (detach) {
                 view.dispatchDetachedFromWindow();
             }
+            if (view.hasTransientState()) {
+                childHasTransientStateChanged(view, false);
+            }
             dispatchViewRemoved(view);
             view.mParent = null;
             children[i] = null;
@@ -554,6 +569,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
             addDisappearingView(child);
         } else if (child.mAttachInfo != null) {
             child.dispatchDetachedFromWindow();
+        }
+        if (child.hasTransientState()) {
+            childHasTransientStateChanged(child, false);
         }
         dispatchViewRemoved(child);
     }
@@ -2512,7 +2530,23 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return false;
     }
 
+    /** AOSP: counts the children with transient state; passes a change of this group's up. */
     public void childHasTransientStateChanged(android.view.View child, boolean childHasTransientState) {
+        final boolean oldHasTransientState = hasTransientState();
+        if (childHasTransientState) {
+            mChildCountWithTransientState++;
+        } else {
+            mChildCountWithTransientState--;
+        }
+        final boolean newHasTransientState = hasTransientState();
+        if (mParent != null && oldHasTransientState != newHasTransientState) {
+            mParent.childHasTransientStateChanged(this, newHasTransientState);
+        }
+    }
+
+    @Override
+    public boolean hasTransientState() {
+        return mChildCountWithTransientState > 0 || super.hasTransientState();
     }
 
     public boolean showContextMenuForChild(android.view.View originalView) {
