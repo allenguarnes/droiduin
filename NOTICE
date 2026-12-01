@@ -462,7 +462,9 @@ This product includes data from the Unicode Common Locale Data Repository (CLDR 
 https://cldr.unicode.org), licensed under the Unicode License v3: list patterns in
 framework/src/android/icu/text/ListPatterns.java, relative time patterns in
 framework/src/android/icu/text/RelativeTimePatterns.java and number symbol tables in
-framework/src/android/icu/text/DecimalFormatSymbols.java; and Unicode Character Database
+framework/src/android/icu/text/DecimalFormatSymbols.java, and index exemplar characters
+(via AOSP external/icu icu4c/source/data/locales @ android-15.0.0_r36) in
+framework/src/android/icu/text/AlphabeticIndex.java; and Unicode Character Database
 data (BidiMirroring.txt, Unicode 15.1) in framework/src/android/text/AndroidCharacter.java,
 under the same license. Copyright © 1991-2024 Unicode,
 Inc. Permission is hereby granted, free of charge, to any person obtaining a copy of data
