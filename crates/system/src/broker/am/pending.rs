@@ -505,6 +505,30 @@ impl Broker {
             .map(|x| x.node)
     }
 
+    /// Whether record `id` starts an activity.
+    pub(super) fn am_pending_is_activity(&self, id: Id) -> bool {
+        self.am
+            .pending
+            .get(id)
+            .is_some_and(|x| x.kind == KIND_ACTIVITY)
+    }
+
+    /// Record `id`'s kind and target, for the log: `kind 2 com.p/com.p.Receiver`, or the
+    /// action when its intent names no component.
+    pub(super) fn am_pending_describe(&self, id: Id) -> String {
+        let Some(x) = self.am.pending.get(id) else {
+            return "gone".to_owned();
+        };
+        let intent = x.intents.last().map(|(i, _)| i);
+        let target = match intent.and_then(|i| i.component.as_ref()) {
+            Some((p, c)) => format!("{p}/{c}"),
+            None => intent
+                .and_then(|i| i.action.clone())
+                .unwrap_or_else(|| "?".to_owned()),
+        };
+        format!("kind {} {target}", x.kind)
+    }
+
     /// Cancels record `id`: later sends fail and registrations make a new one; its intents
     /// and alarms go now, the record when nothing holds its token.
     fn am_pending_cancel_record(&mut self, id: Id) {

@@ -676,11 +676,13 @@ public final class AmClient {
 
     /**
      * Sets an alarm in droiduin-system for the PendingIntent record {@code operation} (an
-     * alarm clock's show intent {@code show}, if {@code clock}): the status;
-     * {@code RESULT_NOT_FOUND} when the broker keeps no record of it, or can't be reached.
+     * alarm clock's show intent {@code show}, if {@code clock}), with its window as
+     * {@code AlarmManager} passes it (0 exact, -1 heuristic, else its length) and its
+     * {@code AlarmManager.FLAG_*} flags: the status; {@code RESULT_NOT_FOUND} when the broker
+     * keeps no record of it, or can't be reached.
      */
-    public static int setAlarm(IBinder operation, int type, long trigger, long interval,
-            boolean clock, IBinder show) {
+    public static int setAlarm(IBinder operation, int type, long trigger, long window,
+            long interval, int flags, boolean clock, IBinder show) {
         Parcel p = Parcel.obtain();
         p.writeStrongBinder(operation);
         p.writeInt(type);
@@ -690,6 +692,8 @@ public final class AmClient {
         if (clock) {
             p.writeStrongBinder(show);
         }
+        p.writeLong(window);
+        p.writeInt(flags);
         return callInt(ALARM_SET, p, RESULT_NOT_FOUND);
     }
 

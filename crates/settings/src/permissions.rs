@@ -43,6 +43,7 @@
 //! notifications = "deny"
 //! full_access = "true"
 //! install_packages = "true"
+//! background = "restricted"
 //! vpn = "true"
 //! device = "droiduin"
 //! locales = "de-DE,fr"
@@ -84,7 +85,11 @@
 //! the network activity of every app (in `[network]`) or of one ([`crate::netlog`]). `full_access` turns an app's
 //! sandbox off (no filesystem hiding, no D-Bus filter) from its next launch;
 //! `install_packages` is Android's "install unknown apps" special access
-//! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages. `vpn` is the
+//! (`REQUEST_INSTALL_PACKAGES`), which lets the app install other packages.
+//! `background = "restricted"` is its "Background activity" switch turned off (Android's
+//! "Allow background usage" off: the app op `RUN_ANY_IN_BACKGROUND` denied), which
+//! `droiduin-system` reads: nothing starts the app in the background, and its alarms wait
+//! until it is opened. `vpn` is the
 //! user's consent to the app's VPN (`VpnService.prepare`'s dialog; Android's
 //! `OP_ACTIVATE_VPN`), which the hub can take back. `device` is the
 //! [`Identity`] the app sees (Droiduin's own or a phone profile), read at launch; the one in
@@ -474,6 +479,8 @@ pub struct AppPermissions {
     pub full_access: bool,
     /// May install other packages ("install unknown apps").
     pub install_packages: bool,
+    /// Its background activity is restricted: nothing starts it in the background.
+    pub background_restricted: bool,
     /// May set up a VPN (the user consented in `VpnService.prepare`'s dialog).
     pub vpn: bool,
     /// Files and folders it keeps from the file chooser, by path.
@@ -592,6 +599,13 @@ impl Permissions {
     /// Whether `package` may install other packages.
     pub fn install_packages(&self, package: &str) -> bool {
         self.apps.get(package).is_some_and(|a| a.install_packages)
+    }
+
+    /// Whether the user restricted `package`'s background activity.
+    pub fn background_restricted(&self, package: &str) -> bool {
+        self.apps
+            .get(package)
+            .is_some_and(|a| a.background_restricted)
     }
 
     /// Whether the user consented to `package`'s VPN.
@@ -863,6 +877,8 @@ impl Permissions {
                         app.full_access = value == "true";
                     } else if key == "install_packages" {
                         app.install_packages = value == "true";
+                    } else if key == "background" {
+                        app.background_restricted = value == "restricted";
                     } else if key == "vpn" {
                         app.vpn = value == "true";
                     } else if key == "device" {
@@ -1025,6 +1041,7 @@ impl Permissions {
                 && app.grants.is_empty()
                 && !app.full_access
                 && !app.install_packages
+                && !app.background_restricted
                 && !app.vpn
                 && app.documents.is_empty()
                 && app.device.is_none()
@@ -1057,6 +1074,9 @@ impl Permissions {
             }
             if app.install_packages {
                 out.push_str("install_packages = \"true\"\n");
+            }
+            if app.background_restricted {
+                out.push_str("background = \"restricted\"\n");
             }
             if app.vpn {
                 out.push_str("vpn = \"true\"\n");
@@ -1495,6 +1515,10 @@ mod tests {
         p.apps.entry("org.x".into()).or_default().full_access = true;
         p.apps.entry("org.x".into()).or_default().install_packages = true;
         p.apps.entry("org.x".into()).or_default().vpn = true;
+        p.apps
+            .entry("org.x".into())
+            .or_default()
+            .background_restricted = true;
         p.apps.entry("org.x".into()).or_default().device = Identity::from_key("droiduin");
         p.default_device = Identity::from_key("pixel_9").unwrap();
         p.window_defaults = WindowDefaults {
@@ -1542,6 +1566,8 @@ mod tests {
         assert!(p.full_access("org.x") && !p.full_access("com.example.maps"));
         assert!(p.install_packages("org.x") && !p.install_packages("com.example.maps"));
         assert!(p.vpn("org.x") && !p.vpn("com.example.maps"));
+        assert!(p.background_restricted("org.x") && !p.background_restricted("com.example.maps"));
+        assert!(text.contains("\nbackground = \"restricted\"\n"), "{text}");
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);
         assert!(text.contains("\ndevice = \"pixel_9\"\n"), "{text}");
         assert!(text.contains("\nmax_heap = \"2048\"\n"), "{text}");

@@ -234,6 +234,12 @@ impl Prefix {
         self.root.join("data/system/media_codecs.toml")
     }
 
+    /// `data/system/app_usage`: when the user last used each app in the foreground
+    /// (`<package>\t<Unix ms>` lines), which `droiduin-system` keeps for App Standby.
+    pub fn app_usage(&self) -> PathBuf {
+        self.root.join("data/system/app_usage")
+    }
+
     pub fn packages_list(&self) -> PathBuf {
         self.root.join("data/system/packages.list")
     }

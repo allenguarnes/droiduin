@@ -268,8 +268,8 @@ grep -q '^com\.example\.hello	' "$root/prefix/data/system/packages.list" || {
     exit 1
 }
 # Run 6: language. On hello's page scrolled 5 notches, the App language menu
-# button is at (940,450); its menu lists System default, Deutsch, Français and 日本語
-# downward, Deutsch at (924,510).
+# button is at (940,546); its menu lists System default, Deutsch, Français and 日本語
+# downward, Deutsch at (924,606).
 printf 'de\nfr\nja\n' > "$root/prefix/data/app/com.example.hello/locales"
 cat > "$root/language.steps" << EOF
 wait-log "^hub: first frame" 20000
@@ -277,10 +277,10 @@ wait-log "^hub: app page com.example.hello"
 wait 500
 scroll 600 400 0 5
 wait 500
-click 940 450
+click 940 546
 wait 500
 screenshot $root/language-menu.png
-click 924 510
+click 924 606
 wait-log "^hub: com.example.hello locales = de"
 wait 300
 screenshot $root/language.png

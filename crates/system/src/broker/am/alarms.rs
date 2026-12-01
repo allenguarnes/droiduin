@@ -20,10 +20,23 @@
 //! with an absolute time: no polling, and a wall-clock alarm due during suspend fires on resume
 //! (the wall-clock timer also wakes when the clock is set, and is set again; it stays armed
 //! while the broker runs, for `time`'s `TIME_SET` and `DATE_CHANGED`). Nothing wakes the
-//! machine (`_WAKEUP` is the same as without). Every alarm is exact; windows and idle allowances
-//! don't matter. A repeating alarm's missed periods collapse into one delivery, as on Android, whose
-//! `Intent.EXTRA_ALARM_COUNT` counts them (1 for an alarm on time); intervals are at least
-//! [`MIN_INTERVAL`].
+//! machine (`_WAKEUP` is the same as without). A repeating alarm's missed periods collapse into
+//! one delivery, as on Android, whose `Intent.EXTRA_ALARM_COUNT` counts them (1 for an alarm on
+//! time); intervals are at least [`MIN_INTERVAL`].
+//!
+//! Windows, as AOSP's `setImpl`: an exact alarm (`setExact*`, `setAlarmClock`) has none; an
+//! inexact one (`set`, `setRepeating` and `setInexactRepeating` for apps targeting API 19+,
+//! `setAndAllowWhileIdle`) may go off up to 75% of its interval, or of its time from now, later
+//! ([`max_trigger_time`]: none under 10 s, at most an hour for a one-time alarm); `setWindow`'s
+//! own window is at most a day and, for apps targeting API 31+, at least the smaller of 10
+//! minutes and 75% of the time from now. Alarms are delivered as AOSP's `LazyAlarmStore`
+//! batches them ([`next_delivery`]): at the end of the earliest alarm's window, or earlier
+//! where the windows of the alarms that start by then end, with every alarm whose window has
+//! started. Times compare on the elapsed clock, the wall-clock ones converted.
+//!
+//! An app's alarms also wait for App Standby (an app the user hasn't used lately gets fewer
+//! an hour) and for the user's background restriction of the app (until it is opened):
+//! `standby`. Both are asked when the timers are set and again before each delivery.
 //!
 //! Lifetime: the broker stays while alarms are set ([`Am::waiting`](super::Am::waiting)). Alarms
 //! live in memory and end with the broker, as Android's end with a reboot; apps set them again
@@ -45,7 +58,10 @@ use rustix::{
 };
 use system::protocol::{self, Frame};
 
-use super::{Caller, RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK, parcel::Reader};
+use super::{
+    Caller, RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK, packages::SYSTEM_UID,
+    parcel::Reader, standby::NEVER,
+};
 use crate::broker::{Broker, Id};
 
 // Calls to the activity manager: `system::am`.
@@ -57,6 +73,20 @@ pub(crate) const ALARM_TIMER: u64 = u64::MAX - 2;
 const ALARMS_MAX: usize = 500;
 /// Shortest repeat interval, ms (AOSP `MIN_INTERVAL`).
 const MIN_INTERVAL: i64 = 60_000;
+/// The shortest time ahead, or interval, an inexact alarm's window grows with (AOSP
+/// `MIN_FUZZABLE_INTERVAL`).
+const MIN_FUZZABLE_INTERVAL: i64 = 10_000;
+/// The longest window `setWindow` gets, and the shortest it has for apps targeting API 31+ unless
+/// 75% of its time ahead is shorter (AOSP `INTERVAL_DAY`, `MIN_WINDOW`).
+const MAX_WINDOW: i64 = 86_400_000;
+const MIN_WINDOW: i64 = 600_000;
+const HOUR: i64 = 3_600_000;
+/// `Build.VERSION_CODES.S`: from it the minimum window applies
+/// (`ENFORCE_MINIMUM_WINDOW_ON_INEXACT_ALARMS`).
+const SDK_S: u32 = 31;
+/// `AlarmManager.FLAG_ALLOW_WHILE_IDLE` and `FLAG_ALLOW_WHILE_IDLE_UNRESTRICTED`: exempt from
+/// App Standby.
+const FLAGS_WHILE_IDLE: i32 = 1 << 2 | 1 << 3;
 /// The wall-clock timer's time with nothing due (ms; year 2255, below the kernel's limit).
 const FAR: i64 = 9_000_000_000_000;
 
@@ -100,8 +130,12 @@ pub(crate) struct Alarm {
     clock: Clock,
     /// When, in ms of its clock.
     trigger: i64,
+    /// How much later it may go off, ms (0: exact).
+    window: i64,
     /// Repeat interval in ms; 0 for none.
     interval: i64,
+    /// `AlarmManager.FLAG_*`.
+    flags: i32,
     /// For an alarm clock (`setAlarmClock`): its show intent's token, held (`None`: none).
     show: Option<Option<Id>>,
 }
@@ -119,6 +153,66 @@ impl Alarm {
     pub fn setter_package(&self) -> &str {
         &self.setter.package
     }
+
+    /// Whether App Standby leaves it alone (AOSP `isExemptFromAppStandby`): an alarm clock,
+    /// an allow-while-idle alarm, or the system's.
+    fn standby_exempt(&self) -> bool {
+        self.show.is_some() || self.flags & FLAGS_WHILE_IDLE != 0 || self.setter.uid == SYSTEM_UID
+    }
+}
+
+/// The end of an inexact alarm's window at `trigger`, repeating every `interval` (0: once),
+/// set at `now` (AOSP `maxTriggerTime`).
+fn max_trigger_time(now: i64, trigger: i64, interval: i64) -> i64 {
+    let futurity = match interval {
+        0 => trigger - now,
+        i => i,
+    };
+    let futurity = if futurity < MIN_FUZZABLE_INTERVAL {
+        0
+    } else {
+        futurity
+    };
+    let end = trigger.saturating_add((0.75 * futurity as f64) as i64);
+    match interval {
+        0 => end.min(trigger.saturating_add(HOUR)),
+        _ => end,
+    }
+}
+
+/// The window of an alarm at `trigger` set at `now`, as asked (`AlarmManager.WINDOW_EXACT` 0,
+/// `WINDOW_HEURISTIC` -1, or a length), for an app whose minimum window applies or not
+/// (AOSP `setImpl`).
+fn window_length(now: i64, trigger: i64, asked: i64, interval: i64, min_applies: bool) -> i64 {
+    match asked {
+        0 => 0,
+        ..0 => max_trigger_time(now, trigger, interval) - trigger,
+        MAX_WINDOW.. => MAX_WINDOW,
+        _ => {
+            let min = (((trigger - now) as f64 * 0.75) as i64).min(MIN_WINDOW);
+            if min_applies && asked < min {
+                min
+            } else {
+                asked
+            }
+        }
+    }
+}
+
+/// When the next delivery is, from the alarms' windows (start, end), as AOSP's `LazyAlarmStore`
+/// (`getNextDeliveryTime`): the end of the earliest-starting window, or earlier for the
+/// windows that start by then.
+fn next_delivery(windows: impl Iterator<Item = (i64, i64)>) -> Option<i64> {
+    let mut all: Vec<(i64, i64)> = windows.collect();
+    all.sort_unstable();
+    let mut next = all.first()?.1;
+    for &(start, end) in &all[1..] {
+        if start > next {
+            break;
+        }
+        next = next.min(end);
+    }
+    Some(next)
 }
 
 impl Alarms {
@@ -145,6 +239,9 @@ impl Broker {
             0 => None,
             _ => Some(r.object()?),
         };
+        // An older framework sends neither: exact.
+        let asked_window = r.long().unwrap_or(0);
+        let flags = r.int().unwrap_or(0);
         let status = |s: i32| Some(super::Writer::new().int(s).data.clone());
         let Some(record) = self.am_record_of(caller.conn, frame, operation) else {
             return status(RESULT_NOT_FOUND);
@@ -172,15 +269,37 @@ impl Broker {
             node.inspect(|&n| self.am_hold(n))
         });
         self.am_hold(token);
+        let interval = if interval > 0 {
+            interval.max(MIN_INTERVAL)
+        } else {
+            0
+        };
+        let target_sdk = self
+            .am
+            .packages
+            .by_uid(uid)
+            .map_or(0, |p| p.index.target_sdk);
+        let window = window_length(
+            clock.now(),
+            trigger,
+            asked_window,
+            interval,
+            target_sdk >= SDK_S,
+        );
         if crate::verbose() {
+            let now = clock.now();
             eprintln!(
-                "I/droiduin-system: {} sets an alarm at {trigger} ({} clock, every {interval} ms)",
+                "I/droiduin-system: {} sets an alarm in {} ms ({} clock, window {asked_window} \
+                 -> {window} ms, every {interval} ms, flags {flags:#x}{}): {}",
                 caller.package,
+                trigger - now,
                 if clock == Clock::Rtc {
                     "wall"
                 } else {
                     "elapsed"
-                }
+                },
+                if show.is_some() { ", alarm clock" } else { "" },
+                self.am_pending_describe(record)
             );
         }
         self.am.alarms.list.push(Alarm {
@@ -189,11 +308,9 @@ impl Broker {
             setter: caller.clone(),
             clock,
             trigger,
-            interval: if interval > 0 {
-                interval.max(MIN_INTERVAL)
-            } else {
-                0
-            },
+            window,
+            interval,
+            flags,
             show,
         });
         self.am_alarms_arm();
@@ -261,13 +378,32 @@ impl Broker {
             }
         }
         let now = [Clock::Rtc.now(), Clock::Elapsed.now()];
-        let (due, rest): (Vec<Alarm>, Vec<Alarm>) = std::mem::take(&mut self.am.alarms.list)
+        let windows = self.am_alarm_windows(now);
+        let elapsed = now[Clock::Elapsed as usize];
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.am.alarms.list)
             .into_iter()
-            .partition(|a| a.trigger <= now[a.clock as usize]);
-        self.am.alarms.list = rest;
-        for mut a in due {
+            .zip(windows)
+            .partition(|(_, w)| w.is_some_and(|(start, _)| start <= elapsed));
+        self.am.alarms.list = rest.into_iter().map(|(a, _)| a).collect();
+        for (mut a, _) in due {
+            // Each delivery counts against the app's quota: the next may have to wait.
+            if !a.standby_exempt() {
+                let package = a.setter.package.clone();
+                if self
+                    .am_standby_floor(&package, elapsed)
+                    .is_some_and(|f| f > elapsed)
+                {
+                    self.am.alarms.list.push(a);
+                    continue;
+                }
+                self.am_standby_delivered(&package, elapsed);
+            }
             if crate::verbose() {
-                eprintln!("I/droiduin-system: an alarm of {} fires", a.setter.package);
+                eprintln!(
+                    "I/droiduin-system: an alarm of {} fires: {}",
+                    a.setter.package,
+                    self.am_pending_describe(a.record)
+                );
             }
             let now = now[a.clock as usize];
             let missed = match a.interval {
@@ -313,23 +449,22 @@ impl Broker {
         self.unref(a.token);
     }
 
-    /// Sets each clock's timer to its earliest alarm (the elapsed one disarmed with none).
-    /// The wall-clock one stays armed, to report clock sets (`time`): for local midnight when
-    /// `DATE_CHANGED` is wanted, else [`FAR`].
+    /// Sets both timers to the next delivery ([`next_delivery`]; the elapsed one disarmed
+    /// with none). The wall-clock one stays armed, to report clock sets (`time`): for local
+    /// midnight when `DATE_CHANGED` is wanted and earlier, else [`FAR`].
     pub(super) fn am_alarms_arm(&mut self) {
-        self.am.time.midnight = self.am_next_midnight(Clock::Rtc.now());
+        let now = [Clock::Rtc.now(), Clock::Elapsed.now()];
+        self.am.time.midnight = self.am_next_midnight(now[Clock::Rtc as usize]);
+        let windows = self.am_alarm_windows(now);
+        // On the elapsed clock; both timers are set for it, the wall-clock one so that a
+        // delivery due during suspend comes on resume.
+        let next = next_delivery(windows.into_iter().flatten());
+        let offset = now[Clock::Rtc as usize] - now[Clock::Elapsed as usize];
         for clock in [Clock::Rtc, Clock::Elapsed] {
-            let next = self
-                .am
-                .alarms
-                .list
-                .iter()
-                .filter(|a| a.clock == clock)
-                .map(|a| a.trigger)
-                .min();
             let next = match clock {
                 Clock::Rtc => Some(
-                    next.into_iter()
+                    next.map(|t| t.saturating_add(offset))
+                        .into_iter()
                         .chain(self.am.time.midnight)
                         .min()
                         .unwrap_or(FAR),
@@ -374,6 +509,57 @@ impl Broker {
         }
     }
 
+    /// Each alarm's window (start, end) on the elapsed clock, `now` being each clock's now:
+    /// its own, moved on by App Standby; `None` while it waits for its app to be opened
+    /// (background restriction, or a bucket that allows none).
+    fn am_alarm_windows(&mut self, now: [i64; 2]) -> Vec<Option<(i64, i64)>> {
+        let offset = now[Clock::Rtc as usize] - now[Clock::Elapsed as usize];
+        let elapsed = now[Clock::Elapsed as usize];
+        let mut packages: Vec<String> = self
+            .am
+            .alarms
+            .list
+            .iter()
+            .map(|a| a.setter.package.clone())
+            .collect();
+        packages.sort_unstable();
+        packages.dedup();
+        let restricted = match packages.is_empty() {
+            true => Vec::new(),
+            false => self.am_background_restricted(),
+        };
+        // Per package: held back by its background restriction, and App Standby's floor.
+        let state: Vec<(bool, Option<i64>)> = packages
+            .iter()
+            .map(|p| {
+                let held = restricted.contains(p) && !self.am_in_use(p);
+                (held, self.am_standby_floor(p, elapsed))
+            })
+            .collect();
+        let alarms = &self.am.alarms.list;
+        alarms
+            .iter()
+            .map(|a| {
+                let i = packages.binary_search(&a.setter.package).ok()?;
+                let (held, floor) = state[i];
+                // Alarm clocks and activities go off anyway (AOSP `isBackgroundRestricted`).
+                if held && a.show.is_none() && !self.am_pending_is_activity(a.record) {
+                    return None;
+                }
+                let floor = floor.filter(|_| !a.standby_exempt());
+                if floor == Some(NEVER) {
+                    return None;
+                }
+                let trigger = match a.clock {
+                    Clock::Rtc => a.trigger.saturating_sub(offset),
+                    Clock::Elapsed => a.trigger,
+                };
+                let start = trigger.max(floor.unwrap_or(i64::MIN));
+                Some((start, trigger.saturating_add(a.window).max(start)))
+            })
+            .collect()
+    }
+
     /// A timer of `clock`, in the broker's epoll as [`ALARM_TIMER`].
     fn am_alarm_timer(&self, clock: Clock) -> rustix::io::Result<OwnedFd> {
         let id = match clock {
@@ -403,5 +589,40 @@ mod tests {
         // The elapsed clock is the framework's (System.nanoTime: CLOCK_MONOTONIC).
         let a = Clock::Elapsed.now();
         assert!(a > 0 && Clock::Elapsed.now() >= a);
+    }
+
+    #[test]
+    fn inexact_windows_follow_aosp() {
+        let now = 1_000_000;
+        // Exact.
+        assert_eq!(window_length(now, now + 90_000, 0, 0, true), 0);
+        // Heuristic, once: 75% of the time ahead, at most an hour, none under 10 s ahead.
+        assert_eq!(window_length(now, now + 90_000, -1, 0, true), 67_500);
+        assert_eq!(window_length(now, now + 4 * HOUR, -1, 0, true), HOUR);
+        assert_eq!(window_length(now, now + 9_000, -1, 0, true), 0);
+        // Heuristic, repeating: 75% of the interval.
+        assert_eq!(window_length(now, now, -1, 15 * 60_000, true), 675_000);
+        // setWindow: at most a day; from API 31, at least min(10 min, 75% ahead).
+        assert_eq!(window_length(now, now, 2 * MAX_WINDOW, 0, true), MAX_WINDOW);
+        assert_eq!(window_length(now, now + HOUR, 1000, 0, true), MIN_WINDOW);
+        assert_eq!(window_length(now, now + 60_000, 1000, 0, true), 45_000);
+        assert_eq!(window_length(now, now + HOUR, 1000, 0, false), 1000);
+    }
+
+    #[test]
+    fn deliveries_batch_as_the_lazy_alarm_store() {
+        assert_eq!(next_delivery(std::iter::empty()), None);
+        // One inexact alarm: at the end of its window.
+        assert_eq!(next_delivery([(100, 175)].into_iter()), Some(175));
+        // An exact one inside that window brings it forward; the inexact one goes with it.
+        assert_eq!(
+            next_delivery([(100, 175), (120, 120)].into_iter()),
+            Some(120)
+        );
+        // One starting after the window doesn't.
+        assert_eq!(
+            next_delivery([(200, 200), (100, 175)].into_iter()),
+            Some(175)
+        );
     }
 }

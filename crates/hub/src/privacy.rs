@@ -3,7 +3,8 @@
 //! card per permission. The sandbox's parts of the page (status, Storage) live in
 //! `crate::sandbox`. The answer control ([`grant_choice`]), the notes beside it
 //! ([`not_asked`], [`last_access`]), each app's "Install other apps" row ([`install_apps`])
-//! and its VPN row ([`vpn`]) are shared with an app's page.
+//! and its VPN row ([`vpn`]) are shared with an app's page, whose "Background activity" row
+//! ([`background_activity`]) lives here with them.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -105,6 +106,37 @@ pub fn install_apps(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Row {
             "Lets the app add apps of its own choosing, such as its plugins, without asking \
              you each time. Apps from unknown sources can harm your data: turn this on only \
              for an app you trust.",
+        )
+        .control(switch)
+}
+
+/// The "Background activity" row of `package` (Android's "Allow background usage": off
+/// denies the app op `RUN_ANY_IN_BACKGROUND`), on by default. `droiduin-system` reads it
+/// whenever it would start the app or deliver its alarms.
+pub fn background_activity(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Row {
+    const LABEL: &str = "Background activity";
+    let on = !prefs.read(cx).permissions().background_restricted(package);
+    let (prefs, owned) = (prefs.clone(), package.to_owned());
+    let switch = Switch::new(SharedString::from(format!("background-{package}")))
+        .checked(on)
+        .accessibility_label(LABEL)
+        .on_click(move |on: &bool, _: &mut Window, cx: &mut App| {
+            let on = *on;
+            eprintln!("hub: {owned} background activity = {on}");
+            prefs.update(cx, |p, cx| {
+                p.edit_permissions(cx, |ps| {
+                    ps.apps
+                        .entry(owned.clone())
+                        .or_default()
+                        .background_restricted = !on
+                })
+            });
+        });
+    Row::new(LABEL)
+        .description(
+            "Lets the app start and run while you're not using it, for its alarms, syncs and \
+             messages. Off, it runs only while open, and what it scheduled waits until you \
+             open it.",
         )
         .control(switch)
 }

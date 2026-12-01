@@ -9,7 +9,8 @@
 //!
 //! Each app process's framework reports its state ([`VISIBILITY`]): shown (a window of its
 //! task on screen; a headless run counts as shown), hidden, or a user action (the user
-//! clicked one of its notifications). A start is allowed when
+//! clicked one of its notifications). Each report is also a use of the app (`standby`), and
+//! one that shows it lets its waiting alarms go off (`alarms`). A start is allowed when
 //! - the caller is the system (the host's own connection);
 //! - a process of the caller's package is shown, or was within [`GRACE`] (AOSP's grace
 //!   period after an app's last visible activity), or the user acted on it within [`GRACE`]
@@ -95,10 +96,14 @@ impl Broker {
                 s.visible = false;
                 s.recent_until = Some(now + GRACE);
             }
-            HIDDEN => {}
+            HIDDEN => return Some(Vec::new()),
             SHOWN => s.visible = true,
             USER_ACTION => s.recent_until = Some(now + GRACE),
             _ => return None,
+        }
+        self.am_standby_used(&caller.package);
+        if state != HIDDEN {
+            self.am_alarms_arm();
         }
         Some(Vec::new())
     }
@@ -150,6 +155,13 @@ impl Broker {
             None => eprintln!("W/droiduin-system: Background activity launch blocked: {who}"),
         }
         reason.is_some()
+    }
+
+    /// Whether the user uses `package` now: a window of it is shown, or was or the user acted
+    /// on it within [`GRACE`].
+    pub(super) fn am_in_use(&self, package: &str) -> bool {
+        let app = self.am_app_state(package, Instant::now());
+        app.visible || app.recent
     }
 
     /// `package`'s state across its connections and bindings.
