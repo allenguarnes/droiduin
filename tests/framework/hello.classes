@@ -298,10 +298,14 @@ android.view.animation.DecelerateInterpolator
 android.view.animation.Interpolator
 android.view.animation.LinearInterpolator
 android.view.AttachedSurfaceControl
+android.view.Choreographer
 android.view.Choreographer$FrameCallback
+android.view.Choreographer$FrameDisplayEventReceiver
+android.view.Choreographer$FrameHandler
 android.view.ContextMenu$ContextMenuInfo
 android.view.ContextThemeWrapper
 android.view.Display
+android.view.DisplayEventReceiver
 android.view.Gravity
 android.view.InflateException
 android.view.inputmethod.InputConnection
@@ -495,6 +499,7 @@ dalvik.system.DexPathList
 dalvik.system.DexPathList$Element
 dalvik.system.DexTranslator
 dalvik.system.PathClassLoader
+dalvik.system.VMRuntime
 dalvik.system.ZipPathValidator
 dalvik.system.ZipPathValidator$1
 dalvik.system.ZipPathValidator$Callback
