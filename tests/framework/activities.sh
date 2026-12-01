@@ -53,7 +53,7 @@ log=$(DROIDUIN_ROOT=$root timeout 60 target/debug/droiduin run --framework targe
 }
 
 got=$(echo "$log" | grep '^D/Acts: ' | sed 's/^D\/Acts: //' || true)
-want='resources sql=CREATE TABLE habits (id INTEGER); service=hello manifest=null dex=null
+want='resources sql=CREATE TABLE habits (id INTEGER); service=hello manifest=activities.apk!/AndroidManifest.xml dex=null
 Main.onCreate root=true caller=null cmp=.MainActivity extra=null
 process started
 Main.onStart
