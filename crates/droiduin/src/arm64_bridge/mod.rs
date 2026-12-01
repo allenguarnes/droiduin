@@ -73,7 +73,7 @@ pub(crate) mod build;
 mod guest_elf;
 
 use std::{
-    cell::RefCell,
+    collections::BTreeSet,
     ffi::{CStr, CString, c_char, c_void},
     path::{Path, PathBuf},
     ptr,
@@ -536,10 +536,10 @@ fn jvmti(vm: *mut JavaVM) -> Result<(), String> {
     Ok(())
 }
 
-/// The shorty of `method`, for the runtime (`droiduin_bridge_method_shorty_fn`): valid until
-/// the calling thread asks again. Empty if the JVM doesn't know the method.
+/// The shorty of `method`, for the runtime (`droiduin_bridge_method_shorty_fn`): valid for the
+/// process's life, so also from a guest thread's exit-time callbacks, after its Rust
+/// thread-locals are gone. Empty if the JVM doesn't know the method.
 unsafe extern "C" fn method_shorty(_env: *mut JNIEnv, method: jmethodID) -> *const c_char {
-    thread_local!(static LAST: RefCell<CString> = RefCell::default());
     type GetMethodName = unsafe extern "system" fn(
         *mut c_void,
         jmethodID,
@@ -566,10 +566,23 @@ unsafe extern "C" fn method_shorty(_env: *mut JNIEnv, method: jmethodID) -> *con
             }
         }
     }
-    LAST.with(|last| {
-        *last.borrow_mut() = found.and_then(|s| CString::new(s).ok()).unwrap_or_default();
-        last.borrow().as_ptr()
-    })
+    found.map_or(c"".as_ptr(), |s| intern_shorty(&s))
+}
+
+/// `shorty` as a C string kept for the process's life: one copy of each, and there are few
+/// (each a return type and parameter types out of nine letters).
+fn intern_shorty(shorty: &str) -> *const c_char {
+    static SHORTIES: Mutex<BTreeSet<&'static CStr>> = Mutex::new(BTreeSet::new());
+    let Ok(owned) = CString::new(shorty) else {
+        return c"".as_ptr();
+    };
+    let mut set = SHORTIES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(known) = set.get(owned.as_c_str()) {
+        return known.as_ptr();
+    }
+    let kept: &'static CStr = Box::leak(owned.into_boxed_c_str());
+    set.insert(kept);
+    kept.as_ptr()
 }
 
 #[cfg(test)]
@@ -589,6 +602,15 @@ mod tests {
         ] {
             assert_eq!(shorty(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn shorties_are_kept_once() {
+        let a = intern_shorty("VLI");
+        assert_eq!(a, intern_shorty(&String::from("VLI")));
+        assert_ne!(a, intern_shorty("VL"));
+        // SAFETY: interned shorties live for the process.
+        assert_eq!(unsafe { CStr::from_ptr(a) }, c"VLI");
     }
 
     #[test]
