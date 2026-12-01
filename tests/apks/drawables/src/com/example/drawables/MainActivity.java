@@ -6,6 +6,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ImageDecoder;
 import android.graphics.Outline;
 import android.graphics.RecordingCanvas;
 import android.graphics.Rect;
@@ -110,6 +111,20 @@ public class MainActivity extends Activity {
                 + " density=" + sampled.getDensity() + " out=" + half.outWidth + " unscaled="
                 + sampledUnscaled.getWidth() + " density=" + sampledUnscaled.getDensity()
                 + " pixel=" + hex(sampled.getPixel(1, 1)));
+        // ImageDecoder over resources (an asset stream, read again for each decode): one
+        // source decoded twice, an mdpi image not scaled up (AOSP, apps targeting P and later),
+        // and a nine-patch kept at its density with its chunk.
+        ImageDecoder.Source mdpiSource = ImageDecoder.createSource(res, R.drawable.only_mdpi);
+        Bitmap decoded = ImageDecoder.decodeBitmap(mdpiSource);
+        Bitmap again = ImageDecoder.decodeBitmap(mdpiSource);
+        Drawable decodedPatch = ImageDecoder.decodeDrawable(
+                ImageDecoder.createSource(res, R.drawable.patch));
+        Rect decodedPad = new Rect();
+        decodedPatch.getPadding(decodedPad);
+        Log.d(TAG, "ImageDecoder only_mdpi " + decoded.getWidth() + "x" + decoded.getHeight()
+                + " density=" + decoded.getDensity() + " again=" + again.getWidth() + "x"
+                + again.getHeight() + " patch " + decodedPatch.getClass().getSimpleName() + " "
+                + size(decodedPatch) + " padding " + decodedPad);
         dot.setBounds(0, 0, 8, 8);
         dot.draw(c);
         mdpi.setBounds(20, 0, 20 + mdpi.getIntrinsicWidth(), mdpi.getIntrinsicHeight());
