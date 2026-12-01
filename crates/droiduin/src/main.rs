@@ -39,6 +39,7 @@ mod exec;
 mod ffmpeg;
 mod file_chooser;
 mod geoclue;
+mod heap_trim;
 mod icons;
 mod inspect;
 mod install;

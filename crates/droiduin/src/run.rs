@@ -827,11 +827,12 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 ///   of that heap before its first collection: -7 / -10 / -21 / -17 MB, first frame and
 ///   scroll frame times unchanged (two or three young pauses of ~1-3 ms at startup instead
 ///   of none). The maximum heap, which apps read, is unchanged.
-/// - `-XX:TrimNativeHeapInterval=5000`: every 5 s a VM thread returns the C library heap's
-///   free memory to the OS (`malloc_trim`; it pauses during safepoints). malloc otherwise keeps
-///   what the process freed after a peak, mostly C2's compiler arenas (peaking at ~70 MB):
-///   -5 / -23 / -65 / -43 MB. A trim takes 1-1.5 ms off the app's threads; first frame and
-///   scroll frame times unchanged.
+/// - No `-XX:TrimNativeHeapInterval=5000` (every 5 s a VM thread returns the C library heap's
+///   free memory to the OS): [`crate::heap_trim`] does the same 5 s after looper activity and
+///   every 5 s while it goes on, but not while the app sits idle. malloc otherwise keeps what
+///   the process freed after a peak, mostly C2's compiler arenas (peaking at ~70 MB): -5 / -23
+///   / -65 / -43 MB. A trim takes 1-1.5 ms off the app's threads; first frame and scroll frame
+///   times unchanged.
 /// - `-XX:-AOTRecordTraining -XX:-AOTReplayTraining` (diagnostic): the AOT cache keeps no
 ///   method profiles from its recording run (JEP 515), so the JIT starts from scratch as it
 ///   did before the cache. Replaying them compiles the recorded hot methods early, at a
@@ -843,10 +844,24 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 ///   may go away in a later JDK: `-XX:+IgnoreUnrecognizedVMOptions` lets that VM start
 ///   without them instead of refusing every app (it also skips unknown `-J-XX:` options).
 ///
-/// For an idle app's wakeups (context switches a second, release build, idle window):
-/// - `-XX:AsyncDeflationInterval=1000` (diagnostic): the monitor deflation thread looks for
-///   idle monitors to free every second instead of every 250 ms: 3 wakeups a second fewer, of
-///   about 13 for an idle calc, Markor or AntennaPod before.
+/// For an idle app's wakeups (context switches a second, release build, idle window). Each
+/// of these service threads otherwise wakes on a timer for the life of the process, whatever
+/// the app does; together they kept an idle app at 4.1-4.4 wakeups a second (calc, NewPipe and
+/// LibreSudoku, shown or hidden; VEGA), 0.6-0.7 with these and [`crate::heap_trim`]. What
+/// remains has no flag: the compiler threads' 5 s wait for work and HotSpot's arena chunk
+/// pool cleaner (every 5 s), 0.2 a second each:
+/// - `-XX:AsyncDeflationInterval=60000` (diagnostic): the monitor deflation thread checks
+///   whether inflated monitors pass `MonitorUsedDeflationThreshold` (90% of 1024 per thread)
+///   every minute instead of every second. It deflates every minute regardless
+///   (`GuaranteedAsyncDeflationInterval`), and at once when the VM asks for it, so only the
+///   memory of an app that inflates monitors by the ten thousand waits longer: 1 wakeup a
+///   second fewer than the 1000 ms used before (4 fewer than HotSpot's 250).
+/// - `-XX:ServiceThreadCleanupInterval=60000` (diagnostic): the service thread looks every
+///   minute instead of every second for cleanup work nobody woke it for (empty blocks of JNI
+///   handle storage, old oop map cache entries); everything else wakes it: 1 a second fewer.
+/// - `-XX:G1PeriodicGCInterval=3155760000000` (100 years: off, as the default 0 is): with 0,
+///   G1's service thread still checks every second whether the flag was set at run time
+///   (it is manageable): 1 a second fewer.
 /// - `-XX:-G1UseConcRefinement` (diagnostic): no concurrent refinement thread. While a few
 ///   dirty cards wait (below its threshold) after the last collection, it checks them 20
 ///   times a second, indefinitely in an idle app (AntennaPod, Feeder, NewPipe: 20 of ~24
@@ -854,11 +869,12 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 ///   `tests/bench/scroll.sh` runs stay at 0-2.5 ms in all (lists, views-list, libresudoku),
 ///   frame times unchanged.
 ///
-/// Measured and not adopted: `-XX:G1PeriodicGCInterval` (its concurrent cycles grow and touch
-/// a small heap: +2..6 MB), `-XX:+UseCompactObjectHeaders` (live heaps are 13-25 MB, so it
-/// saves nothing; the AOT cache grows 2-3 MB), `-XX:G1HeapRegionSize=2m` and `-Xms8m`/`32m`/
-/// `64m` (no better than 16m), `-XX:-AOTClassLinking` (NewPipe's first frame +46 ms for
-/// -8 MB), `-XX:ArchiveRelocationMode=0`. The VM otherwise maps the AOT cache at a random
+/// Measured and not adopted: a periodic GC (`-XX:G1PeriodicGCInterval` of seconds or minutes:
+/// its concurrent cycles grow and touch a small heap: +2..6 MB), `-XX:+UseCompactObjectHeaders`
+/// (live heaps are 13-25 MB, so it saves nothing; the AOT cache grows 2-3 MB),
+/// `-XX:G1HeapRegionSize=2m` and `-Xms8m`/`32m`/`64m` (no better than 16m),
+/// `-XX:-AOTClassLinking` (NewPipe's first frame +46 ms for -8 MB),
+/// `-XX:ArchiveRelocationMode=0`. The VM otherwise maps the AOT cache at a random
 /// address and patches its pointers, which writes nearly every page: 16-46 MB of it becomes
 /// the process's own memory. Mapped where it was created, its read-only half stays page cache
 /// (shared by the app's processes, reclaimable): -8 / -12 / -15 / -20 / -23 MB anonymous,
@@ -872,12 +888,13 @@ pub(crate) const VM_FLAGS: &[&str] = &[
     "-XX:MaxDirectMemorySize=64g",
     "-XX:+ExplicitGCInvokesConcurrent",
     "-Xms16m",
-    "-XX:TrimNativeHeapInterval=5000",
     "-XX:+IgnoreUnrecognizedVMOptions",
     "-XX:+UnlockDiagnosticVMOptions",
     "-XX:-AOTRecordTraining",
     "-XX:-AOTReplayTraining",
-    "-XX:AsyncDeflationInterval=1000",
+    "-XX:AsyncDeflationInterval=60000",
+    "-XX:ServiceThreadCleanupInterval=60000",
+    "-XX:G1PeriodicGCInterval=3155760000000",
     "-XX:-G1UseConcRefinement",
 ];
 
