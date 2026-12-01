@@ -21,6 +21,10 @@
 # - the app clears its credential state: the provider hears it;
 # - the provider disabled (as in the Hub): getCredential fails with TYPE_NO_CREDENTIAL and
 #   the provider is never bound.
+# The provider is set up as Bitwarden's: its service's manifest name (which the settings
+# hold) is an old class name its AppComponentFactory instantiates as another class, and its
+# Application takes 4 s to start, longer than AOSP's 3 s per provider call: each cold start
+# must still answer.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_KEYRING=file DROIDUIN_VERBOSE=1
@@ -132,7 +136,8 @@ STEPS
 cage enable "$t/steps-enable" com.example.credentials.provider
 # As under Settings' full-screen page: the app stops while the dialog is up, then restarts
 # and gets its result before onResume.
-check "provider enabled" "D/Keys: enabled false
+check "provider enabled" "D/Keys: started slowly
+D/Keys: enabled false
 D/Keys: start
 D/Keys: resume
 D/Keys: pause
@@ -143,8 +148,8 @@ D/Keys: enable result -1 enabled true
 D/Keys: resume
 D/Keys: pause
 D/Keys: stop" "$(grep '^D/Keys: ' "$t/enable.log")"
-check "setting" 'credential_service = "com.example.credentials.provider/com.example.credentials.provider.KeysService"
-credential_service_primary = "com.example.credentials.provider/com.example.credentials.provider.KeysService"' \
+check "setting" 'credential_service = "com.example.credentials.provider/com.example.credentials.provider.legacy.PasskeyService"
+credential_service_primary = "com.example.credentials.provider/com.example.credentials.provider.legacy.PasskeyService"' \
     "$(grep '^credential_service' "$DROIDUIN_ROOT/data/system/settings.toml" | sort)"
 
 # 3. Five requests: alice's password, the passkey, bob's (its unlock screen), carol (after
@@ -205,7 +210,8 @@ D/Shop: asking 5
 D/Shop: error android.credentials.GetCredentialException.TYPE_USER_CANCELED: User cancelled the selector" \
     "$(grep '^D/Shop: ' "$t/get.log")"
 options="[android.credentials.TYPE_PASSWORD_CREDENTIAL, androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL]"
-check "get: the provider" "D/Keys: begin get from $caller options $options
+check "get: the provider" "D/Keys: started slowly
+D/Keys: begin get from $caller options $options
 D/Keys: entry password for $caller option android.credentials.TYPE_PASSWORD_CREDENTIAL json null
 D/Keys: begin get from $caller options $options
 D/Keys: entry passkey for $caller option androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL json {\"challenge\":\"ask2\",\"rpId\":\"example.com\"}
@@ -237,7 +243,8 @@ STEPS
 cage create "$t/steps-create" $client --component $client.CreateActivity
 check "create: the app" 'D/Shop: created {"id":"cred-1","type":"public-key"}' \
     "$(grep '^D/Shop: ' "$t/create.log")"
-check "create: the provider" "D/Keys: begin create androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL from $caller
+check "create: the provider" "D/Keys: started slowly
+D/Keys: begin create androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL from $caller
 D/Keys: create androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL for $caller json {\"challenge\":\"bmV3\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"name\":\"alice@example\"}}" \
     "$(grep '^D/Keys: ' "$t/create.log")"
 check "create: the selector" \
@@ -250,7 +257,8 @@ wait-log "^D/Shop: clear" 60000
 wait-exit 30000
 STEPS
 cage clear "$t/steps-clear" $client --component $client.ClearActivity
-check "clear" "D/Keys: clear from $caller
+check "clear" "D/Keys: started slowly
+D/Keys: clear from $caller
 D/Shop: cleared" "$(grep -e '^D/Keys: ' -e '^D/Shop: ' "$t/clear.log")"
 
 # 6. The provider disabled (the Hub's switch): nothing binds it any more.

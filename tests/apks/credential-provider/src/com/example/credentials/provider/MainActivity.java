@@ -63,8 +63,9 @@ public class MainActivity extends Activity {
         Log.d(LIFE, "stop");
     }
 
+    /** By the service's manifest name, which the settings hold (not its class: LegacyNames). */
     private boolean enabled() {
         return getSystemService(CredentialManager.class).isEnabledCredentialProviderService(
-                new ComponentName(this, KeysService.class));
+                new ComponentName(this, getPackageName() + ".legacy.PasskeyService"));
     }
 }
