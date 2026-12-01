@@ -16,6 +16,9 @@
 //! connected for [`IDLE`], or none is and every process that ever connected is gone (the
 //! apps it spoke for have ended: no app of them may come back soon), the helper takes the
 //! prefix's lock (`speech::connect`), and leaves unless a connection is already waiting.
+//! The accept loop sleeps in `poll` on the listener, an eventfd the client threads signal as
+//! a connection ends and, while no client is connected, the connected processes' pidfds,
+//! until the idle time is up: nothing wakes it while nothing happens.
 
 use std::{
     io::{self, Write as _},
@@ -29,11 +32,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rustix::process::Pid;
+use rustix::{
+    event::{EventfdFlags, PollFd, PollFlags},
+    process::{Pid, PidfdFlags},
+};
 use speech::{
     engine::{Finder, Found, Request},
     protocol::{self, Call, EngineInfo, Event, Speak, VoiceInfo},
 };
+use std::os::fd::OwnedFd;
 
 use crate::queue::{Client, Outbox, Queue};
 
@@ -113,8 +120,10 @@ struct Helper {
     prefix: std::path::PathBuf,
     clients: AtomicUsize,
     next_client: AtomicU64,
-    /// The processes that connected (`SO_PEERCRED`), while they run.
-    peers: Mutex<Vec<Pid>>,
+    /// The processes that connected (`SO_PEERCRED`), while they run, with their pidfds.
+    peers: Mutex<Vec<(Pid, OwnedFd)>>,
+    /// An eventfd written each time a client's connection ends.
+    ended: OwnedFd,
 }
 
 /// Serves `listener` until idle.
@@ -128,9 +137,12 @@ pub fn serve(listener: UnixListener, prefix: &Path) -> io::Result<()> {
         clients: AtomicUsize::new(0),
         next_client: AtomicU64::new(1),
         peers: Mutex::new(Vec::new()),
+        ended: rustix::event::eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?,
     });
     listener.set_nonblocking(true)?;
     let mut idle_since = Instant::now();
+    // Whether a client was connected at the last turn: the idle time starts when the last goes.
+    let mut was_busy = false;
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -141,9 +153,12 @@ pub fn serve(listener: UnixListener, prefix: &Path) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
-        if helper.clients.load(Ordering::Acquire) > 0 {
+        let busy = helper.clients.load(Ordering::Acquire) > 0;
+        if busy || was_busy {
             idle_since = Instant::now();
-        } else if idle_since.elapsed() >= IDLE || !helper.peers_alive() {
+        }
+        was_busy = busy;
+        if !busy && (idle_since.elapsed() >= IDLE || !helper.peers_alive()) {
             let lock = speech::connect::lock(prefix)?;
             match listener.accept() {
                 Ok((stream, _)) => {
@@ -161,30 +176,36 @@ pub fn serve(listener: UnixListener, prefix: &Path) -> io::Result<()> {
                 Err(e) => return Err(e),
             }
         }
-        // Wait for a connection, waking to check idleness.
-        let mut fds = [rustix::event::PollFd::new(
-            &listener,
-            rustix::event::PollFlags::IN,
-        )];
-        let timeout = rustix::event::Timespec {
-            tv_sec: 1,
-            tv_nsec: 0,
-        };
-        match rustix::event::poll(&mut fds, Some(&timeout)) {
+        // Wait for a connection, a connection's end or, with none connected, a connected
+        // process's end or the end of the idle time.
+        let peers = helper.peers.lock().unwrap();
+        let mut fds = vec![
+            PollFd::new(&listener, PollFlags::IN),
+            PollFd::new(&helper.ended, PollFlags::IN),
+        ];
+        let timeout = (!busy).then(|| {
+            fds.extend(peers.iter().map(|(_, fd)| PollFd::new(fd, PollFlags::IN)));
+            let left = IDLE.saturating_sub(idle_since.elapsed());
+            rustix::event::Timespec {
+                tv_sec: left.as_secs() as i64,
+                tv_nsec: i64::from(left.subsec_nanos()),
+            }
+        });
+        match rustix::event::poll(&mut fds, timeout.as_ref()) {
             Ok(_) | Err(rustix::io::Errno::INTR) => {}
             Err(e) => return Err(e.into()),
         }
+        drop(fds);
+        drop(peers);
+        let mut count = [0u8; 8];
+        let _ = rustix::io::read(&helper.ended, &mut count);
     }
 }
 
 impl Helper {
     fn start_client(self: Arc<Helper>, stream: UnixStream) -> io::Result<()> {
         if let Ok(cred) = rustix::net::sockopt::socket_peercred(&stream) {
-            let pid = cred.pid;
-            let mut peers = self.peers.lock().unwrap();
-            if !peers.contains(&pid) {
-                peers.push(pid);
-            }
+            self.add_peer(cred.pid);
         }
         stream.set_nonblocking(false)?;
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
@@ -214,19 +235,39 @@ impl Helper {
                     slot.queue.stop(client.id);
                 }
                 self.clients.fetch_sub(1, Ordering::AcqRel);
+                let _ = rustix::io::write(&self.ended, &1u64.to_ne_bytes());
             })?;
         Ok(())
     }
 
-    /// Whether a process that connected still runs (forgetting those that don't). A reused
-    /// pid only keeps the helper until [`IDLE`].
+    /// Remembers `pid` as a process that connected, through a pidfd (so a reused pid is
+    /// never taken for it); one already gone is not kept.
+    fn add_peer(&self, pid: Pid) {
+        let mut peers = self.peers.lock().unwrap();
+        if peers.iter().any(|(p, _)| *p == pid) {
+            return;
+        }
+        match rustix::process::pidfd_open(pid, PidfdFlags::empty()) {
+            Ok(fd) => peers.push((pid, fd)),
+            Err(e) if e == rustix::io::Errno::SRCH => {}
+            Err(e) => eprintln!(
+                "W/droiduin-speech: no pidfd for {}: {e}",
+                pid.as_raw_nonzero()
+            ),
+        }
+    }
+
+    /// Whether a process that connected still runs (forgetting those that don't: a pidfd
+    /// is readable once its process ended).
     fn peers_alive(&self) -> bool {
         let mut peers = self.peers.lock().unwrap();
-        peers.retain(|&pid| {
-            !matches!(
-                rustix::process::test_kill_process(pid),
-                Err(rustix::io::Errno::SRCH)
-            )
+        peers.retain(|(_, fd)| {
+            let mut poll = [PollFd::new(fd, PollFlags::IN)];
+            let zero = rustix::event::Timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            !matches!(rustix::event::poll(&mut poll, Some(&zero)), Ok(1))
         });
         !peers.is_empty()
     }
@@ -395,19 +436,26 @@ mod tests {
             clients: AtomicUsize::new(0),
             next_client: AtomicU64::new(1),
             peers: Mutex::new(Vec::new()),
+            ended: rustix::event::eventfd(0, EventfdFlags::CLOEXEC).unwrap(),
         };
-        let mut child = std::process::Command::new("true").spawn().unwrap();
-        let ended = Pid::from_raw(child.id() as i32).unwrap();
-        child.wait().unwrap();
-        helper.peers.lock().unwrap().push(ended);
+        let pid = |c: &std::process::Child| Pid::from_raw(c.id() as i32).unwrap();
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        helper.add_peer(pid(&gone));
         assert!(!helper.peers_alive());
-        assert!(helper.peers.lock().unwrap().is_empty());
-        helper
-            .peers
-            .lock()
-            .unwrap()
-            .extend([ended, rustix::process::getpid()]);
+        let mut running = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        helper.add_peer(pid(&running));
+        helper.add_peer(rustix::process::getpid());
+        helper.add_peer(rustix::process::getpid());
         assert!(helper.peers_alive());
-        assert_eq!(*helper.peers.lock().unwrap(), [rustix::process::getpid()]);
+        assert_eq!(helper.peers.lock().unwrap().len(), 2);
+        running.kill().unwrap();
+        running.wait().unwrap();
+        assert!(helper.peers_alive());
+        let peers: Vec<Pid> = helper.peers.lock().unwrap().iter().map(|p| p.0).collect();
+        assert_eq!(peers, [rustix::process::getpid()]);
     }
 }
