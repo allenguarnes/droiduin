@@ -66,8 +66,11 @@
 # neither the host's loader nor the program sees under that name. Then droiduin exec-native
 # runs it directly from the app's library directory, the folder in DROIDUIN_LD_LIBRARY_PATH. Then two
 # SurfaceViews: one filled through ANativeWindow_lock (RGBA, then a YV12 frame as software
-# video players post; its center probed), one cleared through the shim's libEGL + GLES 2 (read back). Finally the same app
-# runs live in a headless cage (tools/wl-inject, 420x900, density 1) and both surfaces are
+# video players post; its center probed), one cleared through the shim's libEGL + GLES 2 (read back),
+# then a 1x1 pbuffer flushed by a context without a config where the display offers one (as
+# TikTok's AnimaX draws). Finally the same app runs live in a headless cage (tools/wl-inject,
+# 420x900, density 1) on Mesa's software EGL (LIBGL_ALWAYS_SOFTWARE), whose Wayland platform
+# crashes on that flush unless the shim hides EGL_KHR_no_config_context, and both surfaces are
 # checked on screen. Then the app's android.app.NativeActivity (jni/native_app.c with
 # jni/gles_app.c: an app thread on its own ALooper, EGL on the native window, frames from
 # AChoreographer) runs in the cage: its lifecycle, window and input-queue callbacks are
@@ -140,7 +143,7 @@ D/Ndk: unwind backtrace level3 level2 level1 raise 5 cleanup 1
 D/Ndk: missing true
 D/Ndk: process exec argc 3 pb args init 1 env pb dep found ld unset status 7'
 window='D/Ndk: window 300x200 posted 3 yv12 stride 160 center #c2185b'
-gl='D/Ndk: gl read #2e7d32 swapped 1 error 0x0'
+gl='D/Ndk: gl read #2e7d32 swapped 1 error 0x0 pbuffer flushed 1'
 
 log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.headless=1 tests/apks/ndk/build/ndk.apk 2>&1) || {
@@ -378,7 +381,7 @@ wait-exit 30000
 STEPS
 live=$root/live.log
 target/debug/wl-inject --size 420x900 --log "$live" --script "$root/steps" -- \
-    env DROIDUIN_ROOT="$root" target/debug/droiduin run --framework target/framework \
+    env DROIDUIN_ROOT="$root" LIBGL_ALWAYS_SOFTWARE=1 target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 -J-Dndk.live=1 tests/apks/ndk/build/ndk.apk || {
     echo "FAIL: live run in cage; app log:" >&2
     grep -v '\[INFO\]' "$live" >&2 || true

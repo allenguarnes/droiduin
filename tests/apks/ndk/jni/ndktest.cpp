@@ -203,6 +203,9 @@ void glDeleteRenderbuffers(int n, const unsigned *names);
 void glBindRenderbuffer(unsigned target, unsigned name);
 void glViewport(int x, int y, int w, int h);
 void glFinish(void);
+void glFlush(void);
+void *eglCreatePbufferSurface(void *dpy, void *config, const int *attrs);
+unsigned eglDestroySurface(void *dpy, void *surface);
 unsigned glCreateShader(unsigned type);
 void glShaderSource(unsigned shader, int n, const char *const *src, const int *len);
 void glCompileShader(unsigned shader);
@@ -1342,9 +1345,30 @@ extern "C" jstring Java_com_example_ndk_MainActivity_gl(JNIEnv *env, jclass, job
     unsigned char px[4] = {0};
     glReadPixels(ANativeWindow_getWidth(w) / 2, ANativeWindow_getHeight(w) / 2, 1, 1, 0x1908, 0x1401, px);
     unsigned swapped = eglSwapBuffers(dpy, surf);
-    char out[64];
-    snprintf(out, sizeof out, "read #%02x%02x%02x swapped %u error 0x%x", px[0], px[1], px[2], swapped,
-             glGetError());
+    unsigned error = glGetError();
+    // As TikTok's AnimaX draws: a 1x1 pbuffer cleared and flushed by a context without a config
+    // where the display offers one (Mesa's software Wayland EGL crashes on that flush, so there
+    // it isn't offered), else by one with the pbuffer's config.
+    const char *ext = eglQueryString(dpy, 0x3055);
+    bool configless = ext && strstr(ext, "EGL_KHR_no_config_context");
+    const int pb_cfg[] = {0x3040, 4, 0x3033, 1, 0x3038};  // ES 2, PBUFFER_BIT
+    const int pb_size[] = {0x3057, 1, 0x3056, 1, 0x3038};
+    void *pb_config;
+    unsigned flushed = 0;
+    if (eglChooseConfig(dpy, pb_cfg, &pb_config, 1, &n) && n > 0) {
+        void *pctx = eglCreateContext(dpy, configless ? 0 : pb_config, 0, ctx_attrs);
+        void *pb = eglCreatePbufferSurface(dpy, pb_config, pb_size);
+        if (pctx && pb && eglMakeCurrent(dpy, pb, pb, pctx)) {
+            glClear(0x4000);
+            glFlush();
+            flushed = eglMakeCurrent(dpy, 0, 0, 0);
+        }
+        if (pb) eglDestroySurface(dpy, pb);
+        if (pctx) eglDestroyContext(dpy, pctx);
+    }
+    char out[80];
+    snprintf(out, sizeof out, "read #%02x%02x%02x swapped %u error 0x%x pbuffer flushed %u", px[0], px[1], px[2],
+             swapped, error, flushed);
     ANativeWindow_release(w);
     return NewStringUTF(env, out);
 }

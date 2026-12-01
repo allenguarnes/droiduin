@@ -15,6 +15,8 @@
 //!   host image of its texture ([`super::hardware_buffer`]); `eglDestroyImageKHR` drops the
 //!   image's buffer reference. `eglQueryString(EGL_EXTENSIONS)` of a display adds
 //!   [`NATIVE_BUFFER_EXTENSIONS`]. Other image targets are the host's.
+//! - On Mesa's software Wayland EGL, `eglQueryString(EGL_EXTENSIONS)` leaves out contexts
+//!   without a config ([`software_wayland`]: a Mesa crash).
 //!
 //! GLES (`libGLESv2.so`, `libGLESv3.so`) is the host's library as is. Extension functions
 //! the host libraries don't export (`eglCreateImageKHR`, `glEGLImageTargetTexture2DOES`)
@@ -368,7 +370,8 @@ unsafe extern "C" fn destroy_image(dpy: Dpy, image: usize) -> B {
     ok
 }
 
-/// `eglQueryString`; a display's `EGL_EXTENSIONS` also lists [`NATIVE_BUFFER_EXTENSIONS`].
+/// `eglQueryString`; a display's `EGL_EXTENSIONS` also lists [`NATIVE_BUFFER_EXTENSIONS`]
+/// (and lacks [`CONFIGLESS`] on a [`software_wayland`] display).
 unsafe extern "C" fn query_string(dpy: Dpy, name: i32) -> *const c_char {
     type F = unsafe extern "C" fn(Dpy, i32) -> *const c_char;
     let Some(f) = host::<F>(c"eglQueryString") else {
@@ -387,11 +390,64 @@ unsafe extern "C" fn query_string(dpy: Dpy, name: i32) -> *const c_char {
     }
     // SAFETY: a NUL-terminated string from libEGL.
     let host = unsafe { CStr::from_ptr(s) }.to_string_lossy();
-    let ours =
-        CString::new(format!("{} {NATIVE_BUFFER_EXTENSIONS}", host.trim_end())).unwrap_or_default();
+    let hide = software_wayland(dpy);
+    let mut ours = String::with_capacity(host.len() + NATIVE_BUFFER_EXTENSIONS.len() + 1);
+    for e in host.split_ascii_whitespace() {
+        if !(hide && CONFIGLESS.contains(&e)) {
+            ours.push_str(e);
+            ours.push(' ');
+        }
+    }
+    ours.push_str(NATIVE_BUFFER_EXTENSIONS);
+    let ours = CString::new(ours).unwrap_or_default();
     let p = ours.as_ptr();
     all.push((dpy, ours));
     p
+}
+
+/// Context-without-config extensions that [`software_wayland`] displays don't offer.
+const CONFIGLESS: [&str; 2] = ["EGL_KHR_no_config_context", "EGL_MESA_configless_context"];
+
+/// `dpy` is the app's Wayland display and Mesa renders it in software (its device is
+/// `EGL_MESA_device_software`). There a context made without a config (single-buffered) that
+/// flushes a pbuffer crashes Mesa (26.2: the front-buffer flush reaches
+/// `dri2_wl_swrast_put_image`, which writes to a back buffer pbuffers never get; GPU drivers
+/// and Mesa's surfaceless platform are fine). Without [`CONFIGLESS`] apps pick a config, whose
+/// double-buffered context skips that flush, as TikTok's AnimaX does.
+fn software_wayland(dpy: Dpy) -> bool {
+    const DEVICE_EXT: i32 = 0x322C;
+    let Some(p) = platform() else {
+        return false;
+    };
+    if dpy != (p.egl_default_display)() || (p.wl_display)() == 0 {
+        return false;
+    }
+    type QueryDisplay = unsafe extern "C" fn(Dpy, i32, *mut usize) -> B;
+    type QueryDevice = unsafe extern "C" fn(usize, i32) -> *const c_char;
+    let (Some(display_attrib), Some(device_string)) = (
+        host::<QueryDisplay>(c"eglQueryDisplayAttribEXT"),
+        host::<QueryDevice>(c"eglQueryDeviceStringEXT"),
+    ) else {
+        return false;
+    };
+    let mut device = 0;
+    // SAFETY: an initialized display (it answered EGL_EXTENSIONS); `device` is writable.
+    if unsafe { display_attrib(dpy, DEVICE_EXT, &mut device) } == 0 || device == 0 {
+        // Clears the driver's error, which the app didn't cause.
+        if let Some(f) = host::<unsafe extern "C" fn() -> i32>(c"eglGetError") {
+            // SAFETY: no preconditions.
+            unsafe { f() };
+        }
+        return false;
+    }
+    // SAFETY: the display's device.
+    let ext = unsafe { device_string(device, EXTENSIONS) };
+    // SAFETY: a NUL-terminated string from libEGL.
+    !ext.is_null()
+        && unsafe { CStr::from_ptr(ext) }
+            .to_bytes()
+            .split(|&b| b == b' ')
+            .any(|e| e == b"EGL_MESA_device_software")
 }
 
 extern "C" fn presentation_time(_dpy: Dpy, _surface: usize, _nanos: i64) -> B {
