@@ -14,6 +14,9 @@ path = "src/main.rs"
 
 [dependencies]
 async-channel = { version = "2.5", default-features = false, features = ["std"] }
+# Not used directly: held below 1.7, whose idle pool threads (zbus, async-fs) never exit and
+# wake every 500 ms each for the hub's whole life (smol-rs/blocking#83).
+blocking = { version = "=1.6.2", default-features = false }
 gpui = { package = "gpui-pre", version = "=0.3.12" }
 gpui-component = { version = "0.10.0", default-features = false }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false, features = ["wayland", "font-kit"] }
