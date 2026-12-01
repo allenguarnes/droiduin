@@ -287,7 +287,12 @@ public final class WindowManagerGlobal {
         if (i < 0) {
             throw new IllegalArgumentException("View=" + view + " not attached to window manager");
         }
-        remove(mWindows.get(i));
+        final Record r = mWindows.get(i);
+        // Removed again from its own onDetachedFromWindow (Reddit): AOSP's doDie returns
+        // once mRemoved is set, so the second removal does nothing.
+        if (!r.removing) {
+            remove(r);
+        }
     }
 
     /** A root died (its Activity was destroyed): forget its window and close its children. */
