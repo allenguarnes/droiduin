@@ -668,7 +668,23 @@ pub(super) fn skip_projection(rd: &mut Reader) -> R<()> {
         return Err(Bad);
     }
     if flags & PROJECTION_OUTLINE != 0 {
-        read_outline(rd)?;
+        skip_outline(rd)?;
+    }
+    Ok(())
+}
+
+/// Reads past an outline record ([`read_outline`]), building a path only for a path record (it
+/// is checked as it is read); round rects, the common outline, allocate nothing.
+fn skip_outline(rd: &mut Reader) -> R<()> {
+    match rd.i()? {
+        0 => {
+            rd.rect()?;
+            rd.f()?;
+        }
+        1 => {
+            read_path(rd)?;
+        }
+        _ => return Err(Bad),
     }
     Ok(())
 }

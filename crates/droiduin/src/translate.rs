@@ -16,7 +16,8 @@ use std::{
     env,
     fmt::Write as _,
     fs::{self, File},
-    io::{BufWriter, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering::Relaxed},
@@ -225,7 +226,7 @@ fn translate(input: &Path, output: &Path, host: &JvmClassInfo) -> Result<()> {
 /// Translates `dexes`, which call each other, to the jar `output` with `host` answering
 /// for classes they do not define.
 pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo) -> Result<()> {
-    let mut jar = ZipWriter::new(BufWriter::new(File::create(output)?));
+    let mut jar = ZipWriter::new(JarOut::new(File::create(output)?));
     // Stored, not deflated: the app class loader then skips inflating every class at
     // start (~5 ms on a mid-size app, measured), for ~2-3x the jar size on disk.
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
@@ -254,6 +255,101 @@ pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo)
     match failed {
         0 => Ok(()),
         n => Err(format!("translate: {n} class(es) failed").into()),
+    }
+}
+
+/// The jar's file, buffered for how `ZipWriter` writes it: each entry's local header is
+/// rewritten (CRC and sizes) once its data is written, through `stream_position` and two seeks.
+/// On a `BufWriter<File>` every one of those is an `lseek` and every seek a flush: several
+/// system calls per class on the thread that writes the jar while classes translate. Here the
+/// position is tracked, seeks within the unwritten tail stay in memory, and the tail is written
+/// at its offset (`pwrite`) once it grows past [`Self::FLUSH_AT`]. A write before the tail (a
+/// header further back than that) goes straight to its offset, so the file's bytes are the same.
+struct JarOut {
+    file: File,
+    /// Bytes not yet written, from file offset `base`.
+    tail: Vec<u8>,
+    base: u64,
+    pos: u64,
+}
+
+impl JarOut {
+    /// Tail size that is written out (all but the last [`Self::KEEP`] bytes, which may hold
+    /// the current entry's header).
+    const FLUSH_AT: usize = 1 << 20;
+    const KEEP: usize = 64 << 10;
+
+    fn new(file: File) -> Self {
+        JarOut {
+            file,
+            tail: Vec::with_capacity(Self::FLUSH_AT + Self::KEEP),
+            base: 0,
+            pos: 0,
+        }
+    }
+
+    fn end(&self) -> u64 {
+        self.base + self.tail.len() as u64
+    }
+
+    /// Writes all of the tail but its last `keep` bytes.
+    fn write_out(&mut self, keep: usize) -> io::Result<()> {
+        let n = self.tail.len().saturating_sub(keep);
+        if n > 0 {
+            self.file.write_all_at(&self.tail[..n], self.base)?;
+            self.tail.drain(..n);
+            self.base += n as u64;
+        }
+        Ok(())
+    }
+}
+
+impl Write for JarOut {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.pos < self.base {
+            // Before the tail: in place in the file, up to where the tail starts.
+            let n = data.len().min((self.base - self.pos) as usize);
+            self.file.write_all_at(&data[..n], self.pos)?;
+            self.pos += n as u64;
+            return Ok(n);
+        }
+        if self.pos > self.end() {
+            // A seek past the end: a hole of zeros, as a file gets.
+            let gap = (self.pos - self.end()) as usize;
+            self.tail.resize(self.tail.len() + gap, 0);
+        }
+        let at = (self.pos - self.base) as usize;
+        let overlap = data.len().min(self.tail.len() - at);
+        self.tail[at..at + overlap].copy_from_slice(&data[..overlap]);
+        self.tail.extend_from_slice(&data[overlap..]);
+        self.pos += data.len() as u64;
+        if self.tail.len() >= Self::FLUSH_AT {
+            self.write_out(Self::KEEP)?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.write_out(0)?;
+        self.file.flush()
+    }
+}
+
+impl Seek for JarOut {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        // The file holds nothing past `base`: written only from the tail and before it.
+        let end = self.end();
+        let pos = match to {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+            SeekFrom::End(d) => end.checked_add_signed(d),
+        };
+        self.pos = pos.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        Ok(self.pos)
+    }
+
+    fn stream_position(&mut self) -> io::Result<u64> {
+        Ok(self.pos)
     }
 }
 
@@ -487,4 +583,39 @@ fn translate_all(
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_entries<W: Write + Seek>(w: &mut ZipWriter<W>) {
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for (i, size) in [10, 3 << 20, 70_000, 1, 1 << 20, 0, 5000]
+            .into_iter()
+            .enumerate()
+        {
+            w.start_file(format!("c{i}.class"), opts).unwrap();
+            let data: Vec<u8> = (0..size).map(|b| (b * 7 + i) as u8).collect();
+            w.write_all(&data).unwrap();
+        }
+    }
+
+    /// A jar written through [`JarOut`] is byte for byte the one a `BufWriter` writes, with
+    /// entries large enough that headers fall before the buffered tail.
+    #[test]
+    fn jar_out_writes_what_a_bufwriter_writes() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/droiduin-tests/jar-out");
+        fs::create_dir_all(&dir).unwrap();
+        let buffered = dir.join("buffered.jar");
+        let mut w = ZipWriter::new(io::BufWriter::new(File::create(&buffered).unwrap()));
+        write_entries(&mut w);
+        w.finish().unwrap().flush().unwrap();
+        let ours = dir.join("ours.jar");
+        let mut w = ZipWriter::new(JarOut::new(File::create(&ours).unwrap()));
+        write_entries(&mut w);
+        w.finish().unwrap().flush().unwrap();
+        assert!(fs::read(&buffered).unwrap() == fs::read(&ours).unwrap());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

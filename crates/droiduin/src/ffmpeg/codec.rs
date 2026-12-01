@@ -892,82 +892,6 @@ pub(crate) fn i420_size(w: usize, h: usize) -> usize {
     w * h + 2 * (w.div_ceil(2) * h.div_ceil(2))
 }
 
-/// An I420 frame (`w` x `h`, rows of `w` bytes) to opaque BGRA rows of `dw` x `dh` (`dw * 4`
-/// bytes each) in `dst`, for drawing frames to a Surface: stretched to that size with the
-/// nearest pixel when it differs. BT.601, limited range. Bands of rows go to worker threads
-/// for large frames (a 1080x1920 frame is ~8 MB of output).
-pub(crate) fn i420_to_bgra(src: &[u8], w: usize, h: usize, dst: &mut [u8], dw: usize, dh: usize) {
-    if w == 0 || h == 0 || dw == 0 || dh == 0 || src.len() < i420_size(w, h) {
-        return;
-    }
-    let dst = &mut dst[..dw * dh * 4];
-    let threads = if dw * dh >= 512 * 512 {
-        std::thread::available_parallelism().map_or(1, |n| n.get().min(4))
-    } else {
-        1
-    };
-    let band = dh.div_ceil(threads);
-    if threads == 1 {
-        bgra_rows(src, (w, h), dst, (dw, dh), 0);
-        return;
-    }
-    std::thread::scope(|scope| {
-        for (i, rows) in dst.chunks_mut(band * dw * 4).enumerate() {
-            scope.spawn(move || bgra_rows(src, (w, h), rows, (dw, dh), i * band));
-        }
-    });
-}
-
-/// Rows `first..` of [`i420_to_bgra`]'s output, as many as `out` holds.
-fn bgra_rows(
-    src: &[u8],
-    (w, h): (usize, usize),
-    out: &mut [u8],
-    (dw, dh): (usize, usize),
-    first: usize,
-) {
-    let cw = w.div_ceil(2);
-    let (y, uv) = src.split_at(w * h);
-    let (u, v) = uv.split_at(cw * h.div_ceil(2));
-    let same = (w, h) == (dw, dh);
-    // 16.16 fixed-point source steps per output pixel.
-    let (sx, sy) = ((w << 16) / dw, (h << 16) / dh);
-    for (i, row) in out.chunks_exact_mut(dw * 4).enumerate() {
-        let r = first + i;
-        let sr = if same { r } else { (r * sy) >> 16 };
-        let (yr, ur, vr) = (
-            &y[sr * w..][..w],
-            &u[(sr / 2) * cw..][..cw],
-            &v[(sr / 2) * cw..][..cw],
-        );
-        let px = row.as_chunks_mut::<4>().0;
-        if same {
-            // Two pixels per chroma sample.
-            for (x, pair) in px.chunks_mut(2).enumerate() {
-                let (d, e) = (i32::from(ur[x]) - 128, i32::from(vr[x]) - 128);
-                let (bu, guv, rv) = (516 * d, -100 * d - 208 * e, 409 * e);
-                for (k, p) in pair.iter_mut().enumerate() {
-                    *p = bgra(yr[2 * x + k], bu, guv, rv);
-                }
-            }
-        } else {
-            for (x, p) in px.iter_mut().enumerate() {
-                let s = (x * sx) >> 16;
-                let (d, e) = (i32::from(ur[s / 2]) - 128, i32::from(vr[s / 2]) - 128);
-                *p = bgra(yr[s], 516 * d, -100 * d - 208 * e, 409 * e);
-            }
-        }
-    }
-}
-
-/// One BT.601 limited-range pixel as BGRA bytes, from luma and the chroma terms.
-#[inline(always)]
-fn bgra(y: u8, bu: i32, guv: i32, rv: i32) -> [u8; 4] {
-    let c = (i32::from(y) - 16) * 298 + 128;
-    let px = |x: i32| (x >> 8).clamp(0, 255) as u8;
-    [px(c + bu), px(c + guv), px(c + rv), 255]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -991,39 +915,6 @@ mod tests {
                 .find(|c| c.mime == "video/hevc")
                 .unwrap()
                 .is_video()
-        );
-    }
-
-    #[test]
-    fn i420_sizes_and_colors() {
-        assert_eq!(i420_size(1280, 720), 1280 * 720 * 3 / 2);
-        assert_eq!(i420_size(3, 3), 9 + 2 * 4);
-        // 2x2 white then black luma; neutral chroma.
-        let src = [235, 235, 16, 16, 128, 128];
-        let mut out = [0; 16];
-        i420_to_bgra(&src, 2, 2, &mut out, 2, 2);
-        let white = [255u8; 4];
-        let black = [0, 0, 0, 255];
-        assert_eq!(out, [white, white, black, black].concat()[..]);
-        // Stretched to 4x1: the top row; to 1x2: the left column.
-        let mut wide = [0; 16];
-        i420_to_bgra(&src, 2, 2, &mut wide, 4, 1);
-        assert_eq!(wide, [white; 4].concat()[..]);
-        let mut tall = [0; 8];
-        i420_to_bgra(&src, 2, 2, &mut tall, 1, 2);
-        assert_eq!(tall, [white, black].concat()[..]);
-        // Solid red (BT.601 81/90/240), odd size, in bands across threads.
-        let (w, h) = (721, 1281);
-        let mut red = vec![81; w * h];
-        red.resize(i420_size(w, h) - w.div_ceil(2) * h.div_ceil(2), 90);
-        red.resize(i420_size(w, h), 240);
-        let mut out = vec![0; w * h * 4];
-        i420_to_bgra(&red, w, h, &mut out, w, h);
-        assert!(
-            out.as_chunks::<4>()
-                .0
-                .iter()
-                .all(|p| p[2] > 250 && p[1] < 5 && p[0] < 5)
         );
     }
 
