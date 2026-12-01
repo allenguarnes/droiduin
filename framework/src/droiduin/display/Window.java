@@ -875,6 +875,11 @@ public final class Window extends Surface implements FrameSink {
         return mInput;
     }
 
+    @Override
+    String describe() {
+        return "top-level \"" + mTitle + "\"";
+    }
+
     // ---- FrameSink ----
 
     @Override

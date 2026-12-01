@@ -686,6 +686,38 @@ public final class WindowManagerGlobal {
         return false;
     }
 
+    /**
+     * For the touch trace (detailed logs): the windows above {@code target} in its desktop
+     * window that a press there passed through (not touchable: {@code FLAG_NOT_TOUCHABLE}, or
+     * hidden) or that take it as {@code ACTION_OUTSIDE} (touch-modal), as
+     * {@code "; above it: ..."}; empty when there are none.
+     */
+    public String describeAbove(ViewRoot target) {
+        final Record r = recordOf(target);
+        final int t = mWindows.indexOf(r);
+        if (t < 0) {
+            return "; not a window the window manager knows";
+        }
+        final StringBuilder b = new StringBuilder();
+        for (int i = t + 1; i < mWindows.size(); i++) {
+            final Record a = mWindows.get(i);
+            if (a.overlay() != r.overlay()) {
+                continue;
+            }
+            final String what = (a.params.flags
+                    & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0
+                    ? "FLAG_NOT_TOUCHABLE, passed through"
+                    : !a.shown() ? "hidden, passed through"
+                    : a.touchModal() ? "touch-modal, takes presses outside it" : null;
+            if (what != null) {
+                b.append(b.length() == 0 ? "; above it: " : ", ").append("type ")
+                        .append(a.params.type).append(" \"").append(a.params.getTitle())
+                        .append("\" (").append(what).append(')');
+            }
+        }
+        return b.toString();
+    }
+
     private static void sendOutside(Record r) {
         final long now = SystemClock.uptimeMillis();
         final MotionEvent ev = MotionEvent.obtain(now, now, MotionEvent.ACTION_OUTSIDE, 0, 0, 0);

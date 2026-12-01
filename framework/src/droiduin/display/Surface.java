@@ -76,4 +76,7 @@ abstract class Surface implements FrameSink {
 
     /** This surface's input translator. */
     abstract Input input();
+
+    /** What the surface is, for the touch trace: its kind and title. */
+    abstract String describe();
 }
