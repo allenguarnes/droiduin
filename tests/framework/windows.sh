@@ -6,20 +6,21 @@
 # sees and where touches land, and the R key toggles its requested orientation.
 #
 # 1. Locked ratio 16:9 (the app's mode in permissions.toml, as the Hub writes it): the
-#    content is 420x236 at y=332 with bars above and below; the app sees 420x236 dp,
-#    landscape. A click on a bar reaches nothing, one on the content lands at content
-#    coordinates. Requesting portrait turns the lock to 9:16: 420x747 at y=76.
+#    content is 420x236 at the top (Android's default vertical position) with a black bar
+#    below (Android's default letterbox color); the app sees 420x236 dp, landscape. A click
+#    on the bar reaches nothing, one on the content lands at content coordinates. Requesting
+#    portrait turns the lock to 9:16: 420x747 at the top.
 #    With 16:9 as the default mode instead (the Hub's Windows page) and none of the app's
 #    own, the same lock applies.
 # 2. Auto (the default), in the 420x900 output (not the default preset's 9:16): a resizable
 #    activity fills the window; requesting portrait still fills it, as on a portrait phone
 #    of any ratio (Android letterboxes only for the other orientation); requesting landscape
-#    locks it to the default preset's shape turned (800:450 -> 420x236 at y=332); portrait
+#    locks it to the default preset's shape turned (800:450 -> 420x236 at the top); portrait
 #    again fills it. Its maxAspectRatio (1.5) is ignored, as Android ignores aspect limits
 #    of resizeable activities (max_aspect 0.0 in the lock lines). A non-resizeable activity
 #    with the same limit keeps it, in a 450x800 output: the preset's shape clamped to 1.5 is
-#    letterboxed (450x675 at y=62).
-# 3. Locked size 300x400: centered at its size (60,250).
+#    letterboxed (450x675 at the top).
+# 3. Locked size 300x400: at its size, centered across at the top (60,0).
 # 4. Overlay windows: the interactive APK's service (-Dinteractive.overlay) sees "display
 #    over other apps" granted (the app op; SYSTEM_ALERT_WINDOW itself is a signature permission
 #    it doesn't hold, as on Android) and adds a TYPE_APPLICATION_OVERLAY window from its own
@@ -51,8 +52,8 @@ sh tests/build.sh -p droiduin -p wl-inject
 
 root=target/framework-tests/windows
 rm -rf "$root" && mkdir -p "$root/prefix/data/system"
-# Bars (light mode) and the app's background.
-bar='#c8c8c8'
+# Bars and the app's background.
+bar='#000000'
 app='#edecf3'
 
 # run NAME MODE: runs the interactive APK with window mode MODE (none: the default;
@@ -100,38 +101,33 @@ cat > "$root/ratio.steps" << EOF
 wait-log "^D/Size: 420x236 dp" 30000
 wait 300
 screenshot $root/ratio.png
-expect-pixel 10 10 $bar 4
-expect-pixel 10 330 $bar 4
-expect-pixel 10 334 $app 8
-expect-pixel 10 566 $app 8
-expect-pixel 10 570 $bar 4
+expect-pixel 10 10 $app 8
+expect-pixel 10 234 $app 8
+expect-pixel 10 238 $bar 4
 expect-pixel 410 890 $bar 4
-click 20 20
 click 400 880
-click 210 450
+click 210 118
 wait-log "^D/Size: touch"
 key r
 wait-log "^D/Size: 420x747 dp"
 wait 300
 screenshot $root/ratio-portrait.png
-expect-pixel 10 74 $bar 4
-expect-pixel 10 78 $app 8
-expect-pixel 10 822 $app 8
-expect-pixel 10 826 $bar 4
-click 210 40
-click 210 100
+expect-pixel 10 745 $app 8
+expect-pixel 10 749 $bar 4
+click 210 850
+click 210 24
 wait-log "^D/Size: touch 210,24"
 key Escape
 wait-exit 30000
 EOF
 run ratio ratio:16:9
 expect ratio 'window 0: size mode ratio:16:9, lock Ratio(Ratio { w: 16, h: 9 })
-window 0: letterbox 420x236 at 0,332 in 420x900 logical
+window 0: letterbox 420x236 at 0,0 in 420x900 logical
 420x236 dp, 420x236 px, view 420x236, landscape
 touch 210,118
 request orientation 1
 window 0: lock Ratio(Ratio { w: 9, h: 16 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
-window 0: letterbox 420x747 at 0,76 in 420x900 logical
+window 0: letterbox 420x747 at 0,0 in 420x900 logical
 420x747 dp, 420x747 px, view 420x747, portrait
 touch 210,24'
 
@@ -143,7 +139,7 @@ wait-exit 30000
 EOF
 run default default:ratio:16:9
 expect default 'window 0: size mode ratio:16:9 (default), lock Ratio(Ratio { w: 16, h: 9 })
-window 0: letterbox 420x236 at 0,332 in 420x900 logical
+window 0: letterbox 420x236 at 0,0 in 420x900 logical
 420x236 dp, 420x236 px, view 420x236, landscape'
 
 cat > "$root/auto.steps" << EOF
@@ -156,8 +152,8 @@ key r
 wait-log "^D/Size: 420x236 dp"
 wait 300
 screenshot $root/auto-landscape.png
-expect-pixel 10 330 $bar 4
-expect-pixel 10 334 $app 8
+expect-pixel 10 232 $app 8
+expect-pixel 10 240 $bar 4
 key r
 wait-log "^I/droiduin: window 0: letterbox off"
 wait 500
@@ -172,7 +168,7 @@ request orientation 1
 window 0: lock Auto(Ratio { w: 450, h: 800 }, Limits { orientation: Portrait, min: 0, max: 0 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
 request orientation 0
 window 0: lock Auto(Ratio { w: 800, h: 450 }, Limits { orientation: Landscape, min: 0, max: 0 }) (Shape { orientation: 0, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
-window 0: letterbox 420x236 at 0,332 in 420x900 logical
+window 0: letterbox 420x236 at 0,0 in 420x900 logical
 420x236 dp, 420x236 px, view 420x236, landscape
 request orientation 1
 window 0: lock Auto(Ratio { w: 450, h: 800 }, Limits { orientation: Portrait, min: 0, max: 0 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
@@ -187,23 +183,23 @@ EOF
 size=450x800 args='--component com.example.interactive.FixedRatio' run fixed none
 expect fixed 'window 0: size mode auto (default), lock Free
 window 0: lock Auto(Ratio { w: 1000, h: 1500 }, Limits { orientation: Any, min: 0, max: 1500 }) (Shape { orientation: -1, min_aspect: 0.0, max_aspect: 1.5, resizeable: false })
-window 0: letterbox 450x675 at 0,62 in 450x800 logical
+window 0: letterbox 450x675 at 0,0 in 450x800 logical
 450x675 dp, 450x675 px, view 450x675, portrait'
 
 cat > "$root/size.steps" << EOF
 wait-log "^D/Size: 300x400 dp" 30000
 wait 300
 screenshot $root/size.png
-expect-pixel 58 300 $bar 4
-expect-pixel 62 300 $app 8
-expect-pixel 200 248 $bar 4
-expect-pixel 200 252 $app 8
+expect-pixel 58 200 $bar 4
+expect-pixel 62 200 $app 8
+expect-pixel 200 398 $app 8
+expect-pixel 200 402 $bar 4
 key Escape
 wait-exit 30000
 EOF
 run size size:300x400
 expect size 'window 0: size mode size:300x400, lock Size(300, 400)
-window 0: letterbox 300x400 at 60,250 in 420x900 logical
+window 0: letterbox 300x400 at 60,0 in 420x900 logical
 300x400 dp, 300x400 px, view 300x400, portrait'
 
 cat > "$root/overlay.steps" << EOF
@@ -272,7 +268,7 @@ window 0: lock Ratio(Ratio { w: 9, h: 16 }) (Shape { orientation: 1, min_aspect:
 450x800 dp, 450x800 px, view 450x800, portrait'
     echo "900 506 1" > "$sizes"
     wrun maximized exit
-    grep -q '^I/droiduin: window 0: letterbox 1600x900 at 0,[0-9]* in 1600x[0-9]* logical$' \
+    grep -q '^I/droiduin: window 0: letterbox 1600x900 at 0,0 in 1600x[0-9]* logical$' \
         "$root/maximized.log" && grep -q '^D/Size: 1600x900 dp' "$root/maximized.log" || {
         echo "FAIL: maximized: not letterboxed to 1600x900:" >&2
         grep '^I/droiduin: window\|^D/Size' "$root/maximized.log" >&2

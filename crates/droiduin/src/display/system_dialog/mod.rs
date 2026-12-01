@@ -8,7 +8,8 @@
 //! it outside the app's sandbox and acts on the answer.
 //!
 //! The window (`title`, the Hub's app id, so the desktop shows it as Droiduin's) is a fixed
-//! size, as a dialog: tiling compositors float it and cage centers it. With `--parent` (the
+//! size, as a dialog: tiling compositors float it, and where one forces a larger size (cage)
+//! it sits centered (`Display::set_crop`). With `--parent` (the
 //! xdg-foreign handle of the asking app's window, `crate::parent_window`) it is a modal
 //! child of that window where the compositor ties windows of different processes
 //! (`super::foreign`): over the app, which takes no input until it is answered, as Android's
@@ -133,6 +134,12 @@ fn show(
         false,
         false,
     )?;
+    // A dialog: where the compositor forces a larger size (cage) it sits centered, as
+    // Android centers a dialog, not where an app's letterbox puts its content.
+    if let Some(s) = display.size(window) {
+        let all = [0, 0, s.width_px as i32, s.height_px as i32];
+        display.set_crop(window, Some((all, all)));
+    }
     // Before its first buffer, so the compositor maps it over the app.
     if let Some(handle) = parent {
         display.set_foreign_parent(window, Some(handle), true);
