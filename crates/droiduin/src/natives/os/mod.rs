@@ -69,14 +69,14 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
 }
 
 /// The calling thread's errno.
-fn errno() -> i32 {
+pub(super) fn errno() -> i32 {
     std::io::Error::last_os_error()
         .raw_os_error()
         .unwrap_or(libc::EIO)
 }
 
 /// Runs a system call until it isn't interrupted by a signal (bionic's `TEMP_FAILURE_RETRY`).
-fn retry<T: Copy + PartialEq + From<i8>>(mut call: impl FnMut() -> T) -> T {
+pub(super) fn retry<T: Copy + PartialEq + From<i8>>(mut call: impl FnMut() -> T) -> T {
     loop {
         let rc = call();
         if rc != T::from(-1) || errno() != libc::EINTR {
@@ -124,7 +124,7 @@ pub(crate) fn fd_num(env: &mut JNIEnv, fd: &JObject) -> i32 {
 }
 
 /// A new JDK `FileDescriptor` holding `fd`; null with an exception pending if that fails.
-fn new_fd<'l>(env: &mut JNIEnv<'l>, fd: i32) -> JObject<'l> {
+pub(super) fn new_fd<'l>(env: &mut JNIEnv<'l>, fd: i32) -> JObject<'l> {
     let Ok(obj) = env.new_object("java/io/FileDescriptor", "()V", &[]) else {
         return JObject::null();
     };

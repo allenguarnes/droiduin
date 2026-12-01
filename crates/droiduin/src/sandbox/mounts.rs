@@ -13,6 +13,8 @@
 //!   [`bind_package`]), so packages it installs later can be bound in from outside; the
 //!   prefix's `data/system` shows the app's own view of it ([`View::system`]);
 //! - the host's `su` programs covered ([`hide_su`]), sandboxed or not;
+//! - the host's cpufreq policies as a phone's kernel lists them, one per cluster
+//!   ([`cpufreq_clusters`]), sandboxed or not;
 //! - the app's shared storage ([`Storage`]) at `<prefix>/data/media/0`, which `/sdcard`,
 //!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` from the prefix (as
 //!   the view sees it, so other apps' data stays hidden), with Android's `/data/user/0` link
@@ -349,6 +351,7 @@ pub(super) fn build(view: &View) -> io::Result<()> {
         }
         // Top-level files (a swap file) are left out.
     }
+    cpufreq_clusters(root);
     if view.sandboxed {
         tmpfs(&root.join("tmp"), c"mode=1777")?;
         dev(&root.join("dev"))?;
@@ -451,6 +454,57 @@ pub(super) fn build(view: &View) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The host's cpufreq policies, relative to the root.
+const CPUFREQ: &str = "sys/devices/system/cpu/cpufreq";
+
+/// Shows one of the host's cpufreq policies per cluster (CPUs of one maximum frequency) at
+/// [`CPUFREQ`] in the view at `root`, the first of each. A phone's kernel has one policy per
+/// cluster (a few); a desktop's has one per CPU, and native code sized for a phone's overruns
+/// its arrays on many (TikTok's `libzoin.so` keeps 16 on its stack, then aborts on 24).
+/// Failing, the app still starts, with a warning.
+pub(super) fn cpufreq_clusters(root: &Path) {
+    if let Err(e) = cluster_policies(root) {
+        eprintln!("W/droiduin: native code sees one cpufreq policy per CPU: {e}");
+    }
+}
+
+fn cluster_policies(root: &Path) -> io::Result<()> {
+    let host = Path::new("/").join(CPUFREQ);
+    let Ok(entries) = fs::read_dir(&host) else {
+        return Ok(());
+    };
+    let mut policies: Vec<(u32, PathBuf)> = entries
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            let n = path
+                .file_name()?
+                .to_str()?
+                .strip_prefix("policy")?
+                .parse()
+                .ok()?;
+            Some((n, path))
+        })
+        .collect();
+    policies.sort_unstable();
+    let dst = root.join(CPUFREQ);
+    if !dst.is_dir() {
+        return Ok(());
+    }
+    tmpfs(&dst, c"mode=0755")?;
+    let mut clusters = Vec::new();
+    for (_, policy) in policies {
+        let max = fs::read_to_string(policy.join("cpuinfo_max_freq")).unwrap_or_default();
+        if clusters.contains(&max) {
+            continue;
+        }
+        clusters.push(max);
+        let to = dst.join(policy.file_name().unwrap_or_default());
+        fs::create_dir(&to)?;
+        bind_ro(&policy, &to)?;
+    }
+    remount_ro(&dst)
 }
 
 /// Binds another installed package's app dir `dir` (missing: nothing) at its own path in
