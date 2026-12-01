@@ -20,7 +20,26 @@ import droiduin.graphics.DisplayList;
 public class Surface implements android.os.Parcelable {
     public static final int CHANGE_FRAME_RATE_ALWAYS = 1;
     public static final int CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS = 0;
-    public static final android.os.Parcelable.Creator<android.view.Surface> CREATOR = null;
+    /** As AOSP's: a surface read from the parcel, or null (logged) when that fails. */
+    public static final android.os.Parcelable.Creator<android.view.Surface> CREATOR =
+            new android.os.Parcelable.Creator<android.view.Surface>() {
+        @Override
+        public Surface createFromParcel(android.os.Parcel source) {
+            try {
+                Surface s = new Surface();
+                s.readFromParcel(source);
+                return s;
+            } catch (Exception e) {
+                android.util.Log.e("Surface", "Exception creating surface from parcel", e);
+                return null;
+            }
+        }
+
+        @Override
+        public Surface[] newArray(int size) {
+            return new Surface[size];
+        }
+    };
     public static final int FRAME_RATE_COMPATIBILITY_DEFAULT = 0;
     public static final int FRAME_RATE_COMPATIBILITY_FIXED_SOURCE = 1;
     public static final int FRAME_RATE_COMPATIBILITY_GTE = 2;
@@ -235,8 +254,43 @@ public class Surface implements android.os.Parcelable {
     public android.graphics.Canvas lockHardwareCanvas() {
         return lockCanvas(null);
     }
+    /**
+     * Becomes a producer for the surface {@link #writeToParcel} wrote, as AOSP's surface
+     * takes the parceled buffer producer: the same native surface, buffer size and consumer.
+     * A surface from another process (its producer a remote binder) can't be drawn into here
+     * and reads as invalid.
+     */
     public void readFromParcel(android.os.Parcel p0) {
-        throw new droiduin.NotImplemented("android.view.Surface#readFromParcel(android.os.Parcel)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("source must not be null");
+        }
+        p0.readString(); // name
+        p0.readInt(); // single-buffered
+        Surface from = p0.readStrongBinder() instanceof Producer p ? p.mSurface : null;
+        long handle = 0;
+        int width = 1;
+        int height = 1;
+        if (from != null) {
+            synchronized (from.mLock) {
+                handle = from.mNative != 0 ? Subsurface.retain(from.mNative) : 0;
+                width = from.mWidth;
+                height = from.mHeight;
+                mTexture = from.mTexture;
+                mLayer = from.mLayer;
+                mConsumer = from.mConsumer;
+                mReleased = from.mReleased;
+            }
+        }
+        setNative(handle, width, height);
+    }
+
+    /** What a parcel carries for a surface: its producer, a binder (AOSP's IGraphicBufferProducer). */
+    private static final class Producer extends android.os.Binder {
+        final Surface mSurface;
+
+        Producer(Surface surface) {
+            mSurface = surface;
+        }
     }
     public void release() {
         synchronized (mLock) {
@@ -283,8 +337,20 @@ public class Surface implements android.os.Parcelable {
             Subsurface.release(handle);
         }
     }
+    /**
+     * Writes the surface as AOSP does (name, single-buffered, then its buffer producer); a
+     * return value ({@code PARCELABLE_WRITE_RETURN_VALUE}) releases this surface.
+     */
     public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.view.Surface#writeToParcel(android.os.Parcel,int)");
+        if (p0 == null) {
+            throw new IllegalArgumentException("dest must not be null");
+        }
+        p0.writeString(null);
+        p0.writeInt(0);
+        p0.writeStrongBinder(new Producer(this));
+        if ((p1 & android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE) != 0) {
+            release();
+        }
     }
 
     @Override
