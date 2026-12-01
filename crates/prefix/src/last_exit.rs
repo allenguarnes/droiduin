@@ -99,10 +99,11 @@ fn signal_name(sig: i32) -> Option<&'static str> {
 /// Why a run crashed, from its log (`run --log`): the exception of the first uncaught
 /// exception (`FATAL EXCEPTION`, or one an app's own handler took), else a native crash as
 /// the JVM's fatal error header gives it (the signal and the problematic frame: `SIGSEGV in
-/// libfoo.so+0x1234 foo+0x12`), else the last error the CLI printed (`droiduin: <error>`).
+/// libfoo.so+0x1234 foo+0x12`), else the first panic of Droiduin's own code ([`panic`]),
+/// else the last error the CLI printed (`droiduin: <error>`).
 /// `None` when the log says none of these.
 pub fn reason(log: impl BufRead) -> Option<String> {
-    let mut cli_error = None;
+    let (mut cli_error, mut panic_report) = (None, None);
     let (mut signal, mut native, mut frame_next) = (None, None, false);
     // After a crash header: the lines of the trace's tag, from which the first one that is
     // not the header's own `Process:` line is the exception.
@@ -123,6 +124,8 @@ pub fn reason(log: impl BufRead) -> Option<String> {
         }
         if let Some(tag) = crash_header(line) {
             trace_of = Some(tag);
+        } else if let Some(p) = panic(line) {
+            panic_report = panic_report.or_else(|| Some(p.to_owned()));
         } else if let Some(e) = line.strip_prefix("droiduin: ") {
             cli_error = Some(e.to_owned());
         } else if line == "# Problematic frame:" {
@@ -133,7 +136,15 @@ pub fn reason(log: impl BufRead) -> Option<String> {
             signal = rest.split_whitespace().next().map(str::to_owned);
         }
     }
-    native.or(cli_error)
+    native.or(panic_report).or(cli_error)
+}
+
+/// A panic as Droiduin's panic hook reports it (`E/droiduin: thread '<name>' panicked at
+/// <file:line:col>: <message>`): the report without its tag.
+pub fn panic(line: &str) -> Option<&str> {
+    let report = line.strip_prefix("E/droiduin: ")?;
+    let name_on = report.strip_prefix("thread '")?;
+    name_on.contains("' panicked").then_some(report)
 }
 
 /// A native crash from the JVM's problematic frame line (`# C  [libfoo.so+0x1234]  foo+0x12`:
@@ -199,6 +210,15 @@ mod tests {
         );
         let cli = "I/droiduin: x\ndroiduin: JDK 21 is too old\n";
         assert_eq!(reason(cli.as_bytes()).as_deref(), Some("JDK 21 is too old"));
+        let panic = "E/droiduin: thread 'main' panicked at src/run.rs:1:2: no uid\n\
+            \t   0: droiduin::run\n\
+            E/droiduin: thread 'x' panicked at src/a.rs:3:4: later\n\
+            droiduin: not the reason\n";
+        assert_eq!(
+            reason(panic.as_bytes()).as_deref(),
+            Some("thread 'main' panicked at src/run.rs:1:2: no uid")
+        );
+        assert_eq!(reason("E/droiduin: thread pool full\n".as_bytes()), None);
         assert_eq!(reason("I/Window: First frame\n".as_bytes()), None);
     }
 
