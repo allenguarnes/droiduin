@@ -497,6 +497,7 @@ dalvik.system.ClassJar
 dalvik.system.DexFile
 dalvik.system.DexPathList
 dalvik.system.DexPathList$Element
+dalvik.system.DexPathList$NativeLibraryElement
 dalvik.system.DexTranslator
 dalvik.system.PathClassLoader
 dalvik.system.VMRuntime

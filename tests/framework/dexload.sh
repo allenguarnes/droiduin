@@ -13,7 +13,9 @@
 # through Android's private loader fields: reads BaseDexClassLoader.pathList's dexElements
 # (the app's own dex file), appends an element made with DexPathList.makeDexElements to a
 # loader, adds one made from dex bytes with DexPathList.makeInMemoryDexElements (as app
-# protectors that decrypt their dex do, through JNI), and splices a loader in as the app
+# protectors that decrypt their dex do, through JNI), adds dex and a native library
+# directory with the two hidden DexPathList.makePathElements forms (split installers such
+# as TikTok's; no loader given, yet the classes are the loader's own), and splices a loader in as the app
 # loader's ClassLoader.parent that defines app and plugin classes in the app's loader. The first run translates entry.dex and the plugin
 # (two distinct inputs: the jar, and the dex shared by the other loaders); the second finds every
 # translation in the code cache, from which it removed another translator version's jars and
@@ -44,6 +46,7 @@ D/DexLoad: delegateLast plugin greets app (plugin, greeter) shared=true string=t
 D/DexLoad: dexFile [com.example.dexload.Plugin, com.example.dexload.Shared] defined=true missing=null name=true
 D/DexLoad: dexElements base=true added=1 failed=0 own=true plugin greets app (app, greeter) path=true
 D/DexLoad: memoryElements added=1 failed=0 own=true plugin greets app (app, greeter) position=0
+D/DexLoad: pathElements added=1 failed=0 own=true plugin greets app (app, greeter) lib=null,true
 D/DexLoad: splice system=true parent=true plugin=true plugin greets app (app, greeter) late=true seen=true again=true'
 
 # run <n> <cold> <cached>: runs the app, checks its lines and the number of cold and
@@ -73,10 +76,10 @@ run() {
         -e 's/^D\/DexLoad: timing/    loaders:/p'
 }
 
-run 1 3 5
+run 1 3 6
 cache=$root/data/data/com.example.dexload/code_cache/dex2class
 mkdir -p "$cache/v0" && touch "$cache/v0/0000000000000000.jar" "$cache/0000000000000000.jar"
-run 2 0 8
+run 2 0 9
 left=$(ls "$cache")
 case $left in
 v[0-9]*) [ "$(echo "$left" | wc -l)" = 1 ] ;;
