@@ -57,7 +57,8 @@
 # folder of a library it needs (unzipped from the APK's assets) in LD_LIBRARY_PATH, which
 # neither the host's loader nor the program sees under that name. Then droiduin exec-native
 # runs it directly from the app's library directory, the folder in DROIDUIN_LD_LIBRARY_PATH. Then two
-# SurfaceViews: one filled through ANativeWindow_lock (its center probed), one cleared through the shim's libEGL + GLES 2 (read back). Finally the same app
+# SurfaceViews: one filled through ANativeWindow_lock (RGBA, then a YV12 frame as software
+# video players post; its center probed), one cleared through the shim's libEGL + GLES 2 (read back). Finally the same app
 # runs live in a headless cage (tools/wl-inject, 420x900, density 1) and both surfaces are
 # checked on screen. Then the app's android.app.NativeActivity (jni/native_app.c with
 # jni/gles_app.c: an app thread on its own ALooper, EGL on the native window, frames from
@@ -129,7 +130,7 @@ D/Ndk: go tls found 1 thread 1
 D/Ndk: unwind backtrace level3 level2 level1 raise 5 cleanup 1
 D/Ndk: missing true
 D/Ndk: process exec argc 3 pb args init 1 env pb dep found ld unset status 7'
-window='D/Ndk: window 300x200 posted 3 center #c2185b'
+window='D/Ndk: window 300x200 posted 3 yv12 stride 160 center #c2185b'
 gl='D/Ndk: gl read #2e7d32 swapped 1 error 0x0'
 
 log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
