@@ -7,19 +7,27 @@
 //! - the prefix's files, by inotify: `vpn.sock` (the VPN holder renames it into place when a
 //!   VPN starts, deletes it when it ends), `data/system/packages.list` (replaced by rename)
 //!   and the activity logs in `data/system/netlog` (appended, compacted by rename, cleared),
-//!   with the directories on the way, watched again as they appear.
+//!   with the directories on the way, watched again as they appear;
+//! - the VPN holder itself: a connection to `vpn.sock` held open, which ends when the holder
+//!   does, also when it is killed and leaves `vpn.sock` behind.
 //!
 //! Each source blocks on its descriptor in a thread of its own; a change is one message on a
 //! channel of one, so a burst wakes the page once or twice.
 
-use std::{mem::MaybeUninit, path::Path, path::PathBuf};
+use std::{
+    mem::MaybeUninit,
+    os::fd::{AsRawFd as _, OwnedFd},
+    path::Path,
+    path::PathBuf,
+};
 
 use rustix::{
+    event::{PollFd, PollFlags, poll},
     fs::inotify,
     io::Errno,
     net::{
-        AddressFamily, RecvFlags, SocketFlags, SocketType, bind, netlink::SocketAddrNetlink, recv,
-        socket_with,
+        AddressFamily, RecvFlags, SocketAddrUnix, SocketFlags, SocketType, bind, connect,
+        netlink::SocketAddrNetlink, recv, socket_with,
     },
 };
 use settings::netlog;
@@ -92,8 +100,30 @@ fn files(root: &Path, tx: &async_channel::Sender<()>) -> rustix::io::Result<()> 
         }
     };
     watch();
+    let mut holder = holder(root);
     let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
     loop {
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)]
+            .into_iter()
+            .chain(holder.as_ref().map(|h| PollFd::new(h, PollFlags::IN)))
+            .collect::<Vec<_>>();
+        match poll(&mut fds, None) {
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(e) => return Err(e),
+        }
+        let ended = fds.get(1).is_some_and(|h| !h.revents().is_empty());
+        let notified = !fds[0].revents().is_empty();
+        drop(fds);
+        if ended {
+            // The holder answers only requests: anything here is its end.
+            holder = None;
+            if tx.try_send(()).is_err_and(|e| e.is_closed()) {
+                return Ok(());
+            }
+        }
+        if !notified {
+            continue;
+        }
         let mut events = inotify::Reader::new(&fd, &mut buf);
         let mut changed = false;
         loop {
@@ -108,11 +138,28 @@ fn files(root: &Path, tx: &async_channel::Sender<()>) -> rustix::io::Result<()> 
         }
         if changed {
             watch();
+            holder = holder.or_else(|| self::holder(root));
             if tx.try_send(()).is_err_and(|e| e.is_closed()) {
                 return Ok(());
             }
         }
     }
+}
+
+/// A connection to the prefix's VPN holder, which it keeps until it ends; `None` without one.
+fn holder(root: &Path) -> Option<OwnedFd> {
+    let conn = socket_with(
+        AddressFamily::UNIX,
+        SocketType::SEQPACKET,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .ok()?;
+    let dir = std::fs::File::open(root).ok()?;
+    // Through the prefix's descriptor, as `status` connects: no `sun_path` limit.
+    let path = format!("/proc/self/fd/{}/vpn.sock", dir.as_raw_fd());
+    connect(&conn, &SocketAddrUnix::new(path).ok()?).ok()?;
+    Some(conn)
 }
 
 /// Whether a change of the entry `name` in a watched directory is one the page reads (or a
@@ -179,6 +226,37 @@ mod tests {
         fs::write(root.join("data/system/settings.toml"), "").unwrap();
         fs::write(root.join("data/system/netlog/.lock"), "").unwrap();
         assert!(!changed(&rx, 300));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_killed_holder() {
+        let root = std::env::temp_dir().join(format!("hub-net-holder-{}", std::process::id()));
+        _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        // SEQPACKET like the holder's.
+        let listener = socket_with(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .unwrap();
+        bind(
+            &listener,
+            &SocketAddrUnix::new(root.join("vpn.sock")).unwrap(),
+        )
+        .unwrap();
+        rustix::net::listen(&listener, 1).unwrap();
+        let (tx, rx) = async_channel::bounded(1);
+        let watched = root.clone();
+        std::thread::spawn(move || files(&watched, &tx));
+        let conn = rustix::net::accept(&listener).unwrap();
+        assert!(!changed(&rx, 300));
+        // The holder's end leaves vpn.sock in place: only the connection tells.
+        drop(conn);
+        drop(listener);
+        assert!(changed(&rx, 5000));
         fs::remove_dir_all(&root).unwrap();
     }
 }
