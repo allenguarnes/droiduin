@@ -223,7 +223,9 @@ fn spawn(broker: &Path, listener: &OwnedFd, log: &Path) -> io::Result<()> {
             Ok(())
         });
     }
-    let mut middle = command.spawn()?;
+    let mut middle = command
+        .spawn()
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", broker.display())))?;
     middle.wait()?;
     Ok(())
 }
