@@ -1300,6 +1300,8 @@ droiduin/ndk/NativeFrames
 droiduin/NotImplemented
 droiduin/res/AppResources
 droiduin/res/PluralRules
+droiduin/runtime/ArrayList
+droiduin/runtime/ArrayList$Itr
 droiduin/runtime/ClassLoaders
 droiduin/runtime/CriticalNative
 droiduin/runtime/DocumentBuilderFactory

@@ -57,7 +57,8 @@
 #       JDK stand-ins the translator redirects calls to) are compiled onto the translated
 #       half's class path; without it those calls end in NoClassDefFoundError. A name with
 #       a slash is a path under framework/src instead (e.g. dalvik/system/ZipPathValidator),
-#       for the framework classes a stand-in uses.
+#       for the framework classes a stand-in uses. ArrayList, which every app creates, is
+#       always there.
 #   //@repeat <N> ... //@end           the lines between are repeated N times, with `$i`
 #       replaced by 0..N-1: big generated methods stay small in the source.
 # Both halves run with -XX:-ShowCodeDetailsInExceptionMessages, since helpful
@@ -156,6 +157,14 @@ variant=api$min_api
 [ "$d8_release" = 1 ] && variant+=-release
 work=$root/target/translate/$variant
 mkdir -p "$work"
+
+# Stand-ins every translated class may use, as every app has them: the translator creates
+# them where the app creates the JDK class (java.util.ArrayList). On every translated half's
+# class path.
+always_runtime=$work/always-runtime
+rm -rf "$always_runtime"
+"$javac" -encoding UTF-8 -d "$always_runtime" "$root/framework/src/droiduin/runtime/ArrayList.java" \
+    >"$work/always-runtime.log" 2>&1 || { cat "$work/always-runtime.log"; die "stand-ins failed to compile"; }
 
 jvm_flags=(-XX:-ShowCodeDetailsInExceptionMessages -Xss2m)
 # d8's library is the SDK's android.jar, as for the test APKs: d8 (build-tools 36) cannot read
@@ -321,6 +330,7 @@ run_case() {
         cp=$parent_cp main=ChildLoader main_args=("$dir/out.jar" "$name")
     fi
     [ ! -d "$dir/runtime" ] || cp=$cp:$dir/runtime
+    cp=$cp:$always_runtime
     rc=$(run_java "$dir/actual.out" "$dir/actual.err" "$cp" "$main" \
         -XX:+UnlockDiagnosticVMOptions -XX:+BytecodeVerificationLocal)
     echo "$rc" >"$dir/actual.rc"

@@ -52,6 +52,11 @@
 //! - **`java.util.zip.ZipInputStream`** and **`ZipFile`** check entry names with
 //!   `dalvik.system.ZipPathValidator`'s callback, as libcore's `getNextEntry` and
 //!   constructors do.
+//! - **`java.util.ArrayList`**'s iterators capture the list's size when created, as libcore's
+//!   do: adding while visiting the last element ends the loop instead of throwing
+//!   `ConcurrentModificationException` (TikTok relies on it). App classes that extend
+//!   `java.util.ArrayList`, lists the JDK or framework creates, and `ArrayList::new` method
+//!   handles (only in `invoke-custom`, which d8 emits only without desugaring) keep the JDK's.
 //!
 //! The `Runtime`, connection, `Class` and `ClassLoader` methods get the receiver as first argument. A bypass call matches on its
 //! parameter types; its result may be unused, which R8 marks by making the library method
@@ -116,6 +121,7 @@ pub(super) fn new_class(internal_name: &str) -> Option<&'static str> {
         "java/text/SimpleDateFormat" => Some("droiduin/runtime/SimpleDateFormat"),
         "java/util/zip/ZipInputStream" => Some("droiduin/runtime/ZipInputStream"),
         "java/util/zip/ZipFile" => Some("droiduin/runtime/ZipFile"),
+        "java/util/ArrayList" => Some("droiduin/runtime/ArrayList"),
         _ => None,
     }
 }
