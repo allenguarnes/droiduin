@@ -53,7 +53,14 @@
 # exception raised with no handler), the error for a
 # missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
 # SIGTERM), a native fault in the JVM's code reported by the JVM (summary in the log, error file), one in the
-# app's library (the report names it and its function, and is kept in the logs), and libndkexec.so (a bionic executable shipped as a library) started with
+# app's library (the report names it and its function, and is kept in the logs); then, installed
+# in a prefix of its own with droiduin-system, a service in a process of its own (:crashy) whose
+# native code crashes when its client calls it: the client gets DeadObjectException and goes on,
+# the process restarts once and, crashing again within AOSP's MIN_CRASH_INTERVAL, is a bad
+# process (its binding dies, a broadcast to its receiver doesn't start it) until a launch of the
+# app binds it again; each crash is one log line naming its signal and report, no core dump is
+# made, and a crash of that process, which showed nothing, is not the app's (its exit record
+# says 0 though it ended last); and libndkexec.so (a bionic executable shipped as a library) started with
 # ProcessBuilder (droiduin.runtime.ProcessLauncher runs it through exec-native) with the
 # folder of a library it needs (unzipped from the APK's assets) in LD_LIBRARY_PATH, which
 # neither the host's loader nor the program sees under that name. Then droiduin exec-native
@@ -88,7 +95,7 @@ export DROIDUIN_AUDIO=null
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 sh tests/apks/ndk/build.sh > /dev/null
-sh tests/build.sh -p droiduin -p wl-inject
+sh tests/build.sh -p droiduin -p system -p wl-inject
 
 root=target/framework-tests/ndk
 rm -rf "$root"
@@ -231,11 +238,118 @@ if [ "$status" = 0 ] || [ "$status" = 139 ] ||
     ! echo "$out" | grep -q '^# C  \[libndktest\.so+0x[0-9a-f]*\]  ndk_fault+0x' ||
     ! echo "$out" | grep -qx "I/droiduin: crash report: $PWD/$report" ||
     ! grep -q '^C  \[libndktest\.so+0x[0-9a-f]*\]  ndk_fault+0x' "$report" ||
-    [ "$(stat -c %a "$report")" != 600 ] || [ -e "$root/data/data/com.example.ndk/.droiduin_hs_err.log" ]; then
+    [ "$(stat -c %a "$report")" != 600 ] ||
+    [ -n "$(find "$root/data/data/com.example.ndk" -name '.droiduin_hs_err*')" ]; then
     echo "FAIL: crash report for a fault in an app library: status $status, output:" >&2
     echo "$out" >&2
     exit 1
 fi
+
+# ---- a service process whose native code crashes, as Google Play services' :unstable may:
+# the client gets DeadObjectException and keeps running, the process restarts once, then is a
+# bad process (its binding dies, a broadcast doesn't start it) until a launch of the app binds
+# it again; each crash is one log line naming the report, and no core dump anywhere ----
+ulimit -c 0
+ct=$PWD/target/framework-tests/ndk-crashy
+croot=$ct/prefix
+rm -rf "$ct"
+mkdir -p "$ct/home"
+# Its own runtime dir (the broker's socket), short; and nothing of the desktop session.
+crt=/run/user/$(id -u)/ndk-crashy.$$
+mkdir -m 700 "$crt"
+crun=
+trap '[ -z "$crun" ] || kill "$crun" 2> /dev/null || true; rm -rf "$crt"' EXIT
+cenv() {
+    env -u WAYLAND_DISPLAY -u DISPLAY -u AT_SPI_BUS_ADDRESS -u XDG_ACTIVATION_TOKEN \
+        HOME="$ct/home" XDG_DATA_HOME="$ct/xdg" XDG_RUNTIME_DIR="$crt" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$ct/no-bus" DBUS_SYSTEM_BUS_ADDRESS="unix:path=$ct/no-bus" \
+        DROIDUIN_ROOT="$croot" "$@"
+}
+since=$(date +%s)
+cenv target/debug/droiduin install --framework target/framework tests/apks/ndk/build/ndk.apk > /dev/null 2>&1
+clog=$ct/run.log
+cenv timeout 180 target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+    -J-Dndk.crashy=1 com.example.ndk > "$clog" 2>&1 &
+crun=$!
+for _ in $(seq 1200); do
+    grep -q 'D/Ndk: crashy \(waiting for the user\|failed\)' "$clog" && break
+    sleep 0.1
+done
+# The user launches the app again.
+cenv timeout 60 target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+    -J-Dndk.crashy=1 com.example.ndk --component .MainActivity > "$ct/launch.log" 2>&1 || true
+status=0
+wait "$crun" || status=$?
+crun=
+# The broker started for the app exits once no app is connected; its log is complete then.
+for _ in $(seq 40); do
+    broker=
+    for p in $(pgrep -x droiduin-system || true); do
+        if tr '\0' '\n' < "/proc/$p/environ" 2> /dev/null | grep -qx "DROIDUIN_ROOT=$croot"; then
+            broker=$p
+        fi
+    done
+    [ -n "$broker" ] || break
+    sleep 0.5
+done
+cfail() {
+    echo "FAIL: crashing service process: $1; app log:" >&2
+    cat "$clog" >&2
+    echo "droiduin-system log:" >&2
+    cat "$croot/log/droiduin-system.log" >&2 2> /dev/null || true
+    [ -z "$broker" ] || kill "$broker" 2> /dev/null || true
+    exit 1
+}
+[ -z "$broker" ] || cfail "droiduin-system ($broker) still runs with no app connected"
+[ "$status" = 0 ] || cfail "run exit status $status"
+grep -qxF 'I/droiduin: com.example.ndk is running: delivered' "$ct/launch.log" ||
+    cfail "the second launch was not delivered: $(cat "$ct/launch.log")"
+want='D/Ndk: crashy connected
+D/Ndk: crashy ping answered 42
+D/Ndk: crashy crash DeadObjectException
+D/Ndk: crashy disconnected
+D/Ndk: crashy connected
+D/Ndk: crashy crash DeadObjectException
+D/Ndk: crashy disconnected
+D/Ndk: crashy binding died
+D/Ndk: crashy waiting for the user
+D/Ndk: crashy launched
+D/Ndk: crashy connected
+D/Ndk: crashy ping answered 42
+D/Ndk: crashy crash when gone returned'
+[ "$(grep '^D/Ndk: crashy ' "$clog")" = "$want" ] || cfail "the client's steps"
+# The broadcast reached :crashy's receiver once: after the launch, not while it was bad.
+[ "$(grep -c 'D/Ndk: crashy receiver in com.example.ndk:crashy$' "$clog")" = 1 ] &&
+    [ "$(grep -n 'D/Ndk: crashy receiver in' "$clog" | cut -d: -f1)" -gt \
+        "$(grep -n '^D/Ndk: crashy launched$' "$clog" | cut -d: -f1)" ] ||
+    cfail "the broadcast to the bad process's receiver"
+# Three crashes, each one line naming the signal and the report, no core dump; the app's
+# exit is clean though the crashed process ended last (nothing of it was shown).
+reports=$croot/data/data/com.example.ndk
+[ "$(grep -c "^E/droiduin: process com\.example\.ndk:crashy (pid [0-9]*) crashed: SIGSEGV (0xb); JVM error report: $reports/\.droiduin_hs_err\.[0-9]*\.log$" "$clog")" = 3 ] ||
+    cfail "a crash line per crash"
+[ "$(grep -c 'CreateCoredumpOnCrash turned off, no core file dumped' "$clog")" = 3 ] ||
+    cfail "core dumps not turned off"
+[ "$(grep -c '^I/droiduin: process com\.example\.ndk:crashy (pid [0-9]*) exited with 1$' "$clog")" = 3 ] &&
+    grep '^I/droiduin: process .* exited with' "$clog" | tail -n 1 | grep -q ':crashy (pid' ||
+    cfail "the crashed process's exits"
+[ "$(cat "$reports/.droiduin_exit")" = "status 0" ] || cfail "the app's exit: $(cat "$reports/.droiduin_exit")"
+[ -f "$croot/log/com.example.ndk.crash.txt" ] && [ -z "$(find "$reports" -name '.droiduin_hs_err*')" ] ||
+    cfail "the last crash report kept in the logs, none left in the data dir"
+if command -v coredumpctl > /dev/null &&
+    coredumpctl list --since "@$since" --no-legend --no-pager 2> /dev/null | grep -q droiduin; then
+    cfail "a core dump: $(coredumpctl list --since "@$since" --no-legend --no-pager)"
+fi
+syslog=$croot/log/droiduin-system.log
+k=com.example.ndk/com.example.ndk:crashy
+want="W/droiduin-system: $k crashed
+W/droiduin-system: Process $k has crashed too many times (crashed quickly): its services stay down and background starts are refused until it is started on request
+W/droiduin-system: $k not started: it is a bad process
+I/droiduin-system: $k started on request: no longer a bad process
+W/droiduin-system: $k crashed"
+[ "$(grep -e 'crashed' -e 'bad process' "$syslog")" = "$want" ] || cfail "droiduin-system's crash records"
+rm -rf "$crt"
+trap - EXIT
 
 # ---- a bionic executable from the app's native library directory ----
 exe=$root/data/data/com.example.ndk/lib/libndkexec.so

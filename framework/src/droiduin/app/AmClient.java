@@ -94,7 +94,9 @@ public final class AmClient {
     static final int ALARM_SET = 45;
     static final int ALARM_CANCEL = 46;
     static final int NEXT_ALARM_CLOCK = 47;
-    // 48: BOOT_COMPLETED, the system's alone.
+    // 48 to 50: BOOT_COMPLETED, FORCE_STOP, PACKAGE_REPLACED, the system's alone.
+    /** This process is crashing (crates/system/src/broker/am/crashes.rs); one-way. */
+    static final int APP_CRASHED = 51;
 
     // Its calls to an application thread...
     static final int SCHEDULE_START_SERVICE = 1;
@@ -112,6 +114,7 @@ public final class AmClient {
     // ...to a service connection, a registered receiver, a result receiver.
     static final int CONNECTED = 1;
     static final int DISCONNECTED = 2;
+    static final int BINDING_DIED = 3;
     static final int PERFORM_RECEIVE = 1;
     static final int SEND_RESULT = 1;
 

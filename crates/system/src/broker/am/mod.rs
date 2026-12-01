@@ -60,8 +60,9 @@
 //! `activities` (starts and results across apps, binder owners), `background` (which apps
 //! may start activities now), `pending` (`PendingIntent` records), `alarms` (the alarm
 //! manager), `standby` (App Standby and the user's background restriction: which apps'
-//! alarms go off now, and which background starts are refused), `accounts` (the account
-//! manager), `observers` (content observers across apps).
+//! alarms go off now, and which background starts are refused), `crashes` (processes that
+//! keep crashing: no restarts, no background starts), `accounts` (the account manager),
+//! `observers` (content observers across apps).
 
 mod accounts;
 mod activities;
@@ -69,6 +70,7 @@ pub(crate) mod alarms;
 mod background;
 mod broadcasts;
 mod cached;
+mod crashes;
 mod observers;
 mod packages;
 mod pending;
@@ -143,6 +145,9 @@ const SCHEDULE_TIME_ZONE: u32 = 12;
 // ...to a service connection, a registered receiver, a result receiver.
 const CONNECTED: u32 = 1;
 const DISCONNECTED: u32 = 2;
+/// The binding is gone for good (`onBindingDied`): its service's process is a bad one
+/// (`crashes`).
+const BINDING_DIED: u32 = 3;
 const PERFORM_RECEIVE: u32 = 1;
 const SEND_RESULT: u32 = 1;
 
@@ -237,6 +242,8 @@ struct Proc {
     uid: Option<u32>,
     /// Cached (`cached`) until then.
     cached: Option<Instant>,
+    /// It said it is crashing ([`crashes::APP_CRASHED`]): its death is a crash.
+    crashing: bool,
 }
 
 pub(crate) struct Am {
@@ -258,6 +265,7 @@ pub(crate) struct Am {
     standby: standby::Standby,
     time: time::Time,
     accounts: accounts::Accounts,
+    crashes: crashes::Crashes,
     /// When each package's domains were last sent for a check ([`Broker::am_check_links`]).
     link_checks: HashMap<String, Instant>,
     /// Each connection's process as its framework reported it (`background`).
@@ -286,6 +294,7 @@ impl Am {
             standby: standby::Standby::default(),
             time: time::Time::default(),
             accounts: accounts::Accounts::new(),
+            crashes: crashes::Crashes::default(),
             link_checks: HashMap::new(),
             shown: HashMap::new(),
             displays: HashMap::new(),
@@ -464,6 +473,7 @@ impl Broker {
             BOOT_COMPLETED => Some(self.am_boot_completed(&caller)),
             FORCE_STOP => self.am_force_stop(&caller, &mut r),
             PACKAGE_REPLACED => self.am_package_replaced(&caller, &mut r),
+            crashes::APP_CRASHED => self.am_app_crashed(&caller),
             _ => None,
         };
         if oneway {
@@ -642,20 +652,36 @@ impl Broker {
 
     /// Calls the application thread of process `key` now if it is attached, else queues the
     /// call and starts the process in the background.
+    /// A start it makes is one the system makes on its own (`crashes`: a broadcast's).
     fn am_schedule(&mut self, key: &str, out: Outgoing) {
-        self.am_schedule_with(key, out, None);
+        self.am_schedule_with(key, out, None, true);
     }
 
     /// [`Broker::am_schedule`] for connection `caller`: a process it starts gets the caller's
     /// display environment.
+    /// A start it makes is one `caller` asked for (`crashes`).
     fn am_schedule_for(&mut self, key: &str, out: Outgoing, caller: Id) {
         let env = self.am_display_env(caller);
-        self.am_schedule_with(key, out, env);
+        self.am_schedule_with(key, out, env, false);
+    }
+
+    /// [`Broker::am_schedule_for`] for work the system does on its own for `caller` (a
+    /// binding's restart): a start it makes is a background one (`crashes`).
+    fn am_schedule_again(&mut self, key: &str, out: Outgoing, caller: Id) {
+        let env = self.am_display_env(caller);
+        self.am_schedule_with(key, out, env, true);
     }
 
     /// [`Broker::am_schedule`], starting the process with display environment `env` (the
-    /// broker's default when `None`) when it doesn't run.
-    fn am_schedule_with(&mut self, key: &str, out: Outgoing, env: Option<Vec<(String, String)>>) {
+    /// broker's default when `None`) when it doesn't run; `background` for a start nobody
+    /// asked for (`crashes`).
+    fn am_schedule_with(
+        &mut self,
+        key: &str,
+        out: Outgoing,
+        env: Option<Vec<(String, String)>>,
+        background: bool,
+    ) {
         let proc = self.am.procs.entry(key.to_owned()).or_default();
         if let (Some(conn), Some(thread), false) = (proc.conn, proc.thread, proc.detaching) {
             self.am.packages.unstop(key_parts(key).0);
@@ -665,7 +691,7 @@ impl Broker {
         }
         proc.queue.push_back(out);
         if proc.conn.is_none() && proc.deadline.is_none() {
-            self.am_start_process(key, env.as_deref());
+            self.am_start_process(key, env.as_deref(), background);
         }
     }
 
@@ -745,8 +771,13 @@ impl Broker {
 
     /// Starts process `key` in the background (see the module doc), with display environment
     /// `env`, else the broker's default; not for background work of an app whose background
-    /// activity the user restricted (`standby`), whose queued work then fails.
-    fn am_start_process(&mut self, key: &str, env: Option<&[(String, String)]>) {
+    /// activity the user restricted (`standby`), nor, for a start nobody asked for
+    /// (`background`), of a bad process (`crashes`): its queued work then fails.
+    fn am_start_process(&mut self, key: &str, env: Option<&[(String, String)]>, background: bool) {
+        if !self.am_crashes_may_start(key, background) {
+            self.am_fail_queue(key);
+            return;
+        }
         if self.am_background_start_blocked(key) {
             eprintln!(
                 "W/droiduin-system: {key} not started: its background activity is restricted"
@@ -893,6 +924,16 @@ impl Broker {
             return Some(Writer::new().int(RESULT_FAILED).data.clone());
         };
         self.am_hold(node);
+        // A process the broker didn't start (the user launched it, or it attaches to a new
+        // broker); not one attached already, which attaches again.
+        let known = self
+            .am
+            .procs
+            .get(&key)
+            .is_some_and(|p| p.deadline.is_some() || p.conn.is_some());
+        if !known {
+            self.am_crashes_started(&key);
+        }
         let proc = self.am.procs.entry(key.clone()).or_default();
         let old = proc.thread.replace(node);
         proc.conn = Some(caller.conn);
@@ -900,6 +941,7 @@ impl Broker {
         proc.detaching = false;
         proc.idle = false;
         proc.cached = None;
+        proc.crashing = false;
         if let Some(old) = old {
             self.unref(old);
         }
@@ -1092,7 +1134,8 @@ impl Broker {
             p.cached = None;
             // After a granted detach nothing was under way for it, and what came since
             // waits in the queue for the next process; otherwise it died with work.
-            let crashed = !std::mem::take(&mut p.detaching);
+            let died = !std::mem::take(&mut p.detaching);
+            let crashed = std::mem::take(&mut p.crashing);
             let thread = p.thread.take();
             let providers: Vec<Id> = p.providers.drain().map(|(_, n)| n).collect();
             restart = !p.queue.is_empty();
@@ -1102,8 +1145,9 @@ impl Broker {
             for n in providers {
                 self.unref(n);
             }
-            if crashed {
-                self.am_bindings_target_died(key);
+            if died {
+                let bad = crashed && self.am_crashes_died(key);
+                self.am_bindings_target_died(key, bad);
                 self.am_broadcasts_target_died(key);
                 self.am_provider_waits_failed(key);
                 self.am_results_failed(key, Some(conn));
@@ -1123,7 +1167,7 @@ impl Broker {
             && restart
             && self.am.procs.get(key).is_some_and(|p| p.deadline.is_none())
         {
-            self.am_start_process(key, None);
+            self.am_start_process(key, None, true);
         }
         let procs = &mut self.am.procs;
         procs.retain(|_, p| p.conn.is_some() || !p.queue.is_empty() || p.deadline.is_some());
@@ -1163,6 +1207,7 @@ impl Broker {
             return Some(Writer::new().int(RESULT_DENIED).data.clone());
         }
         eprintln!("I/droiduin-system: {package} was force stopped: its alarms go");
+        self.am_crashes_force_stopped(&package);
         self.am_alarms_remove(|a| a.setter_package() == package);
         self.am_pending_cancel_package(&package);
         Some(Writer::new().int(RESULT_OK).data.clone())

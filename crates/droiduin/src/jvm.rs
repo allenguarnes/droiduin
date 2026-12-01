@@ -121,6 +121,11 @@ pub fn create_vm(lib: &Path, opts: &[String]) -> Result<JavaVM> {
         optionString: c"exit".as_ptr().cast_mut(),
         extraInfo: exit_hook as *mut c_void,
     });
+    // Called once a fatal error's report is written, before the VM aborts.
+    raw_opts.push(JavaVMOption {
+        optionString: c"abort".as_ptr().cast_mut(),
+        extraInfo: crate::crash::abort_hook as *mut c_void,
+    });
     let mut init = JavaVMInitArgs {
         version: JNI_VERSION_1_6,
         nOptions: raw_opts.len() as jint,

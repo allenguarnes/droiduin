@@ -34,12 +34,15 @@ public final class BackgroundStarts {
 
     /** Guarded by the class. */
     private static boolean sShown;
+    /** Whether the task was ever shown (guarded by the class). */
+    private static boolean sEverShown;
     private static long sRecentUntil;
 
     private BackgroundStarts() {}
 
     /** The task's window was shown or hidden, or the task started or ended (main thread). */
     static void update(boolean shown) {
+        boolean first;
         synchronized (BackgroundStarts.class) {
             if (shown == sShown) {
                 return;
@@ -48,6 +51,11 @@ public final class BackgroundStarts {
             if (!shown) {
                 sRecentUntil = SystemClock.uptimeMillis() + GRACE_MS;
             }
+            first = shown && !sEverShown;
+            sEverShown |= shown;
+        }
+        if (first) {
+            Processes.shown();
         }
         report(shown ? SHOWN : HIDDEN);
     }

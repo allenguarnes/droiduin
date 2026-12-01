@@ -74,6 +74,11 @@ pub const FORCE_STOP: u32 = 49;
 /// `PACKAGE_REPLACED(package)`: the package was updated (the system's alone, `droiduin
 /// install`): `MY_PACKAGE_REPLACED` goes to its receivers, as Android's; the status.
 pub const PACKAGE_REPLACED: u32 = 50;
+/// `APP_CRASHED()` (one-way): the calling process is crashing (AOSP
+/// `handleApplicationCrash`; its uncaught exception handler, or for a native crash the VM's
+/// abort hook, sends it before the process dies), so its death counts as a crash (the
+/// broker's `crashes`).
+pub const APP_CRASHED: u32 = 51;
 /// `Intent.ACTION_MY_PACKAGE_REPLACED`.
 pub const MY_PACKAGE_REPLACED: &str = "android.intent.action.MY_PACKAGE_REPLACED";
 

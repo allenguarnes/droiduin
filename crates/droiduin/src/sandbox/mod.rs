@@ -180,6 +180,8 @@ pub(crate) struct Setup<'a> {
     pub processes: &'a [String],
     /// The index of the process to start first.
     pub first: usize,
+    /// Whether it starts for another app's component (`run --background`), not for the user.
+    pub background: bool,
     /// The isolated process to start first instead (`run --background --isolated`).
     pub isolated: Option<Isolated>,
     /// The launch socket, which the supervisor serves while no main process runs.
@@ -414,7 +416,7 @@ impl Sandbox {
         let unconfined = |setup: &Setup| {
             supervisor::supervise(
                 setup.processes,
-                setup.first,
+                (setup.first, setup.background),
                 setup.isolated.clone(),
                 Isolation::None,
                 setup.listener,

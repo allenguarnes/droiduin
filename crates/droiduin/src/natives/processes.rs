@@ -1,6 +1,7 @@
 //! `droiduin.app.Processes` natives: the app process's side of the supervisor's channel
 //! (`crate::supervisor`): sending envelopes, signal requests and isolated process starts, and
-//! reading the inbox; and ending the process (`supervisor::exiting`, `supervisor::end`).
+//! reading the inbox; saying it showed a window (`supervisor::shown`); and ending the process
+//! (`supervisor::exiting`, `supervisor::end`).
 
 use std::{ffi::c_void, ptr};
 
@@ -36,6 +37,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 start_isolated as *mut c_void,
             ),
             native("nExiting", "()V", exiting as *mut c_void),
+            native("nShown", "()V", shown as *mut c_void),
             native("nEnd", "(I)V", end as *mut c_void),
         ],
     )
@@ -99,6 +101,11 @@ extern "system" fn start_isolated(
             0
         }
     }
+}
+
+/// Tells the supervisor that this process showed a window (`supervisor::shown`).
+extern "system" fn shown(_: JNIEnv, _: JClass) {
+    let _ = supervisor::shown();
 }
 
 /// Tells the supervisor that this process ends itself (`supervisor::exiting`).

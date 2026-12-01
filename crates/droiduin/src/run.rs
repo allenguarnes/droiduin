@@ -258,9 +258,11 @@ pub fn run(args: &[String]) -> Result<()> {
     // This run's end replaces the last one's record (see `supervisor::finish`).
     let last_exit = prefix.last_exit(&manifest.package);
     let _ = fs::remove_file(&last_exit);
-    // An error report a run that never finished left belongs to no crash of this one.
+    // Error reports a run that never finished left belong to no crash of this one.
     let jvm_error = prefix.jvm_error_file(&manifest.package);
-    let _ = fs::remove_file(&jvm_error);
+    for report in crate::crash::reports(&jvm_error) {
+        let _ = fs::remove_file(report);
+    }
     supervisor::record_exit(supervisor::ExitRecord {
         path: last_exit,
         log: log.then(|| prefix.log_file(&manifest.package)),
@@ -417,6 +419,7 @@ pub fn run(args: &[String]) -> Result<()> {
         headless,
         processes: &processes,
         first: first.unwrap_or(0),
+        background,
         isolated: isolated.filter(|_| background),
         listener: Some(&primary),
         internet: manifest
@@ -500,19 +503,23 @@ pub fn run(args: &[String]) -> Result<()> {
         let tmp = sandbox::paths::android_path(&data_dir.join("cache"));
         opts.push(format!("-Djava.io.tmpdir={}", tmp.display()));
         dirs.tmp = Some(tmp);
-        // The JVM's fatal error report (hs_err), which by default goes to the working
-        // directory, the sandbox's `/`, and is lost with it: in the app's data dir, from
-        // where the run moves it to the logs (`supervisor::finish`). A `-J` option overrides it.
-        opts.push(format!(
-            "-XX:ErrorFile={}",
-            sandbox::paths::android_path(&prefix.jvm_error_file(&manifest.package)).display()
-        ));
     }
     app_env::apply(&dirs, &hidden);
-    app_env::set_command_line(&match supervisor::isolated() {
+    let name = match supervisor::isolated() {
         Some(i) => format!("{}:{}", manifest.package, i.name),
         None => processes[role.index].clone(),
-    });
+    };
+    // A native crash (`crash`): no core dump, and the JVM's fatal error report (hs_err),
+    // which by default goes to the working directory, the sandbox's `/`, and is lost with
+    // it: in the app's data dir, one per process, from where the run moves it to the logs
+    // (`supervisor::finish`); none in an isolated process. `-J` options override both.
+    let report = prefix.jvm_error_file(&manifest.package);
+    let seen = sandbox::paths::android_path(&report);
+    let report = supervisor::isolated()
+        .is_none()
+        .then_some((report.as_path(), seen.as_path()));
+    opts.extend(crate::crash::prepare(&name, report, &vm_args.opts));
+    app_env::set_command_line(&name);
     env::set_current_dir("/")?;
     // Before any driver loads, in this process and its helpers.
     // SAFETY: the process is single-threaded here (no other thread reads the environment).

@@ -811,6 +811,11 @@ public final class Launcher {
                 Log.e("AndroidRuntime", "FATAL EXCEPTION: " + t.getName() + "\nProcess: "
                         + android.os.Process.myProcessName() + ", PID: "
                         + android.os.Process.myPid(), e);
+                // As ActivityManager.handleApplicationCrash: droiduin-system counts the
+                // process's death as a crash.
+                if (android.os.ServiceManager.isConnected()) {
+                    AmClient.post(AmClient.APP_CRASHED, android.os.Parcel.obtain());
+                }
             } catch (Throwable t2) {
                 // Logging must not stop the process from ending.
             } finally {
