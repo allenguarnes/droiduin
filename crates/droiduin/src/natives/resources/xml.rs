@@ -1,7 +1,7 @@
 //! Natives of `android.content.res.XmlBlock.Parser`: an AXML pull parser that
 //! lives in Rust while Java holds its address. Strings cross as pool indices;
-//! Java decodes each index once (`nativeGetString`) and caches it, as AOSP's
-//! `StringBlock` does. Event and error codes follow AOSP
+//! Java decodes each index once per document (`nativeGetString`) into an array of
+//! `nativeGetStringCount` entries its parsers share, as AOSP's `StringBlock` does. Event and error codes follow AOSP
 //! `core/jni/android_util_XmlBlock.cpp`.
 
 use std::ffi::c_void;
@@ -87,6 +87,7 @@ pub(crate) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             m!("nativeDestroyParseState", "(J)V", destroy),
             m!("nativeNext", "(J)I", next),
+            m!("nativeGetStringCount", "(J)I", get_string_count),
             m!("nativeGetNamespace", "(J)I", get_namespace),
             m!("nativeGetName", "(J)I", get_name),
             m!("nativeGetText", "(J)I", get_text),
@@ -316,6 +317,10 @@ extern "system" fn get_style_attribute(_: JNIEnv, _: JClass, h: jlong) -> jint {
 
 extern "system" fn get_source_res_id(_: JNIEnv, _: JClass, h: jlong) -> jint {
     with(h, 0, |s| s.source_resid as jint)
+}
+
+extern "system" fn get_string_count(_: JNIEnv, _: JClass, h: jlong) -> jint {
+    with(h, 0, |s| s.parser().strings().len() as jint)
 }
 
 extern "system" fn get_string(env: JNIEnv, _: JClass, h: jlong, i: jint) -> jstring {

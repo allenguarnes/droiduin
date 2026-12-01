@@ -28,15 +28,20 @@ import java.io.Reader;
 /**
  * Compiled (binary) XML from an APK, or from bytes an app hands over. Droiduin keeps the document and the pull
  * parser in Rust ({@code natives/resources/xml.rs}); a {@link Parser} holds
- * its native parse state and decodes each pool string once.
+ * its native parse state. Pool strings are decoded once per document into an array its parsers
+ * share, as AOSP's {@code StringBlock} cache: the block's, or {@link AssetManager}'s for the XML
+ * files it opens. Writes to that array race benignly (each slot only ever gets equal strings).
  */
 final class XmlBlock {
     /** The compiled XML of {@link #XmlBlock(byte[])}; null for the parser namespace use. */
     private final byte[] mData;
+    /** Decoded pool strings, shared by this block's parsers. */
+    private final String[] mStrings;
     private boolean mOpen = true;
 
     private XmlBlock() {
         mData = null;
+        mStrings = null;
     }
 
     /**
@@ -45,7 +50,9 @@ final class XmlBlock {
      */
     XmlBlock(byte[] data) {
         mData = data.clone();
-        nativeDestroyParseState(nativeCreateParseState(mData)); // rejects what isn't AXML
+        long state = nativeCreateParseState(mData); // rejects what isn't AXML
+        mStrings = new String[nativeGetStringCount(state)];
+        nativeDestroyParseState(state);
     }
 
     /** A new parser over this block's document. */
@@ -54,7 +61,7 @@ final class XmlBlock {
             if (!mOpen) {
                 throw new IllegalStateException("XmlBlock is closed");
             }
-            return new Parser(nativeCreateParseState(mData));
+            return new Parser(nativeCreateParseState(mData), mStrings);
         }
     }
 
@@ -72,17 +79,39 @@ final class XmlBlock {
     /** Reference Error.h BAD_VALUE = -EINVAL. */
     private static final int ERROR_BAD_DOCUMENT = -22;
 
+    /** Frees parse states of parsers dropped without {@link Parser#close}. */
+    private static java.lang.ref.Cleaner sCleaner;
+
+    private static synchronized java.lang.ref.Cleaner cleaner() {
+        if (sCleaner == null) {
+            sCleaner = java.lang.ref.Cleaner.create();
+        }
+        return sCleaner;
+    }
+
     static final class Parser implements XmlResourceParser {
         /** Native parse state; 0 once closed. */
         long mParseState;
-        private String[] mStrings = new String[64];
+        /** Frees the parse state: run by {@link #close}, else by the cleaner once unreachable. */
+        private final java.lang.ref.Cleaner.Cleanable mCleanable;
+        /** The document's decoded pool strings, shared with its other parsers. */
+        private final String[] mStrings;
         private boolean mStarted = false;
         private boolean mDecNextDepth = false;
         private int mDepth = 0;
         private int mEventType = START_DOCUMENT;
 
-        Parser(long parseState) {
+        /** A parser over native parse state {@code parseState}, decoding into {@code strings}
+         * (sized {@link #stringCount}). */
+        Parser(long parseState, String[] strings) {
             mParseState = parseState;
+            mStrings = strings;
+            mCleanable = cleaner().register(this, () -> nativeDestroyParseState(parseState));
+        }
+
+        /** The number of strings in the pool of the document of {@code parseState}. */
+        static int stringCount(long parseState) {
+            return nativeGetStringCount(parseState);
         }
 
         public int getSourceResId() {
@@ -452,15 +481,10 @@ final class XmlBlock {
         public void close() {
             synchronized (this) {
                 if (mParseState != 0) {
-                    nativeDestroyParseState(mParseState);
                     mParseState = 0;
+                    mCleanable.clean();
                 }
             }
-        }
-
-        @SuppressWarnings("deprecation")
-        protected void finalize() throws Throwable {
-            close();
         }
 
         /** String {@code id} of the document's pool, decoded once. */
@@ -470,11 +494,7 @@ final class XmlBlock {
             }
             String[] cache = mStrings;
             if (id >= cache.length) {
-                int n = cache.length;
-                while (n <= id) {
-                    n *= 2;
-                }
-                cache = mStrings = java.util.Arrays.copyOf(cache, n);
+                return nativeGetString(mParseState, id);
             }
             String s = cache[id];
             if (s == null) {
@@ -487,6 +507,7 @@ final class XmlBlock {
     private static native long nativeCreateParseState(byte[] data);
     static native void nativeDestroyParseState(long state);
     static native int nativeNext(long state);
+    private static native int nativeGetStringCount(long state);
     private static native int nativeGetNamespace(long state);
     static native int nativeGetName(long state);
     private static native int nativeGetText(long state);

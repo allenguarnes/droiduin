@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray};
+use jni::objects::{JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JObject};
 use jni::sys::{jboolean, jbyteArray, jint, jlong};
 use skia_safe::codec::codecs::Decoder;
 use skia_safe::codec::{
@@ -30,7 +30,7 @@ use skia_safe::{
     IRect, ISize, Image, ImageInfo, MipmapMode, SamplingOptions, images,
 };
 
-use super::{color_space, ninepatch};
+use super::{color_space, ninepatch, source};
 
 /// `Bitmap.Config` ordinal to Skia color type (AOSP order: ALPHA_8, RGB_565, ARGB_4444,
 /// ARGB_8888, RGBA_F16, HARDWARE, RGBA_1010102). HARDWARE bitmaps are plain N32 here.
@@ -1024,10 +1024,7 @@ pub(super) extern "system" fn compress<'l>(
 
 // ---- JNI: android.graphics.BitmapFactory ----
 
-/// Decodes `data[offset..offset + length]`; 0 (and no exception) if it is not an image or
-/// only bounds were asked. `outInfo` gets `[width, height, opaque, chunk length, origin,
-/// config]`. `reuse` is a handle Java retained for this call (0 for none): the pixels go into
-/// that bitmap and its handle is returned, or 0 if it is too small.
+/// `BitmapFactory.nDecode`: decodes `data[offset..offset + length]`.
 #[allow(clippy::too_many_arguments)]
 pub(super) extern "system" fn decode_byte_array<'l>(
     mut env: JNIEnv<'l>,
@@ -1035,15 +1032,9 @@ pub(super) extern "system" fn decode_byte_array<'l>(
     data: JByteArray<'l>,
     offset: jint,
     length: jint,
-    sample: jint,
-    in_density: jint,
-    target_density: jint,
-    bounds_only: jboolean,
-    mutable: jboolean,
-    rgb565: jboolean,
     color_space: JFloatArray<'l>,
     reuse: jlong,
-    out: JIntArray<'l>,
+    info: JIntArray<'l>,
     out_color_space: JFloatArray<'l>,
 ) -> jlong {
     // SAFETY: Java retained `reuse` for this call.
@@ -1051,31 +1042,130 @@ pub(super) extern "system" fn decode_byte_array<'l>(
     let Ok(n) = usize::try_from(length) else {
         return 0;
     };
-    let mut bytes = vec![0i8; n];
-    if env
-        .get_byte_array_region(&data, offset, &mut bytes)
-        .is_err()
-    {
+    let mut bytes = vec![0u8; n];
+    // SAFETY: `u8` and `i8` have the same layout.
+    let dst = unsafe { &mut *(&mut bytes[..] as *mut [u8] as *mut [i8]) };
+    if env.get_byte_array_region(&data, offset, dst).is_err() {
         return 0;
     }
-    // SAFETY: i8 and u8 have the same layout.
-    let bytes = unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<u8>(), n) };
+    decode_for_java(
+        &mut env,
+        &bytes,
+        &color_space,
+        reused,
+        reuse,
+        &info,
+        &out_color_space,
+    )
+}
+
+/// `BitmapFactory.nDecodeFd`: decodes `fd` from its offset to its end
+/// ([`source::read_rest`]).
+pub(super) extern "system" fn decode_fd<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    fd: JObject<'l>,
+    keep_offset: jboolean,
+    color_space: JFloatArray<'l>,
+    reuse: jlong,
+    info: JIntArray<'l>,
+    out_color_space: JFloatArray<'l>,
+) -> jlong {
+    // SAFETY: Java retained `reuse` for this call.
+    let reused = unsafe { retained(reuse) };
+    let Some(bytes) = source::read_rest(&mut env, &fd, keep_offset != 0) else {
+        return 0;
+    };
+    decode_for_java(
+        &mut env,
+        &bytes,
+        &color_space,
+        reused,
+        reuse,
+        &info,
+        &out_color_space,
+    )
+}
+
+/// `BitmapFactory.nDecodeStream`: decodes the rest of `is`, read through `storage`.
+pub(super) extern "system" fn decode_stream<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    is: JObject<'l>,
+    storage: JByteArray<'l>,
+    color_space: JFloatArray<'l>,
+    reuse: jlong,
+    info: JIntArray<'l>,
+    out_color_space: JFloatArray<'l>,
+) -> jlong {
+    // SAFETY: Java retained `reuse` for this call.
+    let reused = unsafe { retained(reuse) };
+    let Some(bytes) = source::read_stream(&mut env, &is, &storage) else {
+        return 0;
+    };
+    decode_for_java(
+        &mut env,
+        &bytes,
+        &color_space,
+        reused,
+        reuse,
+        &info,
+        &out_color_space,
+    )
+}
+
+/// The shared part of `BitmapFactory`'s natives. `info` holds the request `[inSampleSize,
+/// inDensity, targetDensity, flags]` (flags: 1 bounds only, 2 mutable, 4 RGB_565); 0 (and
+/// no exception) if `bytes` is not an image or only bounds were asked. `info` then gets
+/// `[width, height, opaque, chunk length, origin, config]` (if decoded) and `info[6]` the
+/// sniffed MIME type ([`mime_type`]). `reused` is the bitmap behind `reuse`, a handle Java
+/// retained for this call (0 for none): the pixels go into it and its handle is returned, or
+/// 0 if it is too small.
+fn decode_for_java(
+    env: &mut JNIEnv,
+    bytes: &[u8],
+    color_space: &JFloatArray,
+    reused: Option<Arc<NativeBitmap>>,
+    reuse: jlong,
+    info: &JIntArray,
+    out_color_space: &JFloatArray,
+) -> jlong {
+    let mut request = [0; 4];
+    if env.get_int_array_region(info, 0, &mut request).is_err() {
+        return 0;
+    }
+    let [sample, in_density, target_density, flags] = request;
     let req = Request {
         sample,
         in_density,
         target_density,
-        bounds_only: bounds_only != 0,
-        mutable: mutable != 0,
-        rgb565: rgb565 != 0,
-        color_space: color_space::read(&mut env, &color_space),
+        bounds_only: flags & 1 != 0,
+        mutable: flags & 2 != 0,
+        rgb565: flags & 4 != 0,
+        color_space: color_space::read(env, color_space),
     };
+    let _ = env.set_int_array_region(info, 6, &[mime_type(bytes)]);
     // AOSP sizes the image without looking at the bitmap to reuse.
     let target = reused.as_deref().filter(|_| !req.bounds_only);
     let decoded = decode(bytes, &req, target);
     if let Some(d) = &decoded {
-        color_space::write(&mut env, d.color_space.as_ref(), &out_color_space);
+        color_space::write(env, d.color_space.as_ref(), out_color_space);
     }
-    hand_over_reused(&mut env, decoded, target.map(|b| (b, reuse)), &out)
+    hand_over_reused(env, decoded, target.map(|b| (b, reuse)), info)
+}
+
+/// The index of `data`'s MIME type in `BitmapFactory.MIME_TYPES` (PNG, JPEG, GIF, BMP, ICO,
+/// WebP) from its signature, as AOSP's `getMimeType` names the codec's format; -1 for none.
+fn mime_type(d: &[u8]) -> jint {
+    match d {
+        [0x89, b'P', b'N', _, _, _, _, _, ..] => 0,
+        [0xFF, 0xD8, _, ..] => 1,
+        [b'G', b'I', b'F', _, _, _, ..] => 2,
+        [b'B', b'M', ..] => 3,
+        [0, 0, 1, 0, ..] => 4,
+        [b'R', b'I', _, _, _, _, _, _, b'W', b'E', _, _, ..] => 5,
+        _ => -1,
+    }
 }
 
 /// Writes a decode result to Java: `outInfo`, then the handle (0 for none).

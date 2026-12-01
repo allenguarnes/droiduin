@@ -559,6 +559,32 @@ public class TextTest {
         android.graphics.fonts.Font built = new android.graphics.fonts.Font.Builder(last.getFile())
                 .setTtcIndex(last.getTtcIndex()).build();
         check("system fonts: Font.Builder(file) builds " + last, built.getFile().equals(last.getFile()));
+        // The other sources read natively: a descriptor range and a stream give the same face.
+        byte[] bytes;
+        try {
+            bytes = java.nio.file.Files.readAllBytes(last.getFile().toPath());
+            try (android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(
+                    last.getFile(), android.os.ParcelFileDescriptor.MODE_READ_ONLY)) {
+                android.graphics.fonts.Font range = new android.graphics.fonts.Font.Builder(pfd, 0,
+                        bytes.length).setTtcIndex(last.getTtcIndex()).build();
+                android.graphics.Typeface streamed = android.graphics.Typeface.fromFont(
+                        new java.io.ByteArrayInputStream(bytes), 0, -1, last.getTtcIndex(), null,
+                        -1, -1);
+                check("system fonts: Font.Builder(pfd range) and a stream build " + last,
+                        range.getStyle().equals(built.getStyle())
+                        && streamed.getWeight() == built.getStyle().getWeight());
+            }
+            boolean threw = false;
+            try (android.os.ParcelFileDescriptor pfd = android.os.ParcelFileDescriptor.open(
+                    last.getFile(), android.os.ParcelFileDescriptor.MODE_READ_ONLY)) {
+                new android.graphics.fonts.Font.Builder(pfd, 0, bytes.length + 1).build();
+            } catch (java.io.IOException e) {
+                threw = true;
+            }
+            check("system fonts: Font.Builder past the file's end throws", threw);
+        } catch (java.io.IOException e) {
+            check("system fonts: font sources " + e, false);
+        }
     }
 
     static void dynamicLayout() {

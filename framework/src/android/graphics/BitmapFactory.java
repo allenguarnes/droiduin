@@ -44,7 +44,12 @@ public class BitmapFactory {
         if ((offset | length) < 0 || data.length < offset + length) {
             throw new ArrayIndexOutOfBoundsException();
         }
-        return decode(data, offset, length, null, opts);
+        try {
+            return decode(null, opts, (cs, reuse, info, out) ->
+                    nDecode(data, offset, length, cs, reuse, info, out));
+        } catch (java.io.IOException e) {
+            throw new AssertionError(e); // arrays have no I/O
+        }
     }
 
     public static Bitmap decodeByteArray(byte[] data, int offset, int length) {
@@ -64,9 +69,19 @@ public class BitmapFactory {
         return decodeFile(pathName, null);
     }
 
+    /**
+     * Decodes from {@code fd}'s offset to its end, natively, and leaves the offset where it was
+     * (AOSP {@code nativeDecodeFileDescriptor}); a descriptor that can't seek (a pipe) is read
+     * to its end.
+     */
     public static Bitmap decodeFileDescriptor(java.io.FileDescriptor fd, Rect outPadding,
             Options opts) {
-        return decodeStream(new java.io.FileInputStream(fd), outPadding, opts);
+        try {
+            return decode(outPadding, opts, (cs, reuse, info, out) ->
+                    nDecodeFd(fd, true, cs, reuse, info, out));
+        } catch (java.io.IOException e) {
+            return null;
+        }
     }
 
     public static Bitmap decodeFileDescriptor(java.io.FileDescriptor fd) {
@@ -147,23 +162,45 @@ public class BitmapFactory {
         if (is == null) {
             return null;
         }
-        byte[] data;
+        // The whole stream is read, natively: a plain file stream straight from its
+        // descriptor, any other through a 16 KB buffer (AOSP's size, or inTempStorage), so the
+        // encoded image is never copied into a Java array.
+        Class<?> c = is.getClass();
         try {
-            data = is.readAllBytes();
+            if (c == java.io.FileInputStream.class
+                    || c == android.os.ParcelFileDescriptor.AutoCloseInputStream.class) {
+                java.io.FileDescriptor fd = ((java.io.FileInputStream) is).getFD();
+                return decode(outPadding, opts, (cs, reuse, info, out) ->
+                        nDecodeFd(fd, false, cs, reuse, info, out));
+            }
+            byte[] storage = opts != null && opts.inTempStorage != null
+                    && opts.inTempStorage.length > 0 ? opts.inTempStorage : new byte[16 * 1024];
+            return decode(outPadding, opts, (cs, reuse, info, out) ->
+                    nDecodeStream(is, storage, cs, reuse, info, out));
         } catch (java.io.IOException e) {
             return null;
         }
-        return decode(data, 0, data.length, outPadding, opts);
     }
 
     public static Bitmap decodeStream(java.io.InputStream is) {
         return decodeStream(is, null, null);
     }
 
-    private static Bitmap decode(byte[] data, int offset, int length, Rect outPadding,
-            Options opts) {
+    /** One of the {@code nDecode*} natives, its source bound. */
+    private interface Source {
+        long decode(float[] colorSpace, long reuse, int[] info, float[] outColorSpace)
+                throws java.io.IOException;
+    }
+
+    /** {@code outMimeType} by the code a decode writes to {@code info[6]}. */
+    private static final String[] MIME_TYPES = {
+        "image/png", "image/jpeg", "image/gif", "image/bmp", "image/x-ico", "image/webp",
+    };
+
+    private static Bitmap decode(Rect outPadding, Options opts, Source source)
+            throws java.io.IOException {
         validate(opts);
-        int[] info = new int[6];
+        int[] info = new int[7];
         float[] colorSpace = new float[17];
         boolean bounds = opts != null && opts.inJustDecodeBounds;
         boolean mutable = opts != null && opts.inMutable;
@@ -172,15 +209,17 @@ public class BitmapFactory {
                 ? opts.inBitmap : null;
         boolean scales = scales(opts);
         long retained = reuse != null ? reuse.retainForDecode() : 0;
-        long h = nDecode(data, offset, length, opts != null ? opts.inSampleSize : 1,
-                scales ? opts.inDensity : 0, scales ? opts.inTargetDensity : 0, bounds,
-                reuse != null || mutable,
-                opts != null && opts.inPreferredConfig == Bitmap.Config.RGB_565,
-                opts != null && opts.inPreferredColorSpace != null
+        info[0] = opts != null ? opts.inSampleSize : 1;
+        info[1] = scales ? opts.inDensity : 0;
+        info[2] = scales ? opts.inTargetDensity : 0;
+        info[3] = (bounds ? 1 : 0) | (reuse != null || mutable ? 2 : 0)
+                | (opts != null && opts.inPreferredConfig == Bitmap.Config.RGB_565 ? 4 : 0);
+        info[6] = -1;
+        long h = source.decode(opts != null && opts.inPreferredColorSpace != null
                         ? ((ColorSpace.Rgb) opts.inPreferredColorSpace).nativeForm() : null,
                 retained, info, colorSpace);
         if (opts != null) {
-            opts.outMimeType = mimeType(data, offset, length);
+            opts.outMimeType = info[6] >= 0 ? MIME_TYPES[info[6]] : null;
             if (opts.outMimeType != null) {
                 opts.outWidth = info[0];
                 opts.outHeight = info[1];
@@ -276,29 +315,6 @@ public class BitmapFactory {
                 && opts.inDensity != opts.inScreenDensity;
     }
 
-    private static String mimeType(byte[] d, int off, int len) {
-        if (len >= 8 && (d[off] & 0xFF) == 0x89 && d[off + 1] == 'P' && d[off + 2] == 'N') {
-            return "image/png";
-        }
-        if (len >= 3 && (d[off] & 0xFF) == 0xFF && (d[off + 1] & 0xFF) == 0xD8) {
-            return "image/jpeg";
-        }
-        if (len >= 6 && d[off] == 'G' && d[off + 1] == 'I' && d[off + 2] == 'F') {
-            return "image/gif";
-        }
-        if (len >= 2 && d[off] == 'B' && d[off + 1] == 'M') {
-            return "image/bmp";
-        }
-        if (len >= 4 && d[off] == 0 && d[off + 1] == 0 && d[off + 2] == 1 && d[off + 3] == 0) {
-            return "image/x-ico";
-        }
-        if (len >= 12 && d[off] == 'R' && d[off + 1] == 'I' && d[off + 8] == 'W'
-                && d[off + 9] == 'E') {
-            return "image/webp";
-        }
-        return null;
-    }
-
     public static class Options {
         public android.graphics.Bitmap inBitmap;
         public int inDensity;
@@ -334,18 +350,32 @@ public class BitmapFactory {
     }
 
     /**
-     * Decodes {@code data[offset, offset + length)}, sampled by {@code sample}
-     * ({@code inSampleSize}) and then scaled by {@code targetDensity / inDensity} when both are
-     * non-zero; {@code rgb565} decodes an opaque image to RGB_565. Returns a bitmap handle, or
-     * 0 when the data is not an image or only bounds were asked; {@code outInfo} gets
-     * {@code [width, height, opaque, nine-patch chunk length, EXIF origin, config ordinal]}.
+     * Decodes {@code data[offset, offset + length)}. {@code info} holds the request
+     * {@code [inSampleSize, inDensity, targetDensity, flags]} (flags: 1 bounds only, 2 mutable,
+     * 4 RGB_565 for an opaque image); the image is sampled, then scaled by
+     * {@code targetDensity / inDensity} when both are non-zero. Returns a bitmap handle, or
+     * 0 when the data is not an image or only bounds were asked; {@code info} then gets
+     * {@code [width, height, opaque, nine-patch chunk length, EXIF origin, config ordinal]}
+     * (if decoded), and {@code info[6]} the {@link #MIME_TYPES} index sniffed from the data
+     * (-1 for none).
      * {@code reuse} is a handle from {@code Bitmap.retainForDecode} or 0: the pixels then go
      * into that bitmap's allocation and {@code reuse} is returned, or 0 if they don't fit.
      * {@code colorSpace} is the preferred space's {@code ColorSpace.Rgb.nativeForm} or null;
      * {@code outColorSpace} (17 floats) gets the decoded space for {@code Bitmap.fromNative}.
      */
-    private static native long nDecode(byte[] data, int offset, int length, int sample,
-            int inDensity, int targetDensity, boolean boundsOnly, boolean mutable,
-            boolean rgb565, float[] colorSpace, long reuse, int[] outInfo,
-            float[] outColorSpace);
+    private static native long nDecode(byte[] data, int offset, int length, float[] colorSpace,
+            long reuse, int[] info, float[] outColorSpace);
+
+    /**
+     * {@link #nDecode} of {@code fd} from its offset to its end: a regular file mapped (its
+     * offset then kept with {@code keepOffset}, else moved to the end), anything else read.
+     */
+    private static native long nDecodeFd(java.io.FileDescriptor fd, boolean keepOffset,
+            float[] colorSpace, long reuse, int[] info, float[] outColorSpace)
+            throws java.io.IOException;
+
+    /** {@link #nDecode} of the rest of {@code is}, read through {@code storage}. */
+    private static native long nDecodeStream(java.io.InputStream is, byte[] storage,
+            float[] colorSpace, long reuse, int[] info, float[] outColorSpace)
+            throws java.io.IOException;
 }

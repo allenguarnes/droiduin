@@ -232,8 +232,40 @@ public final class AssetManager implements java.lang.AutoCloseable {
 
     /** Opens compiled XML {@code fileName} from the APK with {@code cookie}. */
     XmlBlock.Parser openXml(int cookie, String fileName, int sourceResId) throws IOException {
-        return new XmlBlock.Parser(nativeOpenXml(handle(), cookie, fileName, sourceResId));
+        long state = nativeOpenXml(handle(), cookie, fileName, sourceResId);
+        XmlKey key = new XmlKey(cookie, fileName);
+        String[] strings;
+        synchronized (mXmlStrings) {
+            strings = mXmlStrings.get(key);
+        }
+        if (strings == null) {
+            strings = new String[XmlBlock.Parser.stringCount(state)];
+            synchronized (mXmlStrings) {
+                String[] raced = mXmlStrings.putIfAbsent(key, strings);
+                if (raced != null) {
+                    strings = raced;
+                }
+            }
+        }
+        return new XmlBlock.Parser(state, strings);
     }
+
+    private record XmlKey(int cookie, String fileName) {}
+
+    /** How many XML files {@link #mXmlStrings} keeps the strings of. */
+    private static final int XML_STRINGS_CACHE_SIZE = 32;
+
+    /**
+     * Decoded pool strings of the XML files opened last, shared by their parsers (AOSP keeps
+     * the last XmlBlocks, and so their strings, in {@code ResourcesImpl}).
+     */
+    private final java.util.LinkedHashMap<XmlKey, String[]> mXmlStrings =
+            new java.util.LinkedHashMap<>(XML_STRINGS_CACHE_SIZE * 2, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<XmlKey, String[]> e) {
+                    return size() > XML_STRINGS_CACHE_SIZE;
+                }
+            };
 
     /**
      * Decodes image file {@code fileName} of the APK with {@code cookie} through the
