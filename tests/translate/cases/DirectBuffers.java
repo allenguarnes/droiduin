@@ -5,7 +5,7 @@
 // back to the JDK's direct buffers, and both halves must agree: the calls keep their
 // receivers (a null one still throws NullPointerException), results and exceptions, on every
 // buffer class the call can name.
-//@runtime DirectBuffers
+//@runtime DirectBuffers android/system/SystemCleaner
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
