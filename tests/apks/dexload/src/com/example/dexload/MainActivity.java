@@ -221,6 +221,26 @@ public class MainActivity extends Activity {
                 + g.greet(new AppGreeter()) + " path="
                 + grown.toString().contains("zip file \"" + jar.getPath() + "\""));
 
+        // Dex bytes added the same way (app protectors that decrypt their dex, through JNI).
+        PathClassLoader memGrown = new PathClassLoader(new File(files, "none.dex").getPath(), app);
+        java.lang.reflect.Method makeMem = pathListClass.getDeclaredMethod(
+                "makeInMemoryDexElements", ByteBuffer[].class, List.class);
+        makeMem.setAccessible(true);
+        ByteBuffer dexBytes = ByteBuffer.wrap(java.nio.file.Files.readAllBytes(dex.toPath()));
+        Object[] memAdded = (Object[]) makeMem.invoke(null, new ByteBuffer[] {dexBytes}, failed);
+        Object memList = pathListField.get(memGrown);
+        Object[] memOld = (Object[]) elementsField.get(memList);
+        Object[] memAll = (Object[]) java.lang.reflect.Array.newInstance(elementClass,
+                memOld.length + memAdded.length);
+        System.arraycopy(memOld, 0, memAll, 0, memOld.length);
+        System.arraycopy(memAdded, 0, memAll, memOld.length, memAdded.length);
+        elementsField.set(memList, memAll);
+        c = memGrown.loadClass(PLUGIN);
+        g = (Greeter) c.getDeclaredConstructor().newInstance();
+        Log.d(TAG, "memoryElements added=" + memAdded.length + " failed=" + failed.size()
+                + " own=" + (c.getClassLoader() == memGrown) + " " + g.greet(new AppGreeter())
+                + " position=" + dexBytes.position());
+
         // Splice a loader in as the app loader's parent.
         java.lang.reflect.Field parentField = ClassLoader.class.getDeclaredField("parent");
         parentField.setAccessible(true);

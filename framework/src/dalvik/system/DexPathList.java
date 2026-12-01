@@ -2,6 +2,8 @@ package dalvik.system;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -9,7 +11,8 @@ import java.util.List;
  * A class loader's code path, with Android's field and method names: app code that adds dex
  * at runtime reflects on them (Meta's dextricks and MultiDex-style loaders read
  * {@code BaseDexClassLoader.pathList}, {@code dexElements} and {@code Element.dexFile}, call
- * {@link #makeDexElements} and replace {@code dexElements}). Classes are looked up through
+ * {@link #makeDexElements} or {@link #makeInMemoryDexElements} and replace
+ * {@code dexElements}). Classes are looked up through
  * {@link #dexElements} on every call, so elements added that way are searched like the
  * loader's own.
  *
@@ -51,6 +54,33 @@ final class DexPathList {
             }
         }
         return elements.toArray(new Element[0]);
+    }
+
+    /**
+     * Elements for dex bytes {@code dexFiles}, one each, translated together (classes of one
+     * may extend another's) with the context loader as parent. If translation fails, there
+     * are none and the error goes to {@code suppressedExceptions}. App protectors call it
+     * (through JNI) to add dex they decrypt to the app's loader.
+     */
+    private static Element[] makeInMemoryDexElements(ByteBuffer[] dexFiles,
+            List<IOException> suppressedExceptions) {
+        ClassLoader parent = Thread.currentThread().getContextClassLoader();
+        File jar;
+        ClassJar classes;
+        try {
+            jar = DexTranslator.translate(null, BaseDexClassLoader.bytes(dexFiles),
+                    parent != null ? parent : BaseDexClassLoader.BOOT);
+            classes = new ClassJar(jar, false);
+        } catch (IOException e) {
+            suppressedExceptions.add(e);
+            return new Element[0];
+        }
+        ProtectionDomain domain = BaseDexClassLoader.domain(jar);
+        Element[] elements = new Element[dexFiles.length];
+        for (int i = 0; i < elements.length; i++) {
+            elements[i] = new Element(new DexFile(null, i, classes, jar, domain));
+        }
+        return elements;
     }
 
     /** Class {@code name} (binary) from the first element that has it, or null. */
