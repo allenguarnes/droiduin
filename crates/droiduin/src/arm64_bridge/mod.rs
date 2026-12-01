@@ -7,9 +7,9 @@
 //! gets here: which libraries an install extracts decides it
 //! ([`crate::install::extract_native_libs`], by `crate::native_libs::plan`), and the library
 //! dir's stamp records it: the app's `arm64-v8a` libraries alone when it has none for the
-//! device's ([`STAMP`]), or the device's with only the arm64 ones the device's set lacks, in
-//! `lib/arm64/` ([`HYBRID_STAMP`], [`HYBRID_DIR`]: those load through the bridge, the others
-//! natively). Only such an app's sandbox shows the component and the guest system
+//! device's ([`STAMP`]), or the device's with only the arm64 ones the device's set lacks
+//! ([`HYBRID_STAMP`]: those load through the bridge, the others natively). Either way they are
+//! in `lib/arm64/` ([`ISA`]), as Android keeps an app's `arm64-v8a` libraries. Only such an app's sandbox shows the component and the guest system
 //! ([`for_app`], [`system_binds`]), only its process looks at what a library file is
 //! ([`enable`], [`is_guest`]), and the runtime is loaded into a process when it first loads an
 //! arm64 library ([`load`]), never before.
@@ -93,12 +93,9 @@ pub(crate) const ABI: &str = "arm64-v8a";
 const SWITCH: &str = "DROIDUIN_ARM64_BRIDGE";
 
 /// The first lines of a library dir's stamp when its libraries are [`ABI`]'s, or the device's
-/// with the [`ABI`] ones the device's set lacks in [`HYBRID_DIR`].
-pub(crate) use prefix::native_code::{BRIDGED_STAMP as STAMP, HYBRID_STAMP};
-
-/// Where a hybrid app's arm64 libraries are, in its library dir: Android's name for the
-/// instruction set's library dir.
-pub(crate) const HYBRID_DIR: &str = "arm64";
+/// with the [`ABI`] ones the device's set lacks; and [`ABI`]'s instruction set, the dir in
+/// the app's `lib/` of those libraries.
+pub(crate) use prefix::native_code::{ARM64_ISA as ISA, BRIDGED_STAMP as STAMP, HYBRID_STAMP};
 
 /// Why an app installed to use the bridge doesn't start without it.
 pub(crate) const UNAVAILABLE: &str = "the app has native code for ARM (arm64-v8a) that runs \

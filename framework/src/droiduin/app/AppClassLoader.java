@@ -13,12 +13,13 @@ import java.io.File;
  * path is the APK: {@code getResource("migrations/09.sql")},
  * {@code META-INF/services/*} for {@link java.util.ServiceLoader},
  * {@code kotlin/*.kotlin_builtins}, {@code AndroidManifest.xml} (whose URL names the APK).
- * The dex files, {@code resources.arsc} and {@code res/} are left out. Native libraries are found in the app's {@code lib} directory.
+ * The dex files, {@code resources.arsc} and {@code res/} are left out. Native libraries are found in the app's
+ * {@code nativeLibraryDir} ({@code /data/app/<pkg>/lib/x86_64}), which the launcher names in
+ * the {@code droiduin.native_lib_dir} system property.
  */
 public final class AppClassLoader extends dalvik.system.PathClassLoader {
     public AppClassLoader(String packageName, File jar, File apk, ClassLoader parent) {
-        this(packageName, jar, apk, new File(
-                android.os.Environment.appDataDirectory(packageName), "lib").getPath(), parent);
+        this(packageName, jar, apk, System.getProperty("droiduin.native_lib_dir"), parent);
     }
 
     /** Another package's loader, its native libraries in {@code libraryDir}. */

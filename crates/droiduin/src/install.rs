@@ -5,9 +5,9 @@
 //! confined process of their own (`crate::icons`), creates
 //! `data/data/<pkg>/`, records the package in `data/system/packages.list`, and writes the
 //! desktop entry and icons (see `desktop`). The APK's native libraries for our ABI are
-//! extracted to `data/app/<pkg>/lib/`, which `data/data/<pkg>/lib` links to (as on Android,
-//! where it is the app's `nativeLibraryDir`); APKs with native libraries for other ABIs only
-//! are refused, as Android refuses them (`INSTALL_FAILED_NO_MATCHING_ABIS`), and so are those
+//! extracted to `data/app/<pkg>/lib/<isa>/` (Android's layout, `prefix::native_code`), the
+//! app's `nativeLibraryDir`, which `data/data/<pkg>/lib` links to; APKs with native libraries
+//! for other ABIs only are refused, as Android refuses them (`INSTALL_FAILED_NO_MATCHING_ABIS`), and so are those
 //! whose libraries for our ABI are incomplete (`crate::native_libs`). Installing a
 //! package again upgrades it in place: its data dir is kept, and the translation and AOT
 //! cache are redone if the dex changed.
@@ -74,6 +74,7 @@ use std::{
 
 use prefix::{
     Prefix,
+    native_code::{self, NativeCode},
     packages::{self, Package},
 };
 
@@ -217,7 +218,7 @@ pub fn install(args: &[String]) -> Result<()> {
     };
     let data_dir = prefix.data_dir(package);
     fs::create_dir_all(&data_dir)?;
-    link_lib_dir(&app_dir.join("lib"), &data_dir)?;
+    link_lib_dir(&app_dir, &data_dir)?;
 
     if vm_args.framework.is_some() && prefix.framework_dir(None).is_err() {
         eprintln!(
@@ -882,18 +883,27 @@ pub fn list(args: &[String]) -> Result<()> {
 }
 
 /// Extracts `lib/<ABI>/*.so` ([`crate::device::ABI`]) of the APK and its installed splits
-/// ([`crate::apk_set::app_apks`]: an ABI split carries them) to `app_dir/lib/` unless they
-/// are current (a `.stamp` of their APKs, names, sizes and CRCs; a later APK's library
-/// replaces an earlier one's of the same name). [`link_lib_dir`] links the data dir to them.
+/// ([`crate::apk_set::app_apks`]: an ABI split carries them) to `app_dir/lib/<isa>/`
+/// ([`crate::device::ISA`], `prefix::native_code`) unless they are current (`lib/.stamp`, of
+/// their APKs, names, sizes and CRCs; a later APK's library replaces an earlier one's of the
+/// same name). [`link_lib_dir`] links the data dir to them. What an earlier version extracted
+/// straight into `lib/` moves into place first (`prefix::native_code::migrate_flat`), its
+/// stamp still current; if that fails, the libraries are extracted again.
 ///
 /// With ARM translation usable (`crate::arm64_bridge`) and `arm64-v8a` libraries this
 /// device's set lacks, [`crate::native_libs::plan`] decides: the arm64 libraries instead, or
-/// this device's with the missing arm64 ones in `lib/arm64/`. The stamp's first line then
-/// says which, and its lines list the arm64 libraries too (`arm64-v8a/<file>`).
+/// this device's with the missing arm64 ones; either way the arm64 ones go to `lib/arm64/`.
+/// The stamp's first line then says which, and its lines list the arm64 libraries too
+/// (`arm64-v8a/<file>`).
 pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
-    use crate::arm64_bridge::{self as bridge, HYBRID_DIR, HYBRID_STAMP, STAMP};
+    use crate::arm64_bridge::{self as bridge, HYBRID_STAMP, ISA as ARM64_ISA, STAMP};
     use crate::native_libs::Plan;
     use std::collections::BTreeSet;
+    let dir = app_dir.join(native_code::LIB_ROOT);
+    if let Err(e) = native_code::migrate_flat(app_dir, crate::device::ISA) {
+        eprintln!("W/droiduin: native libraries not moved, extracting them again: {e}");
+        remove_dir(&dir)?;
+    }
     let apks = app_apks(apk)?;
     let mut zips = Vec::with_capacity(apks.len());
     // Every library of every APK first: which ABI's are taken depends on all of them.
@@ -955,8 +965,7 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
             crate::device::ABI
         );
     }
-    let dir = app_dir.join("lib");
-    let stamp_path = dir.join(".stamp");
+    let stamp_path = app_dir.join(native_code::STAMP);
     let old = fs::read_to_string(&stamp_path).ok();
     // The old stamp's first line, when it says the bridge is used, and the rest.
     let (old_plan, old_inputs) = match old.as_deref() {
@@ -983,11 +992,12 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     // (APK, zip index, path under lib/)
     let taken: Vec<(usize, usize, PathBuf)> = (inputs.into_iter())
         .filter_map(|(a, i, file, is_arm)| match (&plan, is_arm) {
-            (Plan::Native | Plan::Hybrid(_), false) | (Plan::Bridged, true) => {
-                Some((a, i, PathBuf::from(file)))
+            (Plan::Native | Plan::Hybrid(_), false) => {
+                Some((a, i, Path::new(crate::device::ISA).join(file)))
             }
+            (Plan::Bridged, true) => Some((a, i, Path::new(ARM64_ISA).join(file))),
             (Plan::Hybrid(arm), true) if arm.contains(&file) => {
-                Some((a, i, Path::new(HYBRID_DIR).join(file)))
+                Some((a, i, Path::new(ARM64_ISA).join(file)))
             }
             _ => None,
         })
@@ -1026,19 +1036,53 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Makes `data_dir/lib` a symlink to `lib`, unless something else is there already. The link
-/// is relative (`../../app/<pkg>/lib`), so it leads to the same dir on the host and at the
-/// app's Android paths (`/data/user/0/<pkg>/lib`, `crate::sandbox::paths`); an absolute link
-/// to `lib`, as earlier versions made, is replaced.
-pub(crate) fn link_lib_dir(lib: &Path, data_dir: &Path) -> Result<()> {
+/// Moves the native libraries an earlier version extracted straight into the `lib/` of the
+/// installed `package` into Android's layout (`prefix::native_code::migrate_flat`) and links
+/// its data dir to them, at `setup`: other apps load a package's libraries from its
+/// `nativeLibraryDir` before it runs again. A running app's libraries move at its next run
+/// ([`extract_native_libs`]), which also extracts them again if this fails.
+pub(crate) fn migrate_native_libs(prefix: &Prefix, package: &str) {
+    if prefix.running(package) {
+        return;
+    }
+    let app_dir = prefix.app_dir(package);
+    let moved = || -> Result<()> {
+        if native_code::migrate_flat(&app_dir, crate::device::ISA)? {
+            link_lib_dir(&app_dir, &prefix.data_dir(package))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = moved() {
+        eprintln!("droiduin: the native libraries of {package} were not moved: {e}");
+    }
+}
+
+/// The app's `nativeLibraryDir`: the dir in its `lib/` of the libraries its processes load,
+/// `arm64` when the arm64 bridge runs all its native code, else this device's
+/// (`prefix::native_code`). It may not exist (no native code).
+pub(crate) fn native_library_dir(app_dir: &Path) -> PathBuf {
+    let isa = NativeCode::installed(app_dir).instruction_set(crate::device::ISA);
+    app_dir.join(native_code::LIB_ROOT).join(isa)
+}
+
+/// Makes `data_dir/lib` a symlink to the app's [`native_library_dir`], unless something else
+/// is there already, as installd links it to the `nativeLibraryDir` (Android makes it only
+/// for 32-bit apps, `AppDataHelper`; this keeps it for apps that name it). The link is
+/// relative (`../../app/<pkg>/lib/x86_64`), so it leads to the same dir on the host and at
+/// the app's Android paths (`/data/user/0/<pkg>/lib`, `crate::sandbox::paths`). A link into
+/// the app's `lib/` elsewhere (absolute, or to `lib/` itself, as earlier versions made, or to
+/// another instruction set's dir) is replaced.
+pub(crate) fn link_lib_dir(app_dir: &Path, data_dir: &Path) -> Result<()> {
     let link = data_dir.join("lib");
+    let lib = native_library_dir(app_dir);
     if !lib.is_dir() {
         return Ok(());
     }
-    let target = relative_to(data_dir, lib);
+    let root = app_dir.join(native_code::LIB_ROOT);
+    let target = relative_to(data_dir, &lib);
     match fs::read_link(&link) {
         Ok(old) if old == target => {}
-        Ok(old) if old == lib => {
+        Ok(old) if old.starts_with(&root) || old.starts_with(relative_to(data_dir, &root)) => {
             let tmp = data_dir.join(".lib.new");
             let _ = fs::remove_file(&tmp);
             std::os::unix::fs::symlink(&target, &tmp)?;
@@ -1090,5 +1134,40 @@ mod tests {
             Path::new("../../app/a.b/lib")
         );
         assert_eq!(rel("/x/y", "/z/lib"), Path::new("/z/lib"));
+    }
+
+    #[test]
+    fn the_data_dirs_lib_link_leads_to_the_native_library_dir() {
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/droiduin-tests/lib-link");
+        let _ = fs::remove_dir_all(&root);
+        let (app, data) = (root.join("data/app/a.b"), root.join("data/data/a.b"));
+        let isa = crate::device::ISA;
+        fs::create_dir_all(app.join("lib").join(isa)).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let want = PathBuf::from(format!("../../app/a.b/lib/{isa}"));
+        // What earlier versions made: to `lib/` itself, relative or absolute.
+        for old in [PathBuf::from("../../app/a.b/lib"), app.join("lib")] {
+            let _ = fs::remove_file(data.join("lib"));
+            std::os::unix::fs::symlink(&old, data.join("lib")).unwrap();
+            link_lib_dir(&app, &data).unwrap();
+            assert_eq!(fs::read_link(data.join("lib")).unwrap(), want);
+        }
+        // A link of the app's own elsewhere stays.
+        fs::remove_file(data.join("lib")).unwrap();
+        std::os::unix::fs::symlink("/elsewhere", data.join("lib")).unwrap();
+        link_lib_dir(&app, &data).unwrap();
+        assert_eq!(
+            fs::read_link(data.join("lib")).unwrap(),
+            Path::new("/elsewhere")
+        );
+        // A bridged app's leads to `arm64/`.
+        fs::write(app.join(native_code::STAMP), native_code::BRIDGED_STAMP).unwrap();
+        fs::create_dir_all(app.join("lib/arm64")).unwrap();
+        fs::remove_file(data.join("lib")).unwrap();
+        link_lib_dir(&app, &data).unwrap();
+        let arm = Path::new("../../app/a.b/lib/arm64");
+        assert_eq!(fs::read_link(data.join("lib")).unwrap(), arm);
+        assert_eq!(native_library_dir(&app), app.join("lib/arm64"));
     }
 }

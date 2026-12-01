@@ -152,10 +152,9 @@ final class PackageRecord {
             if (kind == Kind.INSTALLED) {
                 mApp.uid = InstalledPackages.uid(packageName);
             }
-            if (kind == Kind.INSTALLED || kind == Kind.ARCHIVE) {
-                mApp.nativeLibraryDir = kind == Kind.INSTALLED
-                        ? new File(new File(resources.apkPath()).getParentFile(), "lib").getPath()
-                        : null;
+            if (kind == Kind.ARCHIVE) {
+                // Nothing extracted: Android reports none for an APK file either.
+                mApp.nativeLibraryDir = mApp.nativeLibraryRootDir = null;
             }
         }
         return mApp;
