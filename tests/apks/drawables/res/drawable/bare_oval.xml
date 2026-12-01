@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An oval with no fill color: it draws only once tinted (Spotify's play button circle). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval" />

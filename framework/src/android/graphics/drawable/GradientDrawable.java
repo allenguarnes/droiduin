@@ -213,6 +213,11 @@ public class GradientDrawable extends Drawable {
         } else {
             mFillPaint.setAlpha(currFillAlpha);
             mFillPaint.setColorFilter(colorFilter);
+            // A shape without a solid color fills opaque under a filter (a tint): the filter
+            // gives it its color.
+            if (colorFilter != null && st.mSolidColors == null) {
+                mFillPaint.setColor(mAlpha << 24);
+            }
             if (haveStroke) {
                 mStrokePaint.setAlpha(currStrokeAlpha);
                 mStrokePaint.setColorFilter(colorFilter);

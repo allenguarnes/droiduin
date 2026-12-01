@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A tint whose colors are theme attributes (TintTheme). -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true" android:color="?attr/tintPressed" />
+    <item android:color="?attr/tintNormal" />
+</selector>

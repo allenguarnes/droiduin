@@ -3,4 +3,10 @@
     <color name="pressed">#FFFF0000</color>
     <color name="blue">#FF0000FF</color>
     <attr name="unsetColor" format="color" />
+    <attr name="tintNormal" format="color" />
+    <attr name="tintPressed" format="color" />
+    <style name="TintTheme">
+        <item name="tintNormal">#FF1ED760</item>
+        <item name="tintPressed">#FF0000FF</item>
+    </style>
 </resources>
