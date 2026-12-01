@@ -32,13 +32,14 @@ import java.util.function.Consumer;
  * nothing else.
  *
  * <p>One binding serves the process's sessions; it ends {@link #UNBIND_DELAY_MS} after the
- * last session (AOSP's system unbinds the service once idle). Calls made before the binding
+ * last session, as AOSP's system unbinds the service once idle
+ * ({@code RemoteFillService.TIMEOUT_IDLE_BIND_MILLIS}). Calls made before the binding
  * connects wait for it, in order. Main thread only.
  */
 public final class ClientSession {
     private static final String TAG = "AutofillManager";
-    /** How long an idle binding lasts after its last session. */
-    private static final long UNBIND_DELAY_MS = 10_000;
+    /** How long an idle binding lasts after its last session (AOSP's 5 s). */
+    private static final long UNBIND_DELAY_MS = 5_000;
 
     /** What the host tells the app, on the main thread. */
     public interface Listener {

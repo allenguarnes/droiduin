@@ -540,6 +540,24 @@ public final class Services {
         s.onDestroy();
     }
 
+    /**
+     * The component {@code service} runs as: its manifest name, which an
+     * {@code AppComponentFactory} may have instantiated as another class (Bitwarden's
+     * {@code .Autofill.AutofillService} is a {@code BitwardenAutofillService}), as AOSP's
+     * {@code Service.getClassName()} keeps it. Its own class when it is not one of this
+     * process's services (a job service).
+     */
+    public static ComponentName component(Service service) {
+        synchronized (sLock) {
+            for (Record r : sRecords.values()) {
+                if (r.service == service) {
+                    return r.name;
+                }
+            }
+        }
+        return new ComponentName(service, service.getClass());
+    }
+
     /** {@code startForeground}/{@code stopForeground} of {@code service}. */
     public static void foreground(Service service, boolean on) {
         synchronized (sLock) {

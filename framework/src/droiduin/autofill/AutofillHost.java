@@ -64,7 +64,7 @@ public final class AutofillHost extends Binder {
             public void onServiceDisconnected(ComponentName name) {}
         };
         service.bindService(new android.content.Intent(Wire.SERVICE_INTERFACE)
-                .setClass(service, service.getClass()), mHold,
+                .setComponent(droiduin.app.Services.component(service)), mHold,
                 android.content.Context.BIND_AUTO_CREATE);
     }
 
@@ -105,7 +105,7 @@ public final class AutofillHost extends Binder {
         String s = droiduin.settings.SystemSettings.get(droiduin.settings.SystemSettings.SECURE,
                 "autofill_service");
         ComponentName c = s == null ? null : ComponentName.unflattenFromString(s);
-        return c != null && c.equals(new ComponentName(service, service.getClass()));
+        return c != null && c.equals(droiduin.app.Services.component(service));
     }
 
     @Override
