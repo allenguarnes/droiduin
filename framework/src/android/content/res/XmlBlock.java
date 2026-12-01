@@ -79,9 +79,21 @@ final class XmlBlock {
     /** Reference Error.h BAD_VALUE = -EINVAL. */
     private static final int ERROR_BAD_DOCUMENT = -22;
 
+    /** Frees parse states of parsers dropped without {@link Parser#close}. */
+    private static java.lang.ref.Cleaner sCleaner;
+
+    private static synchronized java.lang.ref.Cleaner cleaner() {
+        if (sCleaner == null) {
+            sCleaner = java.lang.ref.Cleaner.create();
+        }
+        return sCleaner;
+    }
+
     static final class Parser implements XmlResourceParser {
         /** Native parse state; 0 once closed. */
         long mParseState;
+        /** Frees the parse state: run by {@link #close}, else by the cleaner once unreachable. */
+        private final java.lang.ref.Cleaner.Cleanable mCleanable;
         /** The document's decoded pool strings, shared with its other parsers. */
         private final String[] mStrings;
         private boolean mStarted = false;
@@ -94,6 +106,7 @@ final class XmlBlock {
         Parser(long parseState, String[] strings) {
             mParseState = parseState;
             mStrings = strings;
+            mCleanable = cleaner().register(this, () -> nativeDestroyParseState(parseState));
         }
 
         /** The number of strings in the pool of the document of {@code parseState}. */
@@ -468,15 +481,10 @@ final class XmlBlock {
         public void close() {
             synchronized (this) {
                 if (mParseState != 0) {
-                    nativeDestroyParseState(mParseState);
                     mParseState = 0;
+                    mCleanable.clean();
                 }
             }
-        }
-
-        @SuppressWarnings("deprecation")
-        protected void finalize() throws Throwable {
-            close();
         }
 
         /** String {@code id} of the document's pool, decoded once. */
