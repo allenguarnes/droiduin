@@ -1566,6 +1566,17 @@ fn set_alarm(
     am_call(b, app, system::am::ALARM_SET, &objects, &d.0).0
 }
 
+/// `app`'s process reports its window `shown` or hidden (`VISIBILITY`).
+fn visibility(b: &mut Broker, app: &App, shown: bool) {
+    let h = Header {
+        kind: protocol::TRANSACT,
+        code: system::am::VISIBILITY,
+        flags: protocol::FLAG_ONEWAY,
+        ..Header::default()
+    };
+    pump(b, app, h, &[], &Data::default().int(i32::from(shown)).0);
+}
+
 fn cancel_alarm(b: &mut Broker, app: &App, token: u32) -> i32 {
     am_call(
         b,
@@ -1622,6 +1633,8 @@ fn due_alarms_send_their_record_to_the_creators_process() {
     b.am.install(vec![("com.c", 10_001, system::index::Index::default())]);
     let creator = app(&mut b, 10_001, "com.c");
     attach(&mut b, &creator, 77);
+    // In use: App Standby lets every alarm go off (an app never used gets none).
+    visibility(&mut b, &creator, true);
     let (_, once) = register(&mut b, &creator, "A", 0, b"");
     let (_, every) = register(&mut b, &creator, "B", 0, b"");
     assert_eq!(set_alarm(&mut b, &creator, once, (ELAPSED, 0, 0), None), 0);
@@ -1699,6 +1712,59 @@ fn only_the_system_says_the_session_started() {
         am_call(&mut b, &system, system::am::BOOT_COMPLETED, &[], &[]).0,
         0
     );
+}
+
+#[test]
+fn a_restricted_app_is_not_started_for_its_alarm_until_it_is_used() {
+    // com.c's background activity is restricted (the hub's switch).
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+        .join("target/bt")
+        .join(format!("{}-restricted", std::process::id()));
+    let permissions = root.join("data/system/permissions.toml");
+    std::fs::create_dir_all(permissions.parent().unwrap()).unwrap();
+    std::fs::write(
+        &permissions,
+        "[app.\"com.c\"]\nbackground = \"restricted\"\n",
+    )
+    .unwrap();
+    // `true` stands in for droiduin: a start the broker makes leaves a deadline.
+    let mut b = Broker::new(
+        epoll::create(epoll::CreateFlags::CLOEXEC).unwrap(),
+        Some(prefix::Prefix { root: root.clone() }),
+        Some("true".into()),
+    );
+    let creator = app(&mut b, 10_001, "com.c");
+    let (_, token) = register(&mut b, &creator, "A", 0, b"");
+    assert_eq!(set_alarm(&mut b, &creator, token, (ELAPSED, 0, 0), None), 0);
+    b.alarms_due();
+    assert!(b.deadline().is_none(), "nothing started");
+    // Its broadcast PendingIntent, sent, doesn't start it either (the send succeeds).
+    let send = Data::default()
+        .int(0)
+        .int(0)
+        .string(None)
+        .int(-1)
+        .int(0)
+        .int(0)
+        .int(0)
+        .int(0);
+    let sent = am_call(
+        &mut b,
+        &creator,
+        am::PENDING_SEND,
+        &[handle(token)],
+        &send.0,
+    );
+    assert_eq!(sent.0, 0);
+    assert!(b.deadline().is_none(), "nothing started");
+    // Opened, its alarm goes off: its process starts for it.
+    visibility(&mut b, &creator, true);
+    b.alarms_due();
+    assert!(b.deadline().is_some(), "started for the alarm");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

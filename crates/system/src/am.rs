@@ -55,7 +55,9 @@ pub const REGISTER_OBSERVER: u32 = 42;
 pub const UNREGISTER_OBSERVER: u32 = 43;
 pub const NOTIFY_CHANGE: u32 = 44;
 /// The alarm manager (the broker's `alarms`): `ALARM_SET(operation, type, triggerAtMillis,
-/// intervalMillis, isAlarmClock, [showIntent])` and `ALARM_CANCEL(operation)` (null: all the
+/// intervalMillis, isAlarmClock, [showIntent], windowMillis, flags)` (the window as
+/// `AlarmManager`'s `setImpl` passes it: 0 exact, -1 heuristic, else its length; the
+/// `AlarmManager.FLAG_*`; both missing from an older framework: exact) and `ALARM_CANCEL(operation)` (null: all the
 /// caller's), answered with a status; `NEXT_ALARM_CLOCK()`, answered with 1, the trigger time and the show intent (or
 /// 0 for none).
 pub const ALARM_SET: u32 = 45;

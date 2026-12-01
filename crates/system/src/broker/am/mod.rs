@@ -59,7 +59,9 @@
 //! receivers, ordered results), `providers` (content providers and URI grants),
 //! `activities` (starts and results across apps, binder owners), `background` (which apps
 //! may start activities now), `pending` (`PendingIntent` records), `alarms` (the alarm
-//! manager), `accounts` (the account manager), `observers` (content observers across apps).
+//! manager), `standby` (App Standby and the user's background restriction: which apps'
+//! alarms go off now, and which background starts are refused), `accounts` (the account
+//! manager), `observers` (content observers across apps).
 
 mod accounts;
 mod activities;
@@ -72,6 +74,7 @@ mod packages;
 mod pending;
 mod providers;
 mod services;
+mod standby;
 pub(crate) mod time;
 
 use std::{
@@ -252,6 +255,7 @@ pub(crate) struct Am {
     results: Table<activities::ResultTo>,
     pending: Table<pending::Record>,
     alarms: alarms::Alarms,
+    standby: standby::Standby,
     time: time::Time,
     accounts: accounts::Accounts,
     /// When each package's domains were last sent for a check ([`Broker::am_check_links`]).
@@ -279,6 +283,7 @@ impl Am {
             results: Table::new(),
             pending: Table::new(),
             alarms: alarms::Alarms::default(),
+            standby: standby::Standby::default(),
             time: time::Time::default(),
             accounts: accounts::Accounts::new(),
             link_checks: HashMap::new(),
@@ -728,8 +733,16 @@ impl Broker {
     }
 
     /// Starts process `key` in the background (see the module doc), with display environment
-    /// `env`, else the broker's default.
+    /// `env`, else the broker's default; not for background work of an app whose background
+    /// activity the user restricted (`standby`), whose queued work then fails.
     fn am_start_process(&mut self, key: &str, env: Option<&[(String, String)]>) {
+        if self.am_background_start_blocked(key) {
+            eprintln!(
+                "W/droiduin-system: {key} not started: its background activity is restricted"
+            );
+            self.am_fail_queue(key);
+            return;
+        }
         let (package, process) = key_parts(key);
         let isolated = match isolated_parts(key) {
             Some((class, instance)) => {

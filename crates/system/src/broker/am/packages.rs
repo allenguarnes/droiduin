@@ -52,6 +52,11 @@ impl Package {
         !permissions::registration_rank(&self.name, self.installer.as_deref(), self.uid).0
     }
 
+    /// When it was last installed (Unix ms; 0: unknown).
+    pub fn install_time_ms(&self) -> u64 {
+        self.install_time_ms
+    }
+
     /// A package given whole (tests).
     #[cfg(test)]
     pub fn of(name: &str, uid: u32, index: Index, signers: &[&str]) -> Package {
