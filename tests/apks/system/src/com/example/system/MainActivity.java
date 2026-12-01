@@ -892,9 +892,12 @@ public class MainActivity extends Activity {
                 android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED, 0);
         String slashed;
         try {
+            // An app class and a framework one (the Games SDK's loadClass helper asks for
+            // dalvik/system/PathClassLoader this way).
             slashed = String.valueOf(getClassLoader().loadClass("com/example/system/Keys")
-                    == Keys.class);
-        } catch (ClassNotFoundException e) {
+                    == Keys.class) + "," + (getClassLoader().loadClass(
+                    "dalvik/system/PathClassLoader") == dalvik.system.PathClassLoader.class);
+        } catch (ClassNotFoundException | LinkageError e) {
             slashed = e.toString();
         }
         Activity.ScreenCaptureCallback capture = () -> { };
