@@ -296,6 +296,10 @@ if [ -n "$(ip -4 route show default)" ]; then
 else
     l=lo m=lo route= link=none
 fi
+# The host's wireless devices are hidden (an empty listing); a host with none has no
+# /sys/class/ieee80211 at all (sysfs takes no made-up directory), so the app gets ENOENT.
+phys=
+[ -d /sys/class/ieee80211 ] || phys=E2
 check "network interfaces" "D/Sandbox: net NetworkInterface=$m
 D/Sandbox: net NetworkInterface thread=$m
 D/Sandbox: net ifaddrs=$m
@@ -304,7 +308,7 @@ D/Sandbox: net ifconf=$m
 D/Sandbox: net netlink=$m
 D/Sandbox: net /sys/class/net=$l
 D/Sandbox: net /sys/devices/virtual/net=$l
-D/Sandbox: net /sys/class/ieee80211=
+D/Sandbox: net /sys/class/ieee80211=$phys
 D/Sandbox: net /proc/sys/net/ipv4/conf=all,default,$l
 D/Sandbox: net java /sys/class/net=$l
 D/Sandbox: net /proc/net/dev=$l
