@@ -24,6 +24,8 @@ use crate::{Error, Result};
 const CRITICAL_NATIVE: &str = "Ldalvik/annotation/optimization/CriticalNative;";
 const CRITICAL_NATIVE_MARK: &str = "Ldroiduin/runtime/CriticalNative;";
 
+const RETENTION: &str = "Ljava/lang/annotation/Retention;";
+
 /// Annotation visibilities in dex `annotation_item`.
 const VISIBILITY_BUILD: u8 = 0;
 const VISIBILITY_RUNTIME: u8 = 1;
@@ -80,6 +82,27 @@ pub(crate) fn class_file(t: &Translator, def: &ClassDef) -> Result<ClassFile> {
         &mut cf.visible_annotations,
         &mut cf.invisible_annotations,
     )?;
+    // ART returns every annotation a use site marks run-time visible, whatever the annotation
+    // type's own `@Retention`; HotSpot drops those whose type is not `@Retention(RUNTIME)`.
+    // R8 strips `@Retention` from annotation types, which leaves them at the JVM's default
+    // (CLASS): give those RUNTIME, so their run-time visible uses stay visible.
+    if def.access & crate::dex::access::ANNOTATION != 0
+        && !cf
+            .visible_annotations
+            .iter()
+            .any(|a| a.type_desc == RETENTION)
+    {
+        cf.visible_annotations.push(JAnnotation {
+            type_desc: RETENTION.to_owned(),
+            elements: vec![(
+                "value".to_owned(),
+                ElementValue::Enum {
+                    type_desc: "Ljava/lang/annotation/RetentionPolicy;".to_owned(),
+                    name: "RUNTIME".to_owned(),
+                },
+            )],
+        });
+    }
     let mut members: &[EncodedValue] = &[];
     for (kind, a) in system_annotations(dex, &def.annotations) {
         match kind {

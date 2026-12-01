@@ -47,6 +47,8 @@
 #       classes then run in a child class loader (ChildLoader.java), as an app does.
 #   //@noinit <Class>...              after javac, these classes lose their constructors
 #       (Retarget.java noinit), as R8 removes those of classes it never instantiates.
+#   //@noretention <Class>...         after the expected half, these annotation types lose their
+#       @Retention (Retarget.java noretention) for the translated half, as R8 strips it.
 #   //@installed <Class>...           these classes stand in for an app's install-time jar,
 #       and the rest for dex the app loads at runtime: they are translated first, on their
 #       own, and the rest is translated with that jar on `--classpath`; the translated half
@@ -242,6 +244,12 @@ run_case() {
     fi
 
     # 2. translated half
+    for cls in $(sed -n 's|^//@noretention ||p' "$cases_dir/$name.java"); do
+        if ! "$java" "$root/tests/translate/Retarget.java" "$dir/classes/$cls.class" - - noretention \
+            >>"$dir/javac.log" 2>&1; then
+            echo "FAIL $name noretention failed"; show "$dir/javac.log"; return
+        fi
+    done
     local classes=() classes2=() framework=() installed=() c
     for c in $(sed -n 's|^//@classes2 ||p' "$cases_dir/$name.java"); do
         classes2+=("$dir/classes/$c.class")

@@ -23,7 +23,11 @@ import java.nio.file.Path;
  * <p>With {@code noinit}, FROM and TO are ignored: the class's constructors are removed, as
  * R8 removes those of a class it never instantiates (subclasses then call past it).
  *
- * <p>usage: java Retarget.java CLASSFILE FROM TO [all|receiver|noinit] (internal names, e.g.
+ * <p>With {@code noretention}, FROM and TO are ignored: the annotation type loses its
+ * {@code @Retention} (renamed to an annotation type that doesn't exist, which the JVM and d8
+ * skip), as R8 strips it.
+ *
+ * <p>usage: java Retarget.java CLASSFILE FROM TO [all|receiver|noinit|noretention] (internal names, e.g.
  * java/lang/Object)
  */
 public class Retarget {
@@ -55,6 +59,17 @@ public class Retarget {
         if (args.length > 3 && args[3].equals("noinit")) {
             removeInits(path, b, offset, end);
             return;
+        }
+        if (args.length > 3 && args[3].equals("noretention")) {
+            String retention = "Ljava/lang/annotation/Retention;";
+            for (int i = 1; i < count; i++) {
+                if (offset[i] != 0 && b[offset[i]] == 1 && utf8(b, offset, i).equals(retention)) {
+                    b[offset[i] + 3 + retention.indexOf("Retention")] = 'X';
+                    Files.write(path, b);
+                    return;
+                }
+            }
+            throw new IOException(path + ": no @Retention");
         }
         if (args.length > 3 && args[3].equals("receiver")) {
             superReceiver(path, b, offset, end, from, to);
