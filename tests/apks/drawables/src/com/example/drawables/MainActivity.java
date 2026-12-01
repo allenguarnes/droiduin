@@ -256,6 +256,20 @@ public class MainActivity extends Activity {
         tiles.setBounds(340, 0, 380, 40);
         tiles.draw(c);
 
+        // An oval <shape> with no fill color, tinted by a color list of theme attributes:
+        // the tint colors the whole oval, unpressed and pressed (Spotify's play button).
+        Resources.Theme tintTheme = getResources().newTheme();
+        tintTheme.applyStyle(R.style.TintTheme, true);
+        android.content.res.ColorStateList tint =
+                getResources().getColorStateList(R.color.themed_tint, tintTheme);
+        Drawable bareOval = getDrawable(R.drawable.bare_oval).mutate();
+        bareOval.setTintList(tint);
+        bareOval.setBounds(340, 50, 380, 90);
+        bareOval.draw(c);
+        bareOval.setState(new int[] {android.R.attr.state_pressed});
+        bareOval.setBounds(390, 50, 430, 90);
+        bareOval.draw(c);
+
         // The theme's Button.
         View button = findViewById(R.id.button);
         Drawable bg = button.getBackground();
@@ -328,6 +342,9 @@ public class MainActivity extends Activity {
         probe(png, "tiles 0,0", 340, 0);
         probe(png, "tiles 1,0", 341, 0);
         probe(png, "tiles 1,1", 341, 1);
+        probe(png, "tinted bare oval center", 360, 70);
+        probe(png, "tinted bare oval corner", 341, 51);
+        probe(png, "tinted bare oval pressed", 410, 70);
         probe(png, "button inset", 4, 148);
         // The pressed ripple is checked in the animation test (it needs frames and a hardware
         // canvas, as on Android).

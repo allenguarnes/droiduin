@@ -4,7 +4,8 @@
 # log: density selection (an xhdpi variant) and scaling (an mdpi-only PNG), the drawable cache,
 # BitmapFactory density handling (and inSampleSize before it for a resource), ImageDecoder
 # resource sources (decoded twice, not scaled up, a nine-patch), <shape>/<selector>/<layer-list>/nine-patch/<bitmap> tiles
-# (a shape color naming a theme attribute the theme doesn't set reads as unset), the theme's
+# (a shape color naming a theme attribute the theme doesn't set reads as unset; an oval with no
+# fill color takes its tint's color, from a color list of theme attributes, pressed too), the theme's
 # Material Button background (ripple > inset > shape, its padding), View background state
 # and padding, and pixel probes of everything drawn into a recording canvas, replayed to a PNG
 # in the app (Debug.renderPng) and decoded back, including the Button unpressed (its pressed
@@ -101,6 +102,9 @@ D/Drawables: probe paint corner = ffffffff
 D/Drawables: probe tiles 0,0 = ff000000
 D/Drawables: probe tiles 1,0 = ffffffff
 D/Drawables: probe tiles 1,1 = ff000000
+D/Drawables: probe tinted bare oval center = ff1ed760
+D/Drawables: probe tinted bare oval corner = ffffffff
+D/Drawables: probe tinted bare oval pressed = ff0000ff
 D/Drawables: probe button inset = ffffffff
 D/Drawables: probe button normal = ffd6d7d7
 D/Drawables: rendernode valid=true accelerated=true ids distinct=true memory=true
