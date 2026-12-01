@@ -346,6 +346,7 @@ It replaces the old installation in place. Your installed apps and their data st
 droiduin install SomeApp.apk     # translate the app and add it to your app menu
 droiduin install base.apk split_config.xxhdpi.apk  # an app delivered as split APKs
 droiduin install SomeApp.apkm    # a bundle (.apkm, .apks, .xapk) of an app's APKs
+droiduin inspect SomeApp.apk     # what installing would do, installing nothing (one `key value` line each)
 droiduin run com.example.someapp # or just open it from your app menu
 droiduin list                    # installed apps
 droiduin stop com.example.someapp   # end a running app, even one that hangs
@@ -355,15 +356,17 @@ droiduin microg device-check     # microG's Google device check: prints on or of
 droiduin doctor                  # check the installation; `doctor --fix` repairs what it can
 ```
 
+**Protection libraries.** Some apps and games ship a protection library (anti-tamper, anti-cheat or app shielding). Droiduin recognizes a few by their native library names when it installs or inspects an app (Google PairIP, NetEase Yidun, Supercell's anti-tamper, Tencent Legu, Bangcle and ijiami): `droiduin inspect` prints a `protection` line naming them, and the Hub shows a notice on the install prompt and the app's page. Running such an app in Droiduin may not be allowed by its terms of service; you are responsible for complying with them. Droiduin makes no guarantee that it works or that its use is permitted. Recognizing one changes nothing about how the app installs or runs.
+
 **When part of an app can't be translated.** If the translator can't handle one of an app's methods, the app still installs: that method throws `java.lang.VerifyError` when called, with a message naming it and why (`droiduin: com.example.Foo.bar(I)V: ...`), and the rest of its class works. A class that can't be translated at all throws `VerifyError` when first used, then `NoClassDefFoundError`. Android does the same with code that fails its checks, and apps often never call that code. `droiduin install` prints a warning listing what wasn't translated, and the Hub shows it after the install; code an app loads while running logs the same warning in the app's log. If an app later crashes with one of these errors, please [report it](#reporting-a-problem).
 
 ### Droiduin Hub
 
 Open **Droiduin Hub** from your app menu. Double-clicking an `.apk`, `.apkm`, `.apks` or `.xapk` file opens it too. In the Hub you can:
 
-- **install apps:** the Hub first shows what you're installing, its version, whether it updates an installed app, what its native code runs as (built for PCs, ARM translated, a mix of both, or none; for a bundle, the parts picked for your PC), its permissions, and a warning for an unsigned or tampered file or one signed by a different developer than the installed app. It installs only once you confirm, and says up front when it can't (an app that needs ARM translation while it is off);
+- **install apps:** the Hub first shows what you're installing, its version, whether it updates an installed app, what its native code runs as (built for PCs, ARM translated, a mix of both, or none; for a bundle, the parts picked for your PC), its permissions, a warning for an unsigned or tampered file or one signed by a different developer than the installed app, and a notice naming the protection library (anti-tamper or app shielding, such as Google PairIP) when the app ships one, since its terms of service may not allow running it outside a phone. It installs only once you confirm, and says up front when it can't (an app that needs ARM translation while it is off);
 - **launch and force stop apps:** the Hub shows when an app is launching, running or has crashed, with the reason and its log. Sort, filter and view apps as a list or grid; apps that run translated ARM code have an **ARM** badge;
-- **manage each app:** see its architecture (x86_64, ARM translated, mixed or none), its permissions (allow, allow privately, don't allow), its network access, and under **Advanced**, its memory limit (512 MB by default, as Android gives apps that ask for a large heap), what new permission requests get, and the custom location that apps allowed privately see;
+- **manage each app:** see its architecture (x86_64, ARM translated, mixed or none), the same protection library notice, its permissions (allow, allow privately, don't allow), its network access, and under **Advanced**, its memory limit (512 MB by default, as Android gives apps that ask for a large heap), what new permission requests get, and the custom location that apps allowed privately see;
 - **control networking** on the **Networking** page: the connection your apps see (online or offline, Wi-Fi or Ethernet) and the VPN app that runs, each app's network access, IP block rules for all apps or one, DNS (Private DNS, custom DNS servers, blocked domains and blocklist subscriptions), proxies (Android's HTTP proxy and a SOCKS5 proxy for every app connection), and the activity log of what apps connect to and look up (off by default);
 - **watch resources** on the **Monitor** page: CPU, memory and threads per app and per process with a one-minute graph, and storage with Clear cache, for all apps or only the running ones (measured only while the page is open);
 - **change settings:** Android settings such as dark mode and font size, app window sizes, the title bar, the Back shortcuts and text-to-speech voices;

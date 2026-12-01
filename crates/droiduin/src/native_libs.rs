@@ -133,6 +133,11 @@ impl NativeLibs {
         Ok(libs)
     }
 
+    /// The protection libraries among those of every ABI (`prefix::protection`).
+    pub(crate) fn protection(&self) -> Vec<&'static str> {
+        prefix::protection::detect(self.abis.values().flatten().map(String::as_str))
+    }
+
     /// The ARM ABI this device's libraries are compared with, and its libraries.
     fn arm(&self) -> Option<(&str, &BTreeSet<String>)> {
         (ARM_ABIS.iter()).find_map(|a| self.abis.get_key_value(*a).map(|(a, l)| (a.as_str(), l)))

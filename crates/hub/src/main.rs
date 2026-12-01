@@ -59,6 +59,7 @@ mod play_services;
 mod preferences;
 mod prefs;
 mod privacy;
+mod protection;
 mod running;
 mod sandbox;
 mod store_move;

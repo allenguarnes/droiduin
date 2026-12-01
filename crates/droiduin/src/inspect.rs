@@ -18,6 +18,9 @@
 //!   `arm64-v8a` (all through ARM translation), `hybrid` (this device's with some arm64-v8a
 //!   libraries translated), or `needs-arm-translation` when it is refused only because ARM
 //!   translation is off (with a `refused` line); no line when it is refused otherwise;
+//! - `protection <product>, ...`: the protection libraries (anti-tamper, app shielding) the
+//!   app ships, by product (`prefix::protection`, the record `install` makes); no line
+//!   without any;
 //! - `signature unsigned` when the APKs are unsigned (they install, but nothing proves who
 //!   made them), or `signature broken <file>: <why>` when one's signatures don't verify
 //!   (`signers::Broken`): it installs only as unsigned (`install --as-unsigned`), and every
@@ -122,6 +125,10 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     if let Some(code) = code {
         out.push_str(&format!("native-code {code}\n"));
+    }
+    let protection = natives.protection();
+    if !protection.is_empty() {
+        out.push_str(&format!("protection {}\n", protection.join(", ")));
     }
     let refused = check_reserved(&m.package, None, &set.base).and(plan.map(|_| ()));
     if let Err(why) = refused {

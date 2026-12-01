@@ -8,7 +8,8 @@
 //!
 //! An app's page says what its native code runs as (`native_code`, from what its install
 //! recorded, read with the list); an app that runs translated ARM code has an ARM badge in the
-//! list and the grid, and on its page.
+//! list and the grid, and on its page. An app that ships a protection library has a notice on
+//! its page (`protection`).
 //!
 //! Each app shows whether it runs (`running`): its Launch button reads "Launching…" until
 //! its window is up, then "Show" (a launch of a running app brings it forward); a badge on its
@@ -130,11 +131,12 @@ pub struct AppsPage {
     packages: Vec<Package>,
     /// What each package's native code runs as, read when the list is.
     native: HashMap<String, NativeCode>,
-    /// The app whose page is open (the list when none), its last real accesses and the
-    /// languages it supports.
+    /// The app whose page is open (the list when none), its last real accesses, the
+    /// languages it supports and the protection libraries its install found.
     selected: Option<String>,
     access: settings::AccessLog,
     languages: Vec<String>,
+    protection: Vec<String>,
     /// Its domains and the other apps', for its Open by default section.
     links: crate::open_by_default::Links,
     /// The file types it opens, for its "Open supported files".
@@ -245,6 +247,7 @@ impl AppsPage {
             selected: None,
             access: settings::AccessLog::default(),
             languages: Vec::new(),
+            protection: Vec::new(),
             links: Default::default(),
             files: Default::default(),
             pinned: Vec::new(),
@@ -289,6 +292,7 @@ impl AppsPage {
         self.access = settings::AccessLog::load(&settings::access_log_path(&self.prefix.root))
             .unwrap_or_default();
         self.languages = crate::language::supported(&self.prefix.app_dir(package));
+        self.read_protection(package);
         self.read_links(package);
         self.files = crate::open_by_default::Files::read(package, None);
         self.pinned = crate::pinned_shortcuts::read(package);
@@ -450,6 +454,7 @@ impl AppsPage {
         self.packages = packages;
         if let Some(package) = self.selected.clone() {
             self.read_links(&package);
+            self.read_protection(&package);
         }
         self.refresh_runs(cx);
         cx.notify();
@@ -894,6 +899,14 @@ impl AppsPage {
             })
     }
 
+    /// The protection libraries `package`'s install recorded, for its page.
+    fn read_protection(&mut self, package: &str) {
+        self.protection = prefix::protection::installed(&self.prefix.app_dir(package));
+        if !self.protection.is_empty() {
+            eprintln!("hub: {package} protection: {}", self.protection.join(", "));
+        }
+    }
+
     /// What `p`'s native code runs as, as its install recorded.
     fn native_code(&self, p: &Package) -> NativeCode {
         self.native
@@ -1257,6 +1270,10 @@ impl AppsPage {
         })
         .children(self.crash_card(p, cx))
         .children(self.output_card(cx))
+        .children(crate::protection::notice(
+            "app-protection",
+            &self.protection,
+        ))
         .when(add_on, |page| {
             page.child(Alert::info(
                 "add-on",
