@@ -148,7 +148,8 @@ pub(super) fn init(root: &Path, channel: OwnedFd) -> io::Result<()> {
 }
 
 /// Mounts a sysfs of the current network namespace and binds its `class` and `devices`
-/// over the view's (sysfs shows the network devices of the namespace that mounted it).
+/// over the view's (sysfs shows the network devices of the namespace that mounted it), with
+/// the view's cpufreq policies on top again.
 fn sysfs(root: &Path) -> io::Result<()> {
     let stage = root.join(".sys");
     fs::create_dir_all(&stage)?;
@@ -187,6 +188,8 @@ fn sysfs(root: &Path) -> io::Result<()> {
     // SAFETY: umount2(2) of the stage mounted above; the binds stay.
     unsafe { libc::umount2(c(&stage).as_ptr(), libc::MNT_DETACH) };
     let _ = fs::remove_dir(&stage);
+    // The new `devices` covers the view's cluster policies.
+    super::mounts::cpufreq_clusters(root);
     bound
 }
 
