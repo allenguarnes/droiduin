@@ -498,10 +498,9 @@ fn recv_with_fds(
     msg.msg_control = control.as_mut_ptr().cast();
     msg.msg_controllen = std::mem::size_of_val(&control);
     // SAFETY: recvmsg(2) into the buffers described by `msg`.
-    let n = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
-    if n < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let n = retry_eintr(|| unsafe {
+        libc::recvmsg(stream.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC)
+    })?;
     // SAFETY: walking the control messages recvmsg filled in, within `msg_controllen`.
     unsafe {
         let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
@@ -548,11 +547,23 @@ fn send_with_fds(stream: &UnixStream, data: &[u8], fds: &[BorrowedFd]) -> io::Re
         }
     }
     // SAFETY: sendmsg(2) of the buffers described by `msg`.
-    let n = unsafe { libc::sendmsg(stream.as_raw_fd(), &msg, libc::MSG_NOSIGNAL) };
-    if n < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let n = retry_eintr(|| unsafe { libc::sendmsg(stream.as_raw_fd(), &msg, libc::MSG_NOSIGNAL) })?;
     Ok(n as usize)
+}
+
+/// Runs a syscall wrapper until a signal doesn't interrupt it (EINTR), as std's own I/O
+/// does: the count it returned, or its error.
+fn retry_eintr(mut call: impl FnMut() -> isize) -> io::Result<isize> {
+    loop {
+        let n = call();
+        if n >= 0 {
+            return Ok(n);
+        }
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
 }
 
 /// One `\r\n`-terminated SASL line. Byte at a time: the server sends nothing after it
@@ -561,9 +572,11 @@ fn read_line(stream: &mut UnixStream) -> io::Result<String> {
     let mut line = Vec::new();
     let mut byte = [0u8];
     while !line.ends_with(b"\r\n") {
-        if stream.read(&mut byte)? == 0 || line.len() > 512 {
+        if line.len() > 512 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
+        // read_exact retries EINTR and fails with UnexpectedEof at the end.
+        stream.read_exact(&mut byte)?;
         line.push(byte[0]);
     }
     line.truncate(line.len() - 2);
