@@ -181,7 +181,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void evaluateJavascript(String p0, android.webkit.ValueCallback<java.lang.String> p1) {
         if (!ensureCreated()) {
             if (p1 != null) {
-                WebViewHost.post(() -> p1.onReceiveValue(null));
+                // Chromium's answer for no result: the JSON "null", never a Java null.
+                WebViewHost.post(() -> p1.onReceiveValue("null"));
             }
             return;
         }
@@ -754,7 +755,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         mCreated = false;
         mProgress = 100;
         for (ValueCallback<String> pending : mPendingScripts.values()) {
-            pending.onReceiveValue(null);
+            pending.onReceiveValue("null");
         }
         mPendingScripts.clear();
         for (ValueCallback<String> printed : mPendingPdfs.values()) {
