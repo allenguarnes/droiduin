@@ -169,8 +169,11 @@ apid=""
 if command -v clang > /dev/null; then
     sh tests/apks/ndk/build.sh > /dev/null 2>&1
     nlog=$t/native.log
+    # KWin composes in software here (KWIN_COMPOSE=Q) and on some GPUs (RDNA1) fails to
+    # import the dmabufs Mesa's EGL would send it, a fatal Wayland error: the sample's EGL
+    # window draws in software (shm), which is what this KWin takes anyway.
     XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY=wl DBUS_SESSION_BUS_ADDRESS="$bus" \
-        timeout 300 $d run --framework target/framework -J-Ddroiduin.density=1 \
+        LIBGL_ALWAYS_SOFTWARE=1 timeout 300 $d run --framework target/framework -J-Ddroiduin.density=1 \
         -J-Dndk.capture=1 tests/apks/ndk/build/ndk.apk > "$nlog" 2>&1 &
     apid=$!
     wait_for "$nlog" '^I/NativeSample: lifecycle focus 1'
