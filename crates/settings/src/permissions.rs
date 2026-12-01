@@ -49,6 +49,7 @@
 //! locales = "de-DE,fr"
 //! locale_config = "en,de-DE,fr"
 //! window = "ratio:16:9"
+//! touch_input = "true"
 //! max_heap = "2048"
 //! full_logs_until = "1800000000"
 //! open_links = "false"
@@ -100,7 +101,8 @@
 //! of its manifest's. `window` is the app's own [`SizeMode`] (none: `window_mode`'s);
 //! `window_size`, `window_mode`, `window_remember`, `title_bar` and the `back_*` switches in
 //! `[default]` are the [`WindowDefaults`], and `[window_sizes]` and `[window_ratios]` the
-//! user's [`WindowPresets`] ([`crate::window`]). `max_heap` is the app's memory limit in MB
+//! user's [`WindowPresets`] ([`crate::window`]). `touch_input` makes the primary mouse button
+//! the app's finger (touchscreen taps and swipes), read at each press. `max_heap` is the app's memory limit in MB
 //! ([`crate::heap`]; none: [`heap::DEFAULT_MB`]), read at launch. `full_logs_until` is when the
 //! app's full logs turn themselves off (Unix seconds; [`crate::full_logs_on`]), read at
 //! launch. `open_links` and `link_hosts` are the app's "Open by default" choices (Android's
@@ -494,6 +496,8 @@ pub struct AppPermissions {
     pub locale_config: Option<Vec<String>>,
     /// How its window may be sized; `None` follows [`WindowDefaults::mode`].
     pub window: Option<SizeMode>,
+    /// The primary mouse button is a finger on the touchscreen ("Touch input").
+    pub touch_input: bool,
     /// Its memory limit in MB, one of [`heap::CHOICES_MB`] but the default; `None` has
     /// [`heap::DEFAULT_MB`].
     pub max_heap: Option<u32>,
@@ -606,6 +610,11 @@ impl Permissions {
         self.apps
             .get(package)
             .is_some_and(|a| a.background_restricted)
+    }
+
+    /// Whether the primary mouse button is a finger for `package` ("Touch input").
+    pub fn touch_input(&self, package: &str) -> bool {
+        self.apps.get(package).is_some_and(|a| a.touch_input)
     }
 
     /// Whether the user consented to `package`'s VPN.
@@ -885,6 +894,8 @@ impl Permissions {
                         app.device = Identity::from_key(&value);
                     } else if key == "window" {
                         app.window = SizeMode::from_key(&value);
+                    } else if key == "touch_input" {
+                        app.touch_input = value == "true";
                     } else if key == "max_heap" {
                         app.max_heap = value
                             .parse()
@@ -1048,6 +1059,7 @@ impl Permissions {
                 && app.locales.is_empty()
                 && app.locale_config.is_none()
                 && app.window.is_none()
+                && !app.touch_input
                 && app.max_heap.is_none()
                 && app.full_logs_until.is_none()
                 && !app.links_off
@@ -1092,6 +1104,9 @@ impl Permissions {
             }
             if let Some(mode) = app.window {
                 let _ = writeln!(out, "window = \"{}\"", mode.key());
+            }
+            if app.touch_input {
+                out.push_str("touch_input = \"true\"\n");
             }
             if let Some(mb) = app.max_heap {
                 let _ = writeln!(out, "max_heap = \"{mb}\"");
@@ -1535,6 +1550,7 @@ mod tests {
         p.set_max_heap("org.x", 2048);
         p.set_full_logs_until("org.x", Some(1_800_000_000));
         p.apps.entry("org.x".into()).or_default().links_off = true;
+        p.apps.entry("org.x".into()).or_default().touch_input = true;
         p.apps
             .entry("com.example.maps".into())
             .or_default()
@@ -1566,6 +1582,8 @@ mod tests {
         assert!(p.full_access("org.x") && !p.full_access("com.example.maps"));
         assert!(p.install_packages("org.x") && !p.install_packages("com.example.maps"));
         assert!(p.vpn("org.x") && !p.vpn("com.example.maps"));
+        assert!(p.touch_input("org.x") && !p.touch_input("com.example.maps"));
+        assert!(text.contains("\ntouch_input = \"true\"\n"), "{text}");
         assert!(p.background_restricted("org.x") && !p.background_restricted("com.example.maps"));
         assert!(text.contains("\nbackground = \"restricted\"\n"), "{text}");
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);

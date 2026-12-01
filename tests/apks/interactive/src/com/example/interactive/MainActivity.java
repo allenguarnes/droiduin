@@ -67,6 +67,8 @@ import android.widget.TextView;
  * logged at start and on each {@code ACTION_INPUT_METHOD_CHANGED} and
  * {@code selected_input_method_subtype} change (tag {@code Layouts}, see {@link #logLayouts}).
  * With {@code interactive.enter}, text fields check what Enter does ({@link EnterFields}).
+ * With {@code interactive.events}, each touch and generic motion event the Activity gets is
+ * logged with its action, source, tool type and button state (tag {@code Events}).
  * Stops and restarts are logged (tag {@code Life}).
  */
 public class MainActivity extends Activity {
@@ -398,7 +400,23 @@ public class MainActivity extends Activity {
                 && e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) {
             Log.d("Size", "touch " + Math.round(e.getX()) + "," + Math.round(e.getY()));
         }
+        logEvent("touch", e);
         return super.dispatchTouchEvent(e);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(android.view.MotionEvent e) {
+        logEvent("generic", e);
+        return super.dispatchGenericMotionEvent(e);
+    }
+
+    /** {@code interactive.events}: one line per event (class comment). */
+    private static void logEvent(String kind, android.view.MotionEvent e) {
+        if (System.getProperty("interactive.events") != null) {
+            Log.d("Events", kind + " action=" + e.getActionMasked() + " source=0x"
+                    + Integer.toHexString(e.getSource()) + " tool=" + e.getToolType(0)
+                    + " buttons=" + e.getButtonState());
+        }
     }
 
     /**

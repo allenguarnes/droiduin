@@ -19,7 +19,8 @@
 # events across windows (canceled releases on focus loss, down times, dialogs closed by keys),
 # a thirteenth checks what Enter does in single- and multi-line text fields, a fourteenth
 # touches and hovers a scaled, rotated view, and a fifteenth clicks through a video surface
-# placed on top of its window, before and after it goes fullscreen.
+# placed on top of its window, before and after it goes fullscreen, and a sixteenth checks
+# that with the app's Touch input switch on the primary button is a finger.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -705,4 +706,39 @@ target/debug/wl-inject --log "$vlog" --script "$root/video-steps" -- \
     grep -v '\[INFO\]' "$vlog" >&2 || true
     exit 1
 }
-echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes; keys across windows; Enter in text fields; touch and hover on a scaled, rotated view; clicks through a video surface on top)"
+# Touch input: with the app's switch on (the Hub's "Touch input"), the primary button is a
+# finger on the touchscreen: DOWN, MOVE and UP from SOURCE_TOUCHSCREEN (0x1002), tool finger
+# (1), no buttons, and neither hovers nor BUTTON_PRESS/RELEASE (generic events: none at all,
+# no wheel is used). Off (the first phase) it stays a mouse: its touch trace checks that.
+printf '[app."com.example.interactive"]\ntouch_input = "true"\n' \
+    >> "$root/prefix/data/system/permissions.toml"
+tlog=$root/touch-input.log
+cat > "$root/touch-steps" <<'EOF'
+wait-log "^I/Window: First frame on screen" 30000
+move 100 100
+click 640 386
+wait-log "^D/Input: click 1$"
+drag 300 200 400 250
+move 120 120
+wait 300
+key Escape
+wait-exit 30000
+EOF
+target/debug/wl-inject --log "$tlog" --script "$root/touch-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.events=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: touch input phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$tlog" >&2 || true
+    exit 1
+}
+log=$tlog
+for action in 0 1 2; do
+    check "touch input action $action" "^D/Events: touch action=$action source=0x1002 tool=1 buttons=0$"
+done
+if grep '^D/Events: ' "$tlog" | grep -qv '^D/Events: touch action=[0-2] source=0x1002 tool=1 buttons=0$'; then
+    echo "FAIL: touch input: events other than finger DOWN/MOVE/UP:" >&2
+    grep '^D/Events: ' "$tlog" >&2
+    exit 1
+fi
+echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes; keys across windows; Enter in text fields; touch and hover on a scaled, rotated view; clicks through a video surface on top; the primary button as a finger with Touch input on)"

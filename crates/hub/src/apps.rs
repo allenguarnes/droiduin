@@ -2,7 +2,7 @@
 //! filter, an order and a list or grid view (`app_list`), and each app's own page: its permission answers, special access (Install other apps,
 //! Full access, see `sandbox`), its language (`language`), the web links it opens
 //! (`open_by_default`), its links, kept files and folders, and its data, then a collapsed
-//! Advanced section (its memory limit, `settings::heap`). Actions run the `droiduin` CLI
+//! Advanced section (Touch input, its memory limit, `settings::heap`). Actions run the `droiduin` CLI
 //! (launch, uninstall, install, verify-links, clear-data); their progress shows in an output
 //! card. The list reloads when `packages.list` changes.
 //!
@@ -53,6 +53,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
     spinner::Spinner,
+    switch::Switch,
     tag::Tag,
     tooltip::Tooltip,
     v_flex,
@@ -1414,11 +1415,36 @@ impl AppsPage {
                 )
                 .child(
                     Card::new()
+                        .child(self.touch_input(&p.name, cx))
                         .child(self.memory_limit(&p.name, cx))
                         .child(self.full_logs(&p.name, cx)),
                 ),
             )
         })
+    }
+
+    /// The Touch input row of `package`: whether the primary mouse button is a finger.
+    fn touch_input(&self, package: &str, cx: &mut Context<Self>) -> Row {
+        const LABEL: &str = "Touch input";
+        let on = self.prefs.read(cx).permissions().touch_input(package);
+        let (prefs, owned) = (self.prefs.clone(), package.to_owned());
+        let switch = Switch::new(SharedString::from(format!("touch-input-{package}")))
+            .checked(on)
+            .accessibility_label(LABEL)
+            .on_click(move |on: &bool, _: &mut Window, cx: &mut App| {
+                let on = *on;
+                eprintln!("hub: {owned} touch input = {on}");
+                prefs.update(cx, |p, cx| {
+                    p.edit_permissions(cx, |ps| {
+                        ps.apps.entry(owned.clone()).or_default().touch_input = on
+                    })
+                });
+            });
+        Row::new(LABEL)
+            .description(
+                "Mouse clicks act as finger taps and swipes. For games made for touchscreens.",
+            )
+            .control(switch)
     }
 
     /// The memory limit row of `package`: the choices this machine allows.

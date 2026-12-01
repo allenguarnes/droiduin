@@ -366,6 +366,11 @@ final class Bridge {
         return nBackKeys();
     }
 
+    /** Whether the app's primary mouse button is a finger: its Touch input switch. */
+    static boolean touchInput() {
+        return nTouchInput();
+    }
+
     /** Destroys a sub-window surface (and, natively, any still open on top of it). */
     static void destroy(int id) {
         if (window(id) != null) {
@@ -857,6 +862,8 @@ final class Bridge {
     private static native void nSetCaptionColor(int id, int argb);
 
     private static native int nBackKeys();
+
+    private static native boolean nTouchInput();
 
     private static native void nSetTextInput(int window, int inputType, int imeOptions,
             String text, int selStart, int selEnd, int x, int y, int width, int height);
