@@ -269,6 +269,12 @@ impl Theme {
         };
         self.applied.push((resid, force));
         self.type_spec_flags |= bag.type_spec_flags;
+        // One merge of two sorted lists into tables of exactly the merged size, rather than
+        // an insert per attribute (a theme holds over a thousand).
+        debug_assert!(bag.entries.is_sorted_by_key(|e| e.key));
+        let cap = self.keys.len() + bag.entries.len();
+        let (mut keys, mut entries) = (Vec::with_capacity(cap), Vec::with_capacity(cap));
+        let mut old = 0;
         let mut wrote_undefined = false;
         for e in &bag.entries {
             let undefined = is_undefined(e.value.data_type, e.value.data);
@@ -281,34 +287,40 @@ impl Theme {
                 cookie: e.table as i32,
                 flags: bag.type_spec_flags,
             };
-            match self.keys.binary_search(&e.key) {
-                Ok(i) => {
-                    let old = self.entries[i];
-                    if force || is_undefined(old.ty, old.data) {
-                        self.entries[i] = entry;
-                        wrote_undefined |= undefined;
-                    }
+            let below = self.keys[old..].partition_point(|&k| k <= e.key);
+            keys.extend_from_slice(&self.keys[old..old + below]);
+            entries.extend_from_slice(&self.entries[old..old + below]);
+            old += below;
+            if keys.last() == Some(&e.key) {
+                let last = entries.last_mut().expect("parallel to keys");
+                if force || is_undefined(last.ty, last.data) {
+                    *last = entry;
+                    wrote_undefined |= undefined;
                 }
-                Err(i) if !undefined => {
-                    self.keys.insert(i, e.key);
-                    self.entries.insert(i, entry);
-                }
-                Err(_) => {}
+            } else if !undefined {
+                keys.push(e.key);
+                entries.push(entry);
             }
         }
+        keys.extend_from_slice(&self.keys[old..]);
+        entries.extend_from_slice(&self.entries[old..]);
         if wrote_undefined {
-            let mut i = 0;
-            while i < self.keys.len() {
-                if is_undefined(self.entries[i].ty, self.entries[i].data) {
-                    self.keys.remove(i);
-                    self.entries.remove(i);
-                } else {
-                    i += 1;
+            let mut kept = 0;
+            for i in 0..keys.len() {
+                if !is_undefined(entries[i].ty, entries[i].data) {
+                    keys[kept] = keys[i];
+                    entries[kept] = entries[i];
+                    kept += 1;
                 }
             }
+            keys.truncate(kept);
+            entries.truncate(kept);
         }
-        self.resolved.clear();
-        self.resolved.resize(self.keys.len(), Cached::Unknown);
+        keys.shrink_to_fit();
+        entries.shrink_to_fit();
+        self.resolved = vec![Cached::Unknown; keys.len()];
+        self.keys = keys;
+        self.entries = entries;
         true
     }
 
@@ -726,6 +738,48 @@ mod tests {
             t2.get_attribute(COLOR_FOREGROUND),
             theme.get_attribute(COLOR_FOREGROUND)
         );
+    }
+
+    #[test]
+    fn apply_style_merges_into_theme() {
+        let Some(assets) = assets() else { return };
+        let tables = assets.tables();
+        let base = material_light(&tables);
+        let table = |t: &Theme| -> Vec<(u32, u8, u32)> {
+            t.keys
+                .iter()
+                .zip(&t.entries)
+                .map(|(&k, e)| (k, e.ty, e.data))
+                .collect()
+        };
+        for (name, force) in [
+            (
+                "android:style/Theme.DeviceDefault.Light.DarkActionBar",
+                false,
+            ),
+            ("android:style/Theme.Material.Light.Dialog", true),
+            ("android:style/Theme.Material", false),
+            ("android:style/Theme.Material", true),
+        ] {
+            let resid = id(&tables, name);
+            let mut theme = base.clone();
+            assert!(theme.apply_style(&tables, resid, force));
+            // Without force, attributes the theme has stay; with it, the style's win, and
+            // an undefined value removes the attribute.
+            let mut expected = table(&base);
+            for e in &tables.bag(resid).unwrap().entries {
+                let item = (e.key, e.value.data_type, e.value.data);
+                let undefined = is_undefined(item.1, item.2);
+                match expected.binary_search_by_key(&e.key, |x| x.0) {
+                    Ok(i) if force => expected[i] = item,
+                    Err(i) if !undefined => expected.insert(i, item),
+                    _ => {}
+                }
+            }
+            expected.retain(|&(_, ty, data)| !is_undefined(ty, data));
+            assert_eq!(table(&theme), expected, "{name}");
+            assert_eq!(theme.resolved.len(), theme.keys.len());
+        }
     }
 
     #[test]

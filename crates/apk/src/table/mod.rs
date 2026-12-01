@@ -182,7 +182,11 @@ impl<'a> ResourceTable<'a> {
         }
         t.types = Vec::with_capacity(b.types.len());
         t.types.extend(b.types.into_iter().map(|(_, tc)| tc));
+        // Built one push at a time; the table lives as long as its AssetManager.
         t.configs.shrink_to_fit();
+        t.groups.shrink_to_fit();
+        t.chunks.shrink_to_fit();
+        t.packages.shrink_to_fit();
         t.set_config(&Config::default());
         Ok(t)
     }

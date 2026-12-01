@@ -46,7 +46,13 @@ impl ResourceTable<'_> {
     /// bag under the device configuration or a parent is missing.
     pub fn resolved_bag(&self, id: u32) -> Result<Option<ResolvedBag>> {
         let mut chain = Vec::new();
-        self.resolve_bag(id, &mut chain)
+        let mut bag = self.resolve_bag(id, &mut chain)?;
+        // Each merge reserves for both lists, but a child mostly overrides its parents'
+        // items (Theme.Material.Light: 355 items in room for 633); callers keep bags.
+        if let Some(b) = &mut bag {
+            b.entries.shrink_to_fit();
+        }
+        Ok(bag)
     }
 
     fn resolve_bag(&self, id: u32, chain: &mut Vec<u32>) -> Result<Option<ResolvedBag>> {
