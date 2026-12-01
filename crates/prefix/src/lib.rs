@@ -9,6 +9,7 @@
 //! cache/arm64-bridge-build/  `droiduin component build arm64-bridge`'s work directory (its downloads stay for the next build)
 //! data/app/<pkg>/        base.apk (installed apps), classes.jar + its stamp, aot-<id>.aot (droiduin's AOT cache)
 //! data/app/<pkg>/lib/    its native libraries and their .stamp (see `native_code`)
+//! data/app/<pkg>/protection  the protection libraries its install found (see `protection`)
 //! data/data/<pkg>/       the app's own files
 //! data/data/<pkg>/.droiduin_launch.{lock,sock}  the app's running instance (`instance`)
 //! data/data/<pkg>/.droiduin_exit  how its last run ended (`last_exit`)
@@ -36,6 +37,7 @@ pub mod mimeapps;
 pub mod native_code;
 pub mod packages;
 pub mod preinstalled;
+pub mod protection;
 
 use std::{
     env, fs, io,

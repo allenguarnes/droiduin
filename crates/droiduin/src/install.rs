@@ -215,6 +215,7 @@ pub fn install(args: &[String]) -> Result<()> {
             return Err(e);
         }
     };
+    prefix::protection::record(&app_dir, &natives.protection())?;
     let data_dir = prefix.data_dir(package);
     fs::create_dir_all(&data_dir)?;
     link_lib_dir(&app_dir.join("lib"), &data_dir)?;

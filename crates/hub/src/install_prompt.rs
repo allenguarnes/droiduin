@@ -10,6 +10,9 @@
 //! translation) or can't be read says why, with only Cancel.
 //! Several files wait in line, one prompt each.
 //!
+//! An app that ships a protection library (anti-tamper, app shielding) shows a notice that
+//! its terms of service may not allow running it here (`protection`).
+//!
 //! Signatures: an unsigned file shows a warning, and still installs with one click. A file
 //! whose signature doesn't verify (changed after it was signed) installs only as unsigned
 //! (`install --as-unsigned`), and an update signed by someone other than the installed app's
@@ -61,7 +64,7 @@ pub struct Prompt {
 
 pub enum State {
     Reading,
-    Ready(Info),
+    Ready(Box<Info>),
     /// The file can't be read as an APK (or a bundle): why.
     Failed(SharedString),
 }
@@ -85,6 +88,8 @@ pub struct Info {
     pub icon: Option<PathBuf>,
     /// What the app's native code would run as.
     pub native_code: Option<Planned>,
+    /// The protection libraries it ships, by product (`protection`).
+    pub protection: Vec<String>,
 }
 
 /// The APK's signature, as `droiduin inspect` checked it.
@@ -152,6 +157,7 @@ impl Info {
                 "signers-differ" => info.signers_differ = value == "yes",
                 "icon" => info.icon = Some(PathBuf::from(value)),
                 "native-code" => info.native_code = Planned::parse(value),
+                "protection" => info.protection = crate::protection::parse(value),
                 _ => {}
             }
         }
@@ -188,7 +194,8 @@ impl Info {
         .collect()
     }
 
-    /// The signature notes for the hub's log: empty, or `, unsigned` and the like.
+    /// The signature and protection notes for the hub's log: empty, or `, unsigned` and the
+    /// like.
     pub fn notes(&self) -> String {
         let mut notes = String::new();
         match &self.signature {
@@ -198,6 +205,9 @@ impl Info {
         }
         if self.signers_differ {
             notes.push_str(", signers differ");
+        }
+        if !self.protection.is_empty() {
+            notes.push_str(&format!(", protection: {}", self.protection.join(", ")));
         }
         notes
     }
@@ -321,7 +331,7 @@ fn inspect(apk: &Path, icon: &Path) -> State {
         .output();
     match output {
         Ok(out) if out.status.success() => {
-            State::Ready(Info::parse(&String::from_utf8_lossy(&out.stdout)))
+            State::Ready(Box::new(Info::parse(&String::from_utf8_lossy(&out.stdout))))
         }
         Ok(out) => {
             let err = String::from_utf8_lossy(&out.stderr);
@@ -450,6 +460,10 @@ pub fn page(prompt: &Prompt, cx: &mut Context<AppsPage>) -> Page {
         })
         .when(info.refused.is_none(), |page| {
             page.children(signature_warnings(info, &name))
+                .children(crate::protection::notice(
+                    "install-protection",
+                    &info.protection,
+                ))
         })
         .child(
             Card::new()
@@ -571,7 +585,7 @@ mod tests {
             "package com.example.hello\nversion-code 3\nversion-name 2.0 beta\nlabel Hello \
              World\nlaunchable yes\npermission android.permission.CAMERA\npermission \
              com.example.X\ninstalled-version-code 2\ninstalled-version-name 1.9\nicon /t/i\nnative-code \
-             arm64-v8a\n",
+             arm64-v8a\nprotection Google PairIP, NetEase Yidun\n",
         );
         assert_eq!(
             info,
@@ -588,9 +602,11 @@ mod tests {
                 signers_differ: false,
                 icon: Some("/t/i".into()),
                 native_code: Some(Planned::Runs(prefix::native_code::NativeCode::Bridged)),
+                protection: vec!["Google PairIP".into(), "NetEase Yidun".into()],
             }
         );
         assert_eq!(info.change(), Change::Update);
+        assert_eq!(info.notes(), ", protection: Google PairIP, NetEase Yidun");
         assert_eq!(short_permission(&info.permissions[0]), "CAMERA");
         assert_eq!(short_permission(&info.permissions[1]), "com.example.X");
     }

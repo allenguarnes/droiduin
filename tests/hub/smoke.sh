@@ -16,6 +16,9 @@
 # Run 2: `droiduin-hub --install` installs tests/apks/hello once its install prompt's
 # Install is clicked (the path the file chooser takes once a file is picked; the portal
 # chooser itself can't run here).
+# Run 2b (after run 2): a copy of hello with Google PairIP's library shows the protection
+# notice on its install prompt, and hello's page with a protection record shows it too.
+# Screenshots: protected-prompt.png, protected-page.png.
 # Run 3: `--install` without a file (the menu) opens the hub, and a second hub
 # started with an APK hands it to the running one (single instance) and exits; the
 # running one asks, and installs it.
@@ -272,6 +275,36 @@ grep -q '^com\.example\.hello	' "$root/prefix/data/system/packages.list" || {
     echo "FAIL: hello not in packages.list" >&2
     exit 1
 }
+# Run 2b: protection notice. A copy of hello with a marker library (an empty
+# lib/x86_64/libpairipcore.so) gets the notice on its install prompt (not installed: the
+# run ends at the prompt); hello's page shows it from a protection record, removed after
+# (its notice would move the page's controls for the runs below). hello's own install
+# recorded none.
+[ ! -e "$root/prefix/data/app/com.example.hello/protection" ] || {
+    echo "FAIL: hello's install recorded a protection library" >&2
+    exit 1
+}
+fixture=$root/protected
+mkdir -p "$fixture/lib/x86_64"
+: > "$fixture/lib/x86_64/libpairipcore.so"
+cp tests/apks/hello/build/hello.apk "$fixture/protected.apk"
+(cd "$fixture" && zip -q protected.apk lib/x86_64/libpairipcore.so)
+cat > "$root/protected.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: install prompt: com.example.hello .*, protection: Google PairIP$" 30000
+wait 500
+screenshot $root/protected-prompt.png
+EOF
+run_hub protected --install "$fixture/protected.apk"
+echo "Google PairIP" > "$root/prefix/data/app/com.example.hello/protection"
+cat > "$root/protected-page.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: com.example.hello protection: Google PairIP$"
+wait 500
+screenshot $root/protected-page.png
+EOF
+run_hub protected-page --page app:com.example.hello
+rm "$root/prefix/data/app/com.example.hello/protection"
 # Run 6: language. On hello's page scrolled 5 notches, the App language menu
 # button is at (940,546); its menu lists System default, Deutsch, Français and 日本語
 # downward, Deutsch at (924,606).
