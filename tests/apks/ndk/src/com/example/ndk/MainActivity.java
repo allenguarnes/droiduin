@@ -145,6 +145,10 @@ public class MainActivity extends Activity {
 
     /** sem_init/sem_post/sem_wait/sem_timedwait. */
     static native String sem();
+    /** Prepares an ALooper with a pipe callback on the calling thread (no Java Looper yet). */
+    static native void looperPrepare();
+    /** Writes that pipe from a native thread and waits up to 5 s for the callback. */
+    static native String looperPoke();
 
     /** An OpenSL ES buffer queue player (null audio sink in tests). */
     static native String sles();
@@ -197,6 +201,32 @@ public class MainActivity extends Activity {
      * ProcessBuilder (the runtime starts it through droiduin exec-native). Its library comes
      * from the APK's assets into a folder named in LD_LIBRARY_PATH, as Seal unzips its tools'.
      */
+    /**
+     * A thread whose native code prepares an ALooper and which then runs a Java Looper (as
+     * Lynx's message loop threads do): the looper's fd callback runs from Looper.loop.
+     */
+    static String adoptedLooper() {
+        android.os.Looper[] looper = new android.os.Looper[1];
+        java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(1);
+        Thread t = new Thread(() -> {
+            looperPrepare();
+            android.os.Looper.prepare();
+            looper[0] = android.os.Looper.myLooper();
+            ready.countDown();
+            android.os.Looper.loop();
+        }, "adopted-looper");
+        t.start();
+        try {
+            ready.await();
+            String got = looperPoke();
+            looper[0].quit();
+            t.join();
+            return got;
+        } catch (InterruptedException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     String process() {
         try {
             java.io.File dir = new java.io.File(getFilesDir(), "ldpath");
@@ -292,6 +322,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "net " + net());
         Log.d(TAG, "regex " + regex());
         Log.d(TAG, "sem " + sem());
+        Log.d(TAG, "adopted looper " + adoptedLooper());
         Log.d(TAG, "media " + media());
         Log.d(TAG, "media async " + mediaAsync());
         Log.d(TAG, "fonts " + fonts());

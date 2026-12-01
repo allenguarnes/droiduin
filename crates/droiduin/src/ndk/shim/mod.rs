@@ -76,6 +76,7 @@ pub(crate) use egl::NATIVE_BUFFER_EXTENSIONS;
 pub(crate) use exit::run_all as run_exit_handlers;
 pub(crate) use font::FontFile;
 pub(crate) use jvm_signals::{bridge_sigaction, claimed as jvm_claimed_signals};
+pub(crate) use looper::{current_epoll_fd as looper_epoll_fd, dispatch_current as dispatch_looper};
 pub(crate) use malloc::{live_bytes as malloc_live_bytes, track as track_malloc};
 pub(crate) use unwind::register_frames;
 

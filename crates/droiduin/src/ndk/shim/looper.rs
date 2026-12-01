@@ -12,6 +12,9 @@
 //! `MessageQueue` loop, which runs [`dispatch_current`] when it is readable, so its
 //! callbacks run on that thread between Java messages, as on Android. Flutter's engine runs
 //! Dart on the main thread this way (its platform task runner is an `ALooper` timerfd).
+//! A thread whose native code prepared its looper before it became a Java `Looper` thread
+//! (Lynx's message loops) has the `MessageQueue` made then watch it ([`current_epoll_fd`]),
+//! as AOSP's `NativeMessageQueue` takes the thread's native looper.
 //!
 //! Spec reference: NDK `android/looper.h` @ android-15.0.0_r36.
 
@@ -430,6 +433,18 @@ fn prepare_current(allow_non_callbacks: bool) -> *const Looper {
     })
 }
 
+/// The epoll fd of the calling thread's looper, if it has one, for a `MessageQueue` being
+/// made on this thread to watch (running [`dispatch_current`] when it is readable). AOSP's
+/// `NativeMessageQueue` takes the thread's native looper when there is one
+/// (`Looper::getForThread`), so native code that prepared an `ALooper` before the thread
+/// became a Java `Looper` thread (Lynx's message loops do) has its callbacks run between
+/// that thread's Java messages.
+pub(crate) fn current_epoll_fd() -> Option<RawFd> {
+    let l = current();
+    // SAFETY: the thread-local's live looper.
+    (!l.is_null()).then(|| unsafe { (*l).epoll.as_raw_fd() })
+}
+
 /// The calling thread's looper, or, on a thread that runs a Java `Looper` and has none
 /// yet, a new one (callbacks only, as a Java looper's native looper) watched by the
 /// thread's `MessageQueue`; null on other threads.
@@ -476,9 +491,9 @@ pub(super) fn java_thread_looper() -> *const Looper {
     l
 }
 
-/// Runs the calling thread's ready callbacks without waiting (the main `MessageQueue` saw
-/// its epoll fd readable).
-pub(super) fn dispatch_current() {
+/// Runs the calling thread's ready callbacks without waiting (the thread's `MessageQueue`
+/// saw its epoll fd readable).
+pub(crate) fn dispatch_current() {
     let l = current();
     if !l.is_null() {
         // SAFETY: the thread-local's live looper.
