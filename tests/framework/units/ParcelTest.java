@@ -108,6 +108,16 @@ public class ParcelTest {
         check(typed.size() == 2 && typed.get(0).x == 2 && typed.get(1) == null, "typed list");
         p.recycle();
 
+        // ChangedPackages (AOSP's layout: sequence number, package names).
+        p = Parcel.obtain();
+        new android.content.pm.ChangedPackages(5, Arrays.asList("a", "b")).writeToParcel(p, 0);
+        p.setDataPosition(0);
+        android.content.pm.ChangedPackages changed =
+                android.content.pm.ChangedPackages.CREATOR.createFromParcel(p);
+        check(changed.getSequenceNumber() == 5
+                && changed.getPackageNames().equals(Arrays.asList("a", "b")), "changed packages");
+        p.recycle();
+
         // Bundles, nested, through Parcel and as a Parcelable.
         Bundle b = new Bundle();
         b.putInt("i", 42);
