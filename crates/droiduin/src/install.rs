@@ -282,6 +282,10 @@ pub fn install(args: &[String]) -> Result<()> {
     if first {
         // Nothing an earlier install left (say, of a version that kept it on uninstall).
         settings::forget_app(&permissions, package)?;
+        // Stopped until it is launched or used (`prefix::stopped`), as Android's new installs.
+        prefix::stopped::set(&prefix, package, true)?;
+    } else {
+        package_replaced(&prefix, package, &app_dir);
     }
     // A preinstalled package holds what it requests (the broker grants it): nothing for the
     // user to answer.
@@ -625,6 +629,31 @@ fn install_files(
     crate::icons::render(framework, app_dir, manifest, &desktop::data_home()?)
 }
 
+/// Tells an updated app its package was replaced (`MY_PACKAGE_REPLACED`, to it alone), as
+/// Android does after an update: when it has a receiver for it and isn't stopped (Android's
+/// broadcasts skip stopped apps), through the broker, which starts it in the background. An
+/// app with no such receiver starts no broker.
+fn package_replaced(prefix: &Prefix, package: &str, app_dir: &Path) {
+    let intent = system::intent::Intent {
+        action: Some(system::am::MY_PACKAGE_REPLACED.to_owned()),
+        package: Some(package.to_owned()),
+        ..system::intent::Intent::default()
+    };
+    let receives = system::index::Index::read(app_dir)
+        .components
+        .iter()
+        .any(|c| {
+            c.kind == system::index::Kind::Receiver
+                && c.filters.iter().any(|f| f.matches(&intent, false))
+        });
+    if !receives || prefix::stopped::is(prefix, package) {
+        return;
+    }
+    if let Err(e) = crate::broker::send_package_replaced(prefix, package) {
+        eprintln!("droiduin: warning: {package} was not told it was replaced: {e}");
+    }
+}
+
 /// Copies `apk` to `to` (through a temporary file), unless it is that file.
 fn copy_apk(apk: &Path, to: &Path) -> Result<()> {
     if apk.canonicalize()? != to.canonicalize().unwrap_or_default() {
@@ -656,6 +685,7 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     // Android kills the app and drops its alarms and PendingIntents with it; this also frees
     // its uid for the next install.
     crate::stop::force_stop(&prefix, package)?;
+    prefix::stopped::set(&prefix, package, false)?;
     // For the storages it alone needed (`preinstalled::released`), while its answers stand.
     let uses = crate::preinstalled::shared_uses(
         &prefix,

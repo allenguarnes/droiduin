@@ -38,13 +38,20 @@
 //! an hour) and for the user's background restriction of the app (until it is opened):
 //! `standby`. Both are asked when the timers are set and again before each delivery.
 //!
-//! Lifetime: the broker stays while alarms are set ([`Am::waiting`](super::Am::waiting)). Alarms
-//! live in memory and end with the broker, as Android's end with a reboot; apps set them again
-//! on `BOOT_COMPLETED` ([`BOOT_COMPLETED`](super::BOOT_COMPLETED), at the session's start).
+//! Lifetime: the broker stays while alarms are set ([`Am::waiting`](super::Am::waiting)). The
+//! alarm table outlives the broker: it is written to the prefix whenever it changes
+//! ([`Prefix::alarms`](prefix::Prefix::alarms), see [`encode`]), and a broker restores it when
+//! it starts, records and all (`pending`'s [`Saved`]), so a broker restart (`droiduin setup`
+//! after an update, a crash) is no boot and apps don't set their alarms again. Alarms end as
+//! Android's with a reboot: at the session's start ([`BOOT_COMPLETED`](super::BOOT_COMPLETED)
+//! drops every alarm before apps set theirs again), and a table written before the machine
+//! booted is not restored (its boot id differs). An alarm whose intents carry a binder or a
+//! descriptor ends with the broker (rare: they can't outlive their process).
 //!
 //! `getNextAlarmClock` answers the earliest alarm clock of every app, as Android's for the user.
 
 use std::{
+    fs,
     os::fd::{AsFd as _, OwnedFd},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -59,8 +66,11 @@ use rustix::{
 use system::protocol::{self, Frame};
 
 use super::{
-    Caller, RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK, packages::SYSTEM_UID,
-    parcel::Reader, standby::NEVER,
+    Caller, RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK,
+    packages::SYSTEM_UID,
+    parcel::{Reader, Writer},
+    pending::Saved,
+    standby::NEVER,
 };
 use crate::broker::{Broker, Id};
 
@@ -89,6 +99,12 @@ const SDK_S: u32 = 31;
 const FLAGS_WHILE_IDLE: i32 = 1 << 2 | 1 << 3;
 /// The wall-clock timer's time with nothing due (ms; year 2255, below the kernel's limit).
 const FAR: i64 = 9_000_000_000_000;
+/// The alarm table file's format ([`encode`]).
+const TABLE_VERSION: i32 = 1;
+/// [`encode`]'s show entry of an alarm that is no alarm clock, and of one with no show
+/// intent.
+const NO_CLOCK: i32 = -2;
+const NO_SHOW: i32 = -1;
 
 /// An alarm's clock: wall-clock or elapsed (the index of its timer).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,6 +114,15 @@ enum Clock {
 }
 
 impl Clock {
+    /// The clock of index `i` (its timer's).
+    fn from_index(i: i32) -> Option<Clock> {
+        match i {
+            0 => Some(Clock::Rtc),
+            1 => Some(Clock::Elapsed),
+            _ => None,
+        }
+    }
+
     /// The clock of `AlarmManager` type `t`.
     fn of(t: i32) -> Option<Clock> {
         match t {
@@ -146,6 +171,107 @@ pub(crate) struct Alarms {
     list: Vec<Alarm>,
     /// Per [`Clock`], made on first use.
     timers: [Option<OwnedFd>; 2],
+    /// The table as last written to the prefix ([`encode`]).
+    written: Option<Vec<u8>>,
+}
+
+/// The machine's boot id: a table from another boot is not restored (its elapsed times
+/// mean nothing now, and a boot ends alarms).
+fn boot_id() -> String {
+    fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// One alarm as the table keeps it: the index of its record and of its show intent's.
+struct SavedAlarm {
+    record: usize,
+    setter_uid: u32,
+    setter: String,
+    clock: Clock,
+    trigger: i64,
+    window: i64,
+    interval: i64,
+    flags: i32,
+    /// [`NO_CLOCK`], [`NO_SHOW`], or the show intent record's index.
+    show: i32,
+}
+
+/// The alarm table file: the format version, the boot id, the records (creator uid and
+/// package, object count, and the registration's length and bytes, padded to 4), then the
+/// alarms (record index, setter uid and package, clock index, trigger, window, interval,
+/// flags, show), all in parcel encoding (little-endian ints and longs, UTF-16 strings).
+fn encode(boot: &str, records: &[Saved], alarms: &[SavedAlarm]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.int(TABLE_VERSION).string(Some(boot));
+    w.int(records.len() as i32);
+    for x in records {
+        w.int(x.creator_uid as i32)
+            .string(Some(&x.creator))
+            .int(x.objects as i32)
+            .int(x.registration.len() as i32);
+        w.data.extend_from_slice(&x.registration);
+        while !w.data.len().is_multiple_of(4) {
+            w.data.push(0);
+        }
+    }
+    w.int(alarms.len() as i32);
+    for a in alarms {
+        w.int(a.record as i32)
+            .int(a.setter_uid as i32)
+            .string(Some(&a.setter))
+            .int(a.clock as i32)
+            .long(a.trigger)
+            .long(a.window)
+            .long(a.interval)
+            .int(a.flags)
+            .int(a.show);
+    }
+    w.data
+}
+
+/// Reads [`encode`]'s table, `None` when it doesn't read: its boot id, records and alarms.
+fn decode(data: &[u8]) -> Option<(String, Vec<Saved>, Vec<SavedAlarm>)> {
+    let mut r = Reader::new(data);
+    if r.int()? != TABLE_VERSION {
+        return None;
+    }
+    let boot = r.string()??;
+    let count = |r: &mut Reader| usize::try_from(r.int()?).ok();
+    let n = count(&mut r)?;
+    let mut records = Vec::with_capacity(n.min(1024));
+    for _ in 0..n {
+        let creator_uid = r.int()? as u32;
+        let creator = r.string()??;
+        let objects = count(&mut r)?;
+        let len = count(&mut r)?;
+        let at = r.pos();
+        let registration = data.get(at..at.checked_add(len)?)?.to_vec();
+        r.skip_to((at + len).next_multiple_of(4))?;
+        records.push(Saved {
+            creator_uid,
+            creator,
+            objects,
+            registration,
+        });
+    }
+    let n = count(&mut r)?;
+    let mut alarms = Vec::with_capacity(n.min(1024));
+    for _ in 0..n {
+        alarms.push(SavedAlarm {
+            record: count(&mut r)?,
+            setter_uid: r.int()? as u32,
+            setter: r.string()??,
+            clock: Clock::from_index(r.int()?)?,
+            trigger: r.long()?,
+            window: r.long()?,
+            interval: r.long()?,
+            flags: r.int()?,
+            show: r.int()?,
+        });
+    }
+    Some((boot, records, alarms))
 }
 
 impl Alarm {
@@ -507,6 +633,140 @@ impl Broker {
                 eprintln!("W/droiduin-system: alarm timer not set: {e}");
             }
         }
+        self.am_alarms_write();
+    }
+
+    /// Writes the alarm table to the prefix when it changed since it was last written (see
+    /// the module docs).
+    fn am_alarms_write(&mut self) {
+        let Some(path) = self.am.packages.prefix().map(prefix::Prefix::alarms) else {
+            return;
+        };
+        let mut records: Vec<Saved> = Vec::new();
+        let mut ids: Vec<Id> = Vec::new();
+        let mut index = |b: &Broker, id: Id| -> Option<usize> {
+            if let Some(i) = ids.iter().position(|x| *x == id) {
+                return Some(i);
+            }
+            records.push(b.am_pending_saved(id)?);
+            ids.push(id);
+            Some(ids.len() - 1)
+        };
+        let mut alarms = Vec::with_capacity(self.am.alarms.list.len());
+        for a in &self.am.alarms.list {
+            let Some(record) = index(self, a.record) else {
+                continue;
+            };
+            let show = match a.show {
+                None => NO_CLOCK,
+                Some(None) => NO_SHOW,
+                Some(Some(token)) => self
+                    .nodes
+                    .get(token)
+                    .and_then(|n| n.record)
+                    .and_then(|id| index(self, id))
+                    .map_or(NO_SHOW, |i| i as i32),
+            };
+            alarms.push(SavedAlarm {
+                record,
+                setter_uid: a.setter.uid,
+                setter: a.setter.package.clone(),
+                clock: a.clock,
+                trigger: a.trigger,
+                window: a.window,
+                interval: a.interval,
+                flags: a.flags,
+                show,
+            });
+        }
+        let table = encode(&boot_id(), &records, &alarms);
+        if self.am.alarms.written.as_ref() == Some(&table) {
+            return;
+        }
+        let tmp = path.with_extension("tmp");
+        let written = path
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&tmp, &table))
+            .and_then(|()| fs::rename(&tmp, &path));
+        if let Err(e) = written {
+            eprintln!("W/droiduin-system: alarms not kept: {e}");
+        }
+        self.am.alarms.written = Some(table);
+    }
+
+    /// Restores the alarm table the broker before this one wrote (see the module docs), when
+    /// the machine didn't boot since. The broker's start, before its timers are set.
+    pub(in crate::broker) fn am_alarms_restore(&mut self) {
+        let Some(path) = self.am.packages.prefix().map(prefix::Prefix::alarms) else {
+            return;
+        };
+        let Ok(data) = fs::read(&path) else {
+            return;
+        };
+        let Some((boot, saved, alarms)) = decode(&data) else {
+            eprintln!("W/droiduin-system: the kept alarms don't read: they are dropped");
+            return;
+        };
+        if boot != boot_id() {
+            return;
+        }
+        let records: Vec<Option<Id>> = saved
+            .into_iter()
+            .map(|x| self.am_pending_restore(x))
+            .collect();
+        // A record's id and token.
+        let live = |b: &Broker, i: usize| -> Option<(Id, Id)> {
+            let id = records.get(i).copied().flatten()?;
+            Some((id, b.am_pending_live(id)?))
+        };
+        let token = |b: &Broker, i: usize| live(b, i).map(|(_, node)| node);
+        let mut restored = 0;
+        for a in alarms {
+            let Some((record, node)) = live(self, a.record) else {
+                continue;
+            };
+            let show = match a.show {
+                NO_CLOCK => None,
+                i => Some(usize::try_from(i).ok().and_then(|i| token(self, i))),
+            };
+            self.am_hold(node);
+            if let Some(Some(s)) = show {
+                self.am_hold(s);
+            }
+            self.am.alarms.list.push(Alarm {
+                record,
+                token: node,
+                setter: Caller {
+                    conn: Id::from_u64(u64::MAX),
+                    uid: a.setter_uid,
+                    package: a.setter,
+                },
+                clock: a.clock,
+                trigger: a.trigger,
+                window: a.window,
+                interval: a.interval,
+                flags: a.flags,
+                show,
+            });
+            restored += 1;
+        }
+        // Records no alarm took (it didn't read) go.
+        for id in records.into_iter().flatten() {
+            if let Some(node) = self.am_pending_live(id) {
+                self.am_drop_unheld(node);
+            }
+        }
+        // As read: written again only when it changes.
+        self.am.alarms.written = Some(data);
+        if restored > 0 {
+            eprintln!("I/droiduin-system: {restored} alarms kept from the broker before");
+        }
+    }
+
+    /// The session started (`BOOT_COMPLETED`): every alarm ends, as Android's with a reboot.
+    pub(super) fn am_alarms_boot(&mut self) {
+        self.am_alarms_remove(|_| true);
     }
 
     /// Each alarm's window (start, end) on the elapsed clock, `now` being each clock's now:

@@ -71,6 +71,11 @@ pub const BOOT_COMPLETED: u32 = 48;
 /// system's alone, `droiduin stop`, `uninstall` and `clear-data`): its alarms and
 /// `PendingIntent` records go, as Android's; the status.
 pub const FORCE_STOP: u32 = 49;
+/// `PACKAGE_REPLACED(package)`: the package was updated (the system's alone, `droiduin
+/// install`): `MY_PACKAGE_REPLACED` goes to its receivers, as Android's; the status.
+pub const PACKAGE_REPLACED: u32 = 50;
+/// `Intent.ACTION_MY_PACKAGE_REPLACED`.
+pub const MY_PACKAGE_REPLACED: &str = "android.intent.action.MY_PACKAGE_REPLACED";
 
 /// Android's isolated uids (`Process.FIRST_ISOLATED_UID`..`LAST_ISOLATED_UID`, user 0): the
 /// broker gives one to each isolated service process it starts.

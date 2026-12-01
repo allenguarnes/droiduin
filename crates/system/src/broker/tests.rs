@@ -1793,6 +1793,238 @@ fn a_force_stop_drops_the_packages_alarms_and_records() {
     assert!(b.idle());
 }
 
+/// A test prefix under target/bt named `name` with `apps` installed (name, uid, index) and
+/// `permissions` as its permissions.toml, and a broker for it that starts apps with `true`
+/// (a start leaves a deadline).
+fn prefix_broker(
+    name: &str,
+    apps: Vec<(&str, u32, system::index::Index)>,
+    permissions: &str,
+) -> (std::path::PathBuf, Broker) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap()
+        .join("target/bt")
+        .join(format!("{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let prefix = prefix::Prefix { root: root.clone() };
+    let mut list = Vec::new();
+    for (name, uid, index) in apps {
+        let dir = prefix.app_dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        index.write(&dir).unwrap();
+        list.push(prefix::packages::Package {
+            name: name.into(),
+            version_code: 1,
+            version_name: "1".into(),
+            label: name.into(),
+            apk: String::new(),
+            install_time_ms: 1,
+            installer: None,
+            uid: Some(uid),
+        });
+    }
+    std::fs::create_dir_all(root.join("data/system")).unwrap();
+    std::fs::write(prefix.packages_list(), prefix::packages::format(&list)).unwrap();
+    std::fs::write(root.join("data/system/permissions.toml"), permissions).unwrap();
+    let b = Broker::new(
+        epoll::create(epoll::CreateFlags::CLOEXEC).unwrap(),
+        Some(prefix),
+        Some("true".into()),
+    );
+    (root, b)
+}
+
+/// App `package` with a manifest receiver for `actions`, holding RECEIVE_BOOT_COMPLETED.
+fn boot_receiver(package: &str, actions: &[&str]) -> system::index::Index {
+    use system::index::{Component, ENABLED, EXPORTED, Index, Kind};
+    let filter = system::intent::Filter {
+        actions: actions.iter().map(|a| a.to_string()).collect(),
+        ..system::intent::Filter::default()
+    };
+    Index {
+        uses: vec!["android.permission.RECEIVE_BOOT_COMPLETED".into()],
+        components: vec![Component {
+            kind: Kind::Receiver,
+            name: "Boot".into(),
+            flags: ENABLED | EXPORTED,
+            permission: None,
+            process: package.into(),
+            filters: vec![filter],
+            authorities: Vec::new(),
+            read_permission: None,
+            write_permission: None,
+            authenticator: None,
+        }],
+        ..Index::default()
+    }
+}
+
+#[test]
+fn boot_completed_starts_one_app_at_a_time_and_none_stopped_or_restricted() {
+    let boot = ["android.intent.action.BOOT_COMPLETED"];
+    let (root, mut b) = prefix_broker(
+        "boot",
+        vec![
+            ("com.never", 10_001, boot_receiver("com.never", &boot)),
+            (
+                "com.restricted",
+                10_002,
+                boot_receiver("com.restricted", &boot),
+            ),
+            ("com.used", 10_003, boot_receiver("com.used", &boot)),
+            ("com.used2", 10_004, boot_receiver("com.used2", &boot)),
+        ],
+        "[app.\"com.restricted\"]\nbackground = \"restricted\"\n",
+    );
+    // Launched once: a recorded use. com.never was installed and never launched: stopped.
+    std::fs::write(
+        root.join("data/system/app_usage"),
+        "com.restricted\t1\ncom.used\t1\ncom.used2\t1\n",
+    )
+    .unwrap();
+    let system = app(&mut b, 1000, "android");
+    assert_eq!(
+        am_call(&mut b, &system, system::am::BOOT_COMPLETED, &[], &[]).0,
+        0
+    );
+    // Ordered: the first app that may start, alone; the stopped and the restricted one never.
+    assert_eq!(b.am.starting(), ["com.used"]);
+    // Its receiver done (here: its start timed out), the next one starts.
+    let later = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+    b.expire(later);
+    assert_eq!(b.am.starting(), ["com.used2"]);
+    b.expire(later + std::time::Duration::from_secs(3600));
+    assert!(b.am.starting().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_launch_or_an_explicit_broadcast_clears_the_stopped_state() {
+    let (root, mut b) = prefix_broker(
+        "unstop",
+        vec![(
+            "com.never",
+            10_001,
+            boot_receiver(
+                "com.never",
+                &["android.intent.action.BOOT_COMPLETED", "com.x.PING"],
+            ),
+        )],
+        "",
+    );
+    let prefix = prefix::Prefix { root: root.clone() };
+    assert!(prefix::stopped::is(&prefix, "com.never"));
+    // An implicit broadcast from another app doesn't reach it; an explicit one (its package
+    // set) starts it, and it is no longer stopped.
+    let sender = app(&mut b, 10_002, "com.s");
+    let ping = |b: &mut Broker, package: Option<&str>| {
+        let d = Data::default()
+            .string(None)
+            .int(0)
+            .string(None)
+            .int(-1)
+            .int(0)
+            .string(None)
+            .string(Some("com.x.PING"))
+            .string(None)
+            .string(None)
+            .string(package)
+            .string(None)
+            .string(None)
+            .int(0)
+            .int(0)
+            .int(-1);
+        let h = Header {
+            kind: protocol::TRANSACT,
+            code: am::BROADCAST,
+            txn: 9,
+            ..Header::default()
+        };
+        pump(b, &sender, h, &[], &d.0);
+        let (_, _, data) = take(&sender);
+        // Status, then how many receivers it goes to.
+        i32::from_le_bytes(data[4..8].try_into().unwrap())
+    };
+    assert_eq!(ping(&mut b, None), 0);
+    assert!(b.am.starting().is_empty());
+    assert!(prefix::stopped::is(&prefix, "com.never"));
+    assert_eq!(ping(&mut b, Some("com.never")), 1);
+    assert_eq!(b.am.starting(), ["com.never"]);
+    assert!(!prefix::stopped::is(&prefix, "com.never"));
+    // Force stopped, then shown (the user launched it): no longer stopped.
+    prefix::stopped::set(&prefix, "com.never", true).unwrap();
+    let launched = app(&mut b, 10_001, "com.never");
+    visibility(&mut b, &launched, true);
+    assert!(!prefix::stopped::is(&prefix, "com.never"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn alarms_outlive_a_broker_restart_until_the_session_starts() {
+    let (root, mut b) = prefix_broker("restart", Vec::new(), "");
+    let prefix = prefix::Prefix { root: root.clone() };
+    let a = app(&mut b, 10_001, "com.c");
+    let (_, plain) = register(&mut b, &a, "A", 0, b"x");
+    let (_, clock) = register(&mut b, &a, "C", 0, b"");
+    let (_, show) = register(&mut b, &a, "S", 0, b"");
+    let far = (ELAPSED, i64::MAX / 2, 0);
+    assert_eq!(set_alarm(&mut b, &a, plain, far, None), 0);
+    let at = 4_102_444_800_000; // 2100
+    assert_eq!(
+        set_alarm(&mut b, &a, clock, (RTC, at, 0), Some(Some(show))),
+        0
+    );
+    // The broker ends (SIGTERM: no goodbye); the next one has them, records and all.
+    drop(a);
+    drop(b);
+    let new = || {
+        Broker::new(
+            epoll::create(epoll::CreateFlags::CLOEXEC).unwrap(),
+            Some(prefix.clone()),
+            None,
+        )
+    };
+    let mut b = new();
+    assert!(!b.idle(), "the alarms keep the new broker");
+    assert_eq!(b.stats().nodes, 3);
+    let c = app(&mut b, 10_002, "com.other");
+    let h = Header {
+        kind: protocol::TRANSACT,
+        code: system::am::NEXT_ALARM_CLOCK,
+        txn: 3,
+        ..Header::default()
+    };
+    pump(&mut b, &c, h, &[], &[]);
+    let (_, objects, data) = take(&c);
+    let want = Data::default().int(1).long(at).int(0);
+    assert_eq!((data, objects.len()), (want.0, 1));
+    b.close(c.conn);
+    // The app finds its record again and cancels the alarm with it.
+    let a = app(&mut b, 10_001, "com.c");
+    let (status, again) = register(&mut b, &a, "A", NO_CREATE, b"");
+    assert_eq!(status, 0);
+    assert_eq!(cancel_alarm(&mut b, &a, again), 0);
+    b.close(a.conn);
+    assert_eq!(b.stats().nodes, 2, "the alarm clock's records");
+    // A broker started again still has the alarm clock; the session's start ends it.
+    drop(b);
+    let mut b = new();
+    assert_eq!(b.stats().nodes, 2);
+    let system = app(&mut b, 1000, "android");
+    assert_eq!(
+        am_call(&mut b, &system, system::am::BOOT_COMPLETED, &[], &[]).0,
+        0
+    );
+    b.close(system.conn);
+    assert_eq!(b.stats().nodes, 0);
+    assert!(b.idle());
+    drop(b);
+    assert!(new().idle(), "nothing kept after the session started");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Whether memory is plenty for caching (`am::cached`: 2 GiB available).
 fn memory_for_caching() -> bool {
     let info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();

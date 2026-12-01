@@ -8,7 +8,8 @@
 //! read from framework-res once needed), and whether one package sees another (Android 11
 //! package visibility, `system::visibility`, with the interactions it records: a package sees
 //! the ones that started or bound its components); and which app a web link opens in (App
-//! Links, `system::domains`).
+//! Links, `system::domains`). Also which packages are stopped (`prefix::stopped`): installed
+//! and not launched since, or force stopped.
 
 use std::{collections::HashMap, fs, path::PathBuf, sync::OnceLock, time::SystemTime};
 
@@ -231,6 +232,27 @@ impl Packages {
         self.by_name.clear();
         for (i, p) in self.all.iter().enumerate() {
             self.by_name.insert(p.name.clone(), i);
+        }
+    }
+
+    /// Whether `p` is stopped (`prefix::stopped`); a system package never is, nor one of a
+    /// broker without a prefix (tests).
+    pub fn stopped(&self, p: &Package) -> bool {
+        !p.system()
+            && self
+                .prefix
+                .as_ref()
+                .is_some_and(|x| prefix::stopped::is(x, &p.name))
+    }
+
+    /// `package` is launched or used: no longer stopped (AOSP
+    /// `setPackageStoppedState(false)`).
+    pub fn unstop(&self, package: &str) {
+        if let Some(x) = &self.prefix
+            && prefix::stopped::is(x, package)
+            && let Err(e) = prefix::stopped::set(x, package, false)
+        {
+            eprintln!("W/droiduin-system: {package}'s stopped state stays: {e}");
         }
     }
 
