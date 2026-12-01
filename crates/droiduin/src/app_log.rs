@@ -202,6 +202,8 @@ fn is_trigger(line: &[u8]) -> bool {
                 .is_some()
                 || (line.starts_with(b"W/droiduin: ")
                     && line.windows(16).any(|w| w == b" not responding "))
+                || (line.starts_with(b"E/droiduin: thread '")
+                    && last_exit::panic(&String::from_utf8_lossy(line)).is_some())
         }
         Some(_) => false,
         None => {
@@ -678,6 +680,10 @@ E/AndroidRuntime: java.lang.IllegalStateException: boom
                 false,
             ),
             ("Exception in thread \"worker\" java.lang.Error: x", false),
+            (
+                "E/droiduin: thread 'main' panicked at src/run.rs:1:2: x",
+                false,
+            ),
             ("W/X: an ordinary warning", true),
         ] {
             let input = format!("D/App: before\n{trigger}\n");

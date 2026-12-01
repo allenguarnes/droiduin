@@ -200,7 +200,60 @@ too, with a desktop entry, and the source tree's bridge/ (ARM translation's buil
 
 include!(concat!(env!("OUT_DIR"), "/version.rs"));
 
+/// Reports panics as one error line, `E/droiduin: thread '<name>' panicked at <file:line:col>:
+/// <message>`, then the message's further lines and the backtrace when `RUST_BACKTRACE`
+/// asks for one, indented: so all of it goes to the app's log in every mode, as the lines
+/// of one entry (`app_log`), and the hub names it as the crash's reason
+/// (`prefix::last_exit::reason`). One `write`, as [`eprintln!`] does: std's own report
+/// comes in pieces, which a line of another thread could split. Set before anything else,
+/// so every process this one forks (the app's, the log writer) inherits it.
+fn report_panics() {
+    std::panic::set_hook(Box::new(|info| {
+        use std::io::Write as _;
+        let thread = std::thread::current();
+        let message = info.payload_as_str().unwrap_or("Box<dyn Any>");
+        let location = info.location().map(ToString::to_string);
+        let backtrace = std::backtrace::Backtrace::capture();
+        let backtrace = match backtrace.status() {
+            std::backtrace::BacktraceStatus::Captured => Some(backtrace.to_string()),
+            _ => None,
+        };
+        let text = panic_report(
+            thread.name().unwrap_or("<unnamed>"),
+            location.as_deref(),
+            message,
+            backtrace.as_deref(),
+        );
+        let _ = std::io::stderr().lock().write_all(text.as_bytes());
+    }));
+}
+
+/// The lines [`report_panics`] writes.
+fn panic_report(
+    thread: &str,
+    location: Option<&str>,
+    message: &str,
+    backtrace: Option<&str>,
+) -> String {
+    let mut text = format!("E/droiduin: thread '{thread}' panicked");
+    if let Some(location) = location {
+        text.push_str(" at ");
+        text.push_str(location);
+    }
+    let mut lines = message.lines();
+    text.push_str(": ");
+    text.push_str(lines.next().unwrap_or_default());
+    text.push('\n');
+    for line in lines.chain(backtrace.into_iter().flat_map(str::lines)) {
+        text.push('\t');
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
+}
+
 fn main() {
+    report_panics();
     let args: Vec<String> = env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("--version" | "-V") => {
@@ -261,5 +314,27 @@ fn main() {
     if let Err(e) = result {
         eprintln!("droiduin: {e}");
         exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::panic_report;
+
+    #[test]
+    fn a_panic_is_one_error_line_and_its_continuations() {
+        assert_eq!(
+            panic_report("main", Some("src/run.rs:12:5"), "no uid", None),
+            "E/droiduin: thread 'main' panicked at src/run.rs:12:5: no uid\n"
+        );
+        assert_eq!(
+            panic_report(
+                "<unnamed>",
+                None,
+                "two\nlines",
+                Some("   0: f\n             at src/a.rs:1:2\n")
+            ),
+            "E/droiduin: thread '<unnamed>' panicked: two\n\tlines\n\t   0: f\n\t             at src/a.rs:1:2\n"
+        );
     }
 }
