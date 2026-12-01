@@ -21,6 +21,9 @@
 # 3b. The Hub's lists and default mode: the app without its own mode opens locked to the
 #    default mode; its menu shows the shown sizes and ratios (custom names too), and Use
 #    default goes back to the default mode.
+# 3c. The menu's Input section: with the app's Touch input on, choosing Mouse makes a click a
+#    mouse again at once (no restart), and Touch a finger on the touchscreen; each choice is
+#    stored as the Hub's switch is.
 # 4. The title bar setting: with the Hub's default the bar is drawn here; with "the
 #    desktop's", none is, and the app gets the whole window.
 # 5. HiDPI (cage at scale 2): the bar is 80 px and Back works at its scaled place.
@@ -166,7 +169,8 @@ want off '^I/droiduin: window 0: title bar Close$'
 
 # 3. The window: content below the bar, the size menu, window buttons, App info, swipe.
 # The menu opens below its button: Automatic at y=58, rows 32 apart; with the default lists,
-# 16:9 at y=447, Foldable preview at y=488, Rotate at y=529, App info at y=561.
+# 16:9 at y=447, Foldable preview at y=488, Mouse at y=557, Touch at y=589, Rotate at y=630,
+# App info at y=662.
 cat > "$root/hub.sh" << 'EOF'
 #!/bin/sh
 echo "$@" > "$(dirname "$0")/hub.args"
@@ -195,7 +199,7 @@ expect-pixel 10 100 #$app 8
 click 300 20
 wait-log "size menu open"
 wait 200
-click 200 529
+click 200 630
 wait-log "^D/Size: 420x747 dp"
 click 362 20
 wait-log "title bar Maximize"
@@ -205,7 +209,7 @@ wait 300
 click 300 20
 wait-log "size menu open"
 wait 200
-click 200 561
+click 200 662
 wait-log "^I/HostIntents: Opening hub page app:com.example.interactive"
 wait 500
 hswipe 210 450 -60
@@ -273,6 +277,48 @@ want presets '^I/droiduin: window 0: size menu Mode(Ratio(21, 9))$'
 want presets '^I/droiduin: window 0: size menu UseDefault$'
 grep -q '^window = ' "$root/presets/prefix/data/system/permissions.toml" && {
     echo "FAIL: presets: Use default left the app's own mode stored" >&2
+    exit 1
+}
+
+# 3c. Input from the menu: the app starts with Touch input on; Mouse, then a click is a mouse
+# (SOURCE_MOUSE 0x2002); Touch, then a click is a finger (SOURCE_TOUCHSCREEN 0x1002, tool
+# finger, no buttons).
+cat > "$root/touch.steps" << EOF
+wait-log "^D/Size: 420x860 dp" 30000
+wait 300
+click 300 20
+wait-log "size menu open"
+wait 300
+screenshot $root/menu-touch.png
+click 200 557
+wait-log "size menu TouchInput.false.$"
+wait 300
+click 210 450
+wait-log "^D/Events: touch action=1 source=0x2002 "
+wait 300
+click 300 20
+wait-log "size menu open"
+wait 300
+click 200 589
+wait-log "size menu TouchInput.true.$"
+wait 300
+click 210 450
+wait-log "^D/Events: touch action=1 source=0x1002 tool=1 buttons=0$"
+wait 300
+key Escape
+wait-exit 30000
+EOF
+prefix touch '[app."com.example.interactive"]\ntouch_input = "true"\n'
+props="-J-Dinteractive.window=1 -J-Dinteractive.events=1" run touch always
+# Nothing before Mouse reached the app; after it, the click was a mouse.
+first=$(grep -m1 '^D/Events: touch action=0 ' "$root/touch.log" || true)
+case $first in *source=0x2002*) ;; *)
+    echo "FAIL: touch: after Mouse, the click was not a mouse: $first" >&2
+    exit 1
+    ;;
+esac
+grep -q '^touch_input = "true"$' "$root/touch/prefix/data/system/permissions.toml" || {
+    echo "FAIL: touch: Touch from the menu was not stored" >&2
     exit 1
 }
 
@@ -392,4 +438,4 @@ EOF
 prefix cover-close
 props=-J-Dinteractive.cover=1 run cover-close always
 want cover-close '^I/ActivityTask: Removing the task'
-echo "ok: caption (Back from the bar, Alt+Left, the side button and a touchpad swipe, each switchable; moveTaskToBack minimizes; content and input below the bar; size menu modes stored, Rotate; the Hub's sizes, ratios and default mode in the menu; window buttons; App info; title bar setting; HiDPI; full-size app windows keep the bar, focus, keys and close; floating: $floating)"
+echo "ok: caption (Back from the bar, Alt+Left, the side button and a touchpad swipe, each switchable; moveTaskToBack minimizes; content and input below the bar; size menu modes stored, Rotate; Mouse or Touch input from the menu, live and stored; the Hub's sizes, ratios and default mode in the menu; window buttons; App info; title bar setting; HiDPI; full-size app windows keep the bar, focus, keys and close; floating: $floating)"

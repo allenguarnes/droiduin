@@ -64,6 +64,7 @@
 //!     dialogs this host starts attach to (`crate::parent_window`);
 //!   - `window <mode>`: the app's own window size mode (`settings::SizeMode`, or `default`
 //!     to follow the default mode), from the title bar's size menu;
+//!   - `touch-input <true|false>`: the app's Touch input switch, from the title bar's menu;
 //!   - `pick <open|tree|save> <multiple|single> <write|read> <title> <name> <initial>
 //!     <mime>...`: the desktop's file chooser (`crate::file_chooser`), opening in `initial`
 //!     (a host path; empty for none) only when the app holds a grant for it, else where
@@ -1045,6 +1046,12 @@ impl Host {
                 };
                 settings::update_permissions(&permissions, |p| {
                     p.apps.entry(self.package.clone()).or_default().window = mode
+                })
+                .map(drop)
+            }
+            ["touch-input", on @ ("true" | "false")] => {
+                settings::update_permissions(&permissions, |p| {
+                    p.apps.entry(self.package.clone()).or_default().touch_input = on == "true"
                 })
                 .map(drop)
             }

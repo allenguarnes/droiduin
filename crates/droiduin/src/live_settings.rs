@@ -275,6 +275,14 @@ pub(crate) fn set_window_mode(mode: Option<settings::SizeMode>) -> io::Result<()
     })
 }
 
+/// Stores the app's Touch input switch (the title bar's menu), as the Hub's app page does.
+pub(crate) fn set_touch_input(on: bool) -> io::Result<()> {
+    let package = package().ok_or_else(|| io::Error::other("no package"))?;
+    edit_permissions(&["touch-input", if on { "true" } else { "false" }], |p| {
+        p.apps.entry(package.to_owned()).or_default().touch_input = on
+    })
+}
+
 /// Records a real access to `group` for the hub's recent access list.
 pub(crate) fn record_access(group: Group) -> io::Result<()> {
     let package = package().ok_or_else(|| io::Error::other("no package"))?;

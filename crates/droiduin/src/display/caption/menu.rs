@@ -1,13 +1,16 @@
 //! The title bar's size menu: the app's size modes (Automatic, Resizable, the default mode,
 //! the user's sizes shown in the menu, the current size, their ratios), the Foldable preview
-//! (`fold`; with its Half-opened posture while on), Rotate and App info.
+//! (`fold`; with its Half-opened posture while on), the Input section (Mouse or Touch: the
+//! app's Touch input switch), Rotate and App info.
 //!
 //! It is an `xdg_popup` of the toplevel with a grab, below the bar's size button, drawn by the
 //! render thread like the bar (`paint`) and handled here: never seen by the framework. A
 //! click outside it (`popup_done`) or Escape closes it; the arrow keys, Enter and Space work
 //! it from the keyboard. Choosing a mode applies it to the window at once and stores it as the
 //! app's mode, as the Hub's app page does (`Display::set_size_mode`), ending the Foldable
-//! preview, which is never stored. A mode chosen, or the Foldable preview turned on or off,
+//! preview, which is never stored. Mouse or Touch is stored as the Hub's switch is
+//! (`live_settings::set_touch_input`) and needs no restart: the app reads it at its next
+//! pointer enter or press. A mode chosen, or the Foldable preview turned on or off,
 //! restarts the app at the new size, as Android's per-app aspect ratio setting does
 //! (`Event::Restart`); Rotate and the hinge's posture are live changes, as dragging the
 //! window's edge is. The sizes and ratios are the Hub's lists (`settings::WindowPresets`) as
@@ -51,6 +54,8 @@ pub(in crate::display) enum Action {
     Foldable,
     /// Turns the preview's hinge half-opened or flat again.
     HalfOpened,
+    /// The primary mouse button is a finger (Touch) or the mouse (Mouse).
+    TouchInput(bool),
     Rotate,
     AppInfo,
 }
@@ -106,6 +111,8 @@ pub(super) struct Choices<'a> {
     pub presets: &'a WindowPresets,
     /// The Foldable preview's posture while it is on.
     pub fold: Option<Posture>,
+    /// The app's Touch input switch.
+    pub touch: bool,
 }
 
 /// The menu's items for `c`. Only the app's own mode is checked: "Use default" when it
@@ -206,6 +213,16 @@ pub(super) fn items(c: &Choices) -> Vec<Item> {
             String::new(),
             c.fold == Some(Posture::HalfOpened),
             Action::HalfOpened,
+        ));
+    }
+    items.push(Item::Separator);
+    items.push(Item::Heading("Input".into()));
+    for (label, touch) in [("Mouse", false), ("Touch", true)] {
+        items.push(action(
+            label.into(),
+            String::new(),
+            c.touch == touch,
+            Action::TouchInput(touch),
         ));
     }
     items.push(Item::Separator);
@@ -438,6 +455,9 @@ impl Display {
             (p.window_presets.clone(), p.window_defaults.mode)
         })
         .unwrap_or((WindowPresets::default(), w.policy.defaults.mode));
+        let touch = crate::live_settings::package()
+            .and_then(|p| crate::live_settings::with(|s| s.permissions.touch_input(p)))
+            .unwrap_or(false);
         let Some(Look::Caption(c)) = self.state.look(id) else {
             return;
         };
@@ -452,6 +472,7 @@ impl Display {
                 can_rotate,
                 presets: &presets,
                 fold,
+                touch,
             })),
             hover: None,
             pressed: false,
@@ -521,6 +542,11 @@ impl Display {
                     );
                 }
             }
+            Action::TouchInput(on) => {
+                if let Err(e) = crate::live_settings::set_touch_input(on) {
+                    eprintln!("E/droiduin: storing the touch input switch: {e}");
+                }
+            }
             Action::Rotate => self.rotate(id),
             Action::AppInfo => self.state.events.push_back(Event::AppInfo { window: id }),
         }
@@ -542,6 +568,7 @@ mod tests {
             can_rotate: true,
             presets,
             fold: None,
+            touch: false,
         }
     }
 
@@ -594,6 +621,10 @@ mod tests {
                 "-",
                 "Foldable preview",
                 "-",
+                "[Input]",
+                "Mouse",
+                "Touch",
+                "-",
                 "Rotate",
                 "App info",
             ]
@@ -614,14 +645,17 @@ mod tests {
                 .into_iter()
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
-            (labels[at..labels.len() - 3].to_vec(), checked)
+            (labels[at..labels.len() - 7].to_vec(), checked)
         };
         assert_eq!(on(None).0, ["Foldable preview"]);
         let (flat, checked) = on(Some(Posture::Flat));
         assert_eq!(flat, ["Foldable preview", "Half-opened"]);
-        assert_eq!(checked, ["Automatic", "Foldable preview"]);
+        assert_eq!(checked, ["Automatic", "Foldable preview", "Mouse"]);
         let (_, checked) = on(Some(Posture::HalfOpened));
-        assert_eq!(checked, ["Automatic", "Foldable preview", "Half-opened"]);
+        assert_eq!(
+            checked,
+            ["Automatic", "Foldable preview", "Half-opened", "Mouse"]
+        );
     }
 
     #[test]
@@ -659,10 +693,10 @@ mod tests {
             ]
         );
         // Following the default mode: only "Use default" is checked.
-        assert_eq!(checked(&menu), ["Use default"]);
+        assert_eq!(checked(&menu), ["Use default", "Mouse"]);
         // A hidden or unknown ratio of the app's own still shows, checked.
         let own = items(&choices(SizeMode::Ratio(9, 16), &p));
-        assert_eq!(checked(&own), ["9:16"]);
+        assert_eq!(checked(&own), ["9:16", "Mouse"]);
         // Turned, 9:21 is 21:9, which has a name.
         assert_eq!(label(SizeMode::Ratio(9, 21), true, &p), "Cinema");
         assert_eq!(label(SizeMode::Ratio(9, 21), false, &p), "9:21");
@@ -678,10 +712,15 @@ mod tests {
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(check(SizeMode::Auto), ["Automatic"]);
-        assert_eq!(check(SizeMode::Size(450, 800)), ["Phone"]);
-        assert_eq!(check(SizeMode::Size(500, 700)), ["Keep this size"]);
-        assert_eq!(check(SizeMode::Ratio(16, 9)), ["16:9"]);
+        assert_eq!(check(SizeMode::Auto), ["Automatic", "Mouse"]);
+        assert_eq!(check(SizeMode::Size(450, 800)), ["Phone", "Mouse"]);
+        assert_eq!(check(SizeMode::Size(500, 700)), ["Keep this size", "Mouse"]);
+        assert_eq!(check(SizeMode::Ratio(16, 9)), ["16:9", "Mouse"]);
+        let touch = items(&Choices {
+            touch: true,
+            ..choices(SizeMode::Auto, &p)
+        });
+        assert_eq!(checked(&touch), ["Automatic", "Touch"]);
         assert_eq!(label(SizeMode::Size(720, 960), false, &p), "Tablet");
         assert_eq!(label(SizeMode::Auto, false, &p), "Auto");
         assert_eq!(label(SizeMode::Ratio(3, 4), false, &p), "3:4");
@@ -711,7 +750,7 @@ mod tests {
             ..menu
         };
         let up = m.step(-1).unwrap();
-        assert_eq!(m.action(up), Some(Action::Foldable));
+        assert_eq!(m.action(up), Some(Action::TouchInput(true)));
         // Separators and headings take no hover.
         assert_eq!(
             m.item_at((20.0, (INSETS[1] as f32 + PAD + 3.0 * ITEM + 2.0) as f64)),
