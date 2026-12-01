@@ -40,8 +40,9 @@ use wayland_protocols::wp::security_context::v1::client::{
 const ENGINE: &str = "Droiduin";
 
 /// How long the compositor has to answer each round trip: a caller (the broker's one
-/// thread) never waits on it for good.
-pub const TIMEOUT: Duration = Duration::from_secs(1);
+/// thread) never waits on it for good, yet a desktop under heavy load (a build running) gets
+/// time to answer; at 1 s apps sometimes opened with no display.
+pub const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A security context's socket, listened on by the compositor while this is alive.
 pub struct Context {
