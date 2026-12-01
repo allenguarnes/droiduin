@@ -2,6 +2,7 @@ package dalvik.system;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -9,7 +10,8 @@ import java.util.List;
  * A class loader's code path, with Android's field and method names: app code that adds dex
  * at runtime reflects on them (Meta's dextricks and MultiDex-style loaders read
  * {@code BaseDexClassLoader.pathList}, {@code dexElements} and {@code Element.dexFile}, call
- * {@link #makeDexElements} and replace {@code dexElements}). Classes are looked up through
+ * {@link #makeDexElements} or {@link #makeInMemoryDexElements} and replace
+ * {@code dexElements}). Classes are looked up through
  * {@link #dexElements} on every call, so elements added that way are searched like the
  * loader's own.
  *
@@ -46,6 +48,24 @@ final class DexPathList {
                 DexFile dex = new DexFile(file.getPath(), loader);
                 elements.add(BaseDexClassLoader.isZip(file) ? new Element(dex, file)
                         : new Element(dex));
+            } catch (IOException e) {
+                suppressedExceptions.add(e);
+            }
+        }
+        return elements.toArray(new Element[0]);
+    }
+
+    /**
+     * Elements for dex bytes {@code dexFiles}, one each; dex that fails goes to
+     * {@code suppressedExceptions}. App protectors call it (through JNI) to add dex they
+     * decrypt to the app's loader, as {@code InMemoryDexClassLoader} does on Android.
+     */
+    private static Element[] makeInMemoryDexElements(ByteBuffer[] dexFiles,
+            List<IOException> suppressedExceptions) {
+        ArrayList<Element> elements = new ArrayList<>(dexFiles.length);
+        for (ByteBuffer buf : dexFiles) {
+            try {
+                elements.add(new Element(new DexFile(buf, null)));
             } catch (IOException e) {
                 suppressedExceptions.add(e);
             }

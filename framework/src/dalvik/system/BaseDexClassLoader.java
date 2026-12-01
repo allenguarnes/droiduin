@@ -254,7 +254,7 @@ public class BaseDexClassLoader extends ClassLoader {
         return files.toArray(new File[0]);
     }
 
-    private static byte[][] bytes(ByteBuffer[] buffers) {
+    static byte[][] bytes(ByteBuffer[] buffers) {
         byte[][] bytes = new byte[buffers.length][];
         for (int i = 0; i < buffers.length; i++) {
             ByteBuffer b = buffers[i].duplicate();

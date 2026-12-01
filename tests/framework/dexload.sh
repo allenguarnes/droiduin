@@ -12,8 +12,9 @@
 # (as ART's does; Chromium's JNI code asks it for [B). Then what Meta's dextricks does
 # through Android's private loader fields: reads BaseDexClassLoader.pathList's dexElements
 # (the app's own dex file), appends an element made with DexPathList.makeDexElements to a
-# loader, and splices a loader in as the app loader's ClassLoader.parent that defines app
-# and plugin classes in the app's loader. The first run translates entry.dex and the plugin
+# loader, adds one made from dex bytes with DexPathList.makeInMemoryDexElements (as app
+# protectors that decrypt their dex do, through JNI), and splices a loader in as the app
+# loader's ClassLoader.parent that defines app and plugin classes in the app's loader. The first run translates entry.dex and the plugin
 # (two distinct inputs: the jar, and the dex shared by the other loaders); the second finds every
 # translation in the code cache, from which it removed another translator version's jars and
 # the older flat layout's. Prints the translation and loader timings.
@@ -42,6 +43,7 @@ D/DexLoad: memory plugin greets app (app, greeter) position=0 dalvik.system.InMe
 D/DexLoad: delegateLast plugin greets app (plugin, greeter) shared=true string=true greeter=true parentFirst=app
 D/DexLoad: dexFile [com.example.dexload.Plugin, com.example.dexload.Shared] defined=true missing=null name=true
 D/DexLoad: dexElements base=true added=1 failed=0 own=true plugin greets app (app, greeter) path=true
+D/DexLoad: memoryElements added=1 failed=0 own=true plugin greets app (app, greeter) position=0
 D/DexLoad: splice system=true parent=true plugin=true plugin greets app (app, greeter) late=true seen=true again=true'
 
 # run <n> <cold> <cached>: runs the app, checks its lines and the number of cold and
@@ -71,10 +73,10 @@ run() {
         -e 's/^D\/DexLoad: timing/    loaders:/p'
 }
 
-run 1 3 4
+run 1 3 5
 cache=$root/data/data/com.example.dexload/code_cache/dex2class
 mkdir -p "$cache/v0" && touch "$cache/v0/0000000000000000.jar" "$cache/0000000000000000.jar"
-run 2 0 7
+run 2 0 8
 left=$(ls "$cache")
 case $left in
 v[0-9]*) [ "$(echo "$left" | wc -l)" = 1 ] ;;

@@ -53,6 +53,22 @@ public final class DexFile {
     }
 
     /**
+     * Dex bytes {@code buf} (its position unchanged) translated with {@code loader} (else the
+     * context loader) as parent: {@code DexPathList.makeInMemoryDexElements}.
+     */
+    DexFile(ByteBuffer buf, ClassLoader loader) throws IOException {
+        if (loader == null) {
+            loader = Thread.currentThread().getContextClassLoader();
+        }
+        mFileName = null;
+        mJar = DexTranslator.translate(null, BaseDexClassLoader.bytes(new ByteBuffer[] {buf}),
+                loader != null ? loader : BaseDexClassLoader.BOOT);
+        mClasses = new ClassJar(mJar, false);
+        mDomain = BaseDexClassLoader.domain(mJar);
+        mBuffer = 0;
+    }
+
+    /**
      * A view of already translated classes: of file {@code fileName}, or (null) of dex in
      * memory, from its loader's buffer {@code buffer}.
      */
