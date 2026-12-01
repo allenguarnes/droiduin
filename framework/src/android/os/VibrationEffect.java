@@ -2,8 +2,9 @@ package android.os;
 
 /**
  * A vibration pattern. Nothing plays them (the host has no vibrator), so the factories check
- * their arguments as AOSP does and return an effect that keeps nothing. Compositions and
- * envelopes are not implemented.
+ * their arguments as AOSP does and return an effect that keeps nothing; so do compositions
+ * of primitives (AOSP VibrationEffect.Composition and PrimitiveSegment checks @
+ * android-15.0.0_r36). Envelopes are not implemented.
  */
 public abstract class VibrationEffect implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator<android.os.VibrationEffect> CREATOR = null;
@@ -51,7 +52,7 @@ public abstract class VibrationEffect implements android.os.Parcelable {
         return 0;
     }
     public static android.os.VibrationEffect.Composition startComposition() {
-        throw new droiduin.NotImplemented("android.os.VibrationEffect#startComposition()");
+        return new Composition();
     }
     public static final class BasicEnvelopeBuilder {
         public BasicEnvelopeBuilder() {
@@ -78,22 +79,45 @@ public abstract class VibrationEffect implements android.os.Parcelable {
         public static final int PRIMITIVE_SPIN = 3;
         public static final int PRIMITIVE_THUD = 2;
         public static final int PRIMITIVE_TICK = 7;
+        /** Primitives added so far (AOSP's segments; only their count matters here). */
+        private int mSize;
+
         Composition() {
         }
         public android.os.VibrationEffect.Composition addPrimitive(int p0) {
-            throw new droiduin.NotImplemented("android.os.VibrationEffect.Composition#addPrimitive(int)");
+            return addPrimitive(p0, 1f, 0);
         }
         public android.os.VibrationEffect.Composition addPrimitive(int p0, float p1) {
-            throw new droiduin.NotImplemented("android.os.VibrationEffect.Composition#addPrimitive(int,float)");
+            return addPrimitive(p0, p1, 0);
         }
         public android.os.VibrationEffect.Composition addPrimitive(int p0, float p1, int p2) {
-            throw new droiduin.NotImplemented("android.os.VibrationEffect.Composition#addPrimitive(int,float,int)");
+            return addPrimitive(p0, p1, p2, DELAY_TYPE_PAUSE);
         }
+        /** Checks the primitive as AOSP's PrimitiveSegment.validate does. */
         public android.os.VibrationEffect.Composition addPrimitive(int p0, float p1, int p2, int p3) {
-            throw new droiduin.NotImplemented("android.os.VibrationEffect.Composition#addPrimitive(int,float,int,int)");
+            if (p0 < 0 || p0 > PRIMITIVE_LOW_TICK) {
+                throw new IllegalArgumentException("primitiveId is out of range of [0, "
+                        + PRIMITIVE_LOW_TICK + "] (" + (p0 < 0 ? "too low" : "too high") + ")");
+            }
+            if (Float.isNaN(p1)) {
+                throw new IllegalArgumentException("scale must not be NaN");
+            }
+            if (p1 < 0f || p1 > 1f) {
+                throw new IllegalArgumentException("scale is out of range of [0.0, 1.0] ("
+                        + (p1 < 0f ? "too low" : "too high") + ")");
+            }
+            if (p2 < 0) {
+                throw new IllegalArgumentException("delay must be >= 0, got " + p2);
+            }
+            mSize++;
+            return this;
         }
         public android.os.VibrationEffect compose() {
-            throw new droiduin.NotImplemented("android.os.VibrationEffect.Composition#compose()");
+            if (mSize == 0) {
+                throw new IllegalStateException(
+                        "Composition must have at least one element to compose.");
+            }
+            return new Inert();
         }
     }
     public static final class WaveformEnvelopeBuilder {
