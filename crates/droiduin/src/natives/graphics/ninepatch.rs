@@ -7,6 +7,8 @@
 //! u32 xDivsOffset, u32 yDivsOffset, i32 paddingLeft, paddingRight, paddingTop, paddingBottom,
 //! u32 colorsOffset`, then the x divs, y divs and colors as 32-bit values.
 
+use std::io::{Cursor, Read, Seek, SeekFrom};
+
 const HEADER: usize = 32;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -22,23 +24,35 @@ pub(crate) struct Chunk {
 
 /// The `npTc` chunk of PNG `data`, or `None` if it is not a PNG or has no valid chunk.
 pub(crate) fn find(data: &[u8]) -> Option<Chunk> {
-    if data.get(..8)? != PNG_SIGNATURE {
+    find_in(&mut Cursor::new(data))
+}
+
+/// [`find`] of the PNG `r` reads from its position: the chunk headers up to the pixels
+/// (`IDAT`), skipping their data.
+pub(crate) fn find_in(r: &mut (impl Read + Seek)) -> Option<Chunk> {
+    let mut head = [0u8; 8];
+    r.read_exact(&mut head).ok()?;
+    if head != PNG_SIGNATURE {
         return None;
     }
-    let mut pos = 8;
-    while pos + 8 <= data.len() {
-        let len = u32::from_be_bytes(data[pos..pos + 4].try_into().ok()?) as usize;
-        let kind = &data[pos + 4..pos + 8];
-        let body = data.get(pos + 8..(pos + 8).checked_add(len)?)?;
-        match kind {
-            b"npTc" => return parse(body),
+    loop {
+        r.read_exact(&mut head).ok()?;
+        let len = u32::from_be_bytes(head[..4].try_into().ok()?);
+        match &head[4..] {
+            b"npTc" => {
+                let mut body = Vec::new();
+                r.take(u64::from(len)).read_to_end(&mut body).ok()?;
+                return if body.len() == len as usize {
+                    parse(&body)
+                } else {
+                    None
+                };
+            }
             b"IDAT" | b"IEND" => return None,
-            _ => {}
-        }
-        // Length, type, data, CRC.
-        pos += 12 + len;
+            // Data, then CRC.
+            _ => r.seek(SeekFrom::Current(i64::from(len) + 4)).ok()?,
+        };
     }
-    None
 }
 
 fn be(d: &[u8], at: usize) -> Option<u32> {

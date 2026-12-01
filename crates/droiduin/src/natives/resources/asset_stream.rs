@@ -7,6 +7,8 @@
 //! `nativeAssetGetLength`, `nativeAssetGetRemainingLength` and `nativeAssetDestroy` follow
 //! AOSP `core/jni/android_util_AssetManager.cpp`. A handle is a `Box<AssetStream>`; Java
 //! serializes the calls on one stream (its methods are synchronized) and destroys it once.
+//! `BitmapFactory` and `AnimatedImageDrawable` read a stream's entry natively through its
+//! handle ([`stream`], [`AssetStream::stored`]), as AOSP's `nativeDecodeAsset`.
 
 use std::ffi::c_void;
 use std::io;
@@ -21,7 +23,7 @@ use super::super::mapping::Mapped;
 use super::{ASSET_MANAGER, assets, search_cookie, throw, throw_open};
 
 /// One opened entry and the read position in its uncompressed bytes.
-pub(super) struct AssetStream {
+pub(crate) struct AssetStream {
     /// The APK; kept mapped while the stream lives.
     map: Mapped,
     /// The bytes of `map` kept mapped when read pages are dropped (`resources.arsc`).
@@ -53,13 +55,33 @@ impl AssetStream {
         }
     }
 
-    fn remaining(&self) -> u64 {
+    pub(crate) fn remaining(&self) -> u64 {
         self.size - self.pos
+    }
+
+    /// The read position in the uncompressed bytes.
+    pub(crate) fn pos(&self) -> u64 {
+        self.pos
+    }
+
+    /// The uncompressed size.
+    pub(crate) fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// A stored entry's bytes from the position to its end, in the mapped APK; `None` for a
+    /// deflated one.
+    pub(crate) fn stored(&self) -> Option<(Mapped, Range<usize>)> {
+        if self.inflater.is_some() {
+            return None;
+        }
+        let start = self.data.start + usize::try_from(self.pos).ok()?;
+        Some((self.map.clone(), start..self.data.end))
     }
 
     /// Reads up to `buf.len()` bytes at the position; 0 only at the end (or for an empty
     /// `buf`).
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+    pub(crate) fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let want = buf
             .len()
             .min(usize::try_from(self.remaining()).unwrap_or(usize::MAX));
@@ -98,7 +120,7 @@ impl AssetStream {
     }
 
     /// Moves to `target` (at most the size); a deflated entry inflates up to it.
-    fn seek(&mut self, target: u64) -> io::Result<()> {
+    pub(crate) fn seek(&mut self, target: u64) -> io::Result<()> {
         if let Some(z) = &mut self.inflater {
             if target < self.pos {
                 z.reset(false);
@@ -145,7 +167,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
 /// # Safety
 /// `h` comes from [`open`], [`destroy`] has not run for it, and no other call on it runs
 /// at the same time (Java's stream synchronizes and zeroes its handle on close).
-unsafe fn stream<'a>(h: jlong) -> &'a mut AssetStream {
+pub(crate) unsafe fn stream<'a>(h: jlong) -> &'a mut AssetStream {
     // SAFETY: per the function contract.
     unsafe { &mut *(h as *mut AssetStream) }
 }

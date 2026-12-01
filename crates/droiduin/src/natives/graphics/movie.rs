@@ -9,16 +9,27 @@
 //! starting from the one already in the bitmap when the chain reaches it, so playing in order
 //! decodes each frame once and memory stays at one frame plus the encoded data. Replay
 //! snapshots the bitmap once per new frame, like any mutated bitmap.
+//!
+//! The drawable's codec reads its source where it is, never through a Java array: a file (or
+//! a range of one) mapped, a stored asset from the mapped APK, a deflated one inflated once
+//! into native memory. Skia's GIF codec needs a seekable stream with a length to count frames,
+//! which a Rust stream can't be, so a file is mapped rather than streamed (AOSP's
+//! `SkFILEStream`); a mapping's pages are the page cache's, read as frames are decoded.
 
+use std::ops::Range;
 use std::ptr::null_mut;
+use std::sync::Arc;
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JIntArray};
+use jni::objects::{JByteArray, JClass, JIntArray, JObject};
 use jni::sys::{jboolean, jint, jintArray, jlong, jlongArray};
 use skia_safe::codec::{Options, Result as CodecResult};
 use skia_safe::{AlphaType, Bitmap, Codec, Color, Data, ImageInfo};
 
 use super::bitmap;
+use super::source;
+use crate::natives::mapping::{Mapped, Mapping};
+use crate::natives::resources::asset_stream;
 
 /// `Movie.nDecode(data, offset, length, info)`: `[handles of n frames, n durations in ms]`,
 /// with `info = [width, height, opaque]`; null if `data` is no image Skia decodes.
@@ -155,18 +166,83 @@ pub(super) extern "system" fn open<'l>(
     let Some(bytes) = read(&env, &data, offset, length) else {
         return 0;
     };
-    let Some(mut codec) =
-        Codec::from_data_with_decoders(Data::new_copy(&bytes), &bitmap::decoders())
-    else {
+    let codec = Codec::from_data_with_decoders(Data::new_copy(&bytes), &bitmap::decoders());
+    drop(bytes);
+    codec.map_or(0, |codec| into_handle(&env, codec, &info))
+}
+
+/// `AnimatedImageDrawable.nOpenFd(fd, offset, length, info)`: [`open`] of `fd`'s bytes
+/// `[offset, offset + length)` (to its end for a negative `length`), mapped: the mapping
+/// outlives the descriptor. 0 with an `IOException` pending for a descriptor that is no
+/// regular file (a pipe) or can't be mapped. A file truncated in place while mapped would fault
+/// the next frame decode (SIGBUS); files are replaced by rename (caches) or left alone.
+pub(super) extern "system" fn open_fd<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    fd: JObject<'l>,
+    offset: jlong,
+    length: jlong,
+    info: JIntArray<'l>,
+) -> jlong {
+    let Some((file, range)) = source::fd_range(&mut env, &fd, offset.max(0), length) else {
+        if !env.exception_check().unwrap_or(true) {
+            super::throw(&mut env, "java/io/IOException", "not a regular file");
+        }
         return 0;
     };
-    drop(bytes);
+    let map = match Mapping::new(&file) {
+        Ok(m) => Mapped(Arc::new(m)),
+        Err(e) => return source::io_error(&mut env, e).unwrap_or(0),
+    };
+    // Within the file's size (`fd_range`), which fits the mapped address space.
+    let range = range.start as usize..range.end as usize;
+    let data = Data::new_with_owner(Stored(map, range));
+    Codec::from_data_with_decoders(data, &bitmap::decoders())
+        .map_or(0, |codec| into_handle(&env, codec, &info))
+}
+
+/// `AnimatedImageDrawable.nOpenAsset(asset, info)`: [`open`] of the rest of the
+/// `AssetInputStream` whose native asset is `asset` (Java holds the stream's lock and passes
+/// a live handle). A stored entry is read from the mapped APK, a deflated one inflated into
+/// native memory. 0 with an `IOException` pending on a read error.
+pub(super) extern "system" fn open_asset<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    asset: jlong,
+    info: JIntArray<'l>,
+) -> jlong {
+    // SAFETY: Java passes its stream's live handle and holds the stream's lock.
+    let stream = unsafe { asset_stream::stream(asset) };
+    let data = match stream.stored() {
+        Some((map, range)) => Data::new_with_owner(Stored(map, range)),
+        None => match bitmap::read_asset(&mut env, stream) {
+            Some(bytes) => Data::new_with_owner(bytes),
+            None => return 0,
+        },
+    };
+    Codec::from_data_with_decoders(data, &bitmap::decoders())
+        .map_or(0, |codec| into_handle(&env, codec, &info))
+}
+
+/// Bytes of a mapped file, kept mapped while Skia holds them.
+struct Stored(Mapped, Range<usize>);
+
+impl AsRef<[u8]> for Stored {
+    fn as_ref(&self) -> &[u8] {
+        &self.0.as_ref()[self.1.clone()]
+    }
+}
+
+/// The handle of an [`Animated`] over `codec`, its image's info written to `info` as [`open`]
+/// describes.
+fn into_handle(env: &JNIEnv, codec: Codec<'static>, info: &JIntArray) -> jlong {
     let opaque = codec.info().alpha_type() == AlphaType::Opaque;
     let image = ImageInfo::new_n32(codec.dimensions(), AlphaType::Premul, None);
+    let mut codec = codec;
     let frames = codec.get_frame_count().max(1) as jint;
     let repeat = codec.get_repetition_count().map_or(-1, |n| n as jint);
     let _ = env.set_int_array_region(
-        &info,
+        info,
         0,
         &[
             image.width(),

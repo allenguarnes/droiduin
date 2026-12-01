@@ -88,6 +88,20 @@ public class BitmapFactory {
         return decodeFileDescriptor(fd, null, null);
     }
 
+    /**
+     * Decodes {@code fd}'s bytes {@code [offset, offset + length)} (to its end for a negative
+     * {@code length}) natively, its offset untouched; null when they can't be read.
+     */
+    static Bitmap decodeFileDescriptor(java.io.FileDescriptor fd, long offset, long length,
+            Options opts) {
+        try {
+            return decode(null, opts, (cs, reuse, info, out) ->
+                    nDecodeFdRange(fd, offset, length, cs, reuse, info, out));
+        } catch (java.io.IOException e) {
+            return null;
+        }
+    }
+
     public static Bitmap decodeResource(Resources res, int id, Options opts) {
         TypedValue value = new TypedValue();
         res.getValue(id, value, true);
@@ -162,11 +176,25 @@ public class BitmapFactory {
         if (is == null) {
             return null;
         }
-        // The whole stream is read, natively: a plain file stream straight from its
-        // descriptor, any other through a 16 KB buffer (AOSP's size, or inTempStorage), so the
-        // encoded image is never copied into a Java array.
+        // The stream is read natively (only its header for inJustDecodeBounds), so the encoded
+        // image is never copied into a Java array: an asset from its native asset (AOSP
+        // nativeDecodeAsset), a plain file stream from its descriptor, any other through a
+        // 16 KB buffer (AOSP's size, or inTempStorage).
         Class<?> c = is.getClass();
         try {
+            if (is instanceof android.content.res.AssetManager.AssetInputStream) {
+                android.content.res.AssetManager.AssetInputStream asset =
+                        (android.content.res.AssetManager.AssetInputStream) is;
+                return decode(outPadding, opts, (cs, reuse, info, out) -> {
+                    synchronized (asset) {
+                        long h = asset.getNativeAsset();
+                        if (h == 0) {
+                            throw new java.io.IOException("Stream Closed");
+                        }
+                        return nDecodeAsset(h, cs, reuse, info, out);
+                    }
+                });
+            }
             if (c == java.io.FileInputStream.class
                     || c == android.os.ParcelFileDescriptor.AutoCloseInputStream.class) {
                 java.io.FileDescriptor fd = ((java.io.FileInputStream) is).getFD();
@@ -378,15 +406,35 @@ public class BitmapFactory {
             long reuse, int[] info, float[] outColorSpace);
 
     /**
-     * {@link #nDecode} of {@code fd} from its offset to its end: a regular file mapped (its
-     * offset then kept with {@code keepOffset}, else moved to the end), anything else read.
+     * {@link #nDecode} of {@code fd} from its offset to its end, read natively (its offset
+     * then kept with {@code keepOffset}, else moved to the end); bounds only read the header
+     * of a regular file.
      */
     private static native long nDecodeFd(java.io.FileDescriptor fd, boolean keepOffset,
             float[] colorSpace, long reuse, int[] info, float[] outColorSpace)
             throws java.io.IOException;
 
-    /** {@link #nDecode} of the rest of {@code is}, read through {@code storage}. */
+    /**
+     * {@link #nDecode} of {@code fd}'s bytes {@code [offset, offset + length)} (to its end for
+     * a negative {@code length}), read natively without moving its offset; bounds only read
+     * the header of a regular file.
+     */
+    private static native long nDecodeFdRange(java.io.FileDescriptor fd, long offset,
+            long length, float[] colorSpace, long reuse, int[] info, float[] outColorSpace)
+            throws java.io.IOException;
+
+    /**
+     * {@link #nDecode} of the rest of {@code is}, read through {@code storage}; bounds only
+     * read what the header takes.
+     */
     private static native long nDecodeStream(java.io.InputStream is, byte[] storage,
             float[] colorSpace, long reuse, int[] info, float[] outColorSpace)
             throws java.io.IOException;
+
+    /**
+     * {@link #nDecode} of the rest of the asset stream whose native asset is {@code asset}
+     * (its lock held), read natively; bounds only read what the header takes.
+     */
+    private static native long nDecodeAsset(long asset, float[] colorSpace, long reuse,
+            int[] info, float[] outColorSpace) throws java.io.IOException;
 }

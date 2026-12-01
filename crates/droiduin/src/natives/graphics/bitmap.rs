@@ -17,6 +17,7 @@
 //! pixels move to a texture of the render thread's GPU context instead ([`hardware`]).
 
 use std::collections::HashMap;
+use std::io::{Read, Seek};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use jni::JNIEnv;
@@ -32,6 +33,7 @@ use skia_safe::{
 };
 
 use super::{color_space, hardware, ninepatch, source};
+use crate::natives::resources::asset_stream::{self, AssetStream};
 
 /// `Bitmap.Config` ordinal to Skia color type (AOSP order: ALPHA_8, RGB_565, ARGB_4444,
 /// ARGB_8888, RGBA_F16, HARDWARE, RGBA_1010102). HARDWARE bitmaps are plain N32 here.
@@ -464,99 +466,164 @@ fn sampled_size(codec: &Codec, sample: i32) -> ISize {
 /// or its allocation is too small (it is then unchanged).
 pub(crate) fn decode(data: &[u8], req: &Request, reuse: Option<&NativeBitmap>) -> Option<Decoded> {
     let mut codec = codec(data)?;
-    let dims = codec.dimensions();
-    let sample = req.sample.max(1);
-    let sampled = sampled_size(&codec, sample);
-    let (in_density, target_density) = (req.in_density, req.target_density);
-    let scale = if in_density > 0 && target_density > 0 && in_density != target_density {
-        target_density as f32 / in_density as f32
-    } else {
-        1.0
-    };
-    let scaled = if scale != 1.0 {
-        ISize::new(
-            ((sampled.width as f32 * scale + 0.5) as i32).max(1),
-            ((sampled.height as f32 * scale + 0.5) as i32).max(1),
-        )
-    } else {
-        sampled
-    };
-    let opaque = codec.info().alpha_type() == AlphaType::Opaque;
-    let want_565 = req.rgb565 && opaque;
-    let chunk = if want_565 || !req.bounds_only {
-        ninepatch::find(data)
+    let plan = Plan::new(&codec, req, || ninepatch::find(data));
+    if req.bounds_only {
+        return Some(plan.decoded);
+    }
+    plan.decode(&mut codec, req, reuse)
+}
+
+/// The bounds-only decode of `req` (`req.bounds_only` set) from `src`, from its position:
+/// reads what the codec needs for the header (all of a WebP or ICO), and a PNG's chunk headers
+/// when RGB_565 is asked. `None` if it is not a supported image.
+pub(super) fn decode_bounds(src: &mut (impl Read + Seek), req: &Request) -> Option<Decoded> {
+    let chunk = if req.rgb565 {
+        let chunk = ninepatch::find_in(src);
+        src.rewind().ok()?;
+        chunk
     } else {
         None
     };
-    let (config, color_type) = if want_565 && chunk.is_none() {
-        (RGB_565, ColorType::RGB565)
-    } else {
-        (ARGB_8888, ColorType::N32)
-    };
-    // AOSP `SkAndroidCodec::computeOutputColorSpace`: the preferred space, else the encoded
-    // one (an ICC profile Skia can't represent as a space reads as none here: sRGB). The codec
-    // converts into `target`; the pixels keep it as their tag, none for sRGB.
-    let target = req
-        .color_space
-        .clone()
-        .or_else(|| codec.info().color_space())
-        .unwrap_or_else(ColorSpace::new_srgb);
-    let cs = color_space::normalized(Some(target.clone()));
-    let mut decoded = Decoded {
-        width: scaled.width,
-        height: scaled.height,
-        opaque,
-        origin: codec.origin() as i32,
-        config,
-        color_space: cs,
-        bitmap: None,
-    };
-    if req.bounds_only {
-        return Some(decoded);
+    let codec = Codec::from_stream(src, &decoders(), None).ok()?;
+    Some(Plan::new(&codec, req, || chunk).decoded)
+}
+
+/// What a decode of a codec's image gives for a [`Request`], before any pixel is decoded.
+struct Plan {
+    decoded: Decoded,
+    /// The encoded size, and the decoded one, sampled then scaled by `scale`.
+    dims: ISize,
+    scaled: ISize,
+    scale: f32,
+    color_type: ColorType,
+    /// The space the codec converts into.
+    target: ColorSpace,
+    chunk: Option<ninepatch::Chunk>,
+}
+
+impl Plan {
+    /// The plan for `codec`; `chunk` gives the image's nine-patch chunk, asked only when it
+    /// matters (decoding pixels, or RGB_565 asked of an opaque image).
+    fn new(codec: &Codec, req: &Request, chunk: impl FnOnce() -> Option<ninepatch::Chunk>) -> Plan {
+        let dims = codec.dimensions();
+        let sample = req.sample.max(1);
+        let sampled = sampled_size(codec, sample);
+        let (in_density, target_density) = (req.in_density, req.target_density);
+        let scale = if in_density > 0 && target_density > 0 && in_density != target_density {
+            target_density as f32 / in_density as f32
+        } else {
+            1.0
+        };
+        let scaled = if scale != 1.0 {
+            ISize::new(
+                ((sampled.width as f32 * scale + 0.5) as i32).max(1),
+                ((sampled.height as f32 * scale + 0.5) as i32).max(1),
+            )
+        } else {
+            sampled
+        };
+        let opaque = codec.info().alpha_type() == AlphaType::Opaque;
+        let want_565 = req.rgb565 && opaque;
+        let chunk = if want_565 || !req.bounds_only {
+            chunk()
+        } else {
+            None
+        };
+        let (config, color_type) = if want_565 && chunk.is_none() {
+            (RGB_565, ColorType::RGB565)
+        } else {
+            (ARGB_8888, ColorType::N32)
+        };
+        // AOSP `SkAndroidCodec::computeOutputColorSpace`: the preferred space, else the encoded
+        // one (an ICC profile Skia can't represent as a space reads as none here: sRGB). The
+        // codec converts into `target`; the pixels keep it as their tag, none for sRGB.
+        let target = req
+            .color_space
+            .clone()
+            .or_else(|| codec.info().color_space())
+            .unwrap_or_else(ColorSpace::new_srgb);
+        let cs = color_space::normalized(Some(target.clone()));
+        Plan {
+            decoded: Decoded {
+                width: scaled.width,
+                height: scaled.height,
+                opaque,
+                origin: codec.origin() as i32,
+                config,
+                color_space: cs,
+                bitmap: None,
+            },
+            dims,
+            scaled,
+            scale,
+            color_type,
+            target,
+            chunk,
+        }
     }
-    let alpha = if opaque {
-        AlphaType::Opaque
-    } else {
-        AlphaType::Premul
-    };
-    // Downscaling (density, inSampleSize): JPEG and WebP decode straight to a smaller size
-    // (JPEG in 1/8 steps); other codecs report `dims`.
-    let fit =
-        (scaled.width as f32 / dims.width as f32).max(scaled.height as f32 / dims.height as f32);
-    let decode_dims = if fit < 1.0 {
-        codec.get_scaled_dimensions(fit)
-    } else {
-        dims
-    };
-    let info = ImageInfo::new(scaled, color_type, alpha, target);
-    let chunk = chunk.map(|mut c| {
-        if scale != 1.0 || sample != 1 {
-            c.scale(scale / sample as f32);
+
+    /// Decodes the pixels ([`decode`]).
+    fn decode(
+        self,
+        codec: &mut Codec,
+        req: &Request,
+        reuse: Option<&NativeBitmap>,
+    ) -> Option<Decoded> {
+        let Plan {
+            mut decoded,
+            dims,
+            scaled,
+            scale,
+            color_type,
+            target,
+            chunk,
+        } = self;
+        let sample = req.sample.max(1);
+        let opaque = decoded.opaque;
+        let alpha = if opaque {
+            AlphaType::Opaque
+        } else {
+            AlphaType::Premul
+        };
+        // Downscaling (density, inSampleSize): JPEG and WebP decode straight to a smaller size
+        // (JPEG in 1/8 steps); other codecs report `dims`.
+        let fit = (scaled.width as f32 / dims.width as f32)
+            .max(scaled.height as f32 / dims.height as f32);
+        let decode_dims = if fit < 1.0 {
+            codec.get_scaled_dimensions(fit)
+        } else {
+            dims
+        };
+        let info = ImageInfo::new(scaled, color_type, alpha, target);
+        let chunk = chunk.map(|mut c| {
+            if scale != 1.0 || sample != 1 {
+                c.scale(scale / sample as f32);
+            }
+            c.serialize().into_boxed_slice()
+        });
+        if let Some(reuse) = reuse {
+            let mut p = reuse.lock();
+            let old = p.bitmap.info().clone();
+            if !p.reconfigure(&info) {
+                return None;
+            }
+            if !fill(codec, decode_dims, &p.bitmap) {
+                p.reconfigure(&old);
+                return None;
+            }
+            p.bitmap.set_color_space(decoded.color_space.clone());
+            p.chunk = chunk;
+            p.bitmap.notify_pixels_changed();
+        } else {
+            let mut bitmap = alloc(&info)?;
+            if !fill(codec, decode_dims, &bitmap) {
+                return None;
+            }
+            bitmap.set_color_space(decoded.color_space.clone());
+            decoded.bitmap = Some(Arc::new(NativeBitmap::new(bitmap, chunk, !req.mutable)));
         }
-        c.serialize().into_boxed_slice()
-    });
-    if let Some(reuse) = reuse {
-        let mut p = reuse.lock();
-        let old = p.bitmap.info().clone();
-        if !p.reconfigure(&info) {
-            return None;
-        }
-        if !fill(&mut codec, decode_dims, &p.bitmap) {
-            p.reconfigure(&old);
-            return None;
-        }
-        p.bitmap.set_color_space(decoded.color_space.clone());
-        p.chunk = chunk;
-        p.bitmap.notify_pixels_changed();
-    } else {
-        let mut bitmap = alloc(&info)?;
-        if !fill(&mut codec, decode_dims, &bitmap) {
-            return None;
-        }
-        bitmap.set_color_space(decoded.color_space.clone());
-        decoded.bitmap = Some(Arc::new(NativeBitmap::new(bitmap, chunk, !req.mutable)));
+        Some(decoded)
     }
-    Some(decoded)
 }
 
 /// Decodes the image at `decode_dims` (a size the codec offers) into every pixel of `dst`:
@@ -1145,6 +1212,10 @@ pub(super) extern "system" fn compress<'l>(
 }
 
 // ---- JNI: android.graphics.BitmapFactory ----
+//
+// Each native takes the request and returns as [`decode_for_java`]. A bounds-only decode of a
+// descriptor, an asset or a stream reads only what the codec needs ([`bounds_for_java`]); a
+// full one reads the whole source into memory first.
 
 /// `BitmapFactory.nDecode`: decodes `data[offset..offset + length]`.
 #[allow(clippy::too_many_arguments)]
@@ -1170,19 +1241,20 @@ pub(super) extern "system" fn decode_byte_array<'l>(
     if env.get_byte_array_region(&data, offset, dst).is_err() {
         return 0;
     }
-    decode_for_java(
-        &mut env,
-        &bytes,
-        &color_space,
-        reused,
-        reuse,
-        &info,
-        &out_color_space,
-    )
+    let out = Out {
+        info: &info,
+        color_space: &out_color_space,
+    };
+    let Some(req) = request(&mut env, &info, &color_space) else {
+        return 0;
+    };
+    decode_for_java(&mut env, &bytes, &req, reused, reuse, &out)
 }
 
-/// `BitmapFactory.nDecodeFd`: decodes `fd` from its offset to its end
-/// ([`source::read_rest`]).
+/// `BitmapFactory.nDecodeFd`: decodes `fd` from its offset to its end ([`source::read_rest`];
+/// a bounds-only decode of a regular file reads its header, then moves the offset as a whole
+/// read would).
+#[allow(clippy::too_many_arguments)]
 pub(super) extern "system" fn decode_fd<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
@@ -1195,21 +1267,83 @@ pub(super) extern "system" fn decode_fd<'l>(
 ) -> jlong {
     // SAFETY: Java retained `reuse` for this call.
     let reused = unsafe { retained(reuse) };
+    let out = Out {
+        info: &info,
+        color_space: &out_color_space,
+    };
+    let Some(req) = request(&mut env, &info, &color_space) else {
+        return 0;
+    };
+    if req.bounds_only {
+        if let Some((mut file, range)) = source::fd_range(&mut env, &fd, -1, -1) {
+            let h = bounds_for_java(
+                &mut env,
+                &mut source::Window::new(&*file, range),
+                &req,
+                &out,
+            );
+            if keep_offset == 0
+                && let Err(e) = file.seek(std::io::SeekFrom::End(0))
+            {
+                return source::io_error(&mut env, e).unwrap_or(0);
+            }
+            return h;
+        }
+        if env.exception_check().unwrap_or(true) {
+            return 0;
+        }
+    }
     let Some(bytes) = source::read_rest(&mut env, &fd, keep_offset != 0) else {
         return 0;
     };
-    decode_for_java(
-        &mut env,
-        &bytes,
-        &color_space,
-        reused,
-        reuse,
-        &info,
-        &out_color_space,
-    )
+    decode_for_java(&mut env, &bytes, &req, reused, reuse, &out)
 }
 
-/// `BitmapFactory.nDecodeStream`: decodes the rest of `is`, read through `storage`.
+/// `BitmapFactory.nDecodeFdRange`: decodes `fd`'s bytes `[offset, offset + length)` (to its
+/// end for a negative `length`), leaving its offset alone ([`source::read_range`]).
+#[allow(clippy::too_many_arguments)]
+pub(super) extern "system" fn decode_fd_range<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    fd: JObject<'l>,
+    offset: jlong,
+    length: jlong,
+    color_space: JFloatArray<'l>,
+    reuse: jlong,
+    info: JIntArray<'l>,
+    out_color_space: JFloatArray<'l>,
+) -> jlong {
+    // SAFETY: Java retained `reuse` for this call.
+    let reused = unsafe { retained(reuse) };
+    let out = Out {
+        info: &info,
+        color_space: &out_color_space,
+    };
+    let Some(req) = request(&mut env, &info, &color_space) else {
+        return 0;
+    };
+    if req.bounds_only && offset >= 0 {
+        if let Some((file, range)) = source::fd_range(&mut env, &fd, offset, length) {
+            return bounds_for_java(
+                &mut env,
+                &mut source::Window::new(&*file, range),
+                &req,
+                &out,
+            );
+        }
+        if env.exception_check().unwrap_or(true) {
+            return 0;
+        }
+    }
+    let Some(bytes) = source::read_range(&mut env, &fd, offset, length) else {
+        return 0;
+    };
+    decode_for_java(&mut env, &bytes, &req, reused, reuse, &out)
+}
+
+/// `BitmapFactory.nDecodeStream`: decodes the rest of `is`, read through `storage` (only the
+/// header for a bounds-only decode, read through [`source::Replay`]).
+#[allow(clippy::too_many_arguments)]
 pub(super) extern "system" fn decode_stream<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
@@ -1222,42 +1356,95 @@ pub(super) extern "system" fn decode_stream<'l>(
 ) -> jlong {
     // SAFETY: Java retained `reuse` for this call.
     let reused = unsafe { retained(reuse) };
+    let out = Out {
+        info: &info,
+        color_space: &out_color_space,
+    };
+    let Some(req) = request(&mut env, &info, &color_space) else {
+        return 0;
+    };
+    if req.bounds_only {
+        // SAFETY: both handles are this thread's env, used one at a time: the stream's while
+        // the codec reads, the other's before and after.
+        let mut stream_env = unsafe { env.unsafe_clone() };
+        let mut stream = source::Replay::new(source::JavaStream {
+            env: &mut stream_env,
+            is: &is,
+            storage: &storage,
+        });
+        return bounds_for_java(&mut env, &mut stream, &req, &out);
+    }
     let Some(bytes) = source::read_stream(&mut env, &is, &storage) else {
         return 0;
     };
-    decode_for_java(
-        &mut env,
-        &bytes,
-        &color_space,
-        reused,
-        reuse,
-        &info,
-        &out_color_space,
-    )
+    decode_for_java(&mut env, &bytes, &req, reused, reuse, &out)
 }
 
-/// The shared part of `BitmapFactory`'s natives. `info` holds the request `[inSampleSize,
-/// inDensity, targetDensity, flags]` (flags: 1 bounds only, 2 mutable, 4 RGB_565); 0 (and
-/// no exception) if `bytes` is not an image or only bounds were asked. `info` then gets
-/// `[width, height, opaque, chunk length, origin, config]` (if decoded) and `info[6]` the
-/// sniffed MIME type ([`mime_type`]). `reused` is the bitmap behind `reuse`, a handle Java
-/// retained for this call (0 for none): the pixels go into it and its handle is returned, or
-/// 0 if it is too small.
-fn decode_for_java(
-    env: &mut JNIEnv,
-    bytes: &[u8],
-    color_space: &JFloatArray,
-    reused: Option<Arc<NativeBitmap>>,
+/// `BitmapFactory.nDecodeAsset`: decodes the rest of the `AssetInputStream` whose native
+/// asset is `asset`, read natively (only the header for a bounds-only decode), as AOSP's
+/// `nativeDecodeAsset`. Java holds the stream's lock and passes a live handle.
+#[allow(clippy::too_many_arguments)]
+pub(super) extern "system" fn decode_asset<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    asset: jlong,
+    color_space: JFloatArray<'l>,
     reuse: jlong,
-    info: &JIntArray,
-    out_color_space: &JFloatArray,
+    info: JIntArray<'l>,
+    out_color_space: JFloatArray<'l>,
 ) -> jlong {
-    let mut request = [0; 4];
-    if env.get_int_array_region(info, 0, &mut request).is_err() {
+    // SAFETY: Java retained `reuse` for this call.
+    let reused = unsafe { retained(reuse) };
+    let out = Out {
+        info: &info,
+        color_space: &out_color_space,
+    };
+    let Some(req) = request(&mut env, &info, &color_space) else {
         return 0;
+    };
+    // SAFETY: Java passes its stream's live handle and holds the stream's lock.
+    let stream = unsafe { asset_stream::stream(asset) };
+    if req.bounds_only {
+        let range = stream.pos()..stream.size();
+        let mut window = source::Window::new(stream, range);
+        return bounds_for_java(&mut env, &mut window, &req, &out);
     }
+    let Some(bytes) = read_asset(&mut env, stream) else {
+        return 0;
+    };
+    decode_for_java(&mut env, &bytes, &req, reused, reuse, &out)
+}
+
+/// The rest of `stream`; `None` with an `IOException` pending on a read error.
+pub(super) fn read_asset(env: &mut JNIEnv, stream: &mut AssetStream) -> Option<Vec<u8>> {
+    let n = usize::try_from(stream.remaining()).unwrap_or(0);
+    let mut bytes = vec![0; n];
+    let mut done = 0;
+    while done < n {
+        match stream.read(&mut bytes[done..]) {
+            Ok(0) => break,
+            Ok(k) => done += k,
+            Err(e) => return source::io_error(env, e),
+        }
+    }
+    bytes.truncate(done);
+    Some(bytes)
+}
+
+/// Where a `BitmapFactory` native writes its result: `info` (it also holds the request) and
+/// the decoded color space.
+struct Out<'a, 'l> {
+    info: &'a JIntArray<'l>,
+    color_space: &'a JFloatArray<'l>,
+}
+
+/// The request in `info`, `[inSampleSize, inDensity, targetDensity, flags]` (flags: 1 bounds
+/// only, 2 mutable, 4 RGB_565), with the preferred space `color_space`.
+fn request(env: &mut JNIEnv, info: &JIntArray, color_space: &JFloatArray) -> Option<Request> {
+    let mut request = [0; 4];
+    env.get_int_array_region(info, 0, &mut request).ok()?;
     let [sample, in_density, target_density, flags] = request;
-    let req = Request {
+    Some(Request {
         sample,
         in_density,
         target_density,
@@ -1265,15 +1452,53 @@ fn decode_for_java(
         mutable: flags & 2 != 0,
         rgb565: flags & 4 != 0,
         color_space: color_space::read(env, color_space),
-    };
-    let _ = env.set_int_array_region(info, 6, &[mime_type(bytes)]);
+    })
+}
+
+/// Decodes `bytes` for one of `BitmapFactory`'s natives: 0 (and no exception) if they are not
+/// an image or only bounds were asked. `info` then gets `[width, height, opaque, chunk length,
+/// origin, config]` (if decoded) and `info[6]` the sniffed MIME type ([`mime_type`]).
+/// `reused` is the bitmap behind `reuse`, a handle Java retained for this call (0 for none):
+/// the pixels go into it and its handle is returned, or 0 if it is too small.
+fn decode_for_java(
+    env: &mut JNIEnv,
+    bytes: &[u8],
+    req: &Request,
+    reused: Option<Arc<NativeBitmap>>,
+    reuse: jlong,
+    out: &Out,
+) -> jlong {
+    let _ = env.set_int_array_region(out.info, 6, &[mime_type(bytes)]);
     // AOSP sizes the image without looking at the bitmap to reuse.
     let target = reused.as_deref().filter(|_| !req.bounds_only);
-    let decoded = decode(bytes, &req, target);
+    let decoded = decode(bytes, req, target);
     if let Some(d) = &decoded {
-        color_space::write(env, d.color_space.as_ref(), out_color_space);
+        color_space::write(env, d.color_space.as_ref(), out.color_space);
     }
-    hand_over_reused(env, decoded, target.map(|b| (b, reuse)), info)
+    hand_over_reused(env, decoded, target.map(|b| (b, reuse)), out.info)
+}
+
+/// [`decode_for_java`] of a bounds-only request from `src`, which is read from its start as
+/// far as the codec needs ([`decode_bounds`]); always 0, with any exception a read of `src`
+/// threw (a Java stream's) left pending and nothing written.
+fn bounds_for_java(
+    env: &mut JNIEnv,
+    src: &mut (impl Read + Seek),
+    req: &Request,
+    out: &Out,
+) -> jlong {
+    let mut head = [0u8; 12];
+    let n = src.read(&mut head).unwrap_or(0);
+    let mime = mime_type(&head[..n]);
+    let decoded = src.rewind().ok().and_then(|()| decode_bounds(src, req));
+    if env.exception_check().unwrap_or(true) {
+        return 0;
+    }
+    let _ = env.set_int_array_region(out.info, 6, &[mime]);
+    if let Some(d) = &decoded {
+        color_space::write(env, d.color_space.as_ref(), out.color_space);
+    }
+    hand_over(env, decoded, out.info)
 }
 
 /// The index of `data`'s MIME type in `BitmapFactory.MIME_TYPES` (PNG, JPEG, GIF, BMP, ICO,
@@ -1347,6 +1572,54 @@ mod tests {
 
     fn png(w: i32, h: i32, color: Color) -> Vec<u8> {
         encoded(w, h, color, EncodedImageFormat::PNG)
+    }
+
+    #[test]
+    fn bounds_from_a_stream_match_the_whole_decode() {
+        use std::io::Cursor;
+        let p3 = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/framework/graphics/display-p3.png"
+        ))
+        .unwrap();
+        let mut inputs = vec![p3];
+        for format in [
+            EncodedImageFormat::PNG,
+            EncodedImageFormat::JPEG,
+            EncodedImageFormat::WEBP,
+        ] {
+            inputs.push(encoded(30, 20, Color::from_argb(0x80, 1, 2, 3), format));
+            inputs.push(encoded(30, 20, Color::RED, format));
+        }
+        let req = Request {
+            sample: 3,
+            in_density: 160,
+            target_density: 320,
+            bounds_only: true,
+            rgb565: true,
+            ..Request::default()
+        };
+        let fields = |d: &Decoded| (d.width, d.height, d.opaque, d.origin, d.config);
+        for data in &inputs {
+            let whole = decode(data, &req, None).unwrap();
+            // A stream read through `Replay`, a few bytes at a time, as a Java stream may be.
+            struct Trickle<'a>(Cursor<&'a [u8]>);
+            impl Read for Trickle<'_> {
+                fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                    let n = buf.len().min(7);
+                    self.0.read(&mut buf[..n])
+                }
+            }
+            let mut replay = source::Replay::new(Trickle(Cursor::new(data)));
+            for streamed in [
+                decode_bounds(&mut Cursor::new(data), &req).unwrap(),
+                decode_bounds(&mut replay, &req).unwrap(),
+            ] {
+                assert_eq!(fields(&streamed), fields(&whole));
+                assert_eq!(streamed.color_space, whole.color_space);
+            }
+        }
+        assert!(decode_bounds(&mut Cursor::new(&[1u8, 2, 3][..]), &req).is_none());
     }
 
     #[test]

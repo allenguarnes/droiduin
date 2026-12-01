@@ -9,7 +9,7 @@
 //! AOSP; cookie 0 asks to search every APK, app first. An opened asset is a
 //! stream over its entry in the mapped APK ([`asset_stream`]).
 
-mod asset_stream;
+pub(crate) mod asset_stream;
 mod assets;
 mod palette;
 mod style;

@@ -15,7 +15,8 @@ import java.util.ArrayList;
 /**
  * An animated GIF or WebP from {@code ImageDecoder.decodeDrawable}. The codec stays open
  * natively ({@code natives/graphics/movie.rs}) and decodes the frame due at each draw into one
- * bitmap of the image's size, so memory is one frame plus the encoded data. Frames advance on
+ * bitmap of the image's size, so memory is one frame plus the encoded data, which stays native
+ * (a file or a stored asset is mapped, not copied). Frames advance on
  * draws: a running drawable schedules its next invalidation for when the next frame is due
  * (late draws skip frames). As on Android it does not start by itself; {@link #start} begins at
  * the next draw. The repeat count is the encoded one until set; once the last repetition ends
@@ -126,35 +127,71 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
     }
 
     /**
-     * Opens {@code data} as an animated image (more than one frame), drawn at {@code width} x
-     * {@code height} (cropped to {@code crop} of that size, null for none) with the post
-     * processor's drawing over each frame; null if it is not one.
+     * Opens {@code data[offset, offset + length)} for {@link #open(long, int[], int, int, Rect,
+     * Picture, int, int)}: a native handle (0 if it is no image), with {@code info} (5 ints)
+     * describing it. The bytes are copied natively.
      */
     @droiduin.Internal
-    public static AnimatedImageDrawable open(byte[] data, int offset, int length, int width,
-            int height, Rect crop, Picture postProcess, int srcDensity, int dstDensity) {
-        int[] info = new int[5];
-        long h = nOpen(data, offset, length, info);
-        if (h == 0) {
+    public static long openHandle(byte[] data, int offset, int length, int[] info) {
+        return nOpen(data, offset, length, info);
+    }
+
+    /**
+     * {@link #openHandle(byte[], int, int, int[])} of {@code fd}'s bytes
+     * {@code [offset, offset + length)} (to its end for a negative {@code length}), never
+     * copied: the file is mapped until the image is freed, so the descriptor may be closed.
+     * Throws for a descriptor that is no regular file (a pipe).
+     */
+    @droiduin.Internal
+    public static long openHandle(java.io.FileDescriptor fd, long offset, long length,
+            int[] info) throws java.io.IOException {
+        return nOpenFd(fd, offset, length, info);
+    }
+
+    /**
+     * {@link #openHandle(byte[], int, int, int[])} of the rest of asset stream {@code in}: a
+     * stored asset is read from the mapped APK, a deflated one inflated natively; {@code in}
+     * may be closed afterwards.
+     */
+    @droiduin.Internal
+    public static long openHandle(android.content.res.AssetManager.AssetInputStream in,
+            int[] info) throws java.io.IOException {
+        synchronized (in) {
+            long asset = in.getNativeAsset();
+            if (asset == 0) {
+                throw new java.io.IOException("Stream Closed");
+            }
+            return nOpenAsset(asset, info);
+        }
+    }
+
+    /**
+     * The drawable over the image an {@code openHandle} opened, which it takes (freed now when
+     * it is no animation: one frame, or 0), drawn at {@code width} x {@code height} (cropped
+     * to {@code crop} of that size, null for none) with the post processor's drawing over
+     * each frame; null if it is not one.
+     */
+    @droiduin.Internal
+    public static AnimatedImageDrawable open(long handle, int[] info, int width, int height,
+            Rect crop, Picture postProcess, int srcDensity, int dstDensity) {
+        if (handle == 0) {
             return null;
         }
         if (info[2] <= 1) {
-            nFree(h);
+            nFree(handle);
             return null;
         }
-        return new AnimatedImageDrawable(h, info, width, height, crop, postProcess, srcDensity,
-                dstDensity);
+        return new AnimatedImageDrawable(handle, info, width, height, crop, postProcess,
+                srcDensity, dstDensity);
     }
 
-    /** Whether {@code data} is an image of more than one frame. */
+    /** Whether the image an {@code openHandle} opened has more than one frame; frees it. */
     @droiduin.Internal
-    public static boolean isAnimated(byte[] data, int offset, int length) {
-        int[] info = new int[5];
-        long h = nOpen(data, offset, length, info);
-        if (h == 0) {
+    public static boolean isAnimated(long handle, int[] info) {
+        if (handle == 0) {
             return false;
         }
-        nFree(h);
+        nFree(handle);
         return info[2] > 1;
     }
 
@@ -400,6 +437,9 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
     }
 
     private static native long nOpen(byte[] data, int offset, int length, int[] info);
+    private static native long nOpenFd(java.io.FileDescriptor fd, long offset, long length,
+            int[] info) throws java.io.IOException;
+    private static native long nOpenAsset(long asset, int[] info) throws java.io.IOException;
     private static native int[] nDurations(long handle);
     private static native boolean nSeek(long handle, long bitmap, int index);
     private static native void nFree(long handle);
