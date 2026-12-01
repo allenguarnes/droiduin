@@ -176,6 +176,9 @@ public class MainActivity extends Activity {
         if (System.getProperty("interactive.transformed") != null) {
             showTransformed();
         }
+        if (System.getProperty("interactive.fullscreen") != null) {
+            startActivity(new android.content.Intent(this, FullscreenVideo.class));
+        }
         final String cover = System.getProperty("interactive.cover");
         if (cover != null) {
             status.post(new Runnable() {
