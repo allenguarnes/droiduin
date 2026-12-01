@@ -5764,6 +5764,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public android.view.AttachedSurfaceControl getRootSurfaceControl() {
         return mAttachInfo != null ? mAttachInfo.root : null;
     }
+    /** Hidden AOSP: the attached window's {@link ViewRootImpl}, else null. */
+    @droiduin.Internal
+    public ViewRootImpl getViewRootImpl() {
+        return mAttachInfo != null ? mAttachInfo.root : null;
+    }
     public android.view.WindowInsets getRootWindowInsets() {
         if (mAttachInfo == null) {
             return null;

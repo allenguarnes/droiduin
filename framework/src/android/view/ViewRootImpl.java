@@ -19,6 +19,11 @@ import java.util.ArrayList;
 public abstract class ViewRootImpl implements ViewParent, AttachedSurfaceControl {
     /** AOSP {@code mView}: the window's root view, whose parent this is. */
     protected final View mView;
+    /**
+     * AOSP: the window's accessibility query handler, made when a service first asks; none
+     * does here, so it stays null. Native libraries look the field up (TikTok's).
+     */
+    AccessibilityInteractionController mAccessibilityInteractionController;
 
     /** The window's root layer, made on first use; under {@code SurfaceLayers.LOCK}. */
     private SurfaceLayers.Layer mLayer;
