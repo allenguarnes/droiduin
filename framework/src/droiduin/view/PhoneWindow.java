@@ -1061,8 +1061,9 @@ public final class PhoneWindow extends Window {
         }
         final boolean anchored = !Float.isNaN(x) && !Float.isNaN(y);
         final com.android.internal.view.menu.ContextMenuBuilder menu = mContextMenu;
+        // AOSP: the popup takes the view's context (its theme), the builder the window's.
         final com.android.internal.view.menu.MenuPopupHelper helper = menu.showPopup(
-                getContext(), originalView, anchored ? x : 0, anchored ? y : 0);
+                originalView.getContext(), originalView, anchored ? x : 0, anchored ? y : 0);
         if (helper == null) {
             return false;
         }

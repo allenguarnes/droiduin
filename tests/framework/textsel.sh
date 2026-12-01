@@ -13,7 +13,8 @@
 #    on Copy puts "beta" on the clipboard, which reaches the compositor's selection.
 # 3. A mouse drag selects "alpha" with no handles and no toolbar (AOSP: a mouse selects
 #    without the touch UI); a right click on the selection opens the text context menu, whose
-#    Copy copies it.
+#    Copy copies it. A right click on a dark-themed view in the light Activity opens a dark
+#    menu with light text (the popup takes the view's theme, as AOSP's DecorView does).
 # 4. A primary action mode (a Button) shows the decor action bar's contextual bar in place of
 #    the action bar; Escape (Back) finishes it. A long press on a row of a
 #    CHOICE_MODE_MULTIPLE_MODAL ListView (touch) starts its modal mode in the same bar.
@@ -37,7 +38,7 @@ log=$root/app.log
 
 # Layout (checked below): the selectable text [16,80][1264,134] ("alpha" at x 16..113, "beta"
 # at 131..213), the EditText [16,134][1264,209], the Primary Button [16,209][1264,257], the
-# list below. The floating toolbar's items and the context menu's are where the app logs them
+# list [16,257][1264,403], the dark-themed text [16,403][1264,457]. The floating toolbar's items and the context menu's are where the app logs them
 # (checked).
 cat > "$root/steps" <<'EOF'
 wait-log "^D/TextSel: ready" 30000
@@ -77,6 +78,14 @@ screenshot target/framework-tests/textsel/menu.png
 click 170 287
 wait-log "^D/TextSel: clip alpha$" 5000
 expect-clipboard "alpha"
+click 60 431 right
+wait-log "^D/TextSel: dark window " 5000
+wait 300
+screenshot target/framework-tests/textsel/menu-dark.png
+# The dark view's menu: the dark theme's popup background (the light Activity's is #fafafa).
+expect-pixel 240 540 #303030 4
+key Escape
+wait 500
 click 640 233
 wait-log "^D/TextSel: mode started type=0 " 5000
 wait 600
@@ -119,7 +128,7 @@ no() {
         exit 1
     fi
 }
-check "layout" '^D/TextSel: ready selectable=\[16,80\]\[1264,134\] edit=\[16,134\]\[1264,209\] primary=\[16,209\]\[1264,257\] '
+check "layout" '^D/TextSel: ready selectable=\[16,80\]\[1264,134\] edit=\[16,134\]\[1264,209\] primary=\[16,209\]\[1264,257\] list=\[16,257\]\[1264,403\] dark=\[16,403\]\[1264,457\]$'
 # 1. Insertion: the cursor at the end, a handle and no toolbar; a tap on the handle: Paste.
 check "tap cursor" '^D/TextSel: tap selectable=[0-9]*-[0-9]* edit=11-11$'
 no "toolbar after a tap" '^D/TextSel: tap toolbar'
@@ -134,6 +143,11 @@ check "floating mode" '^D/TextSel: mode started type=1 com.android.internal.view
 no "mouse handles" '^D/TextSel: state handle'
 no "mouse toolbar" '^D/TextSel: state toolbar'
 check "context menu" '^D/TextSel: blur window \[Undo@[0-9,]*, Redo@[0-9,]*, Cut@[0-9,]*, Copy@170,287, Paste@[0-9,]*, Paste as plain text@[0-9,]*, Select all@[0-9,]*, Share@[0-9,]*, Autofill@[0-9,]*\]$'
+# Its colors all come from the view's theme (AOSP DecorView shows the popup with the view's
+# context): dark text in the light Activity's menu, light text in the dark view's.
+check "light menu text" '^D/TextSel: blur item color #de000000$'
+check "dark menu" '^D/TextSel: dark window \[Undo@[0-9,]*, .*Autofill@[0-9,]*\]$'
+check "dark menu text" '^D/TextSel: dark item color #ffffffff$'
 # 4. Primary modes in the decor's contextual bar.
 check "primary mode" '^D/TextSel: mode started type=0 com.android.internal.app.WindowDecorActionBar\$ActionModeImpl$'
 check "contextual bar" '^D/TextSel: state contextbar shown=true \[Picked@[0-9,]*, Delete@[0-9,]*\]$'
@@ -142,4 +156,4 @@ check "modal checked" '^D/TextSel: modal checked 1 true$'
 check "modal bar" '^D/TextSel: modal contextbar shown=true \[Share@[0-9,]*, 1 selected@[0-9,]*\]$'
 no "crash" 'FATAL EXCEPTION'
 
-echo "ok: textsel (insertion handle and Paste, long-press selection with handles and the floating toolbar, Copy to the host clipboard, mouse drag and context menu, primary and modal action modes)"
+echo "ok: textsel (insertion handle and Paste, long-press selection with handles and the floating toolbar, Copy to the host clipboard, mouse drag and context menu, dark view's dark context menu, primary and modal action modes)"

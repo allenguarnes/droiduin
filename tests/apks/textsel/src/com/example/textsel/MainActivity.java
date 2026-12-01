@@ -13,6 +13,7 @@ import android.text.TextWatcher;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.ActionMode;
+import android.view.ContextThemeWrapper;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.Menu;
@@ -47,6 +48,8 @@ public class MainActivity extends Activity {
     private TextView mSelectable;
     private EditText mEdit;
     private ListView mList;
+    private TextView mDark;
+    private boolean mDarkMenu;
     private final Handler mHandler = new Handler();
 
     /** A TextView that logs its selection changes. */
@@ -164,6 +167,16 @@ public class MainActivity extends Activity {
         });
         root.addView(mList, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // A dark view in the light Activity: its context menu takes the view's theme (AOSP
+        // DecorView shows the popup with the view's context).
+        mDark = new TextView(new ContextThemeWrapper(this, android.R.style.Theme_Material));
+        mDark.setTextSize(TypedValue.COMPLEX_UNIT_PX, 40);
+        mDark.setText("dark text");
+        mDark.setTextIsSelectable(true);
+        mDark.setOnCreateContextMenuListener((menu, v, info) -> mDarkMenu = true);
+        root.addView(mDark, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(root);
 
         ClipboardManager cm = getSystemService(ClipboardManager.class);
@@ -172,7 +185,8 @@ public class MainActivity extends Activity {
             Log.d(T, "clip " + (clip == null ? null : clip.getItemAt(0).getText()));
         });
         root.post(() -> Log.d(T, "ready selectable=" + bounds(mSelectable) + " edit="
-                + bounds(mEdit) + " primary=" + bounds(primary) + " list=" + bounds(mList)));
+                + bounds(mEdit) + " primary=" + bounds(primary) + " list=" + bounds(mList)
+                + " dark=" + bounds(mDark)));
     }
 
     /** A menu or dialog took the window focus: what it shows. */
@@ -180,7 +194,9 @@ public class MainActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (!hasFocus) {
-            mHandler.postDelayed(() -> logState("blur"), 300);
+            final String what = mDarkMenu ? "dark" : "blur";
+            mDarkMenu = false;
+            mHandler.postDelayed(() -> logState(what), 300);
         }
     }
 
@@ -327,6 +343,22 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    private static TextView findText(View view, String text) {
+        if (view instanceof TextView && text.contentEquals(((TextView) view).getText())) {
+            return (TextView) view;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                TextView found = findText(group.getChildAt(i), text);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
     private static void texts(View view, List<String> out) {
         if (!view.isShown()) {
             return;
@@ -366,6 +398,12 @@ public class MainActivity extends Activity {
             texts(root, items);
             final boolean toolbar = root.findViewWithTag("floating_toolbar") != null;
             Log.d(T, what + (toolbar ? " toolbar " : " window ") + items);
+            // A menu's item text color (an enabled item), to check against its background.
+            final TextView all = toolbar ? null : findText(root, "Select all");
+            if (all != null) {
+                Log.d(T, what + " item color #" + Integer.toHexString(
+                        all.getCurrentTextColor()));
+            }
         }
     }
 }
