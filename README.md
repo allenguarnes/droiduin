@@ -106,6 +106,7 @@ Expand a section below for the details.
 - **Floating windows:** apps that draw over other apps (floating video players, chat heads) get desktop windows of their own that stay open after the app's main window closes. "Display over other apps" is always allowed, since any desktop window can sit over others. Wayland gives apps no way to keep a window on top; your desktop's window menu can.
 - **Starting window:** apps open at once with their splash screen or theme background, as on Android, until their first frame.
 - **Title bar and Back:** Droiduin draws its own title bar on app windows, colored to match the app: a Back button, a size menu (size modes, locked ratios, Foldable preview, Rotate, App info) and the window buttons. Back also works with Esc, Alt+Left, the mouse's back button and a two-finger swipe toward the left on a touchpad, each switchable in the Hub. The Hub can also give you your desktop's own title bar instead, or Droiduin's even on desktops that insist on their own (Hyprland, which draws none).
+- **Touch input:** a per-app switch in the Hub, off by default, makes the left mouse button a finger on a touchscreen, for games made for touchscreens: clicks are taps and drags are swipes. Other buttons, the wheel and the keyboard stay as they are.
 - **Closing:** closing a window quits the app, as removing it from Android's recents does. An app that doesn't close or stops responding gets a Wait / Force quit prompt.
 
 </details>
