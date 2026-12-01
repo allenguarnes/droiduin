@@ -131,6 +131,7 @@ impl EventLoop {
     /// watched fd, then runs the callbacks of ready fds. Stops early if a callback
     /// leaves a Java exception pending, so it propagates out of `nativePollOnce`.
     pub(crate) fn poll_once(&self, env: &mut JNIEnv<'_>, timeout_ms: i32) {
+        crate::heap_trim::activity();
         // Taken out while it runs, so it may install a replacement.
         let hook = self.before_wait.borrow_mut().take();
         if let Some(mut hook) = hook {

@@ -2,8 +2,11 @@
 # Frames only when something changes, in a headless cage (tools/wl-inject, density 1):
 # 1. A static overlay draws nothing more: the WebView test APK without the CEF component
 #    shows its placeholder ("The WebView component is missing"), the overlay apps saw when
-#    the component stopped; over 5 s idle the app submits at most a handful of frames (the
-#    first ones), not one per refresh.
+#    the component stopped; over 15 s idle the app submits at most a handful of frames (the
+#    first ones), not one per refresh. Its process also leaves the CPU asleep: from 6 s after
+#    the first frame (well before it exits), at most 2 wakeups a second over 6 s, all threads together (HotSpot's
+#    service threads woke about 4 times a second on their own timers before; see
+#    run::VM_FLAGS and heap_trim).
 # 2. An endless animation (the interactive APK's indeterminate ProgressBar, for 3 s) keeps
 #    to the output's refresh rate (cage's 60 Hz): frames never run faster than the display
 #    refreshes, even where a compositor answers frame callbacks at once (Window.EARLY_SHARE).
@@ -34,25 +37,65 @@ frames() {
     sed -n 's/^I\/Window: \([0-9]*\) frames, main thread.*/\1/p' "$1"
 }
 
+# vm_pid ROOTPID: the app's VM process under ROOTPID (droiduin with HotSpot's VM Thread; not a
+# `java` that creates the AOT cache).
+vm_pid() {
+    ps -e -o pid=,ppid= | awk -v r="$1" '{ p[$1] = $2 } END {
+        for (k in p) { x = k; while (x in p && x != r) x = p[x]; if (x == r) print k } }' |
+        while read -r pid; do
+            case $(readlink /proc/"$pid"/exe 2> /dev/null) in */droiduin) ;; *) continue ;; esac
+            grep -qx "VM Thread" /proc/"$pid"/task/*/comm 2> /dev/null && echo "$pid"
+        done | head -1
+}
+
+# wakeups PID: "tid count name" per thread of PID: its context switches so far (schedstat run
+# count).
+wakeups() {
+    for t in /proc/"$1"/task/*; do
+        read -r _ _ c < "$t/schedstat" 2> /dev/null && echo "${t##*/} $c $(cat "$t/comm")"
+    done
+}
+
 # 1. The placeholder, idle.
 cat > "$root/static.steps" << EOF
 wait-log "^W/WebView: The WebView component is not installed" 30000
 wait-log "^I/Window: First frame on screen" 30000
-wait 5000
+wait 15000
 key Escape
 wait-exit 30000
 EOF
 target/debug/wl-inject --log "$root/static.log" --script "$root/static.steps" -- \
     env DROIDUIN_ROOT="$root/static/prefix" target/debug/droiduin run \
     --framework target/framework -J-Ddroiduin.density=1 tests/apks/webview/build/webview.apk \
-    2> "$root/static.inject" || {
+    2> "$root/static.inject" &
+inject=$!
+i=0
+until grep -q "^I/Window: First frame on screen" "$root/static.log" 2> /dev/null; do
+    i=$((i + 1)) && [ $i -lt 600 ] && kill -0 $inject 2> /dev/null || break
+    sleep 0.1
+done
+sleep 6
+vm=$(vm_pid $inject)
+wakeups "${vm:-0}" > "$root/static.w0"
+sleep 6
+wakeups "${vm:-0}" > "$root/static.w1"
+# Threads that ran through both samples (an exiting thread takes its count along).
+w=$(awk 'NR == FNR { a[$1] = $2; next } $1 in a { s += $2 - a[$1] } END { print s + 0 }' \
+    "$root/static.w0" "$root/static.w1")
+wait $inject || {
     echo "FAIL: static: wl-inject failed; app log:" >&2
     cat "$root/static.log" >&2
     exit 1
 }
 n=$(frames "$root/static.log")
 [ -n "$n" ] && [ "$n" -le 6 ] || {
-    echo "FAIL: static: ${n:-no} frames for an idle placeholder over 5 s (want at most 6)" >&2
+    echo "FAIL: static: ${n:-no} frames for an idle placeholder over 15 s (want at most 6)" >&2
+    exit 1
+}
+[ -n "$vm" ] && [ -s "$root/static.w1" ] && [ "$w" -le 12 ] || {
+    echo "FAIL: static: ${vm:+$w }wakeups of the idle app's VM in 6 s (want at most 12); by thread:" >&2
+    awk 'NR == FNR { a[$1] = $2; next } $1 in a && $2 > a[$1] { $2 = $2 - a[$1]; print }' \
+        "$root/static.w0" "$root/static.w1" >&2
     exit 1
 }
 
@@ -101,5 +144,5 @@ h=$(frames "$root/hidden.log")
     exit 1
 }
 ! grep "heap bounds" "$root/hidden.log" >&2 || { echo "FAIL: hidden: heap bounds not set" >&2; exit 1; }
-echo "ok: idle (static placeholder: $n frames in 5 s; spinner: $m frames in about 3 s;" \
+echo "ok: idle (static placeholder: $n frames in 15 s, $w wakeups in 6 s idle; spinner: $m frames in about 3 s;" \
     "hidden for 3 s of 9: $h frames, stopped and restarted)"

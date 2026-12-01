@@ -22,8 +22,8 @@ import java.util.List;
  * <p>Then the Java heap gives back what the trimmed app no longer uses ({@link #shrinkHeap}),
  * where Android's runtime trims its heap once the process's state turns background
  * ({@code Heap::UpdateProcessState}). Native memory needs nothing here: glibc's heaps are
- * trimmed every few seconds ({@code -XX:TrimNativeHeapInterval}), and the render thread
- * frees Skia's GPU cache once frames stop.
+ * trimmed a few seconds after looper activity (the launcher's {@code heap_trim}, which the
+ * messages of hiding wake), and the render thread frees Skia's GPU cache once frames stop.
  */
 final class MemoryTrim {
     private static final String TAG = "ActivityTask";

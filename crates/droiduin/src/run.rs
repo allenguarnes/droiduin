@@ -827,11 +827,12 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 ///   of that heap before its first collection: -7 / -10 / -21 / -17 MB, first frame and
 ///   scroll frame times unchanged (two or three young pauses of ~1-3 ms at startup instead
 ///   of none). The maximum heap, which apps read, is unchanged.
-/// - `-XX:TrimNativeHeapInterval=5000`: every 5 s a VM thread returns the C library heap's
-///   free memory to the OS (`malloc_trim`; it pauses during safepoints). malloc otherwise keeps
-///   what the process freed after a peak, mostly C2's compiler arenas (peaking at ~70 MB):
-///   -5 / -23 / -65 / -43 MB. A trim takes 1-1.5 ms off the app's threads; first frame and
-///   scroll frame times unchanged.
+/// - No `-XX:TrimNativeHeapInterval=5000` (every 5 s a VM thread returns the C library heap's
+///   free memory to the OS): [`crate::heap_trim`] does the same 5 s after looper activity and
+///   every 5 s while it goes on, but not while the app sits idle. malloc otherwise keeps what
+///   the process freed after a peak, mostly C2's compiler arenas (peaking at ~70 MB): -5 / -23
+///   / -65 / -43 MB. A trim takes 1-1.5 ms off the app's threads; first frame and scroll frame
+///   times unchanged.
 /// - `-XX:-AOTRecordTraining -XX:-AOTReplayTraining` (diagnostic): the AOT cache keeps no
 ///   method profiles from its recording run (JEP 515), so the JIT starts from scratch as it
 ///   did before the cache. Replaying them compiles the recorded hot methods early, at a
@@ -846,7 +847,9 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 /// For an idle app's wakeups (context switches a second, release build, idle window). Each
 /// of these service threads otherwise wakes on a timer for the life of the process, whatever
 /// the app does; together they kept an idle app at 4.1-4.4 wakeups a second (calc, NewPipe and
-/// LibreSudoku, shown or hidden; VEGA):
+/// LibreSudoku, shown or hidden; VEGA), 0.6-0.7 with these and [`crate::heap_trim`]. What
+/// remains has no flag: the compiler threads' 5 s wait for work and HotSpot's arena chunk
+/// pool cleaner (every 5 s), 0.2 a second each:
 /// - `-XX:AsyncDeflationInterval=60000` (diagnostic): the monitor deflation thread checks
 ///   whether inflated monitors pass `MonitorUsedDeflationThreshold` (90% of 1024 per thread)
 ///   every minute instead of every second. It deflates every minute regardless
@@ -885,7 +888,6 @@ pub(crate) const VM_FLAGS: &[&str] = &[
     "-XX:MaxDirectMemorySize=64g",
     "-XX:+ExplicitGCInvokesConcurrent",
     "-Xms16m",
-    "-XX:TrimNativeHeapInterval=5000",
     "-XX:+IgnoreUnrecognizedVMOptions",
     "-XX:+UnlockDiagnosticVMOptions",
     "-XX:-AOTRecordTraining",
