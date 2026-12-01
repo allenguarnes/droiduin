@@ -32,6 +32,7 @@ public final class DelegateLastClassLoader extends PathClassLoader {
 
     @Override
     protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        name = binaryName(name);
         synchronized (getClassLoadingLock(name)) {
             Class<?> c = findLoadedClass(name);
             if (c != null) {

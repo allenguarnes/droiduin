@@ -125,12 +125,14 @@ public class BaseDexClassLoader extends ClassLoader {
      * Android's {@code ClassLoader.loadClass}: loaded, else {@link #parent}, else own. An array
      * name ({@code [B}, {@code [Ljava.lang.String;}) is the array class of an element type this
      * loader finds, as ART's lookup by descriptor gives it (Chromium's JNI code asks for
-     * {@code [B} this way); the JDK's {@code loadClass} takes no array names.
+     * {@code [B} this way); the JDK's {@code loadClass} takes no array names. A JNI-style name
+     * ({@code com/example/Foo}) is that of the binary name ({@link #binaryName}).
      */
     @Override
     protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        name = binaryName(name);
         if (name.startsWith("[")) {
-            return Class.forName(name.replace('/', '.'), false, this);
+            return Class.forName(name, false, this);
         }
         synchronized (getClassLoadingLock(name)) {
             Class<?> c = findLoadedClass(name);
@@ -151,6 +153,18 @@ public class BaseDexClassLoader extends ClassLoader {
         }
     }
 
+    /**
+     * {@code name} with dots for slashes. ART's lookup by descriptor turns dots into slashes
+     * and leaves slashes alone, so its {@code loadClass} also takes JNI-style names, which
+     * native code passes (the Android Games SDK's {@code loadClass} helper asks the activity's
+     * loader for {@code dalvik/system/PathClassLoader}). The JDK's loaders take only binary
+     * names: the framework's then fails with {@code NoClassDefFoundError} ("IllegalName"),
+     * not {@code ClassNotFoundException}.
+     */
+    static String binaryName(String name) {
+        return name.indexOf('/') >= 0 ? name.replace('/', '.') : name;
+    }
+
     /** {@link #parent}, for {@code DelegateLastClassLoader}. */
     final ClassLoader parent() {
         return parent;
@@ -167,15 +181,11 @@ public class BaseDexClassLoader extends ClassLoader {
         }
     }
 
-    /**
-     * Also takes JNI-style names ({@code com/example/Foo}), as ART does (its dex lookup turns
-     * dots into slashes and leaves slashes alone): native code passes them to
-     * {@code loadClass}. They resolve to the class of the binary name, defined once.
-     */
+    /** Also takes JNI-style names, as ART does ({@link #binaryName}). */
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
         if (name.indexOf('/') >= 0) {
-            return loadClass(name.replace('/', '.'));
+            return loadClass(name);
         }
         ArrayList<Throwable> suppressed = new ArrayList<>();
         Class<?> c = pathList.findClass(name, suppressed);
