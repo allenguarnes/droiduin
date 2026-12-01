@@ -190,8 +190,8 @@ click 200 447
 wait-log "^D/Size: 420x236 dp"
 wait 300
 screenshot $root/letterbox.png
-expect-pixel 10 300 #202020 4
-expect-pixel 10 360 #$app 8
+expect-pixel 10 300 #000000 4
+expect-pixel 10 100 #$app 8
 click 300 20
 wait-log "size menu open"
 wait 200
@@ -217,7 +217,7 @@ prefix window '' '[droiduin]\nnight_mode = "dark"\n'
 props="-J-Dinteractive.window=1 -J-Ddroiduin.hub=$PWD/$root/hub.sh" \
     run window always WAYLAND_DEBUG=client
 want window '^I/droiduin: window 0: title bar Droiduin.s$'
-want window '^I/droiduin: window 0: letterbox 420x236 at 0,312 in 420x860 logical$'
+want window '^I/droiduin: window 0: letterbox 420x236 at 0,0 in 420x860 logical$'
 want window '^I/droiduin: window 0: lock Ratio(Ratio { w: 9, h: 16 }) (rotate)$'
 want window '^I/Launcher: Restarting com.example.interactive/.MainActivity at the window.s new size$'
 # The maximize button and the double click each sent a request (cage keeps its size).

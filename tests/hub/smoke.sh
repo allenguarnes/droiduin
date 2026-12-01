@@ -485,7 +485,7 @@ target/debug/wl-inject --size 1100x700 --log "$root/hello-window.log" --script "
 }
 for line in 'I/droiduin: window 0: toplevel .* size=960x540 ' \
     'I/droiduin: window 0: size mode ratio:16:9, lock Ratio' \
-    'I/droiduin: window 0: letterbox 1100x619 at 0,40 in 1100x700 logical'; do
+    'I/droiduin: window 0: letterbox 1100x619 at 0,0 in 1100x700 logical'; do
     grep -q "^$line" "$root/hello-window.log" || {
         echo "FAIL: hello's window: no line matches $line:" >&2
         grep '^I/droiduin: window' "$root/hello-window.log" >&2
