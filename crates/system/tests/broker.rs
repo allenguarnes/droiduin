@@ -16,10 +16,24 @@ use system::{
 };
 
 fn dir(name: &str) -> PathBuf {
+    isolate();
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("sys-{name}"));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
+}
+
+/// Gives every broker these tests start (they inherit this process's environment) an empty
+/// prefix of its own: without `DROIDUIN_ROOT` it takes the user's, and the alarms saved
+/// there keep it from ever being idle.
+fn isolate() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("sys-prefix");
+        // SAFETY: only Rust code reads the environment in this test binary, through std,
+        // whose environment lock `set_var` takes too.
+        unsafe { std::env::set_var("DROIDUIN_ROOT", root) };
+    });
 }
 
 fn open(d: &std::path::Path, uid: u32, package: &str) -> (OwnedFd, u32) {
