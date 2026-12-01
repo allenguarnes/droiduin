@@ -726,6 +726,41 @@ public class MainActivity extends Activity {
                     + new String(got, 0, n, "UTF-8") + " bad=" + badDomain + " poll=" + idle
                     + "," + idleEvents + "," + ready + ","
                     + (in.revents == android.system.OsConstants.POLLIN));
+            // LocalServerSocket in the abstract namespace: a client connects, bytes and a
+            // descriptor (the pair's end `a`) cross, the peer is the app, and the name can't be
+            // bound twice.
+            String name = "system-test-" + android.os.Process.myPid();
+            android.net.LocalServerSocket server = new android.net.LocalServerSocket(name);
+            android.net.LocalSocket client = new android.net.LocalSocket();
+            client.connect(new android.net.LocalSocketAddress(name));
+            android.net.LocalSocket peer = server.accept();
+            client.setFileDescriptorsForSend(new java.io.FileDescriptor[] {a});
+            client.getOutputStream().write(new byte[] {'o', 'k', '.'});
+            byte[] two = new byte[2];
+            int got2 = peer.getInputStream().read(two);
+            java.io.FileDescriptor[] passed = peer.getAncillaryFileDescriptors();
+            new java.io.FileOutputStream(passed[0]).write('#');
+            byte[] crossed = new byte[2];
+            int n2 = new java.io.FileInputStream(b).read(crossed);
+            String twice;
+            try {
+                new android.net.LocalServerSocket(name).close();
+                twice = "bound";
+            } catch (java.io.IOException e) {
+                twice = e.getMessage();
+            }
+            client.setSoTimeout(1500);
+            Log.d(TAG, "os localSocket read=" + new String(two, 0, got2, "UTF-8") + " left="
+                    + peer.getInputStream().available() + " passed=" + passed.length + ","
+                    + new String(crossed, 0, n2, "UTF-8") + " app="
+                    + (peer.getPeerCredentials().getUid() == android.os.Process.myUid())
+                    + " connected=" + peer.isConnected() + "," + client.isConnected()
+                    + " timeout=" + client.getSoTimeout() + " twice=" + twice
+                    + " name=" + server.getLocalSocketAddress().getName().equals(name));
+            client.close();
+            peer.close();
+            server.close();
+            android.system.Os.close(passed[0]);
             android.system.Os.close(a);
             android.system.Os.close(b);
             file.delete();

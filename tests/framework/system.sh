@@ -29,7 +29,8 @@
 # usage stats (none), ART's hidden VMRuntime by reflection (exemptions a no-op, raw
 # addresses refused), the hidden ServiceManager and Context.getThemeResId by reflection, the op package, memory callbacks and reportFullyDrawn (one line), ResolveInfo labels, icons and order, system UI visibility listeners, the uimode service (normal type, night mode from the store), UI
 # contexts, the vibrator (none) and camera services (the stand-in camera), storage stats (prefix volume, app dirs),
-# the VM system properties as ART reports them, android.system.Os (a socketpair and poll too; descriptor,
+# the VM system properties as ART reports them, android.system.Os (a socketpair and poll too, and a LocalServerSocket connection passing a
+# descriptor; descriptor,
 # memory map and process calls on libc) and StatFs on Android
 # paths, process figures (android.os.Debug), text to speech without an engine, the sync framework without accounts, the
 # wallpaper service, the default trust manager's key exchange names, device facts a Play client reports (resource locales, shared libraries,
@@ -212,6 +213,7 @@ D/System: vm Dalvik 2.1.0 The Android Project spec=0.9 runtime=Android Runtime a
 D/System: os env=1,true,null path=true stat=5,true,true,true lstat=true dir=true,700 link=os.txt access=true missing=2 stat failed: ENOENT (No such file or directory)
 D/System: os pid=true uid=true tid=true page=4096 cpus=true uname=Linux,x86_64,true errno=EAGAIN statfs=true,true statvfs=true
 D/System: os socketpair valid=true,true read=hi bad=EAFNOSUPPORT poll=0,0,1,true
+D/System: os localSocket read=ok left=1 passed=1,!# app=true connected=true,true timeout=1500 twice=Address already in use name=true
 D/System: os fd wrote=5,2 seek=0 read=ho,5 pread=lo size=7 allocated=4096 mapped=true dup=true rdwr=true valid=false pipe=ok,ESPIPE tty=false missing=open failed: ENOENT (No such file or directory) prctl=true
 D/System: debug heap=true,true pss=true,true cpu=true gc=true unknown=null classes=true
 D/System: tts init=-1 lang=-2 set=-2 speak=-1 voices=null rate=0 engines=0 speaking=false recognition=false

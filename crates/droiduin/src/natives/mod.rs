@@ -26,6 +26,7 @@ mod gl;
 pub(crate) mod graphics;
 mod host_intents;
 mod jdk_files;
+mod local_socket;
 mod logcat;
 mod mapping;
 mod message_queue;
@@ -74,6 +75,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     ndk::register(env)?;
     network::register(env)?;
     os::register(env)?;
+    local_socket::register(env)?;
     packages::register(env)?;
     permissions::register(env)?;
     processes::register(env)?;
