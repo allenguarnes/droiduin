@@ -67,7 +67,7 @@ final class ClassJar {
 
     /** Created on first use: its thread costs ~2 ms of app start. */
     private static final class Cleaning {
-        static final Cleaner CLEANER = Cleaner.create();
+        static final Cleaner CLEANER = android.system.SystemCleaner.cleaner();
     }
 
     private static native long nativeOpen(String path) throws IOException;

@@ -83,7 +83,7 @@ final class BinderTransport {
     private BinderProxy mActivityManager;
     /** Proxies by handle (guarded by itself). */
     private final HashMap<Integer, ProxyEntry> mProxies = new HashMap<>();
-    private static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    private static final java.lang.ref.Cleaner CLEANER = android.system.SystemCleaner.cleaner();
 
     /** The pool's work and its threads (guarded by mWork). */
     private final LinkedBlockingQueue<Runnable> mWork = new LinkedBlockingQueue<>();

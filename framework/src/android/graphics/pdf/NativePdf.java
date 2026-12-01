@@ -31,7 +31,7 @@ final class NativePdf {
         }
     }
 
-    private static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    private static final java.lang.ref.Cleaner CLEANER = android.system.SystemCleaner.cleaner();
 
     private final Handle mHandle = new Handle();
     private final java.lang.ref.Cleaner.Cleanable mCleanable;

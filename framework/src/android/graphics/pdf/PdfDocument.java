@@ -51,7 +51,7 @@ public class PdfDocument {
         }
     }
 
-    private static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    private static final java.lang.ref.Cleaner CLEANER = android.system.SystemCleaner.cleaner();
 
     private final List<PageInfo> mPages = new ArrayList<>();
     private final Pictures mPictures = new Pictures();

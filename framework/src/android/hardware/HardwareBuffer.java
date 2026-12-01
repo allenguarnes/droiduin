@@ -68,7 +68,7 @@ public final class HardwareBuffer implements java.lang.AutoCloseable, android.os
     public static final int YCBCR_P010 = 54;
     public static final int YCBCR_P210 = 60;
     private static final class Holder {
-        static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+        static final java.lang.ref.Cleaner CLEANER = android.system.SystemCleaner.cleaner();
     }
 
     /** Drops the object's native reference once, on close or when unreachable. */

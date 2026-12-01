@@ -2,7 +2,6 @@ package droiduin.graphics;
 
 import android.graphics.RenderNode;
 import droiduin.Internal;
-import java.lang.ref.Cleaner;
 import java.util.Arrays;
 
 /**
@@ -29,7 +28,6 @@ public final class NodeSync {
     private static int[] sFree = new int[16];
     private static int sFreeCount;
     private static int sNextSlot = 1;
-    private static Cleaner sCleaner;
 
     private NodeSync() {}
 
@@ -100,10 +98,7 @@ public final class NodeSync {
     static int allocate(RenderNode node) {
         int slot = sFreeCount > 0 ? sFree[--sFreeCount] : sNextSlot++;
         node.setSyncSlot(slot);
-        if (sCleaner == null) {
-            sCleaner = Cleaner.create();
-        }
-        sCleaner.register(node, new Free(slot));
+        android.system.SystemCleaner.cleaner().register(node, new Free(slot));
         return slot;
     }
 
