@@ -20,22 +20,23 @@
 //!
 //! Handles are `Box<ClassJar>` pointers. Translated jars are stored, not deflated; a
 //! deflated entry (an older jar) is inflated once and kept until the jar is closed. Names
-//! are looked up raw (UTF-8, as the translator writes them): the zip crate's decoded lookup
-//! scans every entry on a miss, and class probes miss often.
+//! are looked up raw (UTF-8, as the translator writes them) in a [`ZipIndex`] of local
+//! headers, 8 bytes per entry: a general zip reader's parsed records took 2.5 MB for
+//! NewPipe's 11,500 entries, and reading the central directory on each lookup faulted 1-2
+//! MB of its pages back in.
 
 use std::ffi::c_void;
 use std::fs::File;
-use std::io::{Cursor, Read};
+use std::io::Read;
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
+use super::mapping::{Mapped, Mapping};
+use super::zip_index::ZipIndex;
 use jni::objects::{JClass, JObjectArray, JString, JValue};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jlong, jobject};
 use jni::{JNIEnv, NativeMethod};
-use zip::{CompressionMethod, ZipArchive};
-
-use super::mapping::{Mapped, Mapping};
 
 const CLASS_JAR: &str = "dalvik/system/ClassJar";
 
@@ -142,10 +143,12 @@ impl ClassPath {
         let class_path: String = env.get_string(&class_path.into()).ok()?.into();
         let mut classes = Vec::new();
         for jar in class_path.split(':').filter(|p| !p.is_empty()) {
-            let archive = File::open(jar).ok().and_then(|f| ZipArchive::new(f).ok())?;
+            let map = File::open(jar).ok().and_then(|f| Mapping::new(&f).ok())?;
+            let bytes = Mapped(Arc::new(map));
+            let index = ZipIndex::new(bytes.as_ref()).ok()?;
             classes.extend(
-                archive
-                    .file_names_raw()
+                index
+                    .names(bytes.as_ref())
                     .filter(|n| n.ends_with(b".class"))
                     .map(crate::jvm::fnv1a),
             );
@@ -223,13 +226,9 @@ extern "system" fn framework_may_have<'l>(
 
 struct ClassJar {
     map: Mapped,
-    zip: Mutex<Zip>,
-}
-
-struct Zip {
-    archive: ZipArchive<Cursor<Mapped>>,
+    index: ZipIndex,
     /// Inflated deflated entries, alive as long as the jar (buffers point into them).
-    inflated: Vec<Box<[u8]>>,
+    inflated: Mutex<Vec<Box<[u8]>>>,
 }
 
 impl ClassJar {
@@ -237,30 +236,29 @@ impl ClassJar {
         let err = |e: &dyn std::fmt::Display| format!("{path}: {e}");
         let file = File::open(path).map_err(|e| err(&e))?;
         let map = Mapped(Arc::new(Mapping::new(&file).map_err(|e| err(&e))?));
-        let archive = ZipArchive::new(Cursor::new(map.clone())).map_err(|e| err(&e))?;
-        // The central directory is in `archive`'s index now.
+        let index = ZipIndex::new_local(map.as_ref()).map_err(|e| err(&e))?;
+        // Lookups read local headers, next to the data they find: the central directory
+        // is not read again (but by directory scans).
         map.0.release_except(0..0);
         Ok(ClassJar {
             map,
-            zip: Mutex::new(Zip {
-                archive,
-                inflated: Vec::new(),
-            }),
+            index,
+            inflated: Mutex::new(Vec::new()),
         })
     }
 
     /// Whether the jar has entry `name`, or, for a name ending in `/`, a directory of that
     /// name (an entry of its own or the parent of one).
     fn has(&self, name: &str) -> bool {
-        let zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
-        if zip.archive.index_for_name_raw(name.as_bytes()).is_some() {
+        let bytes = self.map.as_ref();
+        if self.index.find(bytes, name).is_some() {
             return true;
         }
         // Directory lookups are rare (classpath scanners); a scan of the names is fine.
         name.ends_with('/')
-            && zip
-                .archive
-                .file_names_raw()
+            && self
+                .index
+                .names(bytes)
                 .any(|n| n.starts_with(name.as_bytes()))
     }
 
@@ -268,28 +266,20 @@ impl ClassJar {
     /// pages may be released from the process after some later finds (their bytes are read
     /// once: a class is defined, a resource streamed), and fault in again when read.
     fn find(&self, name: &str) -> Option<(*const u8, usize)> {
-        let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
-        let i = zip.archive.index_for_name_raw(name.as_bytes())?;
-        let stored = {
-            let raw = zip.archive.by_index_raw(i).ok()?;
-            match (raw.compression(), raw.data_start()) {
-                (CompressionMethod::Stored, Some(start)) => {
-                    let start = usize::try_from(start).ok()?;
-                    let end = start.checked_add(usize::try_from(raw.size()).ok()?)?;
-                    Some(start..end).filter(|r| r.end <= self.map.as_ref().len())
-                }
-                _ => None,
-            }
-        };
-        if let Some(r) = stored {
+        let bytes = self.map.as_ref();
+        let entry = self.index.find(bytes, name)?;
+        if let Some(r) = entry.stored(bytes) {
             self.map.0.read_once(r.len(), 0..0);
-            return Some((self.map.as_ref()[r.start..].as_ptr(), r.len()));
+            return Some((bytes[r.start..].as_ptr(), r.len()));
         }
-        let mut bytes = Vec::new();
-        zip.archive.by_index(i).ok()?.read_to_end(&mut bytes).ok()?;
-        let bytes = bytes.into_boxed_slice();
-        let found = (bytes.as_ptr(), bytes.len());
-        zip.inflated.push(bytes);
+        let mut out = Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0).min(1 << 26));
+        entry.reader(bytes).ok()?.read_to_end(&mut out).ok()?;
+        let out = out.into_boxed_slice();
+        let found = (out.as_ptr(), out.len());
+        self.inflated
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(out);
         Some(found)
     }
 }
