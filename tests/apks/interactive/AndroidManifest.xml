@@ -12,6 +12,8 @@
         </activity>
         <activity android:name=".SecondActivity" />
         <activity android:name=".CaptureActivity" android:exported="true" />
+        <activity android:name=".FullscreenVideo" android:label="Fullscreen"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
         <service android:name=".CloseService" android:stopWithTask="true" />
         <service android:name=".OverlayService" />
     </application>

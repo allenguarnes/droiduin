@@ -1,7 +1,9 @@
 //! SurfaceView and SurfaceControl surfaces: one `wl_subsurface` per Android `Surface`, placed in its window's
 //! surface, that an app thread fills without going through the main thread or the render
 //! thread: a software canvas replayed into `wl_shm` buffers ([`Subsurface::post`]), or the
-//! app's own EGL through a `wl_egl_window` ([`Subsurface::egl_window`]).
+//! app's own EGL through a `wl_egl_window` ([`Subsurface::egl_window`]). Its input region is
+//! empty: on Android these surfaces take no input, so pointer and touch over one placed above
+//! its window go to the window, at that position.
 //!
 //! Threads: the main thread creates, places and unmaps a subsurface through [`Display`]
 //! (position and stacking are parent state, so they land with the window's next frame, which
@@ -95,6 +97,7 @@ use wayland_client::{
         wl_buffer::{self, WlBuffer},
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
+        wl_region::WlRegion,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
         wl_subsurface::WlSubsurface,
@@ -892,6 +895,7 @@ impl Dispatch<WlCallback, ()> for Events {
 
 delegate_noop!(Events: ignore WlSurface);
 delegate_noop!(Events: WlShmPool);
+delegate_noop!(Events: WlRegion);
 delegate_noop!(Events: WpViewport);
 delegate_noop!(Events: WpAlphaModifierSurfaceV1);
 
@@ -935,6 +939,12 @@ impl SurfaceFactory {
         let queue = self.conn.new_event_queue::<Events>();
         let qh = queue.handle();
         let surface = self.compositor.create_surface(&qh, ());
+        // No input: as Android's SurfaceView and SurfaceControl surfaces, which have no input
+        // channel, the pointer and touch over it go to its window (a wl_surface's default
+        // input region is all of it, and input on a surface that is no window is dropped).
+        let region = self.compositor.create_region(&qh, ());
+        surface.set_input_region(Some(&region));
+        region.destroy();
         let viewport = self
             .viewporter
             .as_ref()

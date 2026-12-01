@@ -15,8 +15,9 @@
 # a tenth (headless) feeds an EditText input method edits, an eleventh switches the
 # keyboard's layouts and checks the input method's subtypes follow, and a twelfth checks key
 # events across windows (canceled releases on focus loss, down times, dialogs closed by keys),
-# a thirteenth checks what Enter does in single- and multi-line text fields, and a fourteenth
-# touches and hovers a scaled, rotated view.
+# a thirteenth checks what Enter does in single- and multi-line text fields, a fourteenth
+# touches and hovers a scaled, rotated view, and a fifteenth clicks through a video surface
+# placed on top of its window, before and after it goes fullscreen.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -661,4 +662,33 @@ if [ "$(grep -c '^D/Xform: \(root \)\?click$' "$xlog")" != 2 ]; then
     grep -v '\[INFO\]' "$xlog" >&2
     exit 1
 fi
-echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes; keys across windows; Enter in text fields; touch and hover on a scaled, rotated view)"
+# A video surface on top of its window (setZOrderOnTop, see FullscreenVideo): as on Android,
+# the surface takes no input, so clicks over it reach the window's views at that place (the
+# SurfaceView's own listener, the Play Button under it), before and after the player goes
+# fullscreen (landscape, system bars hidden).
+vlog=$root/video.log
+cat > "$root/video-steps" <<'EOF'
+wait-log "^D/Fullscreen: surface " 30000
+click 200 200
+wait-log "^D/Fullscreen: video click$"
+click 640 360
+wait-log "^D/Fullscreen: play 1$"
+click 1220 680
+wait-log "^D/Fullscreen: full$"
+wait 500
+click 640 360
+wait-log "^D/Fullscreen: play 2$"
+key Escape
+wait 500
+key Escape
+wait-exit 30000
+EOF
+target/debug/wl-inject --log "$vlog" --script "$root/video-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.fullscreen=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: video surface phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$vlog" >&2 || true
+    exit 1
+}
+echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes; keys across windows; Enter in text fields; touch and hover on a scaled, rotated view; clicks through a video surface on top)"
