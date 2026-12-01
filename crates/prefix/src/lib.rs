@@ -82,6 +82,9 @@ pub fn set_process_root(root: PathBuf) {
 /// app's processes runs.
 pub const APP_INSTANCE: &str = ".droiduin_launch";
 
+/// Name of the record of how an app's last run ended, in its data dir (`last_exit`).
+pub const LAST_EXIT: &str = ".droiduin_exit";
+
 #[derive(Debug, Clone)]
 pub struct Prefix {
     pub root: PathBuf,
@@ -181,7 +184,7 @@ impl Prefix {
 
     /// `data/data/<pkg>/.droiduin_exit`: how the app's last run ended (`last_exit`).
     pub fn last_exit(&self, package: &str) -> PathBuf {
-        self.data_dir(package).join(".droiduin_exit")
+        self.data_dir(package).join(LAST_EXIT)
     }
 
     /// `data/data/<pkg>/.droiduin_hs_err.log`: where the app's JVM writes its fatal error

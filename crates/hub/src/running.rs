@@ -4,17 +4,21 @@
 //! work still running, as for the run that records the AOT cache), or crashed the last time
 //! it ran, with why (`prefix::last_exit`, recorded by the run that started it).
 //!
-//! The states refresh every [`REFRESH`] while the Apps page shows (`apps`): per app, one
-//! lock tried and one `stat` of its exit record. A launch from the hub is watched closer, by a thread that reaps its `droiduin run`
+//! The states refresh while the Apps page shows (`apps`) when it opens and each time [`watch`]
+//! sees an app's instance lock or exit record change (per app, one lock tried and one `stat`
+//! of its exit record), and once more [`SETTLE`] later: nothing wakes the hub while no app
+//! starts or ends. A launch from the hub is watched closer, by a thread that reaps its `droiduin run`
 //! process and, until the first frame is on screen, looks for that in the app's new log
 //! every [`POLL`] (at most [`SHOWN_WITHIN`]; an app that shows nothing by then counts as
 //! running).
 
 use std::{
     collections::HashMap,
-    fs,
+    ffi::OsStr,
+    fs, io,
     io::{BufRead as _, BufReader, Read as _},
-    os::unix::{fs::MetadataExt as _, process::ExitStatusExt as _},
+    mem::MaybeUninit,
+    os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _, process::ExitStatusExt as _},
     path::Path,
     process::{Command, ExitStatus, Stdio},
     sync::{Arc, Mutex},
@@ -23,14 +27,16 @@ use std::{
 
 use gpui::SharedString;
 use prefix::{
-    Prefix,
+    APP_INSTANCE, LAST_EXIT, Prefix,
     last_exit::{self, LastExit},
 };
+use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 
 use crate::paths;
 
-/// How often every app's state is checked.
-pub const REFRESH: Duration = Duration::from_secs(2);
+/// How long after a change [`watch`] reports the states are checked again: the kernel reports
+/// the last close of an instance lock just before it lets the lock go.
+pub const SETTLE: Duration = Duration::from_millis(250);
 /// How often a launch's log is checked for its first frame.
 const POLL: Duration = Duration::from_millis(200);
 /// How long a launch may take to show a window before it counts as running anyway.
@@ -168,6 +174,60 @@ impl Runs {
         tracked.state = state;
         true
     }
+}
+
+/// Sends `()` each time an app's run state may have changed: in its data dir (each one under
+/// `data/data`, also those made later), its instance lock was written (a run took it, or
+/// marks itself ending), closed after writing (the last close lets the lock go, also when
+/// the process dies) or its exit record replaced or removed. One thread blocked in an
+/// inotify `read`; it ends at the first change after the receiver is dropped.
+pub fn watch(prefix: &Prefix) -> io::Result<async_channel::Receiver<()>> {
+    let apps = prefix.root.join("data/data");
+    fs::create_dir_all(&apps)?;
+    let fd = inotify::init(CreateFlags::CLOEXEC)?;
+    let app_flags = WatchFlags::MODIFY
+        | WatchFlags::CLOSE_WRITE
+        | WatchFlags::MOVED_TO
+        | WatchFlags::DELETE
+        | WatchFlags::ONLYDIR;
+    let top = inotify::add_watch(
+        &fd,
+        &apps,
+        WatchFlags::CREATE | WatchFlags::MOVED_TO | WatchFlags::ONLYDIR,
+    )?;
+    for dir in fs::read_dir(&apps)?.flatten() {
+        // A dir removed meanwhile is no app's.
+        _ = inotify::add_watch(&fd, dir.path(), app_flags);
+    }
+    let lock = format!("{APP_INSTANCE}.lock");
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("runs-watch".into())
+        .spawn(move || {
+            let mut buf = [MaybeUninit::uninit(); 4096];
+            let mut reader = inotify::Reader::new(&fd, &mut buf);
+            while let Ok(event) = reader.next() {
+                let name = event
+                    .file_name()
+                    .map_or(OsStr::new(""), |n| OsStr::from_bytes(n.to_bytes()));
+                let hit = if event.wd() == top {
+                    if !event.events().contains(ReadFlags::ISDIR) {
+                        continue;
+                    }
+                    _ = inotify::add_watch(&fd, apps.join(name), app_flags);
+                    true
+                } else {
+                    name == lock.as_str()
+                        || name == LAST_EXIT
+                        || event.events().contains(ReadFlags::QUEUE_OVERFLOW)
+                };
+                // force_send replaces an undelivered change; it fails only once the receiver is gone.
+                if hit && tx.force_send(()).is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(rx)
 }
 
 /// Whether `package` runs as the user sees it: its process is there and not ending.

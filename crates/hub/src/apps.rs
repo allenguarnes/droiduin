@@ -148,8 +148,6 @@ pub struct AppsPage {
     queued: VecDeque<PathBuf>,
     /// The page shows, and the run states are followed.
     shown: bool,
-    /// The run states' refresh loop runs (it ends at its next turn once the page is hidden).
-    polling: bool,
     /// The permissions the app being uninstalled requests, until its uninstall ends.
     uninstalling: Option<Vec<String>>,
     /// Storages (Calendar, Contacts) holding data that no app uses since an uninstall, which the
@@ -203,6 +201,33 @@ impl AppsPage {
         .detach();
         cx.observe(&prefs, |_, _, cx| cx.notify()).detach();
         let window_size = cx.new(|cx| crate::windows::AppWindow::new(prefs.clone(), window, cx));
+        match running::watch(&prefix) {
+            Ok(changes) => {
+                cx.spawn(async move |this, cx| {
+                    // Refreshes the states while the page shows; whether it shows.
+                    let refresh = |p: &mut AppsPage, cx: &mut Context<AppsPage>| {
+                        if p.shown {
+                            p.refresh_runs(cx);
+                        }
+                        p.shown
+                    };
+                    while changes.recv().await.is_ok() {
+                        match this.update(cx, refresh) {
+                            Ok(true) => {}
+                            Ok(false) => continue,
+                            Err(_) => break,
+                        }
+                        // Again after a moment: a lock's last close is reported before it goes.
+                        cx.background_executor().timer(running::SETTLE).await;
+                        if this.update(cx, refresh).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(e) => eprintln!("hub: watching the apps' run states failed: {e}"),
+        }
         let mut runs = Runs::new(prefix.clone());
         runs.refresh(packages.iter().map(|p| p.name.as_str()));
         AppsPage {
@@ -227,42 +252,20 @@ impl AppsPage {
             prompt: None,
             queued: VecDeque::new(),
             shown: false,
-            polling: false,
         }
     }
 
-    /// Follows the apps' run states while the page shows: at once, then every
-    /// `running::REFRESH`. Hidden, nothing wakes the hub for them; a launch from the hub is
-    /// still followed (`launch`).
+    /// Follows the apps' run states while the page shows: at once, then on each change
+    /// `running::watch` reports. Hidden, the states aren't read; a launch from the hub is still
+    /// followed (`launch`).
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown == shown {
             return;
         }
         self.shown = shown;
-        if !shown {
-            return;
+        if shown {
+            self.refresh_runs(cx);
         }
-        self.refresh_runs(cx);
-        if self.polling {
-            return;
-        }
-        self.polling = true;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(running::REFRESH).await;
-                let go_on = this.update(cx, |p, cx| {
-                    p.polling = p.shown;
-                    if p.shown {
-                        p.refresh_runs(cx);
-                    }
-                    p.shown
-                });
-                if !matches!(go_on, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
     }
 
     /// Opens `package`'s page (`--page app:<package>`: an app's settings intent).
