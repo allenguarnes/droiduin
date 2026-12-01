@@ -688,9 +688,14 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         throw new NameNotFoundException(String.valueOf(p0));
     }
 
+    /**
+     * Null, AOSP PackageManagerService's answer when no package changed since sequence
+     * number {@code p0}: Droiduin keeps no sequence of package changes, so apps rely on
+     * the package broadcasts and their own rescans instead.
+     */
     @Override
     public android.content.pm.ChangedPackages getChangedPackages(int p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getChangedPackages(int)");
+        return null;
     }
 
     @Override
