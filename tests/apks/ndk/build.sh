@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds build/ndk.apk with SDK build-tools and clang (no Gradle, no NDK needed): an
 # Activity whose natives live in lib/x86_64/libndktest.so, an android.app.NativeActivity of
-# lib/x86_64/libnativeactivity.so, and its Vulkan variant (libnativevulkan.so). Without an NDK there are no
+# lib/x86_64/libnativeactivity.so, and its Vulkan variant (libnativevulkan.so); a service whose native code
+# crashes on request, with a receiver, in a process of its own (:crashy). Without an NDK there are no
 # bionic headers or libraries, so jni/ndktest.cpp declares what it uses and links against
 # empty stand-ins with bionic's sonames (libc.so, liblog.so, libandroid.so); the runtime's
 # shim provides them. libc++_shared.so comes from $LIBCXX_SHARED, else an installed NDK,

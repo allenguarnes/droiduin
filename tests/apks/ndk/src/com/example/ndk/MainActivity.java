@@ -28,7 +28,9 @@ import java.io.IOException;
  * former asking for pointer capture), and finishes. Under -Dndk.exit=1 it registers a
  * native exit handler and calls System.exit(3); under -Dndk.exit=term it registers one and
  * sends itself SIGTERM; under -Dndk.exit=crash a native faults inside the JVM (GetMethodID on
- * a null class), under -Dndk.exit=fault inside libndktest.so itself (ndk_fault).
+ * a null class), under -Dndk.exit=fault inside libndktest.so itself (ndk_fault). Under
+ * -Dndk.crashy=1 it runs {@link Crashy} (a service in :crashy whose native code crashes),
+ * which a later launch of the app goes on with.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Ndk";
@@ -222,8 +224,27 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        Crashy running = Crashy.sRunning;
+        if (running != null) {
+            running.userLaunched();
+        }
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (System.getProperty("ndk.crashy") != null) {
+            Crashy running = Crashy.sRunning;
+            if (running != null) {
+                running.userLaunched();
+                finish();
+            } else {
+                new Crashy(this).start();
+            }
+            return;
+        }
         String exit = System.getProperty("ndk.exit");
         if ("crash".equals(exit) || "fault".equals(exit)) {
             crash("crash".equals(exit));

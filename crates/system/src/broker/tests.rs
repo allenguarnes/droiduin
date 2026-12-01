@@ -2094,3 +2094,125 @@ fn idle_processes_stay_cached_and_the_oldest_go() {
     assert_eq!(detach_as(&mut b, &apps[3], 1), 1);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_process_that_crashes_twice_quickly_is_not_restarted_until_started_on_request() {
+    let mut index = boot_receiver("com.p", &["com.x.PING"]);
+    index
+        .components
+        .push(exported(system::index::Kind::Service, "com.p.Echo"));
+    let c = system::index::Index {
+        queries: vec!["com.p".into()],
+        ..system::index::Index::default()
+    };
+    let (root, mut b) = prefix_broker(
+        "crashes",
+        vec![("com.p", 10_001, index), ("com.c", 10_002, c)],
+        "",
+    );
+    let client = app(&mut b, 10_002, "com.c");
+    let crash = |b: &mut Broker, host: App| {
+        let crashed = Header {
+            kind: protocol::TRANSACT,
+            code: system::am::APP_CRASHED,
+            flags: protocol::FLAG_ONEWAY,
+            ..Header::default()
+        };
+        pump(b, &host, crashed, &[], &[]);
+        b.close(host.conn);
+    };
+    // Bound, then crashed once: disconnected, and the binding restarts its process.
+    let host = app(&mut b, 10_001, "com.p");
+    attach(&mut b, &host, 1);
+    bind_echo(&mut b, &host, &client, 2, None);
+    crash(&mut b, host);
+    assert_eq!(take(&client).0.code, 2, "DISCONNECTED");
+    assert_eq!(b.am.starting(), ["com.p"]);
+    // Its new process attaches: the queued bind comes before the reply.
+    let host = app(&mut b, 10_001, "com.p");
+    let attaching = Header {
+        kind: protocol::TRANSACT,
+        code: am::ATTACH,
+        txn: 9,
+        ..Header::default()
+    };
+    let attach_data = Data::default().int(0).string(None);
+    pump(&mut b, &host, attaching, &[binder(1)], &attach_data.0);
+    let (h, _, schedule) = take(&host);
+    assert_eq!(h.code, 3, "SCHEDULE_BIND_SERVICE");
+    assert_eq!(take(&host).0.kind, protocol::REPLIED);
+    let publish = Header {
+        kind: protocol::TRANSACT,
+        code: am::PUBLISH_SERVICE,
+        flags: protocol::FLAG_ONEWAY,
+        ..Header::default()
+    };
+    let mut d = schedule[..8].to_vec();
+    d.extend_from_slice(&Data::default().int(0).0);
+    pump(&mut b, &host, publish, &[binder(102)], &d);
+    assert_eq!(take(&client).0.code, 1, "CONNECTED");
+    // Crashed again at once: a bad process. The binding dies, nothing restarts it, and a
+    // broadcast to its receiver does not start it.
+    crash(&mut b, host);
+    let codes: Vec<u32> = std::iter::from_fn(|| try_take(&client))
+        .filter(|(h, ..)| h.kind == protocol::TRANSACTION)
+        .map(|(h, ..)| h.code)
+        .collect();
+    assert_eq!(codes, [2, 3], "DISCONNECTED, BINDING_DIED");
+    assert!(b.am.starting().is_empty());
+    let ping = |b: &mut Broker| {
+        let d = Data::default()
+            .string(None)
+            .int(0)
+            .string(None)
+            .int(-1)
+            .int(0)
+            .string(None)
+            .string(Some("com.x.PING"))
+            .string(None)
+            .string(None)
+            .string(Some("com.p"))
+            .string(None)
+            .string(None)
+            .int(0)
+            .int(0)
+            .int(-1);
+        let h = Header {
+            kind: protocol::TRANSACT,
+            code: am::BROADCAST,
+            txn: 9,
+            ..Header::default()
+        };
+        pump(b, &client, h, &[], &d.0);
+        take(&client);
+    };
+    ping(&mut b);
+    assert!(b.am.starting().is_empty());
+    // A start the client asks for makes it good again: once it is gone (a death it didn't
+    // announce, no crash), a broadcast starts it.
+    assert_eq!(unbind(&mut b, &client, 2), 1);
+    let data = Data::default()
+        .int(0)
+        .int(1)
+        .string(None)
+        .string(None)
+        .string(None)
+        .string(None)
+        .string(None)
+        .string(Some("com.p"))
+        .string(Some("com.p.Echo"))
+        .int(0)
+        .int(0)
+        .int(-1);
+    assert_eq!(
+        am_call(&mut b, &client, am::BIND_SERVICE, &[binder(3)], &data.0).0,
+        0
+    );
+    assert_eq!(b.am.starting(), ["com.p"]);
+    let host = app(&mut b, 10_001, "com.p");
+    pump(&mut b, &host, attaching, &[binder(1)], &attach_data.0);
+    b.close(host.conn);
+    ping(&mut b);
+    assert_eq!(b.am.starting(), ["com.p"]);
+    let _ = std::fs::remove_dir_all(&root);
+}

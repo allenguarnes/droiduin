@@ -24,7 +24,8 @@ import java.util.concurrent.Executor;
  * {@code connected} (the service's binder, or none: {@code onNullBinding}) and
  * {@code disconnected} (its process died: {@code onServiceDisconnected}; a
  * {@code BIND_AUTO_CREATE} binding is then connected again once the broker restarted the
- * service). After droiduin-system restarted, connected bindings are disconnected and
+ * service) and {@code bindingDied} (its process crashed too often and won't be restarted:
+ * {@code onBindingDied}). After droiduin-system restarted, connected bindings are disconnected and
  * {@code BIND_AUTO_CREATE} ones bound again ({@link #reconnected}).
  *
  * <p>Host side: the broker's bind and unbind of one of this app's services for another app
@@ -197,6 +198,7 @@ final class RemoteServices {
                     connected = null;
                     post(() -> mConnection.onServiceDisconnected(name));
                 }
+                case AmClient.BINDING_DIED -> post(() -> mConnection.onBindingDied(name));
                 default -> {
                     return false;
                 }

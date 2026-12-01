@@ -13,7 +13,9 @@
 //! A binding made with `BIND_AUTO_CREATE` then binds again, which restarts the service's
 //! process, and the client is connected anew, as Android restarts a service its bound
 //! clients need; after [`RESTARTS_MAX`] deaths of one binding it stays disconnected (a crash
-//! loop). A binding from an idle process of the service's own package whose service's
+//! loop). A process that crashed too often (a bad process, `super::crashes`) is not
+//! restarted: its bindings die (`onBindingDied`, [`BINDING_DIED`](super::BINDING_DIED)), and
+//! the restart of a binding is a start nobody asked for, which a bad process doesn't get. A binding from an idle process of the service's own package whose service's
 //! process exited idle is disconnected and binds again once its process is busy
 //! (`super::Proc::idle`). An isolated service binds in its instance's own isolated process
 //! (`super::isolated_key`); it is only bound, never started.
@@ -72,6 +74,8 @@ pub(crate) struct Binding {
 enum Lost {
     /// It died: they bind again (`BIND_AUTO_CREATE`).
     Died,
+    /// It crashed too often (`super::crashes`): they die.
+    Bad,
     /// It never started.
     Failed,
     /// It exited idle, bound only by idle processes of its package.
@@ -296,7 +300,7 @@ impl Broker {
             restart,
             restarts: 0,
         });
-        self.am_schedule_bind(id, payload);
+        self.am_schedule_bind(id, payload, false);
         let mut w = Writer::new();
         w.int(RESULT_OK).string(Some(&package)).string(Some(&class));
         Some(w.data)
@@ -324,8 +328,9 @@ impl Broker {
         Some(Writer::new().int(ids.len() as i32).data.clone())
     }
 
-    /// Asks the service's process to bind `id` with request `payload`.
-    fn am_schedule_bind(&mut self, id: Id, payload: Payload) {
+    /// Asks the service's process to bind `id` with request `payload`; `again` when the broker
+    /// binds it again on its own (a restart), not for the client's request.
+    fn am_schedule_bind(&mut self, id: Id, payload: Payload, again: bool) {
         let Some(b) = self.am.bindings.get(id) else {
             self.am_release(payload);
             return;
@@ -334,17 +339,17 @@ impl Broker {
         let mut head = Writer::new();
         write_id(&mut head, id);
         head.string(Some(&b.component));
-        self.am_schedule_for(
-            &proc,
-            Outgoing {
-                code: SCHEDULE_BIND_SERVICE,
-                data: head.data,
-                payload: Some(payload),
-                binding: Some(id),
-                display: None,
-            },
-            client,
-        );
+        let out = Outgoing {
+            code: SCHEDULE_BIND_SERVICE,
+            data: head.data,
+            payload: Some(payload),
+            binding: Some(id),
+            display: None,
+        };
+        match again {
+            true => self.am_schedule_again(&proc, out, client),
+            false => self.am_schedule_for(&proc, out, client),
+        }
     }
 
     /// Ends binding `id`: the service's process unbinds it (or never hears of it).
@@ -433,9 +438,10 @@ impl Broker {
     }
 
     /// Process `key` died: its bound clients are disconnected, and `BIND_AUTO_CREATE`
-    /// bindings bind again (restarting it).
-    pub(super) fn am_bindings_target_died(&mut self, key: &str) {
-        self.am_bindings_lost(key, Lost::Died);
+    /// bindings bind again (restarting it), unless it is a `bad` process now, whose bindings
+    /// die.
+    pub(super) fn am_bindings_target_died(&mut self, key: &str, bad: bool) {
+        self.am_bindings_lost(key, if bad { Lost::Bad } else { Lost::Died });
     }
 
     /// Process `key` never started: its waiting bindings are dead.
@@ -472,7 +478,7 @@ impl Broker {
             if let Some(b) = self.am.bindings.get_mut(id) {
                 b.restart = Some(saved);
             }
-            self.am_schedule_bind(id, request);
+            self.am_schedule_bind(id, request, true);
         }
     }
 
@@ -519,11 +525,21 @@ impl Broker {
                     None,
                 );
             }
+            if lost == Lost::Bad {
+                self.am_send(
+                    client,
+                    connection,
+                    super::BINDING_DIED,
+                    &head.data,
+                    &[],
+                    None,
+                );
+            }
             if let Some(request) = request {
                 if crate::verbose() {
                     eprintln!("I/droiduin-system: restarting a bound service of {key}");
                 }
-                self.am_schedule_bind(id, request);
+                self.am_schedule_bind(id, request, true);
             }
         }
     }

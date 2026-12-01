@@ -33,7 +33,7 @@ pub(super) fn run_init(
     }
     supervisor::supervise(
         setup.processes,
-        setup.first,
+        (setup.first, setup.background),
         setup.isolated.clone(),
         Isolation::Namespaces,
         setup.listener,

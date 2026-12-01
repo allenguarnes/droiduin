@@ -74,7 +74,11 @@ extern "system" fn open(mut env: JNIEnv, _: JClass, package: JString) -> jint {
         None => open_own(&mut env, &package),
     };
     match opened {
-        Ok(fd) => fd.into_raw_fd(),
+        Ok(fd) => {
+            let fd = fd.into_raw_fd();
+            crate::crash::set_broker(fd);
+            fd
+        }
         Err(e) => {
             eprintln!("W/droiduin: no connection to droiduin-system: {e}");
             -1

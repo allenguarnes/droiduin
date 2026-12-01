@@ -249,6 +249,15 @@ public final class Processes {
         nExiting();
     }
 
+    /**
+     * This process showed a window (its task was shown, {@link BackgroundStarts}): tells the
+     * supervisor, which then counts a crash of it as the app's even when it started in the
+     * background.
+     */
+    static void shown() {
+        nShown();
+    }
+
     private static int sRegistered;
 
     /** The name a binder in an envelope goes under ({@link #send}); "" for anything else. */
@@ -454,6 +463,8 @@ public final class Processes {
     private static native boolean nStartIsolated(int uid, String name);
 
     private static native void nExiting();
+
+    private static native void nShown();
 
     private static native void nEnd(int status);
 }

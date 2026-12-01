@@ -21,5 +21,15 @@
         <activity android:name=".VulkanActivity" android:exported="false">
             <meta-data android:name="android.app.lib_name" android:value="nativevulkan" />
         </activity>
+        <!-- Under -Dndk.crashy=1: a service whose native code crashes, in a process of its
+             own (Crashy), and a receiver there. -->
+        <service android:name=".CrashyService" android:process=":crashy"
+            android:exported="false" />
+        <receiver android:name=".CrashyReceiver" android:process=":crashy"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.ndk.CRASHY" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

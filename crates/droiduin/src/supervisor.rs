@@ -28,6 +28,13 @@
 //! status 0 for the app's, though the process's line still logs its own status. Kills by
 //! anything else (a stop, the Force quit, the OOM killer) keep theirs.
 //!
+//! [`SHOWN`] says that a process showed a window (its activity task was shown; a headless run
+//! counts as shown), with its pid. A process started for another app's component (a
+//! background start, `run --background`, and the processes it starts for the broker) that
+//! never showed one and crashes is not shown as a crash of the app: its exit counts as status
+//! 0 for the app's, as Android shows nothing for a background process's crash (the crash is
+//! in the log, `crash`).
+//!
 //! [`CLOSING`] keeps that Force quit within reach when the process that should answer it
 //! freezes whole (stopped, ptrace-suspended, its prompt thread blocked): while a close the
 //! user asked for is unanswered, the process's prompt thread (`display::hang`) sends one
@@ -97,6 +104,8 @@ pub(crate) const CLOSING: u16 = u16::MAX - 2;
 pub(crate) const ISOLATED: u16 = u16::MAX - 3;
 /// Header of an ending-itself notice.
 pub(crate) const EXITING: u16 = u16::MAX - 4;
+/// Header of a window-shown notice.
+pub(crate) const SHOWN: u16 = u16::MAX - 5;
 /// Longest isolated process name.
 const ISOLATED_NAME_MAX: usize = 512;
 /// How long a stop waits for the app's processes to end on SIGTERM before killing them.
@@ -254,6 +263,13 @@ pub(crate) fn stop(now: bool) -> io::Result<()> {
     send_on(&channel()?.control, &msg, 0)
 }
 
+/// Tells the supervisor that this process showed a window (see [`SHOWN`]).
+pub(crate) fn shown() -> io::Result<()> {
+    let mut msg = SHOWN.to_le_bytes().to_vec();
+    msg.extend_from_slice(&(std::process::id() as i32).to_le_bytes());
+    send_on(&channel()?.control, &msg, 0)
+}
+
 /// Tells the supervisor that this process is ending itself (see [`EXITING`]).
 pub(crate) fn exiting() -> io::Result<()> {
     let mut msg = EXITING.to_le_bytes().to_vec();
@@ -386,6 +402,7 @@ enum Request<'a> {
     Stop { now: bool },
     Closing { pid: i32, pending: bool },
     Exiting { pid: i32 },
+    Shown { pid: i32 },
     Isolated(Isolated),
 }
 
@@ -417,6 +434,14 @@ fn parse(msg: &[u8], count: usize) -> Result<Request<'_>, &'static str> {
                 pid: i32::from_le_bytes([a, b, c, d]),
             }),
             _ => Err("bad exiting request"),
+        };
+    }
+    if header == SHOWN {
+        return match *body {
+            [a, b, c, d] => Ok(Request::Shown {
+                pid: i32::from_le_bytes([a, b, c, d]),
+            }),
+            _ => Err("bad shown request"),
         };
     }
     if header == ISOLATED {
@@ -469,6 +494,8 @@ struct Child {
     recording: bool,
     /// It said it ends itself (see [`EXITING`]).
     exiting: bool,
+    /// It started for another app's component, and showed no window since (see [`SHOWN`]).
+    unseen: bool,
 }
 
 struct Supervisor<'a> {
@@ -487,15 +514,17 @@ struct Supervisor<'a> {
     started: Vec<bool>,
     /// The exit status of the app process that ended last.
     status: i32,
+    /// The first process starts for another app's component (`run --background`).
+    background: bool,
 }
 
-/// Becomes the supervisor of `names` (main process first) and starts process `first`, or
-/// isolated process `isolated` when given. Returns only in app processes, after `enter`
+/// Becomes the supervisor of `names` (main process first) and starts process `first` (for
+/// another app's component when `background`), or isolated process `isolated` when given. Returns only in app processes, after `enter`
 /// (the sandbox's per-process setup, given the isolated process's uid in one); the supervisor
 /// exits once no app process is left. Single-threaded callers only.
 pub(crate) fn supervise(
     names: &[String],
-    first: usize,
+    (first, background): (usize, bool),
     isolated: Option<Isolated>,
     isolation: Isolation,
     listener: Option<&Primary>,
@@ -515,6 +544,7 @@ pub(crate) fn supervise(
         children: names.iter().map(|_| None).collect(),
         started: vec![false; names.len()],
         status: 0,
+        background,
     };
     forward_signals(false);
     // Before the first fork: every app process shares it.
@@ -621,6 +651,7 @@ impl Supervisor<'_> {
         let child = self.children[i].take();
         TARGETS[i].store(0, Ordering::Relaxed);
         let exiting = child.as_ref().is_some_and(|c| c.exiting);
+        let unseen = child.as_ref().is_some_and(|c| c.unseen);
         // Killed, its VM wrote no training data, or part of it.
         if child.is_some_and(|c| c.recording)
             && libc::WIFEXITED(status)
@@ -634,10 +665,7 @@ impl Supervisor<'_> {
             "I/droiduin: process {} (pid {pid}) exited with {code}",
             self.names[i]
         );
-        // A termination signal also runs the VM's exit (and with it the notice) where no
-        // handler of ours takes it (`NativeLoader`): that stays the signal's status.
-        let stopped = matches!(code - 128, libc::SIGHUP | libc::SIGINT | libc::SIGTERM);
-        self.status = if exiting && !stopped { 0 } else { code };
+        self.status = app_status(code, exiting, unseen);
         // The main process marked the app as ending (`launch::stop_serving`); other processes
         // go on, and the supervisor takes launches again.
         if i == 0
@@ -682,6 +710,11 @@ impl Supervisor<'_> {
                 Ok(Request::Exiting { pid }) => {
                     if let Some(c) = self.children.iter_mut().flatten().find(|c| c.pid == pid) {
                         c.exiting = true;
+                    }
+                }
+                Ok(Request::Shown { pid }) => {
+                    if let Some(c) = self.children.iter_mut().flatten().find(|c| c.pid == pid) {
+                        c.unseen = false;
                     }
                 }
                 Ok(Request::Deliver { index, envelope }) => {
@@ -919,6 +952,13 @@ impl Supervisor<'_> {
         TARGETS[index].store(pid, Ordering::Relaxed);
         // As `run` decides it for the process itself: the run's first main process.
         let recording = index == 0 && !self.started[0] && RECORDED.get().is_some();
+        // Started for another app's component: the broker's start, or its attach request.
+        let unseen = match start {
+            Start::First => self.background,
+            Start::Launch => false,
+            Start::Envelope => envelope == Some(ATTACH_ENVELOPE),
+            Start::Isolated => true,
+        };
         self.started[index] = true;
         self.children[index] = Some(Child {
             pid,
@@ -928,6 +968,7 @@ impl Supervisor<'_> {
             closing: None,
             recording,
             exiting: false,
+            unseen,
         });
         eprintln!("I/droiduin: process {name} started (pid {pid})");
         None
@@ -982,6 +1023,19 @@ fn seqpacket() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
+/// What an app process's exit status `code` counts as for the app's: 0 when it ended itself
+/// (`exiting`) or, `unseen`, it crashed with nothing of it shown (see [`SHOWN`]); a
+/// termination signal, which also runs the VM's exit (and with it the notice) where no
+/// handler of ours takes it (`NativeLoader`), stays the signal's status.
+fn app_status(code: i32, exiting: bool, unseen: bool) -> i32 {
+    let stopped = matches!(code - 128, libc::SIGHUP | libc::SIGINT | libc::SIGTERM);
+    if (exiting || unseen) && !stopped {
+        0
+    } else {
+        code
+    }
+}
+
 /// A wait status as a shell shows it: the exit code, or 128 + the signal.
 pub(crate) fn exit_code(status: i32) -> i32 {
     if libc::WIFEXITED(status) {
@@ -998,8 +1052,8 @@ pub(crate) struct ExitRecord {
     pub path: PathBuf,
     /// The run's own output, when it has one.
     pub log: Option<PathBuf>,
-    /// `Prefix::jvm_error_file`, moved to the app's crash report (`Prefix::crash_report`)
-    /// when there is one.
+    /// `Prefix::jvm_error_file`, after whose name each process writes its error report
+    /// (`crash::reports`); the newest becomes the app's crash report (`Prefix::crash_report`).
     pub jvm_error: PathBuf,
     pub crash_report: PathBuf,
 }
@@ -1018,14 +1072,22 @@ pub(crate) fn finish(status: i32) -> ! {
     if let Some(r) = EXIT_RECORD.get()
         && std::process::id() != 1
     {
-        // A native crash's report, from where the sandbox let the JVM write it to the logs.
-        if r.jvm_error.exists() {
-            match prefix::logs::keep_crash_report(&r.jvm_error, &r.crash_report) {
+        // The last native crash's report, from where the sandbox let the JVM write it to the
+        // logs; earlier crashes of the run left their summaries in the log.
+        let mut reports: Vec<(std::time::SystemTime, PathBuf)> =
+            crate::crash::reports(&r.jvm_error)
+                .into_iter()
+                .map(|p| (fs::metadata(&p).and_then(|m| m.modified()), p))
+                .filter_map(|(t, p)| Some((t.ok()?, p)))
+                .collect();
+        reports.sort();
+        if let Some((_, last)) = reports.pop() {
+            for (_, earlier) in reports {
+                let _ = fs::remove_file(earlier);
+            }
+            match prefix::logs::keep_crash_report(&last, &r.crash_report) {
                 Ok(()) => eprintln!("I/droiduin: crash report: {}", r.crash_report.display()),
-                Err(e) => eprintln!(
-                    "W/droiduin: crash report left at {}: {e}",
-                    r.jvm_error.display()
-                ),
+                Err(e) => eprintln!("W/droiduin: crash report left at {}: {e}", last.display()),
             }
         }
         // The log is complete before its crash reason is read.
@@ -1244,6 +1306,28 @@ mod tests {
             parse(&request(EXITING, &[7]), 1),
             Err("bad exiting request")
         );
+    }
+
+    #[test]
+    fn checks_shown_requests() {
+        assert_eq!(
+            parse(&request(SHOWN, &7i32.to_le_bytes()), 1),
+            Ok(Request::Shown { pid: 7 })
+        );
+        assert_eq!(parse(&request(SHOWN, &[]), 1), Err("bad shown request"));
+    }
+
+    #[test]
+    fn a_crash_nothing_showed_is_not_the_apps() {
+        // A crash of a process the user saw, a crash of one nobody saw, a stop of either.
+        assert_eq!(app_status(10, false, false), 10);
+        assert_eq!(app_status(1, false, true), 0);
+        assert_eq!(app_status(128 + libc::SIGSEGV, false, true), 0);
+        assert_eq!(
+            app_status(128 + libc::SIGTERM, false, true),
+            128 + libc::SIGTERM
+        );
+        assert_eq!(app_status(3, true, false), 0);
     }
 
     /// An envelope sent before the receiving end is read stays queued, whole.
