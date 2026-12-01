@@ -25,11 +25,14 @@
 //! - `RegisterNatives` accepts a descriptor with a leading `!`, the legacy fast-JNI marker
 //!   ART skips; HotSpot finds no such method (androidx.graphics.path's `"!(J)Z"`, Chromium's
 //!   older Cronet). The marker is dropped.
+//! - `GetVersion` is `JNI_VERSION_1_6` on ART; HotSpot's names its own (JNI 24), which
+//!   `NativeLoader` refuses when a `JNI_OnLoad` returns it, as Play's PairIP runtime does.
+//!   App callers (as `FindClass` tells them) get ART's answer; the JVM's own keep HotSpot's.
 //!
 //! - `GetDirectBufferAddress`/`GetDirectBufferCapacity` answer for `allocateDirect`'s buffers,
 //!   which are direct and array-backed on ART ([`super::pinned_buffers`]).
 //!
-//! [`install`] makes HotSpot's JNI do all four.
+//! [`install`] makes HotSpot's JNI do all of these.
 //!
 //! # Design
 //!
@@ -53,8 +56,8 @@
 //! class (or a subclass), so code that already uses HotSpot's names sees no change. When
 //! the HotSpot name fails too, the original `NoSuchFieldError` is thrown again.
 //!
-//! `GetFieldID`, `FindClass`, `RegisterNatives` and the two direct buffer functions are
-//! patched: every mapped member is an instance field. The
+//! `GetFieldID`, `FindClass`, `RegisterNatives`, `GetVersion` and the two direct buffer
+//! functions are patched: every mapped member is an instance field. The
 //! `FindClass` path costs three JVMTI queries for the caller's loader and a `Class.forName`
 //! call (a few microseconds; apps cache the classes they find). Members left unmapped on
 //! purpose:
@@ -66,7 +69,8 @@
 //! Spec references: JNI specification ch. 4 (`GetFieldID`, `FindClass`); JVMTI specification,
 //! "JNI Function Interception" (`GetJNIFunctionTable`, `SetJNIFunctionTable`),
 //! `GetFrameLocation`, `GetMethodDeclaringClass`, `GetClassLoader`; ART
-//! `runtime/jni/jni_internal.cc` (`FindClass`, `GetClassLoader`) @ android-15.0.0_r36.
+//! `runtime/jni/jni_internal.cc` (`FindClass`, `GetClassLoader`, `GetVersion`) @
+//! android-15.0.0_r36.
 
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -120,6 +124,11 @@ type GetFieldId = unsafe extern "system" fn(
 
 /// HotSpot's own `GetFieldID`.
 static GET_FIELD_ID: OnceLock<GetFieldId> = OnceLock::new();
+
+type GetVersion = unsafe extern "system" fn(*mut jni::sys::JNIEnv) -> jint;
+
+/// HotSpot's own `GetVersion`.
+static GET_VERSION: OnceLock<GetVersion> = OnceLock::new();
 
 type FindClass = unsafe extern "system" fn(*mut jni::sys::JNIEnv, *const c_char) -> jclass;
 
@@ -209,8 +218,10 @@ pub(crate) fn install(vm: *mut JavaVM) -> Result<(), String> {
                 (*table).GetFieldID,
                 (*table).FindClass,
                 (*table).RegisterNatives,
+                (*table).GetVersion,
             ) {
-                (Some(get_field), Some(find_class), Some(register)) => {
+                (Some(get_field), Some(find_class), Some(register), Some(version)) => {
+                    let _ = GET_VERSION.set(version);
                     let _ = GET_FIELD_ID.set(get_field);
                     let _ = FIND_CLASS.set(find_class);
                     let _ = REGISTER_NATIVES.set(register);
@@ -233,6 +244,7 @@ pub(crate) fn install(vm: *mut JavaVM) -> Result<(), String> {
                     (*table).GetFieldID = Some(get_field_id);
                     (*table).FindClass = Some(find_class_art);
                     (*table).RegisterNatives = Some(register_natives);
+                    (*table).GetVersion = Some(get_version);
                     match super::pinned_buffers::patch(&mut *table) {
                         Ok(()) => match set_table(env, table) {
                             0 => Ok(()),
@@ -241,7 +253,7 @@ pub(crate) fn install(vm: *mut JavaVM) -> Result<(), String> {
                         Err(e) => Err(e),
                     }
                 }
-                _ => Err("no GetFieldID, FindClass or RegisterNatives".into()),
+                _ => Err("no GetFieldID, FindClass, RegisterNatives or GetVersion".into()),
             };
             deallocate(env, table.cast());
             r
@@ -295,25 +307,11 @@ unsafe extern "system" fn find_class_art(
         // SAFETY: HotSpot's own handles (and reports) a null name.
         return unsafe { orig(env, name) };
     }
-    // SAFETY: `env` is the calling thread's env; JVMTI queries on the current thread with
-    // out pointers to locals; local references made here are deleted.
+    // SAFETY: `env` is the calling thread's env; local references made here are deleted.
     unsafe {
         let f = &**env;
-        let mut method: jmethodID = ptr::null_mut();
-        let mut location = 0i64;
-        let mut class: jclass = ptr::null_mut();
-        let mut loader: jobject = ptr::null_mut();
-        if (finder.frame_location)(finder.jvmti, ptr::null_mut(), 0, &mut method, &mut location)
-            != 0
-            || method.is_null()
-            || (finder.declaring_class)(finder.jvmti, method, &mut class) != 0
-            || class.is_null()
-        {
-            return orig(env, name);
-        }
-        let found = (finder.class_loader)(finder.jvmti, class, &mut loader);
-        f.DeleteLocalRef.unwrap_unchecked()(env, class);
-        if found != 0 || loader.is_null() {
+        let loader = caller_loader(env, finder);
+        if loader.is_null() {
             return orig(env, name);
         }
         // An exception already pending (a failed lookup the caller never cleared) would read
@@ -333,6 +331,55 @@ unsafe extern "system" fn find_class_art(
         }
         found
     }
+}
+
+/// The class loader of the native method running on this thread (a local reference), or
+/// null for the boot loader and for threads with no Java frame.
+///
+/// # Safety
+/// `env` is the calling thread's env.
+unsafe fn caller_loader(env: *mut jni::sys::JNIEnv, finder: &Finder) -> jobject {
+    // SAFETY: JVMTI queries on the current thread with out pointers to locals; the class's
+    // local reference is deleted.
+    unsafe {
+        let mut method: jmethodID = ptr::null_mut();
+        let mut location = 0i64;
+        let mut class: jclass = ptr::null_mut();
+        let mut loader: jobject = ptr::null_mut();
+        if (finder.frame_location)(finder.jvmti, ptr::null_mut(), 0, &mut method, &mut location)
+            != 0
+            || method.is_null()
+            || (finder.declaring_class)(finder.jvmti, method, &mut class) != 0
+            || class.is_null()
+        {
+            return ptr::null_mut();
+        }
+        let found = (finder.class_loader)(finder.jvmti, class, &mut loader);
+        (**env).DeleteLocalRef.unwrap_unchecked()(env, class);
+        if found != 0 { ptr::null_mut() } else { loader }
+    }
+}
+
+/// `GetVersion` as ART's for app code: always `JNI_VERSION_1_6` (PairIP's `JNI_OnLoad`
+/// returns it, and Android accepts no newer version); HotSpot's own for boot-loader callers
+/// and frameless threads.
+unsafe extern "system" fn get_version(env: *mut jni::sys::JNIEnv) -> jint {
+    // SAFETY: installed only after both were set.
+    let (orig, finder) = unsafe {
+        (
+            *GET_VERSION.get().unwrap_unchecked(),
+            FINDER.get().unwrap_unchecked(),
+        )
+    };
+    // SAFETY: `env` is the calling thread's env; the loader's local reference is deleted.
+    unsafe {
+        let loader = caller_loader(env, finder);
+        if loader.is_null() {
+            return orig(env);
+        }
+        (**env).DeleteLocalRef.unwrap_unchecked()(env, loader);
+    }
+    jni::sys::JNI_VERSION_1_6
 }
 
 /// `Class.forName(name with dots, false, loader)`, a missing class as `NoClassDefFoundError`.

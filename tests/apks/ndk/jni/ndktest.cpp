@@ -15,6 +15,7 @@ struct JNINativeMethod { const char *name, *signature; void *fn; };
 struct JNINativeInterface { void *slot[300]; };
 struct JNIInvokeInterface { void *slot[8]; };
 template <typename F> F fn(JNIEnv *env, int i) { return (F)(*env)->slot[i]; }
+static jint GetVersion(JNIEnv *e) { return fn<jint (*)(JNIEnv *)>(e, 4)(e); }
 static jclass FindClass(JNIEnv *e, const char *n) { return fn<jclass (*)(JNIEnv *, const char *)>(e, 6)(e, n); }
 static jstring NewStringUTF(JNIEnv *e, const char *s) { return fn<jstring (*)(JNIEnv *, const char *)>(e, 167)(e, s); }
 static const char *GetStringUTFChars(JNIEnv *e, jstring s) { return fn<const char *(*)(JNIEnv *, jstring, void *)>(e, 169)(e, s, 0); }
@@ -1586,5 +1587,7 @@ extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {
     static const JNINativeMethod crit[] = {{"mix", "(JJIDJJJ)J", (void *)critical_mix}};
     if (!critical || RegisterNatives(env, critical, crit, 1) != 0) return -1;
     __android_log_print(3, "NdkNative", "JNI_OnLoad found %s", "MainActivity");
-    return 0x10006;
+    // ART's GetVersion is JNI_VERSION_1_6, which Play's PairIP returns from its JNI_OnLoad
+    // (HotSpot's own would fail the load).
+    return GetVersion(env);
 }
