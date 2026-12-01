@@ -36,7 +36,7 @@ use apk::{Config, ResolvedBag, ResourceTable};
 
 use super::asset_stream::AssetStream;
 use super::palette::{self, Overrides};
-use super::zip_index::{self, ZipIndex};
+use crate::natives::zip_index::{self, ZipIndex};
 
 /// The APKs of one AssetManager and their resource table.
 pub(crate) struct Assets {

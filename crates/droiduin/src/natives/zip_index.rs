@@ -1,11 +1,16 @@
-//! A compact index of a mapped APK's zip entries.
+//! A compact index of a mapped zip file's entries: APKs (`resources`) and translated class
+//! jars (`class_jar`).
 //!
 //! A general zip reader keeps a parsed record per entry (name, times, extra fields, offsets:
-//! some 400 bytes each): 1.3 MB for framework-res.apk's 8,226 entries and up to 2 MB more for
-//! a large app's APK, in every app process. An APK stays mapped while it is open, so
-//! [`ZipIndex`] keeps 8 bytes per entry, a hash of its name and where its central directory
-//! record is, sorted by hash, and reads the rest from the mapped central directory on each
-//! lookup (a page or two of the file, shared by every process that maps the APK).
+//! some 200-400 bytes each): 1.3 MB for framework-res.apk's 8,226 entries, up to 2 MB more
+//! for a large app's APK and 2.5-3.5 MB for its classes.jar (11,500-16,300 entries), in every
+//! app process. The file stays mapped while it is open, so [`ZipIndex`] keeps 8 bytes per
+//! entry, a hash of its name and where its central directory record is, sorted by hash, and
+//! reads the rest from the mapped central directory on each lookup (a page or two of the
+//! file, shared by every process that maps it). [`ZipIndex::new_local`] keys entries by their
+//! local file header instead, which lies just before the entry's data: a lookup then reads
+//! no central directory page, which a class jar (looked up thousands of times at startup,
+//! its pages released after reads) would otherwise fault back in, 1-2 MB of it.
 //!
 //! As Android's `libziparchive`, names are compared as bytes, and of entries with the same
 //! name the last one counts. Stored and deflated entries can be read; an encrypted entry or
@@ -35,10 +40,12 @@ const DEFLATED: u16 = 8;
 
 /// The entries of one zip file; every method takes the file's bytes again.
 pub(super) struct ZipIndex {
-    /// `(name hash, record offset within the central directory)`, sorted.
+    /// `(name hash, record offset within the central directory)`, sorted; with `local`,
+    /// `(name hash, local file header offset in the file)`.
     entries: Box<[(u32, u32)]>,
     /// The central directory's records in the file.
     directory: Range<usize>,
+    local: bool,
 }
 
 /// One entry, from its central directory record.
@@ -137,18 +144,49 @@ impl ZipIndex {
         Ok(ZipIndex {
             entries: entries.into_boxed_slice(),
             directory,
+            local: false,
         })
+    }
+
+    /// Indexes the zip file `bytes` by local file headers, when each entry's local header
+    /// has its name and sizes (no data descriptor, no zip64) and agrees with its central
+    /// directory record; else as [`new`](Self::new).
+    pub(super) fn new_local(bytes: &[u8]) -> Result<ZipIndex, &'static str> {
+        let mut index = ZipIndex::new(bytes)?;
+        let dir = &bytes[index.directory.clone()];
+        let local: Option<Vec<(u32, u32)>> = index
+            .entries
+            .iter()
+            .map(|&(h, at)| {
+                let (_, name) = record(dir, at as usize)?;
+                let entry = Entry::read(dir, at as usize)?;
+                let header = u32::try_from(entry.header).ok()?;
+                let found = Entry::read_local(bytes, header as usize, name)?;
+                (found == entry && u16_at(bytes, header as usize + 6)? & 8 == 0)
+                    .then_some((h, header))
+            })
+            .collect();
+        if let Some(local) = local {
+            index.entries = local.into_boxed_slice();
+            index.local = true;
+        }
+        Ok(index)
     }
 
     /// The entry called `name`: the last one of that name.
     pub(super) fn find(&self, bytes: &[u8], name: &str) -> Option<Entry> {
-        let dir = bytes.get(self.directory.clone())?;
         let wanted = hash(name.as_bytes());
         let first = self.entries.partition_point(|&(h, _)| h < wanted);
-        self.entries[first..]
+        let same = self.entries[first..]
             .iter()
-            .take_while(|&&(h, _)| h == wanted)
-            .filter(|&&(_, at)| record(dir, at as usize).is_some_and(|(_, n)| n == name.as_bytes()))
+            .take_while(|&&(h, _)| h == wanted);
+        if self.local {
+            return same
+                .filter_map(|&(_, at)| Entry::read_local(bytes, at as usize, name.as_bytes()))
+                .last();
+        }
+        let dir = bytes.get(self.directory.clone())?;
+        same.filter(|&&(_, at)| record(dir, at as usize).is_some_and(|(_, n)| n == name.as_bytes()))
             .last()
             .and_then(|&(_, at)| Entry::read(dir, at as usize))
     }
@@ -167,6 +205,23 @@ impl ZipIndex {
 }
 
 impl Entry {
+    /// The entry whose local file header is at `at`, if it is named `name` (sizes as the
+    /// header has them: zero for an entry with a data descriptor).
+    fn read_local(bytes: &[u8], at: usize, name: &[u8]) -> Option<Entry> {
+        if u32_at(bytes, at)? != LOCAL_HEADER {
+            return None;
+        }
+        let len = usize::from(u16_at(bytes, at + 26)?);
+        (bytes.get(at + LOCAL_LEN..at + LOCAL_LEN + len)? == name).then_some(())?;
+        Some(Entry {
+            method: u16_at(bytes, at + 8)?,
+            encrypted: u16_at(bytes, at + 6)? & 1 != 0,
+            compressed: u64::from(u32_at(bytes, at + 18)?),
+            size: u64::from(u32_at(bytes, at + 22)?),
+            header: at as u64,
+        })
+    }
+
     /// The record at `at` of the central directory `dir` (checked by [`record`] before).
     fn read(dir: &[u8], at: usize) -> Option<Entry> {
         let name = usize::from(u16_at(dir, at + 28)?);
@@ -308,6 +363,17 @@ mod tests {
             false,
         );
         let index = ZipIndex::new(&bytes).unwrap();
+        let local = ZipIndex::new_local(&bytes).unwrap();
+        assert!(local.local);
+        for name in [
+            "res/a.xml",
+            "assets/dir/b.txt",
+            "empty",
+            "res/a.xm",
+            "missing",
+        ] {
+            assert_eq!(local.find(&bytes, name), index.find(&bytes, name));
+        }
         assert_eq!(
             contents(&bytes, &index, "res/a.xml").unwrap(),
             b"stored bytes"
@@ -345,9 +411,11 @@ mod tests {
             .collect();
         let bytes = archive(&entries, false);
         let index = ZipIndex::new(&bytes).unwrap();
+        let local = ZipIndex::new_local(&bytes).unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
         for name in &names {
             let entry = index.find(&bytes, name).unwrap();
+            assert_eq!(local.find(&bytes, name), Some(entry));
             let theirs = zip.by_name(name).unwrap();
             assert_eq!(entry.size, theirs.size());
             assert_eq!(entry.compressed_size(), theirs.compressed_size());
@@ -372,6 +440,21 @@ mod tests {
             contents(&bytes, &index, "big").unwrap(),
             b"zip64 extra field"
         );
+        // Zip64 local headers keep their sizes in an extra field: indexed by the central
+        // directory instead.
+        let local = ZipIndex::new_local(&bytes).unwrap();
+        assert!(!local.local);
+        assert_eq!(local.find(&bytes, "big"), index.find(&bytes, "big"));
+    }
+
+    #[test]
+    fn data_descriptors_index_by_the_central_directory() {
+        let mut bytes = archive(&[("a", b"described", CompressionMethod::Stored)], false);
+        // Flag the entry's sizes as following its data (bit 3), as a streamed writer does.
+        bytes[6] |= 8;
+        let local = ZipIndex::new_local(&bytes).unwrap();
+        assert!(!local.local);
+        assert_eq!(contents(&bytes, &local, "a").unwrap(), b"described");
     }
 
     #[test]
@@ -401,6 +484,9 @@ mod tests {
         }
         let index = ZipIndex::new(&both).unwrap();
         assert_eq!(contents(&both, &index, "a").unwrap(), b"second");
+        let local = ZipIndex::new_local(&both).unwrap();
+        assert!(local.local);
+        assert_eq!(contents(&both, &local, "a").unwrap(), b"second");
         assert!(ZipIndex::new(&one).is_ok());
     }
 

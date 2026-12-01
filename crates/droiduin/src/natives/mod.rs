@@ -52,6 +52,7 @@ mod system_properties;
 mod vpn;
 mod vulkan_features;
 mod webview;
+mod zip_index;
 
 use std::{ffi::c_void, ptr};
 
