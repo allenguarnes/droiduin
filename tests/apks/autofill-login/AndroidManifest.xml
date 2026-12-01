@@ -2,7 +2,8 @@
 <!-- The login form tests/framework/autofill.sh fills: a username and a password field with
      autofill hints and a sign-in button that finishes the activity (which commits the
      autofill session). LockedActivity is the same form, for which the fixture service locks
-     its whole response. -->
+     its whole response. VirtualActivity is the same form as Jetpack Compose reports it:
+     virtual fields of one view. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.autofill.login">
     <application android:label="@string/app_name">
@@ -13,5 +14,6 @@
             </intent-filter>
         </activity>
         <activity android:name=".LockedActivity" android:exported="true" />
+        <activity android:name=".VirtualActivity" android:exported="true" />
     </application>
 </manifest>

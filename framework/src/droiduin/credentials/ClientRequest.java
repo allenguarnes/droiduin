@@ -35,11 +35,18 @@ import java.util.function.Consumer;
  * activity, which stays until the provider answers.
  *
  * <p>Main thread only, except the selector, which blocks a thread of its own. A provider that
- * doesn't answer within {@link #BEGIN_TIMEOUT_MS} is left out, as AOSP's sessions do.
+ * doesn't answer is left out, as AOSP's sessions do: AOSP gives each provider call
+ * {@link #REQUEST_TIMEOUT_MS} ({@code RemoteCredentialService.TIMEOUT_REQUEST_MILLIS}),
+ * binding included, but a provider's cold start here is a whole JVM start and its
+ * {@code Application.onCreate}, so that time counts from when the provider is connected, and
+ * the start itself gets {@link #CONNECT_TIMEOUT_MS}.
  */
 public final class ClientRequest {
     private static final String TAG = "CredentialManager";
-    private static final long BEGIN_TIMEOUT_MS = 10_000;
+    /** A provider's answer, from when its binder arrived (AOSP's per-request timeout). */
+    private static final long REQUEST_TIMEOUT_MS = 3_000;
+    /** A provider's process start up to its binder: a cold JVM start of a large app. */
+    private static final long CONNECT_TIMEOUT_MS = 15_000;
     /** How long a prepared request ({@code prepareGetCredential}) waits to be shown. */
     private static final long PREPARED_TIMEOUT_MS = 5 * 60_000;
 
@@ -69,7 +76,8 @@ public final class ClientRequest {
     private final Handler mMain = new Handler(Looper.getMainLooper());
     private final int mId = sNextId++;
     private final ArrayList<Provider> mProviders = new ArrayList<>();
-    private final Runnable mTimeout = this::timedOut;
+    /** A prepared request that is never shown ends. */
+    private final Runnable mTimeout = this::preparedTimedOut;
     private boolean mSelecting;
     /** What stands in for the selector's activity, from its first showing to the end. */
     private droiduin.app.ActivityTask.Outside mSelector;
@@ -159,27 +167,26 @@ public final class ClientRequest {
             return;
         }
         mShowWhenReady = !mPrepare;
-        mMain.postDelayed(mTimeout, BEGIN_TIMEOUT_MS);
     }
 
-    private void timedOut() {
-        if (mEnded) {
-            return;
-        }
-        if (mPrepare && mShowWhenReady == false && allAnswered()) {
+    private void preparedTimedOut() {
+        if (!mEnded) {
             Log.i(TAG, "Prepared request " + mId + " was never shown");
             end();
+        }
+    }
+
+    /** {@code p} did not connect or answer in time: it is left out. */
+    private void timedOut(Provider p) {
+        if (mEnded || p.answered || p.ended) {
             return;
         }
-        for (Provider p : mProviders) {
-            if (!p.answered) {
-                Log.w(TAG, "Credential provider " + p.component.flattenToShortString()
-                        + " did not answer in time");
-                p.answered = true;
-                p.failedType = null;
-                p.end();
-            }
-        }
+        Log.w(TAG, "Credential provider " + p.component.flattenToShortString()
+                + (p.host == null ? " did not start in time" : " did not answer in time"));
+        p.answered = true;
+        p.failedType = null;
+        p.token = null;
+        p.end();
         maybeSelect();
     }
 
@@ -326,6 +333,7 @@ public final class ClientRequest {
     private final class Provider implements ServiceConnection {
         final ComponentName component;
         final Callback callback = new Callback(this);
+        final Runnable timeout = () -> timedOut(this);
         IBinder host;
         boolean bound;
         boolean answered;
@@ -355,6 +363,9 @@ public final class ClientRequest {
                 Log.w(TAG, "Binding " + component.flattenToShortString() + " refused: " + e);
                 bound = false;
             }
+            if (bound) {
+                mMain.postDelayed(timeout, CONNECT_TIMEOUT_MS);
+            }
             return bound;
         }
 
@@ -364,6 +375,8 @@ public final class ClientRequest {
                 return;
             }
             host = binder;
+            mMain.removeCallbacks(timeout);
+            mMain.postDelayed(timeout, REQUEST_TIMEOUT_MS);
             int code = mKind == GET ? Wire.BEGIN_GET
                     : mKind == CREATE ? Wire.BEGIN_CREATE : Wire.CLEAR;
             call(code, d -> {
@@ -416,6 +429,7 @@ public final class ClientRequest {
             if (ended) {
                 return;
             }
+            mMain.removeCallbacks(timeout);
             call(Wire.END, d -> d.writeInt(mId));
             ended = true;
             if (bound) {
@@ -437,6 +451,7 @@ public final class ClientRequest {
                 // Only the provider whose entry was picked answers while the selector is up.
                 return;
             }
+            mMain.removeCallbacks(timeout);
             switch (code) {
                 case Wire.ENTRIES -> {
                     token = (String) v[0];

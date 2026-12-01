@@ -92,7 +92,7 @@ public final class ProviderHost extends Binder {
     }
 
     private ComponentName component() {
-        return new ComponentName(mService, mService.getClass());
+        return droiduin.app.Services.component(mService);
     }
 
     /** Whether the user has this provider enabled. */

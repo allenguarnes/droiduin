@@ -21,7 +21,12 @@
 #   entered, the client state and the datasets picked, and the prompt goes;
 # - LockedActivity: the whole response is behind the unlock: the picker offers "Unlock
 #   vault", the unlock's response then offers carol, who fills the form; leaving with the
-#   dataset's values unchanged asks nothing.
+#   dataset's values unchanged asks nothing;
+# - VirtualActivity, the form as Jetpack Compose reports it (ChatGPT's login): the fields are
+#   virtual children of one view, entered with notifyViewEntered(view, virtualId, rect); the
+#   request finds them, the picker shows, alice fills both through autofill(SparseArray).
+# The service is set up as Bitwarden's: its manifest name (which the setting holds) is an old
+# class name its AppComponentFactory instantiates as another class.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_KEYRING=file DROIDUIN_VERBOSE=1
@@ -152,13 +157,13 @@ D/AfProvider: stop
 D/AfProvider: restart
 D/AfProvider: foreground: autofill on
 D/AfProvider: start
-D/AfProvider: set service result -1 enabled true component ComponentInfo{com.example.autofill.provider/com.example.autofill.provider.FixtureService}
+D/AfProvider: set service result -1 enabled true component ComponentInfo{com.example.autofill.provider/com.example.autofill.provider.legacy.VaultService}
 D/AfProvider: resume
 D/AfProvider: pause
 D/AfProvider: background
 D/AfProvider: stop" \
     "$(grep '^D/AfProvider: ' "$t/choose.log")"
-check "setting" 'autofill_service = "com.example.autofill.provider/com.example.autofill.provider.FixtureService"' \
+check "setting" 'autofill_service = "com.example.autofill.provider/com.example.autofill.provider.legacy.VaultService"' \
     "$(grep '^autofill_service' "$DROIDUIN_ROOT/data/system/settings.toml")"
 
 # 3. Fill alice, then bob behind the unlock, then change the password and save.
@@ -255,6 +260,36 @@ D/Login: password=carol-pass
 I/AutofillSession: Not saving: nothing changed" \
     "$(grep -e '^D/Login: username=c' -e '^D/Login: password=c' -e '^I/AutofillSession: Not saving' \
         "$t/locked.log")"
+
+$d stop com.example.autofill.provider > /dev/null 2>&1 || true
+
+# 5. Compose-style virtual fields: same geometry as the form.
+cat > "$t/steps-virtual" << STEPS
+wait-log "^I/Window: First frame on screen" 60000
+click $username
+wait-log "^D/AfProvider: fill request from com.example.autofill.login/.VirtualActivity" 60000
+wait-log "^D/Login: autofill event username shown" 20000
+wait 800
+screenshot $t/virtual-picker.png
+click $row1
+wait-log "^D/Login: password=alice-pass" 20000
+wait 1000
+move 460 600
+wait 200
+click $sign_in
+wait-log "^I/AutofillSession: Not saving" 20000
+STEPS
+STAY_FOR="^I/AutofillSession: Not saving" cage virtual "$t/steps-virtual" \
+    com.example.autofill.login --component com.example.autofill.login.VirtualActivity
+check "virtual: the request" "D/AfProvider: fill request from com.example.autofill.login/.VirtualActivity username true password true contexts 1 state null typed password visible false" \
+    "$(grep -e '^D/AfProvider: \(fill\|unlock\|save\)' "$t/virtual.log")"
+check "virtual: the form" "D/Login: autofill enabled true
+D/Login: focus username true
+D/Login: autofill event username shown
+D/Login: autofill event username hidden
+D/Login: username=alice
+D/Login: password=alice-pass
+D/Login: sign in" "$(grep -e '^D/Login: ' "$t/virtual.log")"
 
 if [ "$fail" -ne 0 ]; then
     echo "autofill: FAILED" >&2
