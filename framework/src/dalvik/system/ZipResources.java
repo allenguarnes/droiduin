@@ -27,7 +27,7 @@ import java.util.zip.ZipFile;
 final class ZipResources {
     private final File mFile;
     private final String mUri;
-    /** Leaves out an APK's code, manifest and Android resources. */
+    /** Leaves out an APK's code and Android resources. */
     private final boolean mJavaOnly;
     private final URLStreamHandler mHandler = new Handler();
     /** The mapped jar serving every lookup, or null to go through {@link #mZip}. */
@@ -101,9 +101,13 @@ final class ZipResources {
         return mIndex;
     }
 
+    /**
+     * The manifest is served as on Android, whose class loader serves every APK entry: code
+     * finds its own APK as {@code getResource("/AndroidManifest.xml")}'s {@code jar:} URL
+     * (Play's PairIP runtime opens it so).
+     */
     private boolean served(String name) {
         return !mJavaOnly || !name.startsWith("res/") && !name.equals("resources.arsc")
-                && !name.equals("AndroidManifest.xml")
                 && !(name.endsWith(".dex") && name.indexOf('/') < 0);
     }
 

@@ -12,8 +12,8 @@ import java.io.File;
  * <p>Non-class resources come from the APK itself, as on Android, where the class loader's
  * path is the APK: {@code getResource("migrations/09.sql")},
  * {@code META-INF/services/*} for {@link java.util.ServiceLoader},
- * {@code kotlin/*.kotlin_builtins}. The dex files, {@code resources.arsc}, the manifest and
- * {@code res/} are left out. Native libraries are found in the app's {@code lib} directory.
+ * {@code kotlin/*.kotlin_builtins}, {@code AndroidManifest.xml} (whose URL names the APK).
+ * The dex files, {@code resources.arsc} and {@code res/} are left out. Native libraries are found in the app's {@code lib} directory.
  */
 public final class AppClassLoader extends dalvik.system.PathClassLoader {
     public AppClassLoader(String packageName, File jar, File apk, ClassLoader parent) {

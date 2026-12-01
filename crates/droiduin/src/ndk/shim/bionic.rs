@@ -69,6 +69,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"getprogname" => getprogname as *const () as usize,
         b"__system_property_get" => system_property_get as *const () as usize,
         b"__system_property_find" => system_property_find as *const () as usize,
+        b"__system_property_foreach" => system_property_foreach as *const () as usize,
         b"__system_property_read" => system_property_read as *const () as usize,
         b"__system_property_read_callback" => system_property_read_callback as *const () as usize,
         b"android_set_abort_message" => set_abort_message as *const () as usize,
@@ -613,12 +614,17 @@ static PROP_INFOS: std::sync::Mutex<Vec<&'static PropInfo>> = std::sync::Mutex::
 unsafe extern "C" fn system_property_find(name: *const c_char) -> *const PropInfo {
     // SAFETY: per the contract.
     let name = unsafe { CStr::from_ptr(name) };
-    let Some(value) = name.to_str().ok().and_then(crate::device::property) else {
-        return std::ptr::null();
-    };
+    match name.to_str().ok().and_then(crate::device::property) {
+        Some(value) => prop_info(name, value),
+        None => std::ptr::null(),
+    }
+}
+
+/// The interned handle of property `name`, whose value is `value`.
+fn prop_info(name: &CStr, value: &str) -> &'static PropInfo {
     let mut infos = PROP_INFOS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(pi) = infos.iter().find(|p| p.name.as_c_str() == name) {
-        return *pi;
+        return pi;
     }
     let pi: &'static PropInfo = Box::leak(Box::new(PropInfo {
         name: name.to_owned(),
@@ -626,6 +632,25 @@ unsafe extern "C" fn system_property_find(name: *const c_char) -> *const PropInf
     }));
     infos.push(pi);
     pi
+}
+
+/// `__system_property_foreach(callback, cookie)`: calls back with the handle of every
+/// property set (what `getprop` lists); 0.
+///
+/// # Safety
+/// `callback` is a function of that signature.
+unsafe extern "C" fn system_property_foreach(
+    callback: unsafe extern "C" fn(*const PropInfo, *mut c_void),
+    cookie: *mut c_void,
+) -> c_int {
+    for (name, value) in crate::device::all() {
+        let Ok(name) = std::ffi::CString::new(name) else {
+            continue;
+        };
+        // SAFETY: per the contract; the handle lives for the process.
+        unsafe { callback(prop_info(&name, value), cookie) };
+    }
+    0
 }
 
 /// `__system_property_read(pi, name, value)`: the name into `name` (32 bytes, may be null)
@@ -847,5 +872,19 @@ mod tests {
             assert_eq!(CStr::from_ptr(name.as_ptr()), c"ro.build.version.sdk");
             assert!(system_property_find(c"nope".as_ptr()).is_null());
         }
+    }
+
+    #[test]
+    fn foreach_visits_every_property() {
+        unsafe extern "C" fn count(pi: *const PropInfo, cookie: *mut c_void) {
+            // SAFETY: the test passes a `Vec<CString>` cookie and live handles.
+            unsafe { (*cookie.cast::<Vec<std::ffi::CString>>()).push((*pi).name.clone()) };
+        }
+        let mut seen: Vec<std::ffi::CString> = Vec::new();
+        // SAFETY: `count` matches the callback signature and the cookie's type.
+        let r = unsafe { system_property_foreach(count, (&raw mut seen).cast()) };
+        assert_eq!(r, 0);
+        assert!(seen.iter().any(|n| n.as_c_str() == c"ro.build.version.sdk"));
+        assert_eq!(seen.len(), crate::device::all().len());
     }
 }

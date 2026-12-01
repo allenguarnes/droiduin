@@ -45,7 +45,8 @@
 //!   two flag bits, `struct termios` is the kernel's 36 bytes (glibc's is 60), and `signal`
 //!   goes through the translated `sigaction`.
 //! - Bionic-only fortify checks (`__strlen_chk`, `__strncpy_chk2`, ...), `__assert2`,
-//!   `__system_property_get`, `android_set_abort_message`, `android_get_device_api_level`.
+//!   the `__system_property_*` reads and `foreach`, `android_set_abort_message`,
+//!   `android_get_device_api_level`.
 //! - `dl*` and `dl_iterate_phdr` answer for our libraries (`dl_iterate_phdr` then chains to
 //!   glibc's, so libc++'s unwinder finds every `PT_GNU_EH_FRAME`). The executable's own
 //!   exported `dladdr` answers for them to host code too, so the JVM's fatal error report

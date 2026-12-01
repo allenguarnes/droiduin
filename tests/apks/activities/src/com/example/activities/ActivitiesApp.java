@@ -22,9 +22,12 @@ public class ActivitiesApp extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
+        // The manifest's URL names the APK ("jar:file:/.../base.apk!/AndroidManifest.xml").
+        String manifest = String.valueOf(getClassLoader().getResource("AndroidManifest.xml"));
+        manifest = manifest.substring(manifest.lastIndexOf('/', manifest.indexOf('!')) + 1);
         Log.d(TAG, "resources sql=" + read("/migrations/01.sql")
                 + " service=" + service()
-                + " manifest=" + getClassLoader().getResource("AndroidManifest.xml")
+                + " manifest=" + manifest
                 + " dex=" + getClassLoader().getResource("classes.dex"));
         registerActivityLifecycleCallbacks(new Callbacks() {
             @Override

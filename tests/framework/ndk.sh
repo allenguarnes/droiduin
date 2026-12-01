@@ -4,7 +4,8 @@
 # it headless in a fresh prefix. The app loads both libraries with System.loadLibrary
 # (rewritten by the translator to droiduin.runtime.NativeLoader) and logs what its natives
 # return: a Java_ function (short form), overloads bound by long-form names, a method that
-# JNI_OnLoad registered after FindClass of an app class (with ART's "!" fast-JNI marker), malloc/snprintf/pthread_create/
+# JNI_OnLoad registered after FindClass of an app class (with ART's "!" fast-JNI marker; it
+# returns GetVersion, JNI_VERSION_1_6 as on ART), malloc/snprintf/pthread_create/
 # __android_log_print, a C++ exception and std::to_string through libc++_shared, a trap
 # hook on host libc (a privileged first byte its SIGSEGV handler redirects, as Meta's are)
 # and one on the runtime's dlopen shim called with every signal blocked (SIGSEGV stays
