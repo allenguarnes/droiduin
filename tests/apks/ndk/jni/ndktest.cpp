@@ -1277,7 +1277,9 @@ extern "C" jstring Java_com_example_ndk_MainActivity_gl(JNIEnv *env, jclass, job
 }
 
 // OpenSL ES: a stereo 16-bit 48 kHz buffer queue player; the callback re-enqueues 10 ms
-// buffers until 30 have played (300 ms), then the position must be past the 100 ms ring.
+// buffers until 30 have been queued (two at the start), so the 30th to play is the last and
+// the count stays 30 however late this thread wakes (300 ms), then the position must be past
+// the 100 ms ring.
 static sem_t sles_done;
 static int sles_count;
 static short sles_buf[2][960];
@@ -1285,7 +1287,7 @@ static short sles_buf[2][960];
 static void sles_callback(SLQueueItf q, void *) {
     if (++sles_count == 30) {
         sem_post(&sles_done);
-    } else if (sles_count < 30) {
+    } else if (sles_count < 29) {
         (*q)->Enqueue(q, sles_buf[sles_count & 1], sizeof sles_buf[0]);
     }
 }

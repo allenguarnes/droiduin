@@ -9,7 +9,8 @@ import java.lang.invoke.MutableCallSite;
  * HotSpot's deoptimization traps while the app has a SIGILL handler of its own (natives in
  * libndktest.so): two threads run a compiled loop that inlines a {@link MutableCallSite}'s
  * target and makes a call that is never inlined (megamorphic), while this thread retargets
- * the site every millisecond for a second; each retarget deoptimizes the loop where it runs,
+ * the site every millisecond for a second, and on until a trap is seen (up to 30 s: under
+ * load the loop's compilation can come after the first second); each retarget deoptimizes the loop where it runs,
  * and a thread that returns into it hits HotSpot's trap instruction. Hundreds a second on
  * JDK 25. They all belong to the JVM: the app's handler must see none.
  */
@@ -78,8 +79,12 @@ final class JitTraps {
             });
             threads[t].start();
         }
-        long end = System.nanoTime() + 1_000_000_000L;
-        for (int k = 0; System.nanoTime() < end; k++) {
+        long start = System.nanoTime();
+        for (int k = 0; ; k++) {
+            long t = System.nanoTime() - start;
+            if (t > 30_000_000_000L || t > 1_000_000_000L && count(false) > 0) {
+                break;
+            }
             SITE.setTarget((k & 1) == 0 ? two : one);
             Thread.sleep(1);
         }

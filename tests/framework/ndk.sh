@@ -251,19 +251,23 @@ target/debug/wl-inject --size 420x900 --log "$live" --script "$root/steps" -- \
 grep -qxF "$gl" "$live" || { echo "FAIL: live GL: $(grep 'Ndk: gl' "$live")" >&2; exit 1; }
 
 # ---- NativeActivity in cage: lifecycle, EGL frames, touch, keys, Back ----
+# The sample's lines are matched wherever they start: the Vulkan run's loader debug output
+# (VK_LOADER_DEBUG) comes in several writes per line, so a line another thread logs meanwhile
+# (seen: "lifecycle focus 1" while the app thread created its instance) can land after the
+# first part of a loader line.
 # native_steps <log line the app reaches when it ends>
 native_steps() {
     cat <<STEPS
-wait-log "^I/NativeSample: (frames 3|vulkan .* failed)" 30000
+wait-log "I/NativeSample: (frames 3|vulkan .* failed)" 30000
 wait 500
 expect-pixel 210 450 #1565c0 4
 click 210 450
-wait-log "^I/NativeSample: motion action=1" 5000
+wait-log "I/NativeSample: motion action=1" 5000
 wait 500
 screenshot $root/native.png
 expect-pixel 210 450 #ef6c00 4
 key a
-wait-log "^I/NativeSample: key action=1 code=29\$" 5000
+wait-log "I/NativeSample: key action=1 code=29\$" 5000
 key Escape
 $1
 STEPS
@@ -293,7 +297,7 @@ I/NativeSample: lifecycle destroy'
 # check_native <log> <what>: the sample's lines (window and input-queue callbacks may come
 # in either order relative to focus and vsync), and no framework gaps.
 check_native() {
-    got=$(grep '^I/NativeSample' "$1" | grep -v '^I/NativeSample: vulkan swapchain' | sort)
+    got=$(grep -o 'I/NativeSample: .*' "$1" | grep -v '^I/NativeSample: vulkan swapchain' | sort)
     if [ "$got" != "$(echo "$native_want" | sort)" ] || grep -q 'NotImplemented\|^Exception in thread' "$1"; then
         echo "FAIL: $2: unexpected output:" >&2
         grep -v '\[INFO\]' "$1" >&2 || true
@@ -342,20 +346,20 @@ else
             grep 'VK_LAYER_DROIDUIN_test_host\|libdroiduin_test_layer' "$vulkan" >&2 || true
             exit 1
         fi
-        grep -qE '^I/VulkanFeatures: level=[01] version=0x40[1-9a-f]000 compute=(0|-1) has=true,false$' \
+        grep -qE 'I/VulkanFeatures: level=[01] version=0x40[1-9a-f]000 compute=(0|-1) has=true,false$' \
             "$vulkan" || {
             echo "FAIL: NativeActivity on Vulkan: Vulkan features not reported as on Android:" >&2
             grep '^I/VulkanFeatures' "$vulkan" >&2 || true
             exit 1
         }
-        vulkan_result="ok: NativeActivity on Vulkan (GPU cage: $(sed -n 's/^I\/NativeSample: vulkan //p' "$vulkan"); features $(sed -n 's/^I\/VulkanFeatures: //p' "$vulkan"))"
+        vulkan_result="ok: NativeActivity on Vulkan (GPU cage: $(sed -n 's/.*I\/NativeSample: vulkan //p' "$vulkan"); features $(sed -n 's/.*I\/VulkanFeatures: //p' "$vulkan"))"
     elif grep -E '^I/droiduin: process .* exited with (129|13[0-9]|14[0-24-9]|1[5-9][0-9])$' "$vulkan" >&2; then
         echo "FAIL: NativeActivity on Vulkan: the app died by a signal; app log:" >&2
         grep -v '\[INFO\]' "$vulkan" >&2 || true
         exit 1
-    elif grep -q '^I/NativeSample: vulkan .* failed' "$vulkan"; then
-        vulkan_result="skip: NativeActivity on Vulkan ($(grep -m1 '^I/NativeSample: vulkan .* failed' "$vulkan" | cut -d' ' -f2-))"
-    elif ! grep -q '^I/NativeSample' "$vulkan"; then
+    elif grep -q 'I/NativeSample: vulkan .* failed' "$vulkan"; then
+        vulkan_result="skip: NativeActivity on Vulkan ($(grep -m1 -o 'I/NativeSample: vulkan .* failed.*' "$vulkan" | cut -d' ' -f2-))"
+    elif ! grep -q 'I/NativeSample' "$vulkan"; then
         vulkan_result="skip: NativeActivity on Vulkan (GPU cage did not start; see $vulkan)"
     else
         echo "FAIL: NativeActivity on Vulkan; app log:" >&2
