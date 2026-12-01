@@ -6993,8 +6993,22 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setHapticFeedbackEnabled(boolean p0) {
         mHapticFeedbackEnabled = p0;
     }
-    public void setHasTransientState(boolean p0) {
-        mTransientStateCount = Math.max(0, mTransientStateCount + (p0 ? 1 : -1));
+    /** AOSP: counted; the parent hears when it changes (it counts children with it). */
+    public void setHasTransientState(boolean hasTransientState) {
+        final boolean oldHasTransientState = hasTransientState();
+        mTransientStateCount = hasTransientState ? mTransientStateCount + 1
+                : mTransientStateCount - 1;
+        if (mTransientStateCount < 0) {
+            mTransientStateCount = 0;
+            android.util.Log.e(VIEW_LOG_TAG, "hasTransientState decremented below 0: "
+                    + "unmatched pair of setHasTransientState calls");
+        } else if ((hasTransientState && mTransientStateCount == 1)
+                || (!hasTransientState && mTransientStateCount == 0)) {
+            final boolean newHasTransientState = hasTransientState();
+            if (mParent != null && newHasTransientState != oldHasTransientState) {
+                mParent.childHasTransientStateChanged(this, newHasTransientState);
+            }
+        }
     }
     public void setHorizontalFadingEdgeEnabled(boolean horizontalFadingEdgeEnabled) {
         if (horizontalFadingEdgeEnabled) {

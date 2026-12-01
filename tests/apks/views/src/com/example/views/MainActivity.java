@@ -77,6 +77,7 @@ public class MainActivity extends Activity {
                 pointerIcons();
                 autoSize();
                 viewStubs();
+                transientState();
                 textAppearanceSpans();
                 textMembers();
                 textLayoutMembers();
@@ -263,6 +264,64 @@ public class MainActivity extends Activity {
         } catch (IllegalStateException e) {
             sb.append(" detached=IllegalState");
         }
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * Transient state as AOSP's ViewGroup counts it: a group has it while a child does, passed
+     * up through the tree and dropped on removal; and every add asks the child, after it is in
+     * the group, so a lazy placeholder that answers by replacing itself with its real view
+     * (TikTok's precompiled layouts do) is gone before anyone finds it by id.
+     */
+    private void transientState() {
+        StringBuilder sb = new StringBuilder("transient");
+        android.widget.FrameLayout outer = new android.widget.FrameLayout(this);
+        android.widget.FrameLayout inner = new android.widget.FrameLayout(this);
+        outer.addView(inner);
+        View child = new View(this);
+        inner.addView(child);
+        child.setHasTransientState(true);
+        sb.append(" set=").append(inner.hasTransientState()).append(',')
+                .append(outer.hasTransientState());
+        child.setHasTransientState(true);
+        child.setHasTransientState(false);
+        sb.append(" nested=").append(outer.hasTransientState());
+        inner.removeView(child);
+        sb.append(" removed=").append(inner.hasTransientState()).append(',')
+                .append(outer.hasTransientState());
+        inner.addView(child);
+        sb.append(" readded=").append(outer.hasTransientState());
+        child.setHasTransientState(false);
+        sb.append(" cleared=").append(outer.hasTransientState());
+
+        final int id = 0x7f0a1234;
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.addView(new View(this));
+        View placeholder = new View(this) {
+            private boolean replaced;
+
+            @Override
+            public boolean hasTransientState() {
+                android.view.ViewParent parent = getParent();
+                if (!replaced && parent instanceof android.view.ViewGroup) {
+                    replaced = true;
+                    android.view.ViewGroup group = (android.view.ViewGroup) parent;
+                    int index = group.indexOfChild(this);
+                    group.removeViewInLayout(this);
+                    android.widget.FrameLayout real =
+                            new android.widget.FrameLayout(getContext());
+                    real.setId(id);
+                    group.addView(real, index);
+                }
+                return super.hasTransientState();
+            }
+        };
+        placeholder.setId(id);
+        root.addView(placeholder);
+        View found = root.findViewById(id);
+        sb.append(" placeholder=").append(found instanceof android.view.ViewGroup).append(',')
+                .append(root.indexOfChild(found)).append(',').append(root.getChildCount())
+                .append(',').append(placeholder.getParent());
         Log.d(TAG, sb.toString());
     }
 
