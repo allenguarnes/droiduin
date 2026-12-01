@@ -1,3 +1,4 @@
+import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapShader;
 import android.graphics.BlendMode;
@@ -27,11 +28,13 @@ import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.graphics.SumPathEffect;
 import android.graphics.Typeface;
+import android.os.ParcelFileDescriptor;
 import droiduin.graphics.Debug;
 import droiduin.graphics.DisplayList;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import javax.imageio.ImageIO;
@@ -549,6 +552,7 @@ public class GraphicsTest {
                         && Math.abs(Color.blue(px) - 0xd0) < 8);
             }
         }
+        imageDecoderInputs(file);
         Bitmap cropped = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file), (d, i, s) -> {
             d.setTargetSampleSize(2);
             d.setCrop(new Rect(5, 5, 15, 25));
@@ -569,6 +573,54 @@ public class GraphicsTest {
             check("ImageDecoder malformed error " + e.getError(),
                     e.getError() == ImageDecoder.DecodeException.SOURCE_MALFORMED_DATA);
         }
+    }
+
+    /**
+     * ImageDecoder over each way a source is read (the WebP in {@code file}): a file source
+     * decoded twice (sources are reusable), a descriptor from its offset and a slice of a longer
+     * file, a pipe (not seekable), a buffer at a position in its array, and a direct buffer.
+     */
+    static void imageDecoderInputs(File file) throws Exception {
+        byte[] data = Files.readAllBytes(file.toPath());
+        byte[] padded = new byte[7 + data.length + 9];
+        System.arraycopy(data, 0, padded, 7, data.length);
+        File longer = new File(file.getParentFile(), "decoder-padded.bin");
+        Files.write(longer.toPath(), padded);
+        ByteBuffer direct = ByteBuffer.allocateDirect(data.length).put(data);
+        direct.flip();
+        ImageDecoder.Source reused = ImageDecoder.createSource(file);
+        ImageDecoder.Source[] sources = {reused, reused,
+                ImageDecoder.createSource(() -> new AssetFileDescriptor(ParcelFileDescriptor.open(
+                        file, ParcelFileDescriptor.MODE_READ_ONLY), 0,
+                        AssetFileDescriptor.UNKNOWN_LENGTH)),
+                ImageDecoder.createSource(() -> new AssetFileDescriptor(ParcelFileDescriptor.open(
+                        longer, ParcelFileDescriptor.MODE_READ_ONLY), 7, data.length)),
+                ImageDecoder.createSource(() -> {
+                    ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+                    try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(
+                            pipe[1])) {
+                        out.write(data); // fits in the pipe's buffer
+                    }
+                    return new AssetFileDescriptor(pipe[0], 0,
+                            AssetFileDescriptor.UNKNOWN_LENGTH);
+                }),
+                ImageDecoder.createSource(ByteBuffer.wrap(padded, 7, data.length)),
+                ImageDecoder.createSource(direct)};
+        String[] names = {"file", "file again", "descriptor", "descriptor slice", "pipe",
+                "buffer at position", "direct buffer"};
+        for (int i = 0; i < sources.length; i++) {
+            String[] mime = new String[1];
+            Bitmap bm = ImageDecoder.decodeBitmap(sources[i], (decoder, info, s) -> {
+                mime[0] = info.getMimeType() + " " + info.getSize();
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            });
+            int px = bm.getPixel(20, 30);
+            check("ImageDecoder from " + names[i] + ": " + mime[0] + " " + hex(px),
+                    mime[0].equals("image/webp 40x60") && bm.getWidth() == 40
+                            && Math.abs(Color.red(px) - 0x30) < 8
+                            && Math.abs(Color.blue(px) - 0xd0) < 8);
+        }
+        longer.delete();
     }
 
     /** A Rect, even while android.graphics.Rect is still a generated stub. */

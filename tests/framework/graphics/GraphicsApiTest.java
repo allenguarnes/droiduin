@@ -583,6 +583,20 @@ public class GraphicsApiTest {
         Bitmap still2 = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(gif)),
                 (dec, info, src) -> dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE));
         check("decodeBitmap of animated GIF", still2.getPixel(4, 4) == Color.RED);
+        // From a file, read through its descriptor: the drawable takes the file's bytes, and the
+        // source opens again for a bitmap.
+        java.io.File file = java.io.File.createTempFile("animated", ".gif");
+        file.deleteOnExit();
+        java.nio.file.Files.write(file.toPath(), gif);
+        ImageDecoder.Source fileSource = ImageDecoder.createSource(file);
+        Drawable fromFile = ImageDecoder.decodeDrawable(fileSource,
+                (decoder, info, src) -> animated[0] = !info.isAnimated());
+        Bitmap stillFromFile = ImageDecoder.decodeBitmap(fileSource,
+                (dec, info, src) -> dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE));
+        check("animated GIF from a file " + fromFile, !animated[0]
+                && fromFile instanceof AnimatedImageDrawable
+                && stillFromFile.getPixel(4, 4) == Color.RED);
+        file.delete();
     }
 
     /** Whether {@code px} is opaque {@code (r, g, b)} within 2 levels. */
