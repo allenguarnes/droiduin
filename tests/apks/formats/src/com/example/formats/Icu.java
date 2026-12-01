@@ -3,6 +3,7 @@ package com.example.formats;
 import android.icu.number.Notation;
 import android.icu.number.NumberFormatter;
 import android.icu.number.Precision;
+import android.icu.text.AlphabeticIndex;
 import android.icu.text.BreakIterator;
 import android.icu.text.CompactDecimalFormat;
 import android.icu.text.DateFormat;
@@ -30,7 +31,8 @@ import java.util.Locale;
  * time zones; Calendar fields and week data, DateTimePatternGenerator best patterns and hour
  * cycles, BreakIterator boundaries and word statuses, NumberFormatter (precision, grouping,
  * sign, compact, units, temperature usage as androidx LocalePreferences asks it); UnicodeSet
- * patterns, properties, spans and case closure; ListFormatter lists; ICU-only number symbols.
+ * patterns, properties, spans and case closure; ListFormatter lists; AlphabeticIndex buckets;
+ * ICU-only number symbols.
  * Each line's expected value is what ICU4J prints for the same calls.
  */
 final class Icu {
@@ -390,6 +392,75 @@ final class Icu {
                 .append(" one=").append(ListFormatter.getInstance(Locale.US).format("solo"))
                 .append(" empty=[").append(ListFormatter.getInstance(Locale.US).format())
                 .append(']');
+        return sb.toString();
+    }
+
+    /**
+     * AlphabeticIndex as a country picker uses it: en labels (A-Z between the underflow and
+     * overflow "…"), names in their buckets, records per bucket, an immutable index, a cut-down
+     * label count, custom labels; ru (Cyrillic first, Latin in the overflow), ja (kana rows,
+     * Latin in the underflow, an inflow after added English labels) and zh (pinyin into A-Z).
+     */
+    static String alphabeticIndex() {
+        StringBuilder sb = new StringBuilder("alphabeticIndex");
+        AlphabeticIndex<Integer> en = new AlphabeticIndex<Integer>(Locale.US);
+        sb.append(" en=").append(join(en.getBucketLabels())).append(',')
+                .append(en.getBucketCount());
+        String[] names = {"Albania", "Åland Islands", "Côte d’Ivoire", "Zimbabwe", "united states",
+            "1st", "(x)", "Ελλάδα", "Россия", "日本"};
+        for (int i = 0; i < names.length; i++) {
+            en.addRecord(names[i], i);
+        }
+        sb.append(" buckets=");
+        for (AlphabeticIndex.Bucket<Integer> b : en) {
+            if (b.size() > 0) {
+                sb.append(b.getLabel()).append(b.getLabelType().name().charAt(0)).append(':');
+                for (AlphabeticIndex.Record<Integer> r : b) {
+                    sb.append(r.getName()).append('=').append(r.getData()).append(';');
+                }
+                sb.append('|');
+            }
+        }
+        sb.append(" records=").append(en.getRecordCount());
+        AlphabeticIndex.ImmutableIndex<Integer> im = en.buildImmutableIndex();
+        sb.append(" immutable=").append(im.getBucketCount()).append(',')
+                .append(im.getBucket(im.getBucketIndex("Peru")).getLabel()).append(',')
+                .append(im.getBucket(0).getLabelType()).append(',')
+                .append(im.getBucket(im.getBucketCount()) == null).append(',')
+                .append(im.getBucket(im.getBucketIndex("日本")).size());
+        en.clearRecords().setMaxLabelCount(6).setUnderflowLabel("<").setOverflowLabel(">");
+        sb.append(" max=").append(join(en.getBucketLabels())).append(',')
+                .append(en.getRecordCount()).append(',').append(en.getMaxLabelCount())
+                .append(",").append(en.getInflowLabel());
+
+        AlphabeticIndex<Integer> ru = new AlphabeticIndex<Integer>(Locale.forLanguageTag("ru"));
+        sb.append(" ru=").append(join(ru.getBucketLabels())).append(' ');
+        for (String n : new String[] {"Россия", "Ёлка", "Йемен", "Latvia", "42"}) {
+            sb.append(n).append('>').append(ru.getBucketLabels().get(ru.getBucketIndex(n)))
+                    .append(';');
+        }
+        AlphabeticIndex<Integer> ja = new AlphabeticIndex<Integer>(Locale.JAPAN);
+        sb.append(" ja=").append(join(ja.getBucketLabels())).append(' ');
+        for (String n : new String[] {"にほん", "カナダ", "わかやま", "America", "日本"}) {
+            sb.append(n).append('>').append(ja.getBucketLabels().get(ja.getBucketIndex(n)))
+                    .append(';');
+        }
+        ja.addLabels(Locale.ENGLISH);
+        sb.append(" ja+en=").append(join(ja.getBucketLabels()));
+        AlphabeticIndex<Integer> zh = new AlphabeticIndex<Integer>(Locale.SIMPLIFIED_CHINESE);
+        sb.append(" zh=").append(zh.getBucketCount()).append(' ');
+        for (String n : new String[] {"中国", "美国", "阿富汗", "Brazil", "日本"}) {
+            sb.append(n).append('>').append(zh.getBucketLabels().get(zh.getBucketIndex(n)))
+                    .append(';');
+        }
+        return sb.toString();
+    }
+
+    private static String join(java.util.List<String> labels) {
+        StringBuilder sb = new StringBuilder();
+        for (String l : labels) {
+            sb.append(l);
+        }
         return sb.toString();
     }
 

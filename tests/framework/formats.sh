@@ -16,7 +16,8 @@
 # DateTimePatternGenerator patterns and hour cycles, BreakIterator boundaries and word
 # statuses, NumberFormatter precision, sign, compact, units and temperature usage; MeasureFormat
 # widths, per-unit and several measures; UnicodeSet patterns, properties, spans and case
-# closure; ListFormatter; ICU-only DecimalFormatSymbols), each line as ICU4J prints it;
+# closure; ListFormatter; AlphabeticIndex labels and buckets in en, ru, ja and zh as a country
+# picker uses them; ICU-only DecimalFormatSymbols), each line as ICU4J prints it;
 # android.text spans and BidiFormatter, and text classification without a classifier
 # (TextClassifier.NO_OP, sessions, TextLinks.apply); java.util.regex in Kotlin Regex shapes (a replace lambda reading
 # group 1, a lookaround split with no match, group-less group(1) and $1 references).
@@ -66,6 +67,7 @@ D/Formats: icuBreaks chars=0,2,6,7 words=0:0,5:200,6:0,7:0,12:200,13:0,15:100, s
 D/Formats: icuNumberFormatter en-US=fahrenheit de-DE=celsius en-US-u-mu-celsius=celsius plain=1,234.5678|-42|0.123457 fixed=1,234.57 sig=1,230 int=1,235 min=5.00 grouping=1234.5 sign=+3|0 de=1.234,5 compact=1.2K|5.6 million units=21.5°C|5 km|5 kilometers|25% usage=68°F decimal=2.2 id=speed measure=5 kilometers|12.346 kilometers per hour|3 km/h|2 hr, 5 min|WIDE
 D/Formats: unicodeSet emoji=338,truefalse,truefalse,4,true,frozen pattern=[a-zé{ch}[0-9]-[5]]|[a-z\u00E9{ch}[0-9]-[5]]|37|truetrue flat=[a-cx{xy}] ops=[c-fq],[^a-c],[a-c] props=truefalse[\p{Nd}&[\u0000-\u007F]],3,truefalsetruetruetruetruetrue bad=IllegalArgumentException span=6,7,2,3 case=[ABab],[Kk\u00DF\u1E9E\u212A{ss}],[Aa{BC}{Bc}{bc}],6 ranges=a-c;x;😀; iter=b;c;xy; mutate=[b-df-hjk],100,7,-1truetruetruetrue,true1114112
 D/Formats: lists en-US=A, B, and C|x or y|A B C en-GB=A, B and C|x or y|A B C de-DE=A, B und C|x oder y|A, B und C fr-FR=A, B et C|x ou y|A B C ja-JP=A、B、C|xまたはy|ABC zh-TW=A、B和C|x或y|ABC ru-RU=A, B и C|x или y|A B C es=agua, hielo e invierno|siete u ocho short=A, B, & C pattern={0}, {1}, {2}, and {3} one=solo empty=[]
+D/Formats: alphabeticIndex en=…ABCDEFGHIJKLMNOPQRSTUVWXYZ…,28 buckets=…U:(x)=6;1st=5;|AN:Åland Islands=1;Albania=0;|CN:Côte d’Ivoire=2;|UN:united states=4;|ZN:Zimbabwe=3;|…O:Ελλάδα=7;Россия=8;日本=9;| records=10 immutable=28,P,UNDERFLOW,true,0 max=<AEIMQUY>,0,6,… ru=…АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЫЭЮЯ… Россия>Р;Ёлка>Е;Йемен>Й;Latvia>…;42>…; ja=…あかさたなはまやらわ… にほん>な;カナダ>か;わかやま>わ;America>…;日本>…; ja+en=…ABCDEFGHIJKLMNOPQRSTUVWXYZ…あかさたなはまやらわ… zh=28 中国>Z;美国>M;阿富汗>A;Brazil>B;日本>R;
 D/Formats: symbols plus=++,2 pad=* sig=@ exp=×· spacing=[[:^S:]&[:^Z:]]|[:digit:]|160 set=::.'\'''\''+++8722pct%,falsetrue
 D/Formats: textSpans annotation=key=value,18 bidi=abc|<200e><202b><05d0><05d1><202c><200e>|<200f><202a>abc<202c><200f>|truefalsetruetrue scaleX=2.0,2.0 locale=ja_JP,fr-FR,de,fr_FR tts=android.type.verbatim:abc|android.type.cardinal:42|5meter|9:5|android.type.text:x singleLine=a b<feff>c,5
 D/Formats: textClassifier noOp=true,TextClassifier.NO_OP classify=0,null,0 select=5-8,null links=0 session=falsetrue,IllegalStateException custom=true apply=023,1,url6-11 entities=address,0.5,0.0 config=[a, c] range=IllegalArgumentException
