@@ -9,6 +9,7 @@ import android.view.Choreographer;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.animation.AlphaAnimation;
 import android.widget.FrameLayout;
@@ -26,6 +27,8 @@ import java.util.Set;
  *       leaves the window: it is detached with the group and can be added again;</li>
  *   <li>a window removed during its own first traversal: its tree is detached, so adding the
  *       same view as a window again attaches it once.</li>
+ *   <li>a view added with {@code WindowManager.addView} has its window's insets controller
+ *       right after addView and once attached: the same one, not the Activity's.</li>
  * </ul>
  */
 final class AttachCheck {
@@ -131,10 +134,16 @@ final class AttachCheck {
             public void run() {
                 out.append(" dying=").append(inDying.isAttachedToWindow());
                 wm.addView(content, new WindowManager.LayoutParams(40, 40));
+                final WindowInsetsController added = barsBehavior(content);
                 afterFrame(new Runnable() {
                     @Override
                     public void run() {
                         out.append(',').append(inDying.attaches);
+                        WindowInsetsController attached = barsBehavior(content);
+                        out.append(" insets=").append(added != null).append(',')
+                                .append(attached == added).append(',')
+                                .append(attached != activity.getWindow().getInsetsController())
+                                .append(',').append(attached.getSystemBarsBehavior());
                         wm.removeView(content);
                         Log.d(MainActivity.TAG, out.toString());
                         next.run();
@@ -142,6 +151,16 @@ final class AttachCheck {
                 });
             }
         });
+    }
+
+    /**
+     * The controller of the window {@code root} is added to (as Candy Crush's popup asks
+     * between addView and the first traversal, and after), with its bars swipe-revealed.
+     */
+    private static WindowInsetsController barsBehavior(View root) {
+        WindowInsetsController c = root.getWindowInsetsController();
+        c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        return c;
     }
 
     /** Runs {@code r} after the next frame's traversals. */

@@ -132,6 +132,11 @@ public final class ViewRoot extends android.view.ViewRootImpl {
     private android.graphics.Rect mEmbeddedBounds;
     /** Where the current gesture goes: this root or one beside it (Activity Embedding). */
     private ViewRoot mTouchTarget;
+    /**
+     * The window's insets controller: an Activity or Dialog window's own (so the app reaches
+     * the same one through the window or any view), else this root's.
+     */
+    private final PhoneWindow.InsetsController mInsetsController;
     private boolean mAdded;
     private boolean mFirst = true;
     /** Insets go to the tree on the first traversal and after requestApplyInsets. */
@@ -211,6 +216,8 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         mAttachInfo = new AttachInfo(this, new Handler(Looper.myLooper()), view);
         mAttachInfo.inTouchMode = sInTouchMode;
         mFrames = Frames.current();
+        mInsetsController = view instanceof DecorView decor ? decor.window().mInsetsController
+                : new PhoneWindow.InsetsController();
     }
 
     /** Adds the view to the window: it becomes this root's child and the first frame is scheduled. */
@@ -684,6 +691,11 @@ public final class ViewRoot extends android.view.ViewRootImpl {
     public void invalidate() {
         mDirty = true;
         scheduleTraversals();
+    }
+
+    @Override
+    public android.view.WindowInsetsController getInsetsController() {
+        return mInsetsController;
     }
 
     /**

@@ -5,7 +5,8 @@
 #    attaches once when its parent adds it from onAttachedToWindow (in the Activity window's
 #    first traversal and in addView to an attached group), is detached with its group as a
 #    disappearing (animating, removed) child, and is detached with a window removed during its
-#    first traversal, so it attaches once when added again. A ListView of 100 items (ArrayAdapter) lays out its first rows at fixed
+#    first traversal, so it attaches once when added again; that window's root has its own
+#    insets controller right after addView and once attached. A ListView of 100 items (ArrayAdapter) lays out its first rows at fixed
 #    positions; setSelection jumps (new views for the new rows: as AOSP's RecycleBin, the old
 #    rows become scrap only after that layout); smoothScrollToPosition animates (nothing has
 #    moved when it returns); scrolling to both ends creates no new views; a GridView lays out 3 columns and a layout with unchanged
@@ -76,7 +77,7 @@ D/Lists: smoothScrollToPosition(70) last=59 bottom=400
 D/Lists: scrolled top and bottom: first=90 last=99 new views=0
 D/Lists: long click 2
 D/Lists: click 3 Item 3
-D/Lists: attach window=1 added=1 disappearing=true,false,2 dying=false,2
+D/Lists: attach window=1 added=1 disappearing=true,false,2 dying=false,2 insets=true,true,true,2
 D/Lists: dividers rows 0..40 42..82 84..124 drawn [0,40][100,42] [0,82][100,84] [0,124][100,126]
 D/Lists: dividers disabled middle rows 0..40 42..82 84..124 drawn [0,124][100,126]
 D/Lists: stack from bottom rows 76..116 118..158 160..200
