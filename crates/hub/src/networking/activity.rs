@@ -7,7 +7,7 @@
 //!
 //! Turning the log off for an app, or for all apps, deletes the entries it no longer
 //! records ([`stopped`]); the app's broker, if it runs, deletes them too when it sees the
-//! change. The logs are read off the UI thread whenever the page refreshes its status.
+//! change. The logs are read off the UI thread whenever the page reads its status again.
 
 use std::{collections::HashMap, net::IpAddr, path::PathBuf};
 
@@ -105,6 +105,11 @@ impl ActivityState {
         self.summaries = read.summaries;
         self.entries = read.entries;
         changed
+    }
+
+    /// Whether the section shows times ("Last 5 min ago"): some app has a log.
+    pub(super) fn shows_times(&self) -> bool {
+        !self.summaries.is_empty()
     }
 
     /// Shows `package`'s detail.
