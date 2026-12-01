@@ -215,23 +215,20 @@ fn finish_load(
 /// The extracted copy of a library Android's linker would load straight from an APK
 /// (`<app dir>/<name>.apk!/lib/<abi>/<lib>.so`, what apps with uncompressed libraries, such
 /// as SoLoader's, pass to `System.load`): install extracts this ABI's libraries of every
-/// APK of the app to `<app dir>/lib/` (`install`), and the `arm64-v8a` ones an app runs
-/// through the arm64 bridge beside them to `lib/arm64/`, or in their place
-/// (`crate::arm64_bridge`). `None` for any other path.
+/// APK of the app to `<app dir>/lib/<isa>/` (`install`), and the `arm64-v8a` ones an app
+/// runs through the arm64 bridge to `lib/arm64/` (`crate::arm64_bridge`). `None` for any
+/// other path.
 pub(crate) fn in_apk(path: &Path) -> Option<PathBuf> {
-    use crate::arm64_bridge::{ABI as ARM64, HYBRID_DIR};
+    use crate::arm64_bridge::{ABI as ARM64, ISA as ARM64_ISA};
     let s = path.to_str()?;
     let (apk, inner) = s.split_once("!/")?;
     let (dir, apk_name) = apk.rsplit_once('/')?;
     let (abi, name) = inner.strip_prefix("lib/")?.split_once('/')?;
     (apk_name.ends_with(".apk") && !name.contains('/')).then_some(())?;
-    let lib = Path::new(dir).join("lib");
+    let lib = Path::new(dir).join(prefix::native_code::LIB_ROOT);
     match abi {
-        crate::device::ABI => Some(lib.join(name)),
-        // Where it is: a file of another ABI's name here is that library for this device.
-        ARM64 => [lib.join(HYBRID_DIR).join(name), lib.join(name)]
-            .into_iter()
-            .find(|p| crate::arm64_bridge::is_guest(p)),
+        crate::device::ABI => Some(lib.join(crate::device::ISA).join(name)),
+        ARM64 => Some(lib.join(ARM64_ISA).join(name)).filter(|p| crate::arm64_bridge::is_guest(p)),
         _ => None,
     }
 }
@@ -493,12 +490,14 @@ fn init_order(lib: &'static Library, new: &[&'static Library], out: &mut Vec<&'s
 mod tests {
     #[test]
     fn apk_paths_load_the_extracted_library() {
-        let abi = crate::device::ABI;
+        let (abi, isa) = (crate::device::ABI, crate::device::ISA);
         assert_eq!(
             in_apk(Path::new(&format!(
                 "/data/app/p/split_config.x86_64.apk!/lib/{abi}/libc++_shared.so"
             ))),
-            Some(PathBuf::from("/data/app/p/lib/libc++_shared.so"))
+            Some(PathBuf::from(format!(
+                "/data/app/p/lib/{isa}/libc++_shared.so"
+            )))
         );
         assert_eq!(in_apk(Path::new("/data/app/p/lib/liba.so")), None);
         assert_eq!(
@@ -677,16 +676,14 @@ mod tests {
     fn dlopen_of_an_apk_path_loads_the_extracted_copy() {
         let Some(dir) = build_fixtures() else { return };
         let app = dir.join("app");
-        fs_create(&app.join("lib"));
-        std::fs::copy(dir.join("libanydep.so"), app.join("lib/libapkdep.so")).unwrap();
-        let abi = crate::device::ABI;
+        let (abi, isa) = (crate::device::ABI, crate::device::ISA);
+        let extracted = app.join("lib").join(isa).join("libapkdep.so");
+        fs_create(extracted.parent().unwrap());
+        std::fs::copy(dir.join("libanydep.so"), &extracted).unwrap();
         // Not in a search directory: found only through the APK path.
         let name = format!("{}/base.apk!/lib/{abi}/libapkdep.so", app.display());
         let lib = find_or_load(&name).unwrap();
-        assert_eq!(
-            lib.path,
-            app.join("lib/libapkdep.so").canonicalize().unwrap()
-        );
+        assert_eq!(lib.path, extracted.canonicalize().unwrap());
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! system/bridge/         the arm64 bridge's build scripts and sources (the source tree's bridge/, written by setup)
 //! cache/arm64-bridge-build/  `droiduin component build arm64-bridge`'s work directory (its downloads stay for the next build)
 //! data/app/<pkg>/        base.apk (installed apps), classes.jar + its stamp, aot-<id>.aot (droiduin's AOT cache)
-//! data/app/<pkg>/lib/    its native libraries and their .stamp (see `native_code`)
+//! data/app/<pkg>/lib/<isa>/  its native libraries (x86_64/, arm64/), and lib/.stamp (see `native_code`)
 //! data/data/<pkg>/       the app's own files
 //! data/data/<pkg>/.droiduin_launch.{lock,sock}  the app's running instance (`instance`)
 //! data/data/<pkg>/.droiduin_exit  how its last run ended (`last_exit`)

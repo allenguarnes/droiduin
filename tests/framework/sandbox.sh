@@ -171,8 +171,8 @@ check() { # check <name> <want> <got>
 d=/data/user/0/$pkg
 s=/storage/emulated/0
 android_paths="D/Sandbox: paths ext=$s extfiles=$s/Android/data/$pkg/files download=$s/Download \
-volume=$s data=$d files=$d/files cache=$d/cache codecache=$d/code_cache appdata=$d lib=$d/lib root=/data
-D/Sandbox: files write=ok native=f libs=2
+volume=$s data=$d files=$d/files cache=$d/cache codecache=$d/code_cache appdata=$d lib=/data/app/$pkg/lib/x86_64 root=/data
+D/Sandbox: files write=ok native=f libs=1
 D/Sandbox: tmp prop=$d/cache env=$d/cache file=$d/cache"
 folders="D/Sandbox: folders Alarms,Android,Audiobooks,DCIM,Documents,Download,Movies,Music,\
 Notifications,Pictures,Podcasts,Recordings,Ringtones"

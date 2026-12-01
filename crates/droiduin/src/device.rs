@@ -43,6 +43,12 @@ pub(crate) const ABI: &str = "x86_64";
 pub(crate) const ABI: &str = "arm64-v8a";
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!("no Android ABI for this target architecture");
+/// [`ABI`]'s instruction set (`VMRuntime.getInstructionSet`), the name of the dir its
+/// libraries are extracted to (`prefix::native_code`).
+#[cfg(target_arch = "x86_64")]
+pub(crate) const ISA: &str = "x86_64";
+#[cfg(target_arch = "aarch64")]
+pub(crate) const ISA: &str = prefix::native_code::ARM64_ISA;
 
 static PROFILE: OnceLock<Option<&'static Profile>> = OnceLock::new();
 

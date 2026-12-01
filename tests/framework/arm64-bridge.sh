@@ -17,7 +17,7 @@
 # (Build.CPU_ABI arm64-v8a and os.arch aarch64, while Build.SUPPORTED_ABIS and the
 # ro.product.cpu.abi* properties native code reads stay the device's, x86_64 first;
 # ApplicationInfo.primaryCpuAbi arm64-v8a and
-# nativeLibraryDir); three launches, as the VM's memory layout differs between them. ARM
+# nativeLibraryDir lib/arm64, where its libraries are); three launches, as the VM's memory layout differs between them. ARM
 # translation is turned on as the Hub does, in the prefix's settings; DROIDUIN_ARM64_BRIDGE=0
 # overrides that. Off (and so with the component gone), the installed app refuses to start,
 # saying why, and the same prefix refuses the install, pointing at the switch; on, an app with
@@ -94,7 +94,7 @@ mkdir -p "$root/data/system"
 printf '[droiduin]\narm_translation = "on"\n' > "$root/data/system/settings.toml"
 out=$(droiduin install --framework target/framework "$apk" 2>&1) ||
     fail "install with the bridge" "$out"
-[ -f "$root/data/app/com.example.arm64/lib/libarm64test.so" ] ||
+[ -f "$root/data/app/com.example.arm64/lib/arm64/libarm64test.so" ] ||
     fail "the arm64 library was not extracted" "$out"
 want='D/Arm64: add 42 describe aarch64 code greets java (4)
 D/Arm64: checksum 115397260940329 scale 8.0
@@ -103,7 +103,7 @@ D/Arm64: loop 5000050000
 D/Arm64: signals installed 1 recovered 1 jvm 1000 blocked 1000 gc 64 recovered 1 restored 1
 D/Arm64: usr1 2 pipe 1 handler java 3
 D/Arm64: log true asset hello from assets 18 looper 42 egl 1 pixel 336699ff
-D/Arm64: abi arm64-v8a arch aarch64 abis x86_64,arm64-v8a 64 x86_64,arm64-v8a guest x86_64 x86_64,arm64-v8a primary arm64-v8a libdir lib true'
+D/Arm64: abi arm64-v8a arch aarch64 abis x86_64,arm64-v8a 64 x86_64,arm64-v8a guest x86_64 x86_64,arm64-v8a primary arm64-v8a libdir arm64 true'
 # Three launches: the VM lays its memory out differently in each (the shared base archive,
 # recording the app's AOT cache, running from it), and the bridge needs room below 2 GB.
 for launch in first recording cached; do
@@ -125,7 +125,7 @@ if log=$(DROIDUIN_ARM64_BRIDGE=0 droiduin run --framework target/framework -J-Dd
 fi
 echo "$log" | grep -qF 'runs through ARM translation, which is not available' ||
     fail "no clear error without the bridge" "$log"
-[ -f "$root/data/app/com.example.arm64/lib/libarm64test.so" ] ||
+[ -f "$root/data/app/com.example.arm64/lib/arm64/libarm64test.so" ] ||
     fail "the arm64 libraries were removed without the bridge"
 
 # ---- an app with x86_64 code never sees the bridge, on or not ----
@@ -152,7 +152,7 @@ libs() { (cd "$root/data/app/com.example.hybrid/lib" && find . -name '*.so' | so
 got=$(hybrid hybrid.apk)
 [ "$got" = 'D/Hybrid: hx x86_64 harm aarch64 abis x86_64,arm64-v8a primary x86_64' ] ||
     fail "hybrid: x86_64 natively, arm64 through the bridge" "$got"
-[ "$(libs)" = './arm64/libharm.so ./arm64/libshared.so ./libhx.so ./libshared.so ' ] ||
+[ "$(libs)" = './arm64/libharm.so ./arm64/libshared.so ./x86_64/libhx.so ./x86_64/libshared.so ' ] ||
     fail "hybrid: the libraries extracted" "$(libs)"
 [ "$(head -n 1 "$root/data/app/com.example.hybrid/lib/.stamp")" = 'abi x86_64+arm64-v8a' ] ||
     fail "hybrid: the stamp"
@@ -166,7 +166,7 @@ fi
 got=$(hybrid hybrid-cross.apk)
 [ "$got" = 'D/Hybrid: hx aarch64 harm aarch64 abis x86_64,arm64-v8a primary arm64-v8a' ] ||
     fail "cross-ABI dependency: all through the bridge" "$got"
-[ "$(libs)" = './libharm.so ./libhx.so ./libshared.so ' ] ||
+[ "$(libs)" = './arm64/libharm.so ./arm64/libhx.so ./arm64/libshared.so ' ] ||
     fail "cross-ABI dependency: the libraries extracted" "$(libs)"
 # Neither set complete: refused, and the installed app stays as it was.
 if out=$(droiduin install --framework target/framework tests/apks/hybrid/build/hybrid-refused.apk 2>&1); then

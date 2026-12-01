@@ -100,12 +100,20 @@ public final class ManifestInfo {
             info.splitPublicSourceDirs = info.splitSourceDirs;
         }
         info.dataDir = info.deviceProtectedDataDir = dataDir.getPath();
-        info.nativeLibraryDir = new File(dataDir, "lib").getPath();
+        // Where the install extracted the libraries, as Android lays out an app's code dir
+        // (PackageAbiHelperImpl.deriveNativeLibraryPaths): the app dir's lib/, with a dir per
+        // instruction set, of which nativeLibraryDir is the primary ABI's.
+        info.nativeLibraryRootDir = new File(android.os.Environment.getDataDirectory(),
+                "app/" + packageName + "/lib").getPath();
         // Other apps' libraries are the device's first ABI's (the host's); this process's own
         // app's are arm64-v8a when the arm64 bridge runs all its native code (Build.CPU_ABI).
         info.primaryCpuAbi = android.os.Build.SUPPORTED_ABIS[0];
+        info.nativeLibraryDir = new File(info.nativeLibraryRootDir,
+                dalvik.system.VMRuntime.getInstructionSet(info.primaryCpuAbi)).getPath();
         // The launcher sets droiduin.native_lib_dir to this process's own app's.
-        if (info.nativeLibraryDir.equals(System.getProperty("droiduin.native_lib_dir"))) {
+        String own = System.getProperty("droiduin.native_lib_dir");
+        if (own != null && info.nativeLibraryRootDir.equals(new File(own).getParent())) {
+            info.nativeLibraryDir = own;
             info.sharedLibraryFiles = sharedLibraryFiles();
             info.primaryCpuAbi = android.os.Build.CPU_ABI;
         }

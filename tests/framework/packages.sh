@@ -304,7 +304,7 @@ check "apkm" "Installed $split 2.0 (Packages Test: Split), icon: monogram, split
     "$(bundle app.apkm)"
 check "apkm files" "base.apk split_config.de.apk split_config.x86_64.apk split_config.xxhdpi.apk split_feature.apk " \
     "$(split_files)"
-check "apkm libraries" "libbundle.so" "$(ls "$t/prefix/data/app/$split/lib")"
+check "apkm libraries" "libbundle.so" "$(ls "$t/prefix/data/app/$split/lib/x86_64")"
 $d uninstall "$split" > /dev/null
 check "apks" "base.apk split_config.x86_64.apk " "$(bundle app.apks > /dev/null; split_files)"
 $d uninstall "$split" > /dev/null

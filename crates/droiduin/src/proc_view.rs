@@ -205,7 +205,7 @@ mod tests {
         let maps = "\
 55d0a000-55d0b000 r-xp 00001000 00:24 9 /usr/bin/droiduin
 7f00a000-7f00b000 r--p 00000000 00:24 14419545                   /usr/lib/libc.so.6
-7f00c000-7f00d000 r-xp 00000000 00:24 92412975                   /data/app/a.b/lib/libnesec.so
+7f00c000-7f00d000 r-xp 00000000 00:24 92412975                   /data/app/a.b/lib/x86_64/libnesec.so
 7f00e000-7f00f000 rw-p 00000000 00:00 0                          [stack]
 7f010000-7f011000 rw-s 00000000 00:01 1024                       /memfd:jit (deleted)
 7f012000-7f013000 rw-p 00000000 00:00 0
@@ -214,7 +214,7 @@ Size:                  4 kB
         let lines = lines(File::Map, maps);
         assert_eq!(lines[0], "55d0a000-55d0b000 r-xp 00001000 00:24 9");
         assert_eq!(lines[1], "7f00a000-7f00b000 r--p 00000000 00:24 14419545");
-        assert!(lines[2].ends_with("/data/app/a.b/lib/libnesec.so"));
+        assert!(lines[2].ends_with("/data/app/a.b/lib/x86_64/libnesec.so"));
         assert!(lines[3].ends_with("[stack]"));
         assert!(lines[4].ends_with("/memfd:jit (deleted)"));
         assert_eq!(lines[5], "7f012000-7f013000 rw-p 00000000 00:00 0");

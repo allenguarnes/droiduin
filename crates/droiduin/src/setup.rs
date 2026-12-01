@@ -174,9 +174,11 @@ pub fn run(args: &[String]) -> Result<()> {
         eprintln!("droiduin: packages were not given uids: {e}");
     }
     crate::preinstalled::ensure(&prefix, &framework, &[]);
-    // Packages installed before component indexes get theirs (the broker reads them).
+    // Packages installed before component indexes get theirs (the broker reads them), and
+    // native libraries extracted before Android's layout move into it.
     for package in packages::read(&prefix.packages_list()).unwrap_or_default() {
         crate::components::ensure(package.apk.as_ref(), &prefix.app_dir(&package.name));
+        crate::install::migrate_native_libs(&prefix, &package.name);
     }
     // The installed binary writes them, so they launch it (`entry_text` uses its own path).
     let droiduin = bin.join("droiduin");

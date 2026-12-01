@@ -70,6 +70,8 @@
 # API version as Android encodes it, compute), with an implicit Vulkan layer of the host's
 # (a manifest whose library doesn't exist) that the loader must leave out; skipped without a
 # render node, Vulkan headers, a GPU cage or a Vulkan device that presents. Prints the load, AndroidBitmap and 1080p AHardwareBuffer lock timings.
+# The libraries are checked in Android's layout (lib/x86_64/ of the app dir, the data dir's lib
+# linked to it), and an install's from before it (straight in lib/) moves there at its next run.
 set -eu
 # The exec-native lines expect the runtime started without one.
 unset LD_LIBRARY_PATH
@@ -144,10 +146,19 @@ then
     echo "$log" >&2
     exit 1
 fi
-if [ ! -L "$root/data/data/com.example.ndk/lib" ]; then
-    echo "FAIL: data/data/com.example.ndk/lib is not a link to the extracted libraries" >&2
+# Android's layout: lib/<isa>/ in the app dir, the data dir's lib a link to it.
+app=$root/data/app/com.example.ndk
+if [ "$(readlink "$root/data/data/com.example.ndk/lib")" != ../../app/com.example.ndk/lib/x86_64 ] ||
+    [ ! -f "$app/lib/x86_64/libndktest.so" ] || [ -e "$app/lib/libndktest.so" ]; then
+    echo "FAIL: the libraries are not in data/app/com.example.ndk/lib/x86_64, linked from the data dir:" >&2
+    ls -lR "$app/lib" "$root/data/data/com.example.ndk/lib" >&2
     exit 1
 fi
+# An install from before that layout (libraries straight in lib/, the link to lib/) moves
+# into it at its next run, the same files (no extraction).
+mv "$app/lib/x86_64/"* "$app/lib/" && rmdir "$app/lib/x86_64"
+ln -sfn ../../app/com.example.ndk/lib "$root/data/data/com.example.ndk/lib"
+inode=$(stat -c %i "$app/lib/libndktest.so")
 if echo "$log" | grep -q 'NotImplemented\|^Exception in thread'; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     echo "$log" >&2
@@ -162,6 +173,13 @@ if ! echo "$denied" | grep -qxF 'D/Ndk: sles record create 11' ||
     ! echo "$denied" | grep -qxF 'D/Ndk: aaudio open -896'; then
     echo "FAIL: OpenSL ES recorder or AAudio input without the microphone permission:" >&2
     echo "$denied" >&2
+    exit 1
+fi
+if [ "$(readlink "$root/data/data/com.example.ndk/lib")" != ../../app/com.example.ndk/lib/x86_64 ] ||
+    [ "$(stat -c %i "$app/lib/x86_64/libndktest.so" 2>/dev/null)" != "$inode" ] ||
+    [ -n "$(find "$app/lib" -maxdepth 1 -name '*.so')" ] || [ -e "$app/.lib.migrate" ]; then
+    echo "FAIL: the old flat library layout was not moved into lib/x86_64:" >&2
+    ls -lRi "$app/lib" "$root/data/data/com.example.ndk/lib" >&2
     exit 1
 fi
 # ---- native exit handlers: run on an attached thread at System.exit, never after a signal ----

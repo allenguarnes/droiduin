@@ -75,6 +75,13 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
     public int minSdkVersion;
     public String nativeLibraryDir;
     /**
+     * AOSP's hidden field: the dir of the package's native libraries, a dir per instruction
+     * set beneath ({@code /data/app/<pkg>/lib}), whose {@link #nativeLibraryDir} is the
+     * primary ABI's ({@code lib/x86_64}). Apps read it by reflection.
+     */
+    @droiduin.Internal
+    public String nativeLibraryRootDir;
+    /**
      * AOSP's hidden field: the ABI the package's native libraries were installed for (null
      * without native code). SoLoader reads it by reflection.
      */
@@ -137,6 +144,7 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
         manageSpaceActivityName = p0.manageSpaceActivityName;
         minSdkVersion = p0.minSdkVersion;
         nativeLibraryDir = p0.nativeLibraryDir;
+        nativeLibraryRootDir = p0.nativeLibraryRootDir;
         primaryCpuAbi = p0.primaryCpuAbi;
         localeConfigRes = p0.localeConfigRes;
         networkSecurityConfigRes = p0.networkSecurityConfigRes;

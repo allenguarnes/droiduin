@@ -322,7 +322,7 @@ pub fn run(args: &[String]) -> Result<()> {
     fs::create_dir_all(&app_dir)?;
     install::extract_native_libs(&apk, &app_dir)?;
     crate::components::ensure(&apk, &app_dir);
-    install::link_lib_dir(&app_dir.join("lib"), &data_dir)?;
+    install::link_lib_dir(&app_dir, &data_dir)?;
     // The app's temporary files' dir (`TMPDIR`, `java.io.tmpdir`), before anything uses it.
     fs::create_dir_all(data_dir.join("cache"))?;
     crate::app_locales::ensure(&apk, &manifest, &app_dir);
@@ -450,7 +450,8 @@ pub fn run(args: &[String]) -> Result<()> {
         // The framework reports the Android paths the view maps (`sandbox::paths`).
         opts.push("-Ddroiduin.android_paths=1".into());
     }
-    // The app's native library directory (ApplicationInfo.nativeLibraryDir), where
+    // The app's native library directory (ApplicationInfo.nativeLibraryDir,
+    // `/data/app/<pkg>/lib/x86_64`, or `arm64` when the bridge runs all its code), where
     // droiduin.runtime.ProcessLauncher runs bionic executables through exec-native. As in
     // bionic's app namespace, `DT_NEEDED` entries and `dlopen` by name always look there,
     // also for libraries loaded from elsewhere before any from it (Facebook's superpack
@@ -466,7 +467,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if bridge.is_some_and(|b| b.whole) {
         opts.push(format!("-Ddroiduin.app_abi={}", crate::arm64_bridge::ABI));
     }
-    let native_lib_dir = sandbox::paths::android_path(&data_dir.join("lib"));
+    let native_lib_dir = sandbox::paths::android_path(&install::native_library_dir(&app_dir));
     crate::ndk::add_search_dirs(native_lib_dir.as_os_str());
     opts.push(format!(
         "-Ddroiduin.native_lib_dir={}",

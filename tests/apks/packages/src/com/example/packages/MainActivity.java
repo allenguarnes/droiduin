@@ -240,7 +240,7 @@ public class MainActivity extends Activity {
         ApplicationInfo ai = p.applicationInfo;
         log("installed " + p.packageName + " " + p.versionName + " label="
                 + pm.getApplicationLabel(ai) + " installer=" + pm.getInstallerPackageName(EXT)
-                + " lib=" + ai.nativeLibraryDir.endsWith("/data/app/" + EXT + "/lib")
+                + " lib=" + libraryDirs(ai)
                 + " sameSigner=" + Arrays.equals(
                         p.signingInfo.getApkContentsSigners(),
                         archive.signingInfo.getApkContentsSigners()));
@@ -465,6 +465,16 @@ public class MainActivity extends Activity {
         for (int n; (n = in.read(buf)) > 0; ) {
             out.write(buf, 0, n);
         }
+    }
+
+    /**
+     * Whether the package's native library dirs are Android's: nativeLibraryRootDir (a hidden
+     * field, read by reflection as apps do) its app dir's lib/, nativeLibraryDir its x86_64/.
+     */
+    private static boolean libraryDirs(ApplicationInfo ai) throws Exception {
+        String root = (String) ApplicationInfo.class.getField("nativeLibraryRootDir").get(ai);
+        return root.endsWith("/data/app/" + ai.packageName + "/lib")
+                && ai.nativeLibraryDir.equals(root + "/x86_64");
     }
 
     private static List<String> features(PackageInfo p) {
