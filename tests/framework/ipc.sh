@@ -28,8 +28,9 @@
 # Cross-app components (the broker's activity manager), with ipc-c, which has no launcher
 # activity and is never started here: ipc-a's ComponentsActivity binds ipc-c's service,
 # which starts ipc-c in the background (no window; its log shows the start, onBind and
-# onUnbind per intent bound, onDestroy and its idle exit), calls it, binds it implicitly, is
-# refused a service guarded by a permission it lacks, starts and stops it; binds ipc-c's service of a process of its own
+# onUnbind per intent bound, onDestroy and its idle exit), calls it, resolves it by action
+# through the PackageManager (as microG's companion finds microG's services), binds it
+# implicitly, is refused a service guarded by a permission it lacks, starts and stops it; binds ipc-c's service of a process of its own
 # (:own, which the supervisor starts for it, with its own Application; a provider of :own
 # answers from the same pid, and :own itself queries a provider of ipc-c's main process), and
 # :own exits idle once unbound; sends an ordered broadcast through ipc-c's
@@ -227,6 +228,7 @@ timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
 }
 want="D/IpcA: bound true .EchoService remote true
 D/IpcA: echo true
+D/IpcA: implicit resolved com.example.ipc.c/com.example.ipc.c.EchoService exported true
 D/IpcA: implicit same binder true
 D/IpcA: guarded refused
 D/IpcA: started .EchoService

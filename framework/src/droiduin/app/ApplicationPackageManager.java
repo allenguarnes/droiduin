@@ -229,11 +229,54 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         out.add(platform());
         out.add(browser());
         out.add(inputMethod());
+        out.addAll(installedVisible());
+        return out;
+    }
+
+    /** The other installed packages the app sees (package visibility, Android 11+). */
+    private java.util.List<PackageRecord> installedVisible() {
+        java.util.ArrayList<PackageRecord> out = new java.util.ArrayList<>();
         for (java.util.Map.Entry<String, String> e
                 : InstalledPackages.visible(app().sourceDir).entrySet()) {
             PackageRecord r = record(e.getKey(), e.getValue());
-            if (r != null) {
+            if (r != null && r != mSelf) {
                 out.add(r);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The services of the other installed packages the app sees that {@code intent}
+     * resolves to, as AOSP's {@code queryIntentServicesInternal} finds them across packages:
+     * by component, else by filter within {@code intent}'s package (or every visible one).
+     * Not limited to exported services, as on Android; binding checks that.
+     */
+    private java.util.List<android.content.pm.ResolveInfo> otherServices(
+            android.content.Intent intent, int flags) {
+        java.util.ArrayList<android.content.pm.ResolveInfo> out = new java.util.ArrayList<>();
+        android.content.ComponentName component = intent.getComponent();
+        String pkg = component != null ? component.getPackageName() : intent.getPackage();
+        if (mPackageName.equals(pkg)) {
+            return out;
+        }
+        for (PackageRecord r : installedVisible()) {
+            if (pkg != null && !pkg.equals(r.packageName)) {
+                continue;
+            }
+            for (ManifestInfo.ComponentEntry e : r.services()) {
+                if (!PackageRecord.enabled(e.info, flags)) {
+                    continue;
+                }
+                android.content.pm.ResolveInfo ri = component == null
+                        ? bestMatch(e.filters, intent, false)
+                        : component.getClassName().equals(e.info.name)
+                                ? new android.content.pm.ResolveInfo() : null;
+                if (ri != null) {
+                    out.add(resolveInfo(PackageRecord.stripped(
+                            new android.content.pm.ServiceInfo(
+                                    (android.content.pm.ServiceInfo) e.info), flags), ri));
+                }
             }
         }
         return out;
@@ -1327,6 +1370,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     @Override
     public java.util.List<android.content.pm.ResolveInfo> queryIntentServices(android.content.Intent p0, int p1) {
         java.util.List<android.content.pm.ResolveInfo> out = queryComponents(services(), p0);
+        out.addAll(otherServices(p0, p1));
+        out.sort(BEST_FIRST);
         // The text-to-speech engines, as their services on Android.
         out.addAll(TtsIntents.engineServices(p0));
         for (android.content.pm.ResolveInfo ri : HostInputMethod.services(p0)) {

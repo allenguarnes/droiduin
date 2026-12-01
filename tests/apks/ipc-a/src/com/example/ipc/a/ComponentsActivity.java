@@ -28,7 +28,8 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Reaches ipc-c's components across apps through droiduin-system (tests/framework/ipc.sh),
- * logging one "D/IpcA:" line per check: services (bind, implicit bind, a permission-guarded
+ * logging one "D/IpcA:" line per check: services (bind, resolved by action through the
+ * PackageManager, implicit bind, a permission-guarded
  * one, start and stop), an ordered broadcast and a runtime receiver, providers (permissions,
  * a file, a URI grant), a PendingIntent ipc-c sends as ipc-a, an activity result, the
  * result of ipc-c's activity PendingIntent this app sends ({@code startIntentSenderForResult}:
@@ -129,6 +130,12 @@ public class ComponentsActivity extends Activity {
         log("bound " + bound + " " + (echo.name != null ? echo.name.getShortClassName() : null)
                 + " remote " + (b != null && !(b instanceof Binder)));
         log("echo " + echo(b, "hi").equals("echo:hi:" + Process.myUid()));
+        // Resolved by action in another app, as microG's companion finds microG's services
+        // (resolveService, then binds the component it names).
+        android.content.pm.ResolveInfo ri = getPackageManager().resolveService(
+                new Intent(C + ".ECHO").setPackage(C), 0);
+        log("implicit resolved " + (ri != null ? ri.serviceInfo.packageName + "/"
+                + ri.serviceInfo.name + " exported " + ri.serviceInfo.exported : null));
         Waiter implicit = new Waiter();
         bindService(new Intent(C + ".ECHO").setPackage(C), implicit, Context.BIND_AUTO_CREATE);
         log("implicit same binder " + (implicit.await() == b));
