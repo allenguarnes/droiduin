@@ -414,7 +414,7 @@ public class DevicePolicyManager {
         throw new droiduin.NotImplemented("android.app.admin.DevicePolicyManager#getMaximumFailedPasswordsForWipe(android.content.ComponentName)");
     }
     public long getMaximumTimeToLock(android.content.ComponentName p0) {
-        throw new droiduin.NotImplemented("android.app.admin.DevicePolicyManager#getMaximumTimeToLock(android.content.ComponentName)");
+        return 0; // no device admin is ever active, so none limits it (AOSP's answer)
     }
     public java.util.List<java.lang.String> getMeteredDataDisabledPackages(android.content.ComponentName p0) {
         throw new droiduin.NotImplemented("android.app.admin.DevicePolicyManager#getMeteredDataDisabledPackages(android.content.ComponentName)");

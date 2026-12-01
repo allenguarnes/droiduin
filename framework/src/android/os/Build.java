@@ -72,8 +72,33 @@ public class Build {
     public static int getBackportedFixStatus(long p0) {
         throw new droiduin.NotImplemented("android.os.Build#getBackportedFixStatus(long)");
     }
+    /**
+     * The partitions among AOSP's update candidates (bootimage, odm, product, system_ext,
+     * system, vendor) whose {@code ro.<name>.build.fingerprint} is set, as AOSP lists them
+     * (Build.java @ android-15.0.0_r36).
+     */
     public static java.util.List<android.os.Build.Partition> getFingerprintedPartitions() {
-        throw new droiduin.NotImplemented("android.os.Build#getFingerprintedPartitions()");
+        java.util.ArrayList<Partition> partitions = new java.util.ArrayList<>();
+        String[] names = {"bootimage", "odm", "product", "system_ext",
+                Partition.PARTITION_NAME_SYSTEM, "vendor"};
+        for (String name : names) {
+            String fingerprint = SystemProperties.get("ro." + name + ".build.fingerprint");
+            if (fingerprint.isEmpty()) {
+                continue;
+            }
+            long time = getLong("ro." + name + ".build.date.utc") * 1000;
+            partitions.add(new Partition(name, fingerprint, time));
+        }
+        return partitions;
+    }
+
+    /** System property {@code property} as a number, or -1 (AOSP's Build.getLong). */
+    private static long getLong(String property) {
+        try {
+            return Long.parseLong(SystemProperties.get(property));
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
     public static int getMajorSdkVersion(int p0) {
         throw new droiduin.NotImplemented("android.os.Build#getMajorSdkVersion(int)");
@@ -95,16 +120,31 @@ public class Build {
     }
     public static class Partition {
         public static final String PARTITION_NAME_SYSTEM = "system";
-        Partition() {
+        private final String mName;
+        private final String mFingerprint;
+        private final long mTimeMs;
+        private Partition(String name, String fingerprint, long timeMs) {
+            mName = name;
+            mFingerprint = fingerprint;
+            mTimeMs = timeMs;
         }
         public long getBuildTimeMillis() {
-            throw new droiduin.NotImplemented("android.os.Build.Partition#getBuildTimeMillis()");
+            return mTimeMs;
         }
         public String getFingerprint() {
-            throw new droiduin.NotImplemented("android.os.Build.Partition#getFingerprint()");
+            return mFingerprint;
         }
         public String getName() {
-            throw new droiduin.NotImplemented("android.os.Build.Partition#getName()");
+            return mName;
+        }
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Partition op && mName.equals(op.mName)
+                    && mFingerprint.equals(op.mFingerprint) && mTimeMs == op.mTimeMs;
+        }
+        @Override
+        public int hashCode() {
+            return java.util.Objects.hash(mName, mFingerprint, mTimeMs);
         }
     }
     public static class VERSION {
