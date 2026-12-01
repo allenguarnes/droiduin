@@ -597,6 +597,88 @@ public class GraphicsApiTest {
                 && fromFile instanceof AnimatedImageDrawable
                 && stillFromFile.getPixel(4, 4) == Color.RED);
         file.delete();
+        animatedSources(gif);
+    }
+
+    /**
+     * An animated GIF read natively from where it is: a declared-length descriptor range
+     * (openRawResourceFd), a stored and a deflated asset; and bounds-only decodes of the same
+     * sources, which read only the header.
+     */
+    static void animatedSources(byte[] gif) throws Exception {
+        java.io.File padded = java.io.File.createTempFile("animated", ".bin");
+        padded.deleteOnExit();
+        byte[] withPadding = new byte[5 + gif.length + 7];
+        System.arraycopy(gif, 0, withPadding, 5, gif.length);
+        java.nio.file.Files.write(padded.toPath(), withPadding);
+        java.io.File apk = java.io.File.createTempFile("animated", ".zip");
+        apk.deleteOnExit();
+        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(
+                new java.io.FileOutputStream(apk))) {
+            java.util.zip.ZipEntry stored = new java.util.zip.ZipEntry("assets/stored.gif");
+            stored.setMethod(java.util.zip.ZipEntry.STORED);
+            stored.setSize(gif.length);
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            crc.update(gif);
+            stored.setCrc(crc.getValue());
+            zip.putNextEntry(stored);
+            zip.write(gif);
+            zip.putNextEntry(new java.util.zip.ZipEntry("assets/deflated.gif"));
+            zip.write(gif);
+        }
+        android.content.res.AssetManager assets =
+                android.content.res.AssetManager.openApks(apk.getPath());
+        ImageDecoder.Source[] sources = {
+            ImageDecoder.createSource(() -> new android.content.res.AssetFileDescriptor(
+                    android.os.ParcelFileDescriptor.open(padded,
+                            android.os.ParcelFileDescriptor.MODE_READ_ONLY), 5, gif.length)),
+            ImageDecoder.createSource(assets, "stored.gif"),
+            ImageDecoder.createSource(assets, "deflated.gif"),
+        };
+        StringBuilder got = new StringBuilder();
+        boolean ok = true;
+        for (ImageDecoder.Source source : sources) {
+            boolean[] animated = new boolean[1];
+            Drawable d = ImageDecoder.decodeDrawable(source,
+                    (decoder, info, src) -> animated[0] = info.isAnimated());
+            Bitmap bm = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+            d.setBounds(0, 0, 8, 8);
+            d.draw(new Canvas(bm));
+            got.append(d.getClass().getSimpleName()).append(' ').append(animated[0]).append(' ')
+                    .append(Integer.toHexString(bm.getPixel(4, 4))).append("; ");
+            ok &= d instanceof AnimatedImageDrawable && animated[0]
+                    && bm.getPixel(4, 4) == Color.RED;
+        }
+        check("animated GIF from a descriptor range and assets: " + got, ok);
+
+        String bounds = "";
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        for (String name : new String[] {"stored.gif", "deflated.gif"}) {
+            try (java.io.InputStream in = assets.open(name)) {
+                in.mark(Integer.MAX_VALUE);
+                BitmapFactory.decodeStream(in, null, o);
+                bounds += o.outWidth + "x" + o.outHeight + " " + o.outMimeType + ", ";
+                in.reset();
+                Bitmap full = BitmapFactory.decodeStream(in);
+                bounds += "full " + (full != null ? Integer.toHexString(full.getPixel(4, 4)) : null)
+                        + ", ";
+            }
+        }
+        BitmapFactory.decodeStream(new java.io.BufferedInputStream(
+                new java.io.ByteArrayInputStream(gif)), null, o);
+        bounds += "stream " + o.outWidth + "x" + o.outHeight + " " + o.outMimeType + ", ";
+        try (java.io.FileInputStream in = new java.io.FileInputStream(padded)) {
+            in.skipNBytes(5);
+            BitmapFactory.decodeFileDescriptor(in.getFD(), null, o);
+            bounds += "fd " + o.outWidth + "x" + o.outHeight + " at " + in.getChannel().position();
+        }
+        check("bounds of asset, stream and descriptor sources: " + bounds, bounds.equals(
+                "8x8 image/gif, full ffff0000, 8x8 image/gif, full ffff0000, "
+                + "stream 8x8 image/gif, fd 8x8 at 5"));
+        assets.close();
+        padded.delete();
+        apk.delete();
     }
 
     /** Whether {@code px} is opaque {@code (r, g, b)} within 2 levels. */

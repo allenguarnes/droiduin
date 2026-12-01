@@ -44,9 +44,9 @@ import java.util.concurrent.Callable;
 
 /**
  * AOSP's decoder API over {@link BitmapFactory}'s Skia decode: each decoder opens its source
- * once and decodes it from a file descriptor, an asset stream or bytes ({@link Input}), so a
- * file, asset or resource is not copied into a Java array (except for the frame-count check and
- * the drawable of a GIF or WebP, which take an array). The header gives the
+ * once and decodes it from a file descriptor (or a range of one), an asset stream or bytes
+ * ({@link Input}), so a file, asset or resource is never copied into a Java array, nor read
+ * whole for its header; an animated GIF or WebP reads it natively too. The header gives the
  * {@link ImageInfo}, and the full decode samples down by a power of two
  * before an exact filtered scale to the target size, then crops and post-processes. As AOSP,
  * the default and hardware allocators give an immutable HARDWARE bitmap (unless it must be
@@ -91,7 +91,7 @@ public final class ImageDecoder implements AutoCloseable {
     /**
      * A decoder's opened source. Each decode (header, pixels) reads it again from the image's
      * start through a {@link BitmapFactory} native, which keeps the bytes it reads in native
-     * memory only.
+     * memory only (the header's: only what the codec needs).
      */
     private abstract static class Input implements AutoCloseable {
         /** A {@link BitmapFactory} decode of the whole image. */
@@ -100,11 +100,11 @@ public final class ImageDecoder implements AutoCloseable {
         /** A stream at the image's start, owned by this input (valid until its next use). */
         abstract InputStream rewind() throws IOException;
 
-        /** The encoded bytes, for the decoders that only take an array. */
-        Bytes bytes() throws IOException {
-            byte[] data = rewind().readAllBytes();
-            return new Bytes(data, 0, data.length);
-        }
+        /**
+         * The image opened for {@link AnimatedImageDrawable}
+         * ({@link AnimatedImageDrawable#openHandle}): its handle, 0 if it is none.
+         */
+        abstract long openAnimated(int[] info) throws IOException;
 
         @Override
         public void close() throws IOException {
@@ -128,10 +128,10 @@ public final class ImageDecoder implements AutoCloseable {
                     start = -1; // not seekable
                 }
                 if (start >= 0) {
-                    return new Fd(file, start);
+                    return new Fd(file, file, start, -1);
                 }
             } else if (in instanceof AssetManager.AssetInputStream) {
-                return new Asset(in);
+                return new Asset((AssetManager.AssetInputStream) in);
             }
             try (in) {
                 byte[] data = in.readAllBytes();
@@ -163,51 +163,100 @@ public final class ImageDecoder implements AutoCloseable {
         }
 
         @Override
-        Bytes bytes() {
-            return this;
+        long openAnimated(int[] info) {
+            return AnimatedImageDrawable.openHandle(mData, mOffset, mLength, info);
         }
     }
 
-    /** A seekable file from {@code mStart} to its end, decoded from its descriptor. */
+    /**
+     * A seekable file's bytes from {@code mStart}, {@code mLength} of them (to its end when
+     * negative), decoded from its descriptor without moving its offset.
+     */
     private static final class Fd extends Input {
+        /** Closes the descriptor. */
+        private final java.io.Closeable mOwner;
         private final FileInputStream mIn;
         private final long mStart;
+        private final long mLength;
 
-        Fd(FileInputStream in, long start) {
+        Fd(java.io.Closeable owner, FileInputStream in, long start, long length) {
+            mOwner = owner;
             mIn = in;
             mStart = start;
+            mLength = length;
         }
 
         @Override
         Bitmap decode(BitmapFactory.Options opts) throws IOException {
-            return BitmapFactory.decodeFileDescriptor(rewind().getFD(), null, opts);
+            return BitmapFactory.decodeFileDescriptor(mIn.getFD(), mStart, mLength, opts);
         }
 
         @Override
-        FileInputStream rewind() throws IOException {
+        InputStream rewind() throws IOException {
             mIn.getChannel().position(mStart);
-            return mIn;
+            return mLength < 0 ? mIn : limit(mIn, mLength);
+        }
+
+        @Override
+        long openAnimated(int[] info) throws IOException {
+            return AnimatedImageDrawable.openHandle(mIn.getFD(), mStart, mLength, info);
         }
 
         @Override
         public void close() throws IOException {
-            mIn.close();
+            mOwner.close();
         }
     }
 
-    /** An {@code AssetInputStream}, marked at the image's start and read through one buffer. */
-    private static final class Asset extends Input {
-        private final InputStream mIn;
-        private final byte[] mStorage = new byte[16 * 1024];
+    /** The first {@code length} bytes of {@code in}. */
+    private static InputStream limit(InputStream in, long length) {
+        return new java.io.FilterInputStream(in) {
+            private long mLeft = length;
 
-        Asset(InputStream in) {
+            @Override
+            public int read() throws IOException {
+                int b = mLeft > 0 ? super.read() : -1;
+                if (b >= 0) {
+                    mLeft--;
+                }
+                return b;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                if (mLeft <= 0) {
+                    return len == 0 ? 0 : -1;
+                }
+                int n = super.read(b, off, (int) Math.min(len, mLeft));
+                if (n > 0) {
+                    mLeft -= n;
+                }
+                return n;
+            }
+
+            @Override
+            public long skip(long n) throws IOException {
+                long k = super.skip(Math.min(n, mLeft));
+                mLeft -= k;
+                return k;
+            }
+        };
+    }
+
+    /**
+     * An {@code AssetInputStream}, marked at the image's start and decoded from its native
+     * asset.
+     */
+    private static final class Asset extends Input {
+        private final AssetManager.AssetInputStream mIn;
+
+        Asset(AssetManager.AssetInputStream in) {
             mIn = in;
             in.mark(Integer.MAX_VALUE);
         }
 
         @Override
         Bitmap decode(BitmapFactory.Options opts) throws IOException {
-            opts.inTempStorage = mStorage;
             return BitmapFactory.decodeStream(rewind(), null, opts);
         }
 
@@ -215,6 +264,12 @@ public final class ImageDecoder implements AutoCloseable {
         InputStream rewind() throws IOException {
             mIn.reset();
             return mIn;
+        }
+
+        @Override
+        long openAnimated(int[] info) throws IOException {
+            rewind();
+            return AnimatedImageDrawable.openHandle(mIn, info);
         }
 
         @Override
@@ -363,7 +418,16 @@ public final class ImageDecoder implements AutoCloseable {
             if (fd == null) {
                 throw new FileNotFoundException();
             }
-            // A descriptor with a declared length gives a bounded stream, which is read whole.
+            if (fd.getDeclaredLength() >= 0) {
+                // Its range, decoded from the descriptor (a pipe's bounded stream is read whole).
+                FileInputStream in = new FileInputStream(fd.getFileDescriptor());
+                try {
+                    in.getChannel().position();
+                    return new Fd(fd, in, fd.getStartOffset(), fd.getDeclaredLength());
+                } catch (IOException e) {
+                    // Not seekable.
+                }
+            }
             return Input.of(fd.createInputStream());
         }
     }
@@ -430,8 +494,8 @@ public final class ImageDecoder implements AutoCloseable {
     }
 
     private final Source mSource;
-    /** The opened source; becomes its {@link Bytes} once an animated image needs them. */
-    private Input mInput;
+    /** The opened source. */
+    private final Input mInput;
     private final int mWidth;
     private final int mHeight;
     private final String mMimeType;
@@ -687,8 +751,8 @@ public final class ImageDecoder implements AutoCloseable {
             boolean animated = false;
             if (mayAnimate()) {
                 try {
-                    Bytes b = bytes();
-                    animated = AnimatedImageDrawable.isAnimated(b.mData, b.mOffset, b.mLength);
+                    int[] info = new int[5];
+                    animated = AnimatedImageDrawable.isAnimated(mInput.openAnimated(info), info);
                 } catch (IOException e) {
                     // Not animated as far as can be told; the decode reports the error.
                 }
@@ -696,19 +760,6 @@ public final class ImageDecoder implements AutoCloseable {
             mAnimated = animated;
         }
         return mAnimated;
-    }
-
-    /**
-     * The source's bytes, which {@link AnimatedImageDrawable} needs: read once, and the
-     * decoder's input from then on.
-     */
-    private Bytes bytes() throws IOException {
-        Bytes b = mInput.bytes();
-        if (b != mInput) {
-            mInput.close();
-            mInput = b;
-        }
-        return b;
     }
 
     private boolean mayAnimate() {
@@ -752,9 +803,9 @@ public final class ImageDecoder implements AutoCloseable {
                             post.beginRecording(decoder.mDesiredWidth, decoder.mDesiredHeight));
                     post.endRecording();
                 }
-                Bytes b = decoder.bytes();
-                AnimatedImageDrawable d = AnimatedImageDrawable.open(b.mData, b.mOffset,
-                        b.mLength, decoder.mDesiredWidth,
+                int[] info = new int[5];
+                AnimatedImageDrawable d = AnimatedImageDrawable.open(
+                        decoder.mInput.openAnimated(info), info, decoder.mDesiredWidth,
                         decoder.mDesiredHeight, decoder.mCropRect, post, srcDensity,
                         src.computeDstDensity());
                 if (d != null) {

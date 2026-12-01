@@ -9,16 +9,26 @@
 //! starting from the one already in the bitmap when the chain reaches it, so playing in order
 //! decodes each frame once and memory stays at one frame plus the encoded data. Replay
 //! snapshots the bitmap once per new frame, like any mutated bitmap.
+//!
+//! The drawable's codec never reads its source through a Java array: a stored asset is read
+//! where it is, in the mapped APK; a file (or a range of one) is read once into native memory,
+//! as is a deflated asset. Skia's GIF codec counts frames only on a stream with a position and
+//! a length, which a Rust stream can't be, so a file is not streamed (AOSP's `SkFILEStream`);
+//! nor is it mapped, as a file truncated while mapped would fault (SIGBUS) where Android reads.
 
+use std::ops::Range;
 use std::ptr::null_mut;
 
 use jni::JNIEnv;
-use jni::objects::{JByteArray, JClass, JIntArray};
+use jni::objects::{JByteArray, JClass, JIntArray, JObject};
 use jni::sys::{jboolean, jint, jintArray, jlong, jlongArray};
 use skia_safe::codec::{Options, Result as CodecResult};
 use skia_safe::{AlphaType, Bitmap, Codec, Color, Data, ImageInfo};
 
 use super::bitmap;
+use super::source;
+use crate::natives::mapping::Mapped;
+use crate::natives::resources::asset_stream;
 
 /// `Movie.nDecode(data, offset, length, info)`: `[handles of n frames, n durations in ms]`,
 /// with `info = [width, height, opaque]`; null if `data` is no image Skia decodes.
@@ -155,18 +165,72 @@ pub(super) extern "system" fn open<'l>(
     let Some(bytes) = read(&env, &data, offset, length) else {
         return 0;
     };
-    let Some(mut codec) =
-        Codec::from_data_with_decoders(Data::new_copy(&bytes), &bitmap::decoders())
-    else {
+    let codec = Codec::from_data_with_decoders(Data::new_copy(&bytes), &bitmap::decoders());
+    drop(bytes);
+    codec.map_or(0, |codec| into_handle(&env, codec, &info))
+}
+
+/// `AnimatedImageDrawable.nOpenFd(fd, offset, length, info)`: [`open`] of `fd`'s bytes
+/// `[offset, offset + length)` (to its end for a negative `length`), read into native memory
+/// without moving its offset ([`source::read_range`]). 0 with an `IOException` pending on a
+/// read error.
+pub(super) extern "system" fn open_fd<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    fd: JObject<'l>,
+    offset: jlong,
+    length: jlong,
+    info: JIntArray<'l>,
+) -> jlong {
+    let Some(bytes) = source::read_range(&mut env, &fd, offset.max(0), length) else {
         return 0;
     };
-    drop(bytes);
+    Codec::from_data_with_decoders(Data::new_with_owner(bytes), &bitmap::decoders())
+        .map_or(0, |codec| into_handle(&env, codec, &info))
+}
+
+/// `AnimatedImageDrawable.nOpenAsset(asset, info)`: [`open`] of the rest of the
+/// `AssetInputStream` whose native asset is `asset` (Java holds the stream's lock and passes
+/// a live handle). A stored entry is read from the mapped APK, a deflated one inflated into
+/// native memory. 0 with an `IOException` pending on a read error.
+pub(super) extern "system" fn open_asset<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    asset: jlong,
+    info: JIntArray<'l>,
+) -> jlong {
+    // SAFETY: Java passes its stream's live handle and holds the stream's lock.
+    let stream = unsafe { asset_stream::stream(asset) };
+    let data = match stream.stored() {
+        Some((map, range)) => Data::new_with_owner(Stored(map, range)),
+        None => match source::read_asset(&mut env, stream) {
+            Some(bytes) => Data::new_with_owner(bytes),
+            None => return 0,
+        },
+    };
+    Codec::from_data_with_decoders(data, &bitmap::decoders())
+        .map_or(0, |codec| into_handle(&env, codec, &info))
+}
+
+/// Bytes of a mapped APK, kept mapped while Skia holds them.
+struct Stored(Mapped, Range<usize>);
+
+impl AsRef<[u8]> for Stored {
+    fn as_ref(&self) -> &[u8] {
+        &self.0.as_ref()[self.1.clone()]
+    }
+}
+
+/// The handle of an [`Animated`] over `codec`, its image's info written to `info` as [`open`]
+/// describes.
+fn into_handle(env: &JNIEnv, codec: Codec<'static>, info: &JIntArray) -> jlong {
     let opaque = codec.info().alpha_type() == AlphaType::Opaque;
     let image = ImageInfo::new_n32(codec.dimensions(), AlphaType::Premul, None);
+    let mut codec = codec;
     let frames = codec.get_frame_count().max(1) as jint;
     let repeat = codec.get_repetition_count().map_or(-1, |n| n as jint);
     let _ = env.set_int_array_region(
-        &info,
+        info,
         0,
         &[
             image.width(),
