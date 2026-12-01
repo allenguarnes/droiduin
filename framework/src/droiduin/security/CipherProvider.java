@@ -19,58 +19,80 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.IvParameterSpec;
 
 /**
- * The default {@code AES/GCM/NoPadding} cipher (and {@code AES_128}, {@code AES_256}): the
- * JDK's, which also takes its nonce as an {@link IvParameterSpec}, as Android's Conscrypt
- * does (with a 128-bit tag). The JDK's refuses anything but a {@link GCMParameterSpec}
- * ("AlgorithmParameterSpec not of GCMParameterSpec"), and apps written for Android pass
- * the plain IV (microG encrypts its proof-of-origin tokens that way). Listed before SunJCE, so
- * {@code Cipher.getInstance("AES/GCM/NoPadding")} resolves to it.
+ * Ciphers Android's Conscrypt offers under names or parameters the JDK's refuse, each over the
+ * JDK's own cipher. Listed before SunJCE, so {@code Cipher.getInstance} resolves these names to
+ * it.
  *
- * <p>Reference: Conscrypt {@code OpenSSLAeadCipher.engineInitInternal} @ android-15.0.0_r36.
+ * <ul>
+ *   <li>{@code AES/GCM/NoPadding} (and {@code AES_128}, {@code AES_256}) also takes its nonce
+ *       as an {@link IvParameterSpec}, as Conscrypt does (with a 128-bit tag). The JDK's
+ *       refuses anything but a {@link GCMParameterSpec} ("AlgorithmParameterSpec not of
+ *       GCMParameterSpec"), and apps written for Android pass the plain IV (microG encrypts
+ *       its proof-of-origin tokens that way).
+ *   <li>{@code PKCS7Padding} is Conscrypt's alias of {@code PKCS5Padding} for AES (ECB, CBC)
+ *       and DESede (CBC), which the JDK does not know (game SDKs decrypt their settings with
+ *       {@code AES/ECB/PKCS7Padding}).
+ * </ul>
+ *
+ * <p>Reference: Conscrypt {@code OpenSSLAeadCipher.engineInitInternal} and
+ * {@code OpenSSLProvider} (the {@code PKCS7Padding} aliases) @ android-15.0.0_r36.
  */
-public final class GcmProvider extends Provider {
+public final class CipherProvider extends Provider {
     /** Conscrypt's tag length for a nonce given without one. */
     private static final int DEFAULT_TAG_BITS = 128;
 
     /** Made by the JDK's provider list ({@code META-INF/droiduin/java.security}). */
     @droiduin.Internal
-    public GcmProvider() {
-        super("DroiduinGcm", "1.0", "AES-GCM taking an IvParameterSpec, as Android's");
+    public CipherProvider() {
+        super("DroiduinCiphers", "1.0", "Ciphers under Android's names and parameters");
         for (String transformation : new String[] {
                 "AES/GCM/NoPadding", "AES_128/GCM/NoPadding", "AES_256/GCM/NoPadding"}) {
-            putService(new Service(this, "Cipher", transformation, Spi.class.getName(), null,
-                    null) {
-                @Override
-                public Object newInstance(Object constructorParameter)
-                        throws NoSuchAlgorithmException {
-                    return new Spi(transformation);
-                }
-            });
+            cipher(transformation, transformation);
         }
+        for (String alg : new String[] {"AES/ECB/", "AES/CBC/", "DESEDE/CBC/"}) {
+            cipher(alg + "PKCS7Padding", alg + "PKCS5Padding");
+        }
+    }
+
+    /** Cipher {@code transformation}, over the JDK's {@code jdkTransformation}. */
+    private void cipher(String transformation, String jdkTransformation) {
+        putService(new Service(this, "Cipher", transformation, Spi.class.getName(), null, null) {
+            @Override
+            public Object newInstance(Object constructorParameter)
+                    throws NoSuchAlgorithmException {
+                return new Spi(transformation, jdkTransformation);
+            }
+        });
     }
 
     private static final class Spi extends CipherSpi {
         private final Cipher jdk;
+        /** The transformation's mode and padding, as asked for. */
+        private final String mode;
+        private final String padding;
 
-        Spi(String transformation) throws NoSuchAlgorithmException {
+        Spi(String transformation, String jdkTransformation) throws NoSuchAlgorithmException {
             try {
-                jdk = Cipher.getInstance(transformation, "SunJCE");
+                jdk = Cipher.getInstance(jdkTransformation, "SunJCE");
             } catch (NoSuchProviderException | NoSuchPaddingException e) {
                 throw new NoSuchAlgorithmException(transformation, e);
             }
+            String[] parts = transformation.split("/");
+            mode = parts[1];
+            padding = parts[2];
         }
 
         // The service is the whole transformation: the mode and padding are never set apart.
         @Override
         protected void engineSetMode(String mode) throws NoSuchAlgorithmException {
-            if (!"GCM".equalsIgnoreCase(mode)) {
+            if (!this.mode.equalsIgnoreCase(mode)) {
                 throw new NoSuchAlgorithmException(mode);
             }
         }
 
         @Override
         protected void engineSetPadding(String padding) throws NoSuchPaddingException {
-            if (!"NoPadding".equalsIgnoreCase(padding)) {
+            if (!this.padding.equalsIgnoreCase(padding)) {
                 throw new NoSuchPaddingException(padding);
             }
         }
@@ -114,7 +136,7 @@ public final class GcmProvider extends Provider {
         protected void engineInit(int opmode, Key key, AlgorithmParameterSpec params,
                 SecureRandom random) throws InvalidKeyException,
                 InvalidAlgorithmParameterException {
-            if (params instanceof IvParameterSpec iv) {
+            if (params instanceof IvParameterSpec iv && mode.equals("GCM")) {
                 params = new GCMParameterSpec(DEFAULT_TAG_BITS, iv.getIV());
             }
             jdk.init(opmode, key, params, random);

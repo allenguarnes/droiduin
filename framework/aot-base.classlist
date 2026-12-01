@@ -1313,9 +1313,9 @@ droiduin/runtime/SaxParserFactory
 droiduin/security/CaStoreProvider
 droiduin/security/CaStoreProvider$1
 droiduin/security/CaStoreProvider$Spi
-droiduin/security/GcmProvider
-droiduin/security/GcmProvider$1
-droiduin/security/GcmProvider$Spi
+droiduin/security/CipherProvider
+droiduin/security/CipherProvider$1
+droiduin/security/CipherProvider$Spi
 droiduin/security/Keystore
 droiduin/security/KeystoreProvider
 droiduin/security/KeystoreProvider$1

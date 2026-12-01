@@ -1,9 +1,9 @@
 # Droiduin's security providers in the JDK's provider list, appended to the JDK's
 # conf/security/java.security (droiduin.app.Launcher names this file in the
 # java.security.properties system property; a thread of its own then makes every provider,
-# and a lookup before that makes those it reaches). GcmProvider and TrustProvider come before
-# SunJSSE and SunJCE, to take AES/GCM/NoPadding and PKIX; after SUN, SunRsaSign and SunEC
-# (which offer neither), so the lookups those three answer (SecureRandom, digests,
+# and a lookup before that makes those it reaches). CipherProvider and TrustProvider come
+# before SunJSSE and SunJCE, to take AES/GCM/NoPadding, the PKCS7Padding ciphers and PKIX;
+# after SUN, SunRsaSign and SunEC (which offer neither), so the lookups those three answer (SecureRandom, digests,
 # signatures) never wait for ours: the JDK makes a provider it doesn't know by name through a
 # ServiceLoader that makes every module's provider first. AndroidOpenSSL (the platform TLS
 # provider Android registers, over SunJSSE; it offers only SSLContext) comes before SunJSSE
@@ -19,7 +19,7 @@ security.provider.1=SUN
 security.provider.2=SunRsaSign
 security.provider.3=SunEC
 security.provider.4=android.security.net.config.NetworkSecurityConfigProvider
-security.provider.5=droiduin.security.GcmProvider
+security.provider.5=droiduin.security.CipherProvider
 security.provider.6=droiduin.security.TrustProvider
 security.provider.7=com.android.org.conscrypt.OpenSSLProvider
 security.provider.8=SunJSSE

@@ -3,6 +3,7 @@ package dalvik.system;
 import java.io.File;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -56,21 +57,30 @@ final class DexPathList {
     }
 
     /**
-     * Elements for dex bytes {@code dexFiles}, one each; dex that fails goes to
-     * {@code suppressedExceptions}. App protectors call it (through JNI) to add dex they
-     * decrypt to the app's loader, as {@code InMemoryDexClassLoader} does on Android.
+     * Elements for dex bytes {@code dexFiles}, one each, translated together (classes of one
+     * may extend another's) with the context loader as parent. If translation fails, there
+     * are none and the error goes to {@code suppressedExceptions}. App protectors call it
+     * (through JNI) to add dex they decrypt to the app's loader.
      */
     private static Element[] makeInMemoryDexElements(ByteBuffer[] dexFiles,
             List<IOException> suppressedExceptions) {
-        ArrayList<Element> elements = new ArrayList<>(dexFiles.length);
-        for (ByteBuffer buf : dexFiles) {
-            try {
-                elements.add(new Element(new DexFile(buf, null)));
-            } catch (IOException e) {
-                suppressedExceptions.add(e);
-            }
+        ClassLoader parent = Thread.currentThread().getContextClassLoader();
+        File jar;
+        ClassJar classes;
+        try {
+            jar = DexTranslator.translate(null, BaseDexClassLoader.bytes(dexFiles),
+                    parent != null ? parent : BaseDexClassLoader.BOOT);
+            classes = new ClassJar(jar, false);
+        } catch (IOException e) {
+            suppressedExceptions.add(e);
+            return new Element[0];
         }
-        return elements.toArray(new Element[0]);
+        ProtectionDomain domain = BaseDexClassLoader.domain(jar);
+        Element[] elements = new Element[dexFiles.length];
+        for (int i = 0; i < elements.length; i++) {
+            elements[i] = new Element(new DexFile(null, i, classes, jar, domain));
+        }
+        return elements;
     }
 
     /** Class {@code name} (binary) from the first element that has it, or null. */
