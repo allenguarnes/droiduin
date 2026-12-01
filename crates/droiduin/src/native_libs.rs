@@ -204,6 +204,31 @@ impl NativeLibs {
         .into())
     }
 
+    /// What an install with ARM translation usable or not (`bridge`) runs the app's native
+    /// code as: `None` without native code, else the [`Plan`] that
+    /// `crate::install::extract_native_libs` takes; an error when the install is refused
+    /// ([`NativeLibs::check_matching`], [`NativeLibs::check_complete`]).
+    pub(crate) fn plan(&self, bridge: bool) -> Result<Option<Plan>> {
+        self.check_matching(bridge)?;
+        self.check_complete(bridge)?;
+        if self.abis.is_empty() {
+            return Ok(None);
+        }
+        let arm_abi = crate::arm64_bridge::ABI;
+        let none = BTreeSet::new();
+        let ours = self.abis.get(ABI).unwrap_or(&none);
+        match self.abis.get(arm_abi) {
+            // As the install: the arm64 libraries count only when ours lack some.
+            Some(arm) if bridge && ABI != arm_abi && !arm.is_subset(ours) => {
+                plan(ours, arm, &mut |abi, file| {
+                    read_library(&self.apks, abi, file)
+                })
+                .map(Some)
+            }
+            _ => Ok(Some(Plan::Native)),
+        }
+    }
+
     /// `inspect`'s lines: `native-libs <abi> <file>...` per ABI, `native-loads <file>...`
     /// when the code was looked at, and `native-missing <file>...` (see
     /// [`NativeLibs::check_complete`], which `bridge` is for).
@@ -522,6 +547,26 @@ mod tests {
         );
         assert!(optional.check_complete(false).is_ok());
         assert!(!optional.describe(false).contains("native-missing"));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_install_plan_follows_the_refusals() {
+        let (x, a) = ("x86_64", "arm64-v8a");
+        let plan_of = |l: &NativeLibs, bridge| l.plan(bridge).map_err(|e| e.to_string());
+        assert_eq!(plan_of(&libs(&[], None), false), Ok(None));
+        let native = libs(&[(x, &["liba.so"]), (a, &["liba.so"])], None);
+        assert_eq!(plan_of(&native, true), Ok(Some(Plan::Native)));
+        // ARM only: translated, or refused while translation is off.
+        let arm = libs(&[(a, &["liba.so"])], None);
+        assert_eq!(plan_of(&arm, true), Ok(Some(Plan::Bridged)));
+        assert!(plan_of(&arm, false).is_err());
+        // 32-bit ARM only: refused either way.
+        let v7 = libs(&[("armeabi-v7a", &["liba.so"])], None);
+        assert!(plan_of(&v7, true).is_err() && plan_of(&v7, false).is_err());
+        // Other ABIs beside ours don't count.
+        let x86 = libs(&[("x86", &["liba.so", "libb.so"]), (x, &["liba.so"])], None);
+        assert_eq!(plan_of(&x86, false), Ok(Some(Plan::Native)));
     }
 
     /// [`plan`] over libraries given as (ABI, file, needed, jni).

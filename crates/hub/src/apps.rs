@@ -6,6 +6,10 @@
 //! (launch, uninstall, install, verify-links, clear-data); their progress shows in an output
 //! card. The list reloads when `packages.list` changes.
 //!
+//! An app's page says what its native code runs as (`native_code`, from what its install
+//! recorded, read with the list); an app that runs translated ARM code has an ARM badge in the
+//! list and the grid, and on its page.
+//!
 //! Each app shows whether it runs (`running`): its Launch button reads "Launching…" until
 //! its window is up, then "Show" (a launch of a running app brings it forward); a badge on its
 //! icon in the list and the grid (a tag on its page) says Running or Crashed, and a crashed
@@ -25,7 +29,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io::{BufRead as _, BufReader},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -56,6 +60,7 @@ use gpui_kit_assets::IconName as Lucide;
 
 use prefix::{
     Prefix, microg,
+    native_code::NativeCode,
     packages::{self, Package},
 };
 
@@ -123,6 +128,8 @@ pub struct AppsPage {
     prefix: Prefix,
     prefs: Entity<Prefs>,
     packages: Vec<Package>,
+    /// What each package's native code runs as, read when the list is.
+    native: HashMap<String, NativeCode>,
     /// The app whose page is open (the list when none), its last real accesses and the
     /// languages it supports.
     selected: Option<String>,
@@ -232,6 +239,7 @@ impl AppsPage {
         runs.refresh(packages.iter().map(|p| p.name.as_str()));
         AppsPage {
             runs,
+            native: native_code(&prefix, &packages),
             packages,
             prefs,
             selected: None,
@@ -438,6 +446,7 @@ impl AppsPage {
 
     fn set_packages(&mut self, packages: Vec<Package>, cx: &mut Context<Self>) {
         eprintln!("hub: packages.list reloaded ({} apps)", packages.len());
+        self.native = native_code(&self.prefix, &packages);
         self.packages = packages;
         if let Some(package) = self.selected.clone() {
             self.read_links(&package);
@@ -633,10 +642,11 @@ impl AppsPage {
         };
         match &state {
             install_prompt::State::Ready(info) => eprintln!(
-                "hub: install prompt: {} {} {:?}{}",
+                "hub: install prompt: {} {} {:?}, native code {:?}{}",
                 info.package,
                 info.version_name,
                 info.change(),
+                info.native_code,
                 info.refused
                     .as_ref()
                     .map_or(String::new(), |r| format!(", refused: {r}"))
@@ -884,6 +894,14 @@ impl AppsPage {
             })
     }
 
+    /// What `p`'s native code runs as, as its install recorded.
+    fn native_code(&self, p: &Package) -> NativeCode {
+        self.native
+            .get(&p.name)
+            .copied()
+            .unwrap_or(NativeCode::None)
+    }
+
     /// The tag after an app's name on its page: Running or Crashed.
     fn state_tag(&self, p: &Package) -> Option<Tag> {
         match self.runs.state(&p.name) {
@@ -958,7 +976,8 @@ impl AppsPage {
                             .when(*kind != Kind::App && component(p).is_none(), |d| {
                                 d.child(add_on_tag())
                             })
-                            .when(component(p).is_some(), |d| d.child(component_tag())),
+                            .when(component(p).is_some(), |d| d.child(component_tag()))
+                            .children(crate::native_code::tag(self.native_code(p))),
                     )
                     .child(ui::muted(details(p, kind), cx).truncate()),
             )
@@ -1009,6 +1028,11 @@ impl AppsPage {
             .bg(theme.background)
             .hover(|d| d.bg(theme.list_hover))
             .on_click(cx.listener(move |this, _, _, cx| this.open(&open, cx)))
+            .relative()
+            .children(
+                crate::native_code::tag(self.native_code(p))
+                    .map(|tag| div().absolute().top_2().right_2().child(tag)),
+            )
             .child(div().pb_1().child(self.state_icon(p, 48., cx)))
             .child(
                 div()
@@ -1218,6 +1242,9 @@ impl AppsPage {
             page.tag(add_on_tag())
         })
         .when(component(p).is_some(), |page| page.tag(component_tag()))
+        .when_some(crate::native_code::tag(self.native_code(p)), |page, tag| {
+            page.tag(tag)
+        })
         .when_some(self.state_tag(p), |page, tag| page.tag(tag))
         .description(details(p, &kind))
         .when(!add_on, |page| {
@@ -1316,6 +1343,7 @@ impl AppsPage {
             )
             .child(
                 Card::new()
+                    .child(crate::native_code::row(self.native_code(p)))
                     .child(
                         Row::new("Clear data")
                             .description("Deletes the app's files, databases and settings.")
@@ -1693,6 +1721,18 @@ fn read(list: &Path) -> Vec<Package> {
     });
     all.retain(|p| !prefix::preinstalled::is(&p.name, p.installer.as_deref()));
     all
+}
+
+/// What each of `packages`' native code runs as (`NativeCode::installed`).
+fn native_code(prefix: &Prefix, packages: &[Package]) -> HashMap<String, NativeCode> {
+    (packages.iter())
+        .map(|p| {
+            (
+                p.name.clone(),
+                NativeCode::installed(&prefix.app_dir(&p.name)),
+            )
+        })
+        .collect()
 }
 
 /// The line under an app's name: package name, version, and for an add-on the app that

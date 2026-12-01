@@ -2,8 +2,9 @@
 //! `droiduin-hub --install APK`, or "Install APK…") is shown before anything is installed, as
 //! Android's package installer asks first. `droiduin inspect` reads it (installing and
 //! translating nothing): the app's icon, label, package and version, whether it installs new,
-//! updates, reinstalls or downgrades the installed version, the permissions it declares and
-//! the file it came from. Install (or Update, …) runs `droiduin install` with the Apps page's
+//! updates, reinstalls or downgrades the installed version, what its native code would run as
+//! (`native_code`: for a bundle, the splits chosen for this PC), the permissions it declares
+//! and the file it came from. Install (or Update, …) runs `droiduin install` with the Apps page's
 //! progress card; Cancel or Esc drops it. A file that installing would refuse (a reserved
 //! package; native code for other ABIs only, or incomplete for this PC: it needs ARM
 //! translation) or can't be read says why, with only Cancel.
@@ -27,6 +28,7 @@ use std::{
 
 use crate::{
     apps::AppsPage,
+    native_code::Planned,
     paths,
     ui::{self, AppIcon, Card, CollapsedSection, Page, Row},
 };
@@ -81,6 +83,8 @@ pub struct Info {
     /// The installed package has other signers.
     pub signers_differ: bool,
     pub icon: Option<PathBuf>,
+    /// What the app's native code would run as.
+    pub native_code: Option<Planned>,
 }
 
 /// The APK's signature, as `droiduin inspect` checked it.
@@ -147,6 +151,7 @@ impl Info {
                 }
                 "signers-differ" => info.signers_differ = value == "yes",
                 "icon" => info.icon = Some(PathBuf::from(value)),
+                "native-code" => info.native_code = Planned::parse(value),
                 _ => {}
             }
         }
@@ -453,6 +458,7 @@ pub fn page(prompt: &Prompt, cx: &mut Context<AppsPage>) -> Page {
                     true => "An app, with an entry in your app menu.",
                     false => "An add-on: no menu entry; another app uses it.",
                 }))
+                .children(info.native_code.map(Planned::row))
                 .child(Row::new("File").description(paths::tilde(&prompt.apk))),
         )
         .map(|page| match permissions.len() > PERMISSIONS_SHOWN {
@@ -564,7 +570,8 @@ mod tests {
         let info = Info::parse(
             "package com.example.hello\nversion-code 3\nversion-name 2.0 beta\nlabel Hello \
              World\nlaunchable yes\npermission android.permission.CAMERA\npermission \
-             com.example.X\ninstalled-version-code 2\ninstalled-version-name 1.9\nicon /t/i\n",
+             com.example.X\ninstalled-version-code 2\ninstalled-version-name 1.9\nicon /t/i\nnative-code \
+             arm64-v8a\n",
         );
         assert_eq!(
             info,
@@ -580,6 +587,7 @@ mod tests {
                 signature: Signature::Verified,
                 signers_differ: false,
                 icon: Some("/t/i".into()),
+                native_code: Some(Planned::Runs(prefix::native_code::NativeCode::Bridged)),
             }
         );
         assert_eq!(info.change(), Change::Update);
