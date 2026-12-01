@@ -1,10 +1,11 @@
 //! The Networking page: the network Droiduin apps see ([`status`]: the computer's
-//! connection and the running Android VPN, refreshed every [`REFRESH`] while the page
-//! shows), each app's network access, the IP block rules for every app and for one app
+//! connection and the running Android VPN, read again when [`watch`] sees a change while
+//! the page shows), each app's network access, the IP block rules for every app and for one app
 //! (`settings::firewall`), and the DNS settings ([`dns`]: Private DNS, custom servers,
 //! blocked domains and blocklist subscriptions, [`blocklists`]) and the proxies ([`proxy`]:
 //! Android's HTTP proxy, Droiduin's SOCKS5 proxy), and the network activity log
-//! ([`activity`]: off by default, per app or for all apps). Settings go to `permissions.toml` through [`Prefs`], and each
+//! ([`activity`]: off by default, per app or for all apps; its "Last …" times redrawn every
+//! [`TICK`] while the page shows them). Settings go to `permissions.toml` through [`Prefs`], and each
 //! running app's network broker applies them at once: rules to its next connection or
 //! unconnected UDP send, access taken away by stopping the app (Android stops an app whose
 //! runtime permission is revoked; GrapheneOS's Network permission is one), access given
@@ -20,6 +21,7 @@ mod blocklists;
 mod dns;
 mod proxy;
 pub mod status;
+mod watch;
 
 use std::{collections::HashMap, time::Duration};
 
@@ -50,8 +52,8 @@ use crate::{
     ui::{self, AppIcon, Card, Page, Row},
 };
 
-/// How often the status is read again while the page shows.
-const REFRESH: Duration = Duration::from_secs(2);
+/// How often the activity's times ("5 min ago") are redrawn while the page shows them.
+const TICK: Duration = Duration::from_secs(60);
 
 /// The permission whose effect the access switch is.
 const INTERNET: &str = "android.permission.INTERNET";
@@ -162,7 +164,11 @@ pub struct NetworkingPage {
     /// read once per install.
     declared: HashMap<(String, u64), bool>,
     shown: bool,
-    polling: bool,
+    /// [`watch`] runs (from the first show on).
+    watching: bool,
+    /// The activity's times are redrawn (the loop ends at its next turn once they aren't
+    /// shown).
+    ticking: bool,
     rule: Entity<InputState>,
     /// The rule's scope: 0 every app, else the app at `apps[i - 1]`.
     scope: usize,
@@ -224,7 +230,8 @@ impl NetworkingPage {
             apps: Vec::new(),
             declared: HashMap::new(),
             shown: false,
-            polling: false,
+            watching: false,
+            ticking: false,
             rule,
             scope: 0,
             rule_error: None,
@@ -241,7 +248,8 @@ impl NetworkingPage {
         &self.toc
     }
 
-    /// The page shows or not: while it shows, the status is read every [`REFRESH`].
+    /// The page shows or not: while it shows, what it reads is read again when [`watch`]
+    /// sees a change.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
         if self.shown == shown {
             return;
@@ -251,19 +259,44 @@ impl NetworkingPage {
             return;
         }
         self.refresh(cx);
-        if self.polling {
+        self.tick(cx);
+        if self.watching {
             return;
         }
-        self.polling = true;
+        self.watching = true;
+        let changes = watch::start(&self.prefix.root);
         cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(REFRESH).await;
-                let go_on = this.update(cx, |p, cx| {
-                    p.polling = p.shown;
+            while changes.recv().await.is_ok() {
+                let alive = this.update(cx, |p, cx| {
                     if p.shown {
                         p.refresh(cx);
                     }
-                    p.shown
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Redraws the activity's times every [`TICK`] while the page shows any (reading the
+    /// logs again too: entries older than they keep drop out).
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.ticking || !self.shown || !self.activity.shows_times() {
+            return;
+        }
+        self.ticking = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let go_on = this.update(cx, |p, cx| {
+                    p.ticking = p.shown && p.activity.shows_times();
+                    if p.ticking {
+                        p.refresh(cx);
+                        cx.notify();
+                    }
+                    p.ticking
                 });
                 if !matches!(go_on, Ok(true)) {
                     break;
@@ -295,6 +328,7 @@ impl NetworkingPage {
                     changed = true;
                 }
                 if changed {
+                    p.tick(cx);
                     cx.notify();
                 }
             });
