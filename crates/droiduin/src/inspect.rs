@@ -13,6 +13,11 @@
 //!   `install --allow-missing-native` overrides that from a terminal, the hub doesn't);
 //! - the native libraries per ABI, and what this device's lack (`NativeLibs::describe`):
 //!   `native-libs <abi> <file>...`, `native-loads <file>...`, `native-missing <file>...`;
+//! - `native-code <how>`: what the install would run the app's native code as
+//!   (`NativeLibs::plan`, the decision `install` makes): `none`, `x86_64` (this device's ABI),
+//!   `arm64-v8a` (all through ARM translation), `hybrid` (this device's with some arm64-v8a
+//!   libraries translated), or `needs-arm-translation` when it is refused only because ARM
+//!   translation is off (with a `refused` line); no line when it is refused otherwise;
 //! - `signature unsigned` when the APKs are unsigned (they install, but nothing proves who
 //!   made them), or `signature broken <file>: <why>` when one's signatures don't verify
 //!   (`signers::Broken`): it installs only as unsigned (`install --as-unsigned`), and every
@@ -38,7 +43,7 @@ use crate::{
     icons::legacy_icon,
     install::{Incoming, strip_in_place},
     manifest::string_resolver,
-    native_libs::NativeLibs,
+    native_libs::{NativeLibs, Plan},
     signers::{self, check_reserved, check_same_signers, signers_text},
 };
 
@@ -106,9 +111,19 @@ pub fn run(args: &[String]) -> Result<()> {
     let natives = NativeLibs::read(&set, other_abis)?;
     let bridge = crate::arm64_bridge::installed().is_some();
     out.push_str(&natives.describe(bridge));
-    let refused = check_reserved(&m.package, None, &set.base)
-        .and_then(|()| natives.check_matching(bridge))
-        .and_then(|()| natives.check_complete(bridge));
+    let plan = natives.plan(bridge);
+    let code = match &plan {
+        Ok(None) => Some("none"),
+        Ok(Some(Plan::Native)) => Some(crate::device::ABI),
+        Ok(Some(Plan::Bridged)) => Some(crate::arm64_bridge::ABI),
+        Ok(Some(Plan::Hybrid(_))) => Some("hybrid"),
+        Err(_) if !bridge && natives.plan(true).is_ok() => Some("needs-arm-translation"),
+        Err(_) => None,
+    };
+    if let Some(code) = code {
+        out.push_str(&format!("native-code {code}\n"));
+    }
+    let refused = check_reserved(&m.package, None, &set.base).and(plan.map(|_| ()));
     if let Err(why) = refused {
         out.push_str(&format!("refused {}\n", why.to_string().replace('\n', " ")));
     }

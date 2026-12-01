@@ -48,6 +48,7 @@ mod install_prompt;
 mod language;
 mod links;
 mod monitor;
+mod native_code;
 mod networking;
 mod open_by_default;
 mod packages;

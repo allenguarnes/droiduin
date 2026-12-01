@@ -161,7 +161,7 @@ run_hub() {
 # 398, About 506). Page content is a
 # column 696 px wide from x=329, controls at its right edge (x≈1008). The first
 # app row is centered at y=240; One (an add-on: no desktop entry in this prefix)
-# has its Uninstall… at (963,433) on its page; the dialog's "Keep app data" is
+# has its Uninstall… at (963,506) on its page; the dialog's "Keep app data" is
 # at (351,151), its Uninstall at (718,192). The wait lets the closed dialog
 # finish fading out (it still takes clicks inside its box meanwhile); the
 # Appearance click then follows the page switch with no wait on purpose. On
@@ -178,7 +178,7 @@ wait 300
 click 600 240
 wait-log "^hub: app page org.example.one"
 wait 500
-click 963 433
+click 963 506
 wait 500
 click 351 151
 click 718 192
@@ -263,6 +263,11 @@ grep -q '^hub: droiduin install: done' "$root/install.log" || {
     grep '^hub:' "$root/install.log" >&2
     exit 1
 }
+# The prompt said what its native code runs as (none: hello is all Java).
+grep -q '^hub: install prompt: com\.example\.hello .*, native code Some(Runs(None))' "$root/install.log" || {
+    echo "FAIL: the install prompt didn't read hello's native code" >&2
+    exit 1
+}
 grep -q '^com\.example\.hello	' "$root/prefix/data/system/packages.list" || {
     echo "FAIL: hello not in packages.list" >&2
     exit 1
@@ -295,7 +300,7 @@ grep -qx 'locales = "de"' "$root/prefix/data/system/permissions.toml" || {
 # (990,454), the Device identity menu button at (916,669), whose menu opens
 # upward to fit, with Samsung Galaxy S24 at (920,646); its only permission (Notifications) has Don't allow at (961,259);
 # answering it drops the "Not asked yet" note, so the kept folder's Remove is
-# clicked scrolled to the page's end, at (971,283). Scrolled to the end again, the collapsed
+# clicked scrolled to the page's end, at (971,210). Scrolled to the end again, the collapsed
 # Advanced section's chevron is at (1012,632); opened and scrolled to the end, its Memory
 # limit menu is at (935,515), 1 GB at (903,576) (the menu opens downward), and its Full
 # logs switch at (989,611). On Privacy, "Ask each time"
@@ -317,7 +322,7 @@ click 961 259
 wait-log "^hub: com.example.hello notifications = deny"
 scroll 600 400 0 30
 wait 500
-click 971 283
+click 971 210
 wait-log "^hub: com.example.hello: removed .*/Kept"
 wait 300
 click 1012 632
@@ -359,8 +364,8 @@ done
 # is at (958,400), and once chosen its ratio menu at (377,528), Cinema at (350,673). At the
 # end again (five ratios), "Restore defaults…" is at (940,244) and the dialog's Restore
 # defaults at (692,212). hello is the only app in the list, at y=240. Its page scrolled to
-# the end shows the Window section's Locked ratio at (958,306), and once it is chosen, the
-# ratio menu under it at (377,306), 16:9 at (350,423).
+# the end shows the Window section's Locked ratio at (958,233), and once it is chosen, the
+# ratio menu under it at (377,233), 16:9 at (350,350).
 cat > "$root/windows.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 500
@@ -415,15 +420,15 @@ wait-log "^hub: app page com.example.hello"
 wait 500
 scroll 600 400 0 30
 wait 500
-click 958 306
+click 958 233
 wait-log "^hub: com.example.hello window = ratio:9:16"
 wait 300
 scroll 600 400 0 30
 wait 500
 screenshot $root/app-window-ratio.png
-click 377 306
+click 377 233
 wait 300
-click 350 423
+click 350 350
 wait-log "^hub: com.example.hello window = ratio:16:9"
 wait 300
 screenshot $root/app-window.png
@@ -798,7 +803,7 @@ else
     echo "skip: ARM translation component run (no zstd)"
 fi
 # Run 5: links. On Link B's page scrolled to its end, examplescheme's Make
-# default is at (955,294); on the Links page, the Default button of the first
+# default is at (955,221); on the Links page, the Default button of the first
 # app's row covers (1003,270), the second's (1003,327).
 links=$root/links
 mkdir -p "$links/prefix/data/system" "$links/xdg/applications" "$links/config"
@@ -817,7 +822,7 @@ wait-log "^hub: app page org.example.linkB"
 wait 500
 scroll 600 400 0 30
 wait 500
-click 955 294
+click 955 221
 wait-log "^hub: links: examplescheme now opened by Some..droiduin-org.example.linkB.desktop"
 click 82 254
 wait-log "^hub: page Links"

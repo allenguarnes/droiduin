@@ -75,7 +75,6 @@ mod guest_elf;
 use std::{
     cell::RefCell,
     ffi::{CStr, CString, c_char, c_void},
-    fs,
     path::{Path, PathBuf},
     ptr,
     sync::{
@@ -93,12 +92,9 @@ pub(crate) const ABI: &str = "arm64-v8a";
 /// Overrides the setting (tests): `0` turns ARM translation off, anything else on.
 const SWITCH: &str = "DROIDUIN_ARM64_BRIDGE";
 
-/// The first line of a library dir's stamp when its libraries are [`ABI`]'s.
-pub(crate) const STAMP: &str = "abi arm64-v8a\n";
-
-/// The first line of a library dir's stamp when it holds the device's libraries and, in
-/// [`HYBRID_DIR`], the [`ABI`] ones the device's set lacks.
-pub(crate) const HYBRID_STAMP: &str = "abi x86_64+arm64-v8a\n";
+/// The first lines of a library dir's stamp when its libraries are [`ABI`]'s, or the device's
+/// with the [`ABI`] ones the device's set lacks in [`HYBRID_DIR`].
+pub(crate) use prefix::native_code::{BRIDGED_STAMP as STAMP, HYBRID_STAMP};
 
 /// Where a hybrid app's arm64 libraries are, in its library dir: Android's name for the
 /// instruction set's library dir.
@@ -164,12 +160,11 @@ pub(crate) struct ForApp {
 /// The installed bridge, when the app at `app_dir` uses it (its library dir's stamp says so).
 /// For any other app this reads its stamp, no more.
 pub(crate) fn for_app(app_dir: &Path) -> Option<ForApp> {
-    let stamp = fs::read_to_string(app_dir.join("lib/.stamp")).ok()?;
-    let whole = stamp.starts_with(STAMP);
-    (whole || stamp.starts_with(HYBRID_STAMP)).then_some(())?;
+    let code = prefix::native_code::NativeCode::installed(app_dir);
+    code.translated().then_some(())?;
     Some(ForApp {
         dir: installed()?,
-        whole,
+        whole: code == prefix::native_code::NativeCode::Bridged,
     })
 }
 
