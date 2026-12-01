@@ -34,6 +34,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, RwLockReadGuard, Weak};
 
 use apk::{Config, ResolvedBag, ResourceTable};
 
+use super::asset_stream::AssetStream;
 use super::palette::{self, Overrides};
 use super::zip_index::{self, ZipIndex};
 
@@ -216,31 +217,31 @@ impl Assets {
         range.rev().map(|i| (i, &*self.apks[i]))
     }
 
-    /// Runs `f` on entry `path` (its uncompressed size and a reader), in the APK
-    /// with `cookie` or the first APK of [`search`](Self::search) that has it.
-    pub fn with_entry<R>(
-        &self,
-        cookie: Option<usize>,
-        path: &str,
-        f: impl FnOnce(u64, &mut dyn Read) -> R,
-    ) -> Result<R, OpenError> {
+    /// Opens entry `path` as a stream, in the APK with `cookie` or the first APK of
+    /// [`search`](Self::search) that has it.
+    pub fn open_stream(&self, cookie: Option<usize>, path: &str) -> Result<AssetStream, OpenError> {
         for (_, apk) in self.search(cookie) {
             let bytes = apk.map.as_ref();
             let Some(entry) = apk.zip.find(bytes, path) else {
                 continue;
             };
-            let mut reader = entry
-                .reader(bytes)
+            let (data, deflated) = entry
+                .contents(bytes)
                 .map_err(|e| OpenError::Io(e.to_string()))?;
-            let r = f(entry.size, &mut reader);
-            apk.read_once(entry.compressed_size());
-            return Ok(r);
+            let map = Mapped(apk.map.0.clone());
+            return Ok(AssetStream::new(
+                map,
+                apk.arsc_range(),
+                data,
+                entry.size,
+                deflated,
+            ));
         }
         Err(OpenError::Missing)
     }
 
     /// The APK path, data offset and length of uncompressed entry `path`
-    /// (searched as [`with_entry`](Self::with_entry)).
+    /// (searched as [`open_stream`](Self::open_stream)).
     pub fn entry_range(
         &self,
         cookie: Option<usize>,

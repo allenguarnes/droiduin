@@ -223,22 +223,29 @@ impl Entry {
         self.compressed
     }
 
-    /// A reader of the entry's uncompressed bytes.
-    pub(super) fn reader<'a>(&self, bytes: &'a [u8]) -> io::Result<EntryReader<'a>> {
+    /// Where the entry's data is in the file, and whether it is deflated (else stored).
+    pub(super) fn contents(&self, bytes: &[u8]) -> io::Result<(Range<usize>, bool)> {
         let data = self
             .data(bytes)
-            .map(|r| &bytes[r])
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad zip local header"))?;
         match (self.method, self.encrypted) {
-            (STORED, false) => Ok(EntryReader::Stored(data)),
-            (DEFLATED, false) => Ok(EntryReader::Deflated(
-                DeflateDecoder::new(data).take(self.size),
-            )),
+            (STORED, false) => Ok((data, false)),
+            (DEFLATED, false) => Ok((data, true)),
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "zip entry encrypted or of an unsupported method",
             )),
         }
+    }
+
+    /// A reader of the entry's uncompressed bytes.
+    pub(super) fn reader<'a>(&self, bytes: &'a [u8]) -> io::Result<EntryReader<'a>> {
+        let (data, deflated) = self.contents(bytes)?;
+        let data = &bytes[data];
+        Ok(match deflated {
+            false => EntryReader::Stored(data),
+            true => EntryReader::Deflated(DeflateDecoder::new(data).take(self.size)),
+        })
     }
 }
 

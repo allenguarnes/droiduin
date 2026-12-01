@@ -392,7 +392,7 @@ public final class AssetManager implements java.lang.AutoCloseable {
     /** Opens {@code assets/<p0>}, from the app APK first. The access mode is a hint only. */
     public java.io.InputStream open(String p0, int p1) throws java.io.IOException {
         java.util.Objects.requireNonNull(p0, "fileName");
-        return new AssetInputStream(nativeOpen(handle(), 0, "assets/" + p0));
+        return new AssetInputStream(nativeOpenAsset(handle(), 0, "assets/" + p0));
     }
     public android.content.res.AssetFileDescriptor openFd(String p0) throws java.io.IOException {
         java.util.Objects.requireNonNull(p0, "fileName");
@@ -412,7 +412,7 @@ public final class AssetManager implements java.lang.AutoCloseable {
      */
     java.io.InputStream openNonAsset(int cookie, String fileName) throws java.io.IOException {
         java.util.Objects.requireNonNull(fileName, "fileName");
-        return new AssetInputStream(nativeOpen(handle(), cookie, fileName));
+        return new AssetInputStream(nativeOpenAsset(handle(), cookie, fileName));
     }
 
     /** A descriptor over the APK file at the data of uncompressed entry {@code path}. */
@@ -436,53 +436,105 @@ public final class AssetManager implements java.lang.AutoCloseable {
         return openXml(cookie, fileName, 0);
     }
 
-    /** An opened asset: its whole content, read once from the APK. */
+    /**
+     * An opened asset, read straight from its entry in the APK (as AOSP: native, so no copy of
+     * the whole asset). Calls on one stream are serialized; after {@link #close} they throw
+     * {@link IllegalStateException}, as AOSP's.
+     */
     public final class AssetInputStream extends java.io.InputStream {
-        private final byte[] mBytes;
-        private int mPos;
-        private int mMark;
+        private long mAssetNativePtr;
+        private final long mLength;
+        private long mMarkPos;
+        private final java.lang.ref.Cleaner.Cleanable mCleanable;
 
-        AssetInputStream(byte[] bytes) {
-            mBytes = bytes;
+        /** Frees a stream dropped without {@link #close}; captures only the handle. */
+        private record Destroy(long ptr) implements Runnable {
+            @Override
+            public void run() {
+                nativeAssetDestroy(ptr);
+            }
         }
-        public int read() throws java.io.IOException {
-            return mPos < mBytes.length ? mBytes[mPos++] & 0xff : -1;
+
+        AssetInputStream(long assetNativePtr) {
+            mAssetNativePtr = assetNativePtr;
+            mLength = nativeAssetGetLength(assetNativePtr);
+            mCleanable = android.system.SystemCleaner.cleaner()
+                    .register(this, new Destroy(assetNativePtr));
+        }
+
+        /** AOSP's hidden accessor; unsupported there too. */
+        @droiduin.Internal
+        public int getAssetInt() {
+            throw new UnsupportedOperationException();
+        }
+
+        /** The native asset handle (AOSP's hidden accessor); 0 once closed. */
+        @droiduin.Internal
+        public synchronized long getNativeAsset() {
+            return mAssetNativePtr;
+        }
+
+        @Override
+        public synchronized int read() throws java.io.IOException {
+            ensureOpen();
+            return nativeAssetReadChar(mAssetNativePtr);
         }
         @Override
-        public int read(byte[] b, int off, int len) throws java.io.IOException {
-            java.util.Objects.checkFromIndexSize(off, len, b.length);
-            if (len == 0) {
-                return 0;
+        public synchronized int read(byte[] b) throws java.io.IOException {
+            ensureOpen();
+            java.util.Objects.requireNonNull(b, "b");
+            return nativeAssetRead(mAssetNativePtr, b, 0, b.length);
+        }
+        @Override
+        public synchronized int read(byte[] b, int off, int len) throws java.io.IOException {
+            ensureOpen();
+            java.util.Objects.requireNonNull(b, "b");
+            return nativeAssetRead(mAssetNativePtr, b, off, len);
+        }
+        @Override
+        public synchronized long skip(long n) throws java.io.IOException {
+            ensureOpen();
+            long pos = nativeAssetSeek(mAssetNativePtr, 0, 0);
+            if ((pos + n) > mLength) {
+                n = mLength - pos;
             }
-            int n = Math.min(len, mBytes.length - mPos);
-            if (n <= 0) {
-                return -1;
+            if (n > 0) {
+                nativeAssetSeek(mAssetNativePtr, n, 0);
             }
-            System.arraycopy(mBytes, mPos, b, off, n);
-            mPos += n;
             return n;
         }
         @Override
-        public long skip(long n) throws java.io.IOException {
-            long k = Math.max(0, Math.min(n, mBytes.length - mPos));
-            mPos += (int) k;
-            return k;
-        }
-        @Override
-        public int available() throws java.io.IOException {
-            return mBytes.length - mPos;
+        public synchronized int available() throws java.io.IOException {
+            ensureOpen();
+            long len = nativeAssetGetRemainingLength(mAssetNativePtr);
+            return len > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) len;
         }
         @Override
         public boolean markSupported() {
             return true;
         }
         @Override
-        public void mark(int readlimit) {
-            mMark = mPos;
+        public synchronized void mark(int readlimit) {
+            ensureOpen();
+            mMarkPos = nativeAssetSeek(mAssetNativePtr, 0, 0);
         }
         @Override
-        public void reset() throws java.io.IOException {
-            mPos = mMark;
+        public synchronized void reset() throws java.io.IOException {
+            ensureOpen();
+            nativeAssetSeek(mAssetNativePtr, mMarkPos, -1);
+        }
+        @Override
+        public synchronized void close() throws java.io.IOException {
+            if (mAssetNativePtr != 0) {
+                mAssetNativePtr = 0;
+                mCleanable.clean();
+            }
+        }
+
+        private void ensureOpen() {
+            if (mAssetNativePtr == 0) {
+                throw new IllegalStateException("AssetInputStream is closed");
+            }
         }
     }
 
@@ -513,7 +565,16 @@ public final class AssetManager implements java.lang.AutoCloseable {
     }
 
     private static native void nativeSetLoaderTables(long ptr, byte[][] tables);
-    private static native byte[] nativeOpen(long ptr, int cookie, String path) throws IOException;
+    private static native long nativeOpenAsset(long ptr, int cookie, String path)
+            throws IOException;
+    private static native void nativeAssetDestroy(long asset);
+    private static native int nativeAssetReadChar(long asset) throws IOException;
+    private static native int nativeAssetRead(long asset, byte[] b, int off, int len)
+            throws IOException;
+    /** Throws IOException (undeclared, as AOSP) only when inflating forward fails. */
+    private static native long nativeAssetSeek(long asset, long offset, int whence);
+    private static native long nativeAssetGetLength(long asset);
+    private static native long nativeAssetGetRemainingLength(long asset);
     private static native String nativeOpenFd(long ptr, int cookie, String path, long[] outRange)
             throws IOException;
     private static native String[] nativeList(long ptr, String dir);
