@@ -1,8 +1,8 @@
 //! Letterboxing: a toplevel whose content keeps a locked shape inside a size the compositor
 //! forces (`sizing`). The window's surface takes the forced size; the content, the size the
-//! framework sees, sits centered in it, and the bars around it are drawn into the same
-//! buffer by the render thread (a clear in a neutral color that follows the night mode),
-//! so no compositor support is needed beyond a plain toplevel.
+//! framework sees, sits in it where Android places a letterboxed app (`sizing::Fit::offset`),
+//! and the bars around it are drawn into the same buffer by the render thread (a clear in
+//! Android's letterbox color), so no compositor support is needed beyond a plain toplevel.
 //!
 //! Everything the framework places in window px is moved by the content's offset here:
 //! pointer and touch positions (and input on the bars reaches no app: [`State::content_px`]),
@@ -17,10 +17,9 @@
 
 use super::{State, WindowId, WindowSize, caption::px_rect, render::Layout, sizing::Fit};
 
-/// Bar colors (ARGB): neutral grays that stand apart from both light and dark app
-/// backgrounds, darker in night mode.
-const DARK: u32 = 0xff_20_20_20;
-const LIGHT: u32 = 0xff_c8_c8_c8;
+/// Bar color (ARGB): AOSP's default solid letterbox background (`config_letterboxBackgroundType`
+/// 0, `config_letterboxBackgroundColor` = `system_neutral1_1000` = #000000), in both night modes.
+const BARS: u32 = 0xff_00_00_00;
 
 /// Where a toplevel's content sits in its surface. Logical units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,13 +36,7 @@ impl Letterbox {
         let color = match fit {
             Fit::Window(_) => return None,
             Fit::Crop { .. } => 0,
-            Fit::Letterbox { .. } => {
-                let night = crate::live_settings::with(|s| {
-                    s.effective.night_mode == settings::NightMode::Dark
-                })
-                .unwrap_or(false);
-                if night { DARK } else { LIGHT }
-            }
+            Fit::Letterbox { .. } => BARS,
         };
         Some(Letterbox {
             outer: fit.outer(),
@@ -104,18 +97,20 @@ impl State {
     }
 
     /// Takes `fit` as toplevel `id`'s answer (its size follows with `resize_to`):
-    /// its letterbox, logged when it changes.
+    /// its letterbox, logged when it or the content in it changes.
     pub(super) fn answer(&mut self, id: WindowId, fit: Fit) {
         let Some(w) = self.win_mut(id) else {
             return;
         };
         w.negotiation.answered(fit.outer());
         let letterbox = Letterbox::of(fit);
-        if letterbox == w.letterbox {
+        let same_content = fit.content() == (w.size.width_logical, w.size.height_logical);
+        // Content placed at the top keeps its offset when only its height changes: still news.
+        if letterbox == w.letterbox && (letterbox.is_none() || same_content) {
             return;
         }
         w.letterbox = letterbox;
-        if w.configured && fit.content() == (w.size.width_logical, w.size.height_logical) {
+        if w.configured && same_content {
             self.moved.push(id);
         }
         if crate::run::verbose() {

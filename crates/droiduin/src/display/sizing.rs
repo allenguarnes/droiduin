@@ -11,7 +11,8 @@
 //!
 //! When the compositor forces the size (maximized, fullscreen or tiled states, or a
 //! [`Negotiation`] that shows it ignores our answers), the window takes that size and the
-//! content is letterboxed: the largest rect of the locked shape, centered. A ratio within
+//! content is letterboxed: the largest rect of the locked shape, placed as Android places a
+//! letterboxed app ([`Fit::offset`]). A ratio within
 //! [`RATIO_SLACK`] of the forced size takes the whole window instead: a few px of bars help
 //! nobody. A size the user dragged a held window to ([`Chosen`]) is the content's whatever
 //! the locked ratio: the user picked it, and the compositor won't take the ratio's.
@@ -300,7 +301,7 @@ pub(super) struct Proposal {
 pub(super) enum Fit {
     /// The window, and its content, take this size.
     Window((u32, u32)),
-    /// The window takes `outer`; the content is `content`, centered, with bars around it.
+    /// The window takes `outer`; the content is `content`, with bars around it.
     Letterbox {
         outer: (u32, u32),
         content: (u32, u32),
@@ -315,14 +316,15 @@ pub(super) enum Fit {
 }
 
 impl Fit {
-    /// The content's offset in the window (negative when cropped).
+    /// The content's offset in the window (negative when cropped). Letterboxed content sits
+    /// where AOSP's defaults put it (`ActivityRecord.updateResolvedBoundsPosition`, offset =
+    /// ceil(free space x multiplier)): `config_letterboxHorizontalPositionMultiplier` 0.5
+    /// (centered) and `config_letterboxVerticalPositionMultiplier` 0.0 (at the top).
     pub(super) fn offset(self) -> (i32, i32) {
         let centered = |outer: u32, inner: u32| (outer as i32 - inner as i32) / 2;
         match self {
             Fit::Window(_) => (0, 0),
-            Fit::Letterbox { outer, content } => {
-                (centered(outer.0, content.0), centered(outer.1, content.1))
-            }
+            Fit::Letterbox { outer, content } => ((outer.0 as i32 - content.0 as i32 + 1) / 2, 0),
             Fit::Crop { outer, rect, .. } => (
                 centered(outer.0, rect[2]) - rect[0] as i32,
                 centered(outer.1, rect[3]) - rect[1] as i32,
@@ -694,18 +696,20 @@ mod tests {
                 content: (420, 236)
             }
         );
-        assert_eq!(f.offset(), (0, 332));
+        // At the top, as Android places it.
+        assert_eq!(f.offset(), (0, 0));
         // 420x900 is within 2% of 9:19.5: no bars.
         let phone = Logical::Ratio(Ratio { w: 9, h: 19 });
         assert_eq!(
             fit(phone, forced((420, 900)), (1, 1), 200),
             Fit::Window((420, 900))
         );
-        // A locked size sits centered at its size, or shrinks to fit keeping its shape.
+        // A locked size sits at its size, centered across at the top (an odd gap rounds
+        // right, as Android's ceil does), or shrinks to fit keeping its shape.
         let size = Logical::Size(300, 500);
         assert_eq!(
-            fit(size, forced((1000, 800)), (300, 500), 200).offset(),
-            (350, 150)
+            fit(size, forced((1001, 800)), (300, 500), 200).offset(),
+            (351, 0)
         );
         assert_eq!(
             fit(size, forced((1000, 400)), (300, 500), 200).content(),
