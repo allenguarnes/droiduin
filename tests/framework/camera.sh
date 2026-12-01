@@ -42,10 +42,11 @@
 # of view (the compositor then sends its subsurface no frame callbacks) leaves the analysis
 # at (at least 70% of) its rate. Both rates are printed.
 # Selfie preview (live, the stand-in camera, -Dcamera.only=selfie, at density 2 in a 900x1600
-# window): two 600x600 boxes on black show a 640x480 preview center-cropped, one as CameraX's
-# PreviewView does it (a SurfaceView the camera resolution's size in pixels, scaled and moved
-# by its view transform), one as Persona's Camera2PreviewView (a SurfaceView laid out larger
-# than its parent); the pixels must show each box filled and nothing outside it, on cage's
+# window, held until the checks press a key): two 600x600 boxes on black show a 640x480
+# preview center-cropped, one as CameraX's PreviewView does it (a SurfaceView the camera
+# resolution's size in pixels, scaled and moved by its view transform), one as Persona's
+# Camera2PreviewView (a SurfaceView laid out larger than its parent); the pixels must show
+# each box filled and nothing outside it, on cage's
 # pixman renderer (droiduin draws in software) and on a GPU cage (Vulkan) when the machine has
 # a render node (a GPU cage that cannot start is a skip).
 set -eu
@@ -93,8 +94,18 @@ run() {
     else
         timeout 120 "$@" -J-Ddroiduin.headless=1 "$apk" > "$root/$name.log" 2>&1
     fi || {
-        echo "FAIL: droiduin run ($name) exited nonzero:" >&2
-        cat "$root/$name.inject" "$root/$name.log" 2> /dev/null >&2
+        status=$?
+        case $status in
+            124) why="timed out" ;;
+            129 | 1[3-9][0-9] | 2[0-9][0-9]) why="killed by signal $((status - 128))" ;;
+            *) why="exit status $status" ;;
+        esac
+        echo "FAIL: droiduin run ($name) exited nonzero ($why):" >&2
+        for f in "$root/$name.inject" "$root/$name.log" "$root/$name.log.compositor"; do
+            [ -e "$f" ] || continue
+            echo "--- $f ($(wc -c < "$f") bytes), last 40 lines:" >&2
+            tail -n 40 "$f" | cut -c 1-400 >&2
+        done
         exit 1
     }
 }
@@ -155,12 +166,18 @@ selfie_steps() {
             echo "expect-pixel $at #000000 8"
         done
     done
+    # Each check is a fresh capture (slow under load); the app keeps the preview up until this.
+    echo 'key space'
 }
 # selfie <cage renderer>
 selfie() {
     CAMERA_LIVE=1 CAMERA_ONLY=selfie CAMERA_SIZE=900x1600 CAMERA_SCALE=2 \
         CAMERA_RENDERER=$1 CAMERA_STEPS=$(selfie_steps "selfie-$1") \
         run "selfie-$1" allow placeholder
+    if grep -q '^D/Camera: selfie no key' "$root/selfie-$1.log"; then
+        echo "FAIL: selfie-$1: the key ending the preview never reached the app" >&2
+        exit 1
+    fi
 }
 selfie pixman
 checks=$((checks + 1))

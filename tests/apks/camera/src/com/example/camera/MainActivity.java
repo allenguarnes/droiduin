@@ -33,6 +33,7 @@ import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.Size;
+import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.SurfaceView;
 import android.view.ViewGroup;
@@ -69,6 +70,8 @@ public class MainActivity extends Activity {
     private String mExpect;
     /** Camera 0's orientation (degrees). */
     private int mOrientation;
+    /** Counted down by any key: the selfie preview stays up until the test's checks are done. */
+    private final CountDownLatch mKey = new CountDownLatch(1);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -86,6 +89,12 @@ public class MainActivity extends Activity {
             Log.d(TAG, "done");
             runOnUiThread(this::finish);
         }, "CameraTest").start();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        mKey.countDown();
+        return super.dispatchKeyEvent(event);
     }
 
     private void log(String s) {
@@ -1355,7 +1364,8 @@ public class MainActivity extends Activity {
      * moved (pivot 0,0) to the upright 480x640 picture filling the box (600x800, 100 px cut at
      * the top and bottom). Box B at (100,900) as Persona's Camera2PreviewView: a SurfaceView
      * laid out larger than its parent (600x800 at y -100). Both previews fill their whole box.
-     * Logs {@code selfie shown} once frames flow, and finishes three seconds later.
+     * Logs {@code selfie shown} once frames flow, and keeps the preview up until a key comes
+     * (the test presses one after its pixel checks, however long they took) or 60 seconds pass.
      */
     private void selfiePreview(CameraManager manager) throws Exception {
         final int w = 640, h = 480, box = 600;
@@ -1417,7 +1427,9 @@ public class MainActivity extends Activity {
         session.setRepeatingRequest(req.build(), null, null);
         Thread.sleep(500);
         log("selfie shown");
-        Thread.sleep(3000);
+        if (!mKey.await(60, TimeUnit.SECONDS)) {
+            log("selfie no key");
+        }
         session.close();
         device.close();
     }
