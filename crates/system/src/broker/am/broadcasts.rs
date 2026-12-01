@@ -9,15 +9,18 @@
 //! broker delivers to the other packages, and to the receivers of the sender's package in
 //! its other processes, exported or not: the runtime ones of its other connections (each
 //! process has its own), and the manifest ones that run in another process
-//! (`super::proc_key`). Manifest
-//! receivers of a package
-//! whose app doesn't run get only explicit broadcasts (a component or package set) and those
-//! sent with `FLAG_INCLUDE_STOPPED_PACKAGES` or `FLAG_RECEIVER_INCLUDE_BACKGROUND` (AOSP's
-//! hidden flag that lifts the Android 8 limit, which Calendar Storage's `EVENT_REMINDER`
-//! carries), so implicit broadcasts don't start every app that listens (Android's
-//! stopped-package rule and its Android 8 limit on implicit broadcasts, in one). The system's
-//! own broadcasts also reach receivers that aren't exported, as on Android. Permissions: the sender's `receiverPermission` must be held by the
-//! receiver's package, a receiver's permission by the sender. Actions of protected system
+//! (`super::proc_key`). Manifest receivers of a package whose app doesn't run get only
+//! explicit broadcasts (a component or package set) and those sent with
+//! `FLAG_INCLUDE_STOPPED_PACKAGES` or `FLAG_RECEIVER_INCLUDE_BACKGROUND` (AOSP's hidden flag
+//! that lifts the Android 8 limit, which Calendar Storage's `EVENT_REMINDER` and the system's
+//! `BOOT_COMPLETED` carry), so implicit broadcasts don't start every app that listens
+//! (Android 8's limit on implicit broadcasts). On top, Android's stopped rule
+//! (`FLAG_EXCLUDE_STOPPED_PACKAGES`): an app that is stopped (`prefix::stopped`: installed and
+//! never launched since, or force stopped) gets no implicit broadcast unless it carries
+//! `FLAG_INCLUDE_STOPPED_PACKAGES`; explicit ones still reach it and, as any explicit use,
+//! clear its stopped state. The system's own broadcasts also reach receivers that aren't
+//! exported, as on Android. Permissions: the sender's `receiverPermission` must be held by
+//! the receiver's package, a receiver's permission by the sender. Actions of protected system
 //! broadcasts ([`protected`]) are refused from apps.
 //!
 //! Ordered broadcasts run one receiver at a time by filter priority, carrying the result code
@@ -108,6 +111,8 @@ pub(crate) struct Broadcast {
     /// The sender's result receiver (held) and its connection.
     result_to: Option<(Id, Id)>,
     pub deadline: Option<Instant>,
+    /// An ordered broadcast to start once this one ended (made already, not started).
+    then: Option<Id>,
 }
 
 impl Broadcast {
@@ -316,6 +321,7 @@ impl Broker {
                 result_data: initial_data,
                 result_to,
                 deadline: None,
+                then: None,
             });
             self.am_next_receiver(id);
         } else {
@@ -348,6 +354,7 @@ impl Broker {
                         result_data: None,
                         result_to: None,
                         deadline: None,
+                        then: None,
                     });
                     self.am_next_receiver(id);
                 }
@@ -363,43 +370,116 @@ impl Broker {
             action: Some(action.to_owned()),
             ..Intent::default()
         };
-        self.am_system_send(&intent, None, false, extras);
+        self.am_system_send(&intent, None, extras);
     }
 
-    /// `BOOT_COMPLETED()`, the system's alone: the session started, as a phone's boot.
-    /// `LOCKED_BOOT_COMPLETED`, then `BOOT_COMPLETED`, go to every app with a receiver for
-    /// them that holds `RECEIVE_BOOT_COMPLETED`, running or not, as ordered broadcasts (AOSP
-    /// `UserController`), so apps start one at a time; the two run side by side, and an app
-    /// with receivers for both gets both in one process start. The status.
+    /// `BOOT_COMPLETED()`, the system's alone: the session started, as a phone's boot. The
+    /// alarms set before end ([`Broker::am_alarms_boot`]), then `LOCKED_BOOT_COMPLETED`, and
+    /// after it `BOOT_COMPLETED`, go to every app with a receiver for them that holds
+    /// `RECEIVE_BOOT_COMPLETED`, running or not, but those that are stopped, as ordered
+    /// broadcasts (AOSP `UserController`): one receiver at a time, so one app process starts
+    /// only once the receiver before it finished (or timed out), as Android's ordered queue
+    /// runs them. An app whose background activity the user restricted isn't started for
+    /// them (`standby`). The status.
     pub(super) fn am_boot_completed(&mut self, caller: &Caller) -> Vec<u8> {
         if caller.uid != SYSTEM_UID {
             return Writer::new().int(RESULT_DENIED).data.clone();
         }
         eprintln!("I/droiduin-system: the session started: sending BOOT_COMPLETED");
-        for action in [
+        self.am_alarms_boot();
+        let [locked, boot] = [
             "android.intent.action.LOCKED_BOOT_COMPLETED",
             "android.intent.action.BOOT_COMPLETED",
-        ] {
+        ]
+        .map(|action| {
             let intent = Intent {
                 action: Some(action.to_owned()),
                 flags: FLAG_RECEIVER_INCLUDE_BACKGROUND,
                 ..Intent::default()
             };
             let permission = Some("android.permission.RECEIVE_BOOT_COMPLETED");
-            self.am_system_send(&intent, permission, true, &[]);
+            self.am_system_ordered(&intent, permission, &[])
+        });
+        match locked {
+            Some(id) => {
+                if let Some(b) = self.am.broadcasts.get_mut(id) {
+                    b.then = boot;
+                }
+                self.am_next_receiver(id);
+            }
+            None => {
+                if let Some(id) = boot {
+                    self.am_next_receiver(id);
+                }
+            }
         }
         Writer::new().int(RESULT_OK).data.clone()
     }
 
+    /// `PACKAGE_REPLACED(package)`, the system's alone: `package` was updated, and
+    /// `MY_PACKAGE_REPLACED` goes to it alone, as AOSP's package manager sends it (explicit:
+    /// `droiduin install` sends it only when the app isn't stopped). The status.
+    pub(super) fn am_package_replaced(
+        &mut self,
+        caller: &Caller,
+        r: &mut Reader,
+    ) -> Option<Vec<u8>> {
+        let package = r.string()??;
+        if caller.uid != SYSTEM_UID {
+            return Some(Writer::new().int(RESULT_DENIED).data.clone());
+        }
+        let intent = Intent {
+            action: Some(system::am::MY_PACKAGE_REPLACED.to_owned()),
+            package: Some(package),
+            ..Intent::default()
+        };
+        self.am_system_send(&intent, None, &[]);
+        Some(Writer::new().int(RESULT_OK).data.clone())
+    }
+
     /// Sends `intent` with string `extras` from the system to the receivers it reaches that
-    /// hold `permission`; `ordered`: one receiver at a time, with no result receiver.
+    /// hold `permission`.
     pub(super) fn am_system_send(
         &mut self,
         intent: &Intent,
         permission: Option<&str>,
-        ordered: bool,
         extras: &[(&str, &str)],
     ) {
+        if let Some((targets, payload)) = self.am_system_targets(intent, permission, extras) {
+            self.am_deliver(targets, payload, 0);
+        }
+    }
+
+    /// [`Broker::am_system_send`] as an ordered broadcast (one receiver at a time, with no
+    /// result receiver), made but not started; `None` when it reaches no receiver.
+    fn am_system_ordered(
+        &mut self,
+        intent: &Intent,
+        permission: Option<&str>,
+        extras: &[(&str, &str)],
+    ) -> Option<Id> {
+        let (targets, payload) = self.am_system_targets(intent, permission, extras)?;
+        Some(self.am.broadcasts.insert(Broadcast {
+            payload,
+            targets: targets.into_iter().map(|(_, t)| t).collect(),
+            current: None,
+            ordered: true,
+            result_code: 0,
+            result_data: None,
+            result_to: None,
+            deadline: None,
+            then: None,
+        }))
+    }
+
+    /// The receivers of system broadcast `intent` that hold `permission`, and its payload
+    /// with string `extras`; `None` when it reaches none.
+    fn am_system_targets(
+        &mut self,
+        intent: &Intent,
+        permission: Option<&str>,
+        extras: &[(&str, &str)],
+    ) -> Option<(Vec<(i32, Target)>, Payload)> {
         let system = Caller {
             conn: Id::from_u64(u64::MAX),
             uid: SYSTEM_UID,
@@ -407,7 +487,7 @@ impl Broker {
         };
         let targets = self.am_receivers_for(&system, None, intent, permission);
         if targets.is_empty() {
-            return;
+            return None;
         }
         let mut w = Writer::new();
         write_intent(&mut w, intent, None);
@@ -421,21 +501,7 @@ impl Broker {
             objects: Vec::new(),
             fds: Vec::new(),
         };
-        if !ordered {
-            self.am_deliver(targets, payload, 0);
-            return;
-        }
-        let id = self.am.broadcasts.insert(Broadcast {
-            payload,
-            targets: targets.into_iter().map(|(_, t)| t).collect(),
-            current: None,
-            ordered: true,
-            result_code: 0,
-            result_data: None,
-            result_to: None,
-            deadline: None,
-        });
-        self.am_next_receiver(id);
+        Some((targets, payload))
     }
 
     /// The receivers `intent` from process `process` (null: the main one) of `caller` goes
@@ -501,7 +567,12 @@ impl Broker {
                         || prefix.is_some_and(|x| x.running(&p.name))
                 }
             };
-            if !running && !wake {
+            // Android's stopped rule, then its Android 8 limit (see the module docs).
+            let stopped = !running
+                && !explicit
+                && intent.flags & FLAG_INCLUDE_STOPPED_PACKAGES == 0
+                && packages.stopped(p);
+            if stopped || !running && !wake {
                 continue;
             }
             let priority = c
@@ -570,13 +641,21 @@ impl Broker {
         let Some(payload) = self.am_copy_of(id) else {
             return;
         };
-        match &target {
-            Target::Registered { conn, node, .. } => {
-                let (conn, node) = (*conn, *node);
+        let to = match &target {
+            Target::Registered { conn, node, .. } => Ok((*conn, *node)),
+            Target::Manifest { proc, .. } => Err(proc.clone()),
+        };
+        // In progress before it is sent: a start refused at once (`am_start_process`) skips
+        // it now, not at its deadline.
+        if let Some(b) = self.am.broadcasts.get_mut(id) {
+            b.current = Some(target);
+            b.deadline = Some(Instant::now() + wait);
+        }
+        match to {
+            Ok((conn, node)) => {
                 self.am_send(conn, node, PERFORM_RECEIVE, &head, &[], Some(payload));
             }
-            Target::Manifest { proc, .. } => {
-                let proc = proc.clone();
+            Err(proc) => {
                 self.am_schedule(
                     &proc,
                     Outgoing {
@@ -588,10 +667,6 @@ impl Broker {
                     },
                 );
             }
-        }
-        if let Some(b) = self.am.broadcasts.get_mut(id) {
-            b.current = Some(target);
-            b.deadline = Some(Instant::now() + wait);
         }
     }
 
@@ -616,11 +691,15 @@ impl Broker {
         Some(p)
     }
 
-    /// Broadcast `id` is done: its result to the sender's result receiver.
+    /// Broadcast `id` is done: its result to the sender's result receiver, and the one
+    /// waiting for it starts.
     fn am_end_broadcast(&mut self, id: Id) {
         let Some(b) = self.am.broadcasts.remove(id) else {
             return;
         };
+        if let Some(next) = b.then {
+            self.am_next_receiver(next);
+        }
         if let Some((conn, node)) = b.result_to {
             let head = delivery_head(None, false, b.result_code, b.result_data.as_deref(), None);
             self.am_send(conn, node, PERFORM_RECEIVE, &head, &[], Some(b.payload));

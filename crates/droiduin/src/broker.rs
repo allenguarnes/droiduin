@@ -98,3 +98,24 @@ pub(crate) fn send_boot_completed(prefix: &Prefix) -> io::Result<()> {
         ))),
     }
 }
+
+/// Asks the broker of `prefix` (started if none runs) to send `MY_PACKAGE_REPLACED` to
+/// `package`, which was just updated.
+pub(crate) fn send_package_replaced(prefix: &Prefix, package: &str) -> io::Result<()> {
+    let conn = open_system(prefix)?;
+    let mut w = system::parcel::Writer::new();
+    w.string(Some(package));
+    let reply = am::call(&conn, am::PACKAGE_REPLACED, &w.data)?;
+    match Reader::new(&reply).int() {
+        Some(am::RESULT_OK) => Ok(()),
+        s => Err(io::Error::other(format!(
+            "droiduin-system refused PACKAGE_REPLACED ({s:?})"
+        ))),
+    }
+}
+
+/// Starts the broker of `prefix` if none runs, and lets it be: it restores the alarms the
+/// one before it kept (`droiduin-system`'s `alarms`), and stays while any is set.
+pub(crate) fn start(prefix: &Prefix) -> io::Result<()> {
+    open_system(prefix).map(drop)
+}

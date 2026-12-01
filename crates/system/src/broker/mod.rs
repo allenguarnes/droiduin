@@ -172,6 +172,7 @@ impl Broker {
             out: Vec::with_capacity(HEADER_LEN + protocol::MAX_OBJECTS * OBJECT_LEN),
             objects: Vec::with_capacity(protocol::MAX_OBJECTS),
         };
+        broker.am_alarms_restore();
         broker.am_time_start();
         broker
     }

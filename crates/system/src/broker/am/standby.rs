@@ -170,6 +170,8 @@ impl Broker {
             .used
             .get_or_insert_with(|| path.as_deref().map(read_usage).unwrap_or_default());
         used.insert(package.to_owned(), wall_now());
+        // Shown: launched, so not stopped (`prefix::stopped`).
+        self.am.packages.unstop(package);
         if let Some(path) = path
             && let Err(e) = write_usage(&path, used)
         {

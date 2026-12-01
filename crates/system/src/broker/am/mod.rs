@@ -93,7 +93,7 @@ use system::accounts::{
 };
 use system::am::{
     BOOT_COMPLETED, FIRST_ISOLATED_UID, FORCE_STOP, LAST_ISOLATED_UID, NOTIFY_CHANGE,
-    REGISTER_OBSERVER, SET_COMPONENT_STATES, UNREGISTER_OBSERVER, is_isolated,
+    PACKAGE_REPLACED, REGISTER_OBSERVER, SET_COMPONENT_STATES, UNREGISTER_OBSERVER, is_isolated,
 };
 use system::parcel;
 use system::{
@@ -123,7 +123,7 @@ use system::am::{
 // 25 to 34 and 38 to 40: the account manager's (`system::accounts`); 35: providers'
 // `RELEASE_PROVIDER`; 36 and 37: `background`'s; 41: `SET_COMPONENT_STATES` (package
 // restrictions, `packages`); 42 to 44: `observers`'; 45 to 47: `alarms`'; 48:
-// `BOOT_COMPLETED` (`broadcasts`); 49: `FORCE_STOP`.
+// `BOOT_COMPLETED` (`broadcasts`); 49: `FORCE_STOP`; 50: `PACKAGE_REPLACED` (`broadcasts`).
 
 // Calls from it: to an application thread...
 const SCHEDULE_START_SERVICE: u32 = 1;
@@ -307,6 +307,15 @@ impl Am {
         self.packages.sees(from, to)
     }
 
+    /// The processes it started that haven't attached yet, sorted (tests).
+    #[cfg(test)]
+    pub fn starting(&self) -> Vec<String> {
+        let procs = self.procs.iter().filter(|(_, p)| p.deadline.is_some());
+        let mut keys: Vec<String> = procs.map(|(k, _)| k.clone()).collect();
+        keys.sort();
+        keys
+    }
+
     /// Whether it waits for something with no app connected: a process it started, or an
     /// alarm (`alarms`).
     pub fn waiting(&self) -> bool {
@@ -454,6 +463,7 @@ impl Broker {
             }
             BOOT_COMPLETED => Some(self.am_boot_completed(&caller)),
             FORCE_STOP => self.am_force_stop(&caller, &mut r),
+            PACKAGE_REPLACED => self.am_package_replaced(&caller, &mut r),
             _ => None,
         };
         if oneway {
@@ -648,6 +658,7 @@ impl Broker {
     fn am_schedule_with(&mut self, key: &str, out: Outgoing, env: Option<Vec<(String, String)>>) {
         let proc = self.am.procs.entry(key.to_owned()).or_default();
         if let (Some(conn), Some(thread), false) = (proc.conn, proc.thread, proc.detaching) {
+            self.am.packages.unstop(key_parts(key).0);
             self.am_active(key);
             self.am_call_thread(conn, thread, out);
             return;
@@ -744,6 +755,9 @@ impl Broker {
             return;
         }
         let (package, process) = key_parts(key);
+        // Used explicitly, or reached by a broadcast: no longer stopped, as AOSP's
+        // ActiveServices, ContentProviderHelper and BroadcastQueue clear it.
+        self.am.packages.unstop(package);
         let isolated = match isolated_parts(key) {
             Some((class, instance)) => {
                 match self.am_isolated_start(key, package, class, instance) {

@@ -3,8 +3,10 @@
 //! the request code, the flags and the intents. The record's token is a binder the broker owns
 //! ([`Node::record`](crate::broker::Node)); apps hold it through handles, so a record lives
 //! while some process (or a request or alarm the broker keeps) holds it, its creator's
-//! included, and goes with the last holder, as Android forgets a `PendingIntent` nothing references. Nothing
-//! is written to disk: records end with the broker, as Android's end with a reboot.
+//! included, and goes with the last holder, as Android forgets a `PendingIntent` nothing
+//! references. Records end with the broker, as Android's end with a reboot, except those
+//! alarms hold, which the alarm table keeps across the broker's restarts ([`Saved`],
+//! `alarms`) when their intents carry no binder or descriptor.
 //!
 //! A creator registers its `PendingIntent` when it first leaves its process
 //! ([`PENDING_REGISTER`](super::PENDING_REGISTER)); identity is Android's: the same creator,
@@ -77,6 +79,16 @@ pub(crate) struct Record {
     canceled: bool,
 }
 
+/// A record as it outlives the broker (`alarms`): its creator, how many object entries its
+/// intents have (all null), and its registration as `PENDING_REGISTER` reads it (kind,
+/// request code, flags, count and intents).
+pub(crate) struct Saved {
+    pub creator_uid: u32,
+    pub creator: String,
+    pub objects: usize,
+    pub registration: Vec<u8>,
+}
+
 /// Gives the node an activity's result goes to, asked only for an activity.
 type ResultTo<'a> = &'a dyn Fn(&mut Broker) -> Option<Id>;
 
@@ -135,19 +147,8 @@ impl Broker {
             return Ok(());
         };
         let key = &intents[intents.len() - 1].0;
-        let mut existing = self
-            .am
-            .pending
-            .iter()
-            .find(|(_, x)| {
-                !x.canceled
-                    && x.creator_uid == caller.uid
-                    && x.creator == caller.package
-                    && x.kind == kind
-                    && x.request_code == request_code
-                    && x.intents[x.intents.len() - 1].0.filter_equals(key)
-            })
-            .map(|(id, _)| id);
+        let mut existing =
+            self.am_pending_find(caller.uid, &caller.package, kind, request_code, key);
         let status = |s: i32| Writer::new().int(s).data.clone();
         if flags & FLAG_NO_CREATE != 0 {
             match existing {
@@ -190,6 +191,55 @@ impl Broker {
             self.result(caller.conn, txn, protocol::OK, None, &data);
             return Ok(());
         };
+        let id = self.am_pending_insert(
+            caller.uid,
+            caller.package.clone(),
+            (kind, request_code, flags, intents),
+            payload,
+        );
+        self.am_pending_reply(caller.conn, txn, id);
+        // A token nobody got (no room for a handle) goes at once.
+        if let Some(node) = self.am_pending_live(id)
+            && self.nodes.get(node).is_some_and(|n| n.refs == 0)
+        {
+            self.free_node(node);
+        }
+        Ok(())
+    }
+
+    /// The live record of creator `uid` (package `creator`) with this kind, request code and
+    /// last intent (`Intent.filterEquals`): Android's `PendingIntent` identity.
+    fn am_pending_find(
+        &self,
+        uid: u32,
+        creator: &str,
+        kind: i32,
+        request_code: i32,
+        key: &Intent,
+    ) -> Option<Id> {
+        self.am
+            .pending
+            .iter()
+            .find(|(_, x)| {
+                !x.canceled
+                    && x.creator_uid == uid
+                    && x.creator == creator
+                    && x.kind == kind
+                    && x.request_code == request_code
+                    && x.intents[x.intents.len() - 1].0.filter_equals(key)
+            })
+            .map(|(id, _)| id)
+    }
+
+    /// A new record of creator `uid` (package `creator`) with its kind, request code, flags
+    /// and intents, and its token, which nothing holds yet.
+    fn am_pending_insert(
+        &mut self,
+        uid: u32,
+        creator: String,
+        (kind, request_code, flags, intents): (i32, i32, u32, Vec<(Intent, Range<usize>)>),
+        payload: Payload,
+    ) -> Id {
         let node = self.nodes.insert(Node {
             owner: None,
             record: None,
@@ -198,8 +248,8 @@ impl Broker {
             sends: 0,
         });
         let id = self.am.pending.insert(Record {
-            creator_uid: caller.uid,
-            creator: caller.package.clone(),
+            creator_uid: uid,
+            creator,
             kind,
             request_code,
             flags: flags & !(FLAG_NO_CREATE | FLAG_CANCEL_CURRENT | FLAG_UPDATE_CURRENT),
@@ -211,12 +261,47 @@ impl Broker {
         if let Some(n) = self.nodes.get_mut(node) {
             n.record = Some(id);
         }
-        self.am_pending_reply(caller.conn, txn, id);
-        // A token nobody got (no room for a handle) goes at once.
-        if self.nodes.get(node).is_some_and(|n| n.refs == 0) {
-            self.free_node(node);
+        id
+    }
+
+    /// Record `id` as the alarm table keeps it (`alarms`); `None` when it can't outlive the
+    /// broker: canceled, or its intents carry binders or descriptors, which end with it.
+    pub(super) fn am_pending_saved(&self, id: Id) -> Option<Saved> {
+        let x = self.am.pending.get(id).filter(|x| !x.canceled)?;
+        if x.payload.objects.iter().any(|o| !matches!(o, Held::Null)) {
+            return None;
         }
-        Ok(())
+        let mut w = Writer::new();
+        w.int(x.kind)
+            .int(x.request_code)
+            .int(x.flags as i32)
+            .int(x.intents.len() as i32);
+        w.data.extend_from_slice(&x.payload.data);
+        Some(Saved {
+            creator_uid: x.creator_uid,
+            creator: x.creator.clone(),
+            objects: x.payload.objects.len(),
+            registration: w.data,
+        })
+    }
+
+    /// The record `saved` describes: the live one equal to it, else a new one, whose token
+    /// nothing holds yet. `None` when it doesn't read.
+    pub(super) fn am_pending_restore(&mut self, saved: Saved) -> Option<Id> {
+        let mut r = Reader::new(&saved.registration);
+        let (kind, request_code, flags, intents, at) = read_registration(&mut r)?;
+        let key = &intents[intents.len() - 1].0;
+        let uid = saved.creator_uid;
+        if let Some(id) = self.am_pending_find(uid, &saved.creator, kind, request_code, key) {
+            return Some(id);
+        }
+        let payload = Payload {
+            data: saved.registration.get(at..)?.to_vec(),
+            objects: vec![Held::Null; saved.objects],
+            fds: Vec::new(),
+        };
+        let registration = (kind, request_code, flags, intents);
+        Some(self.am_pending_insert(uid, saved.creator, registration, payload))
     }
 
     /// Answers a registration with record `id`'s token.

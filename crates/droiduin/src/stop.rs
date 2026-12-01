@@ -7,7 +7,9 @@
 //! of the app's process tree is killed (`prefix::instance::holder`), which takes the rest
 //! with it (a sandbox's PID namespace ends with its init; the processes of an unsandboxed app
 //! die with their supervisor). A stopped app counts as stopped in the hub, not crashed. Its
-//! alarms and `PendingIntent` records go too, also when it doesn't run ([`force_stop`]).
+//! alarms and `PendingIntent` records go too, also when it doesn't run ([`force_stop`]), and
+//! it is stopped in Android's sense until it is launched or used again (`prefix::stopped`):
+//! implicit broadcasts, `BOOT_COMPLETED` among them, don't start it.
 
 use std::{
     os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
@@ -36,7 +38,14 @@ pub fn run(args: &[String]) -> Result<()> {
     if !manifest::is_valid_package(package) {
         return Err(format!("{package}: not a package name").into());
     }
-    match force_stop(&Prefix::from_env()?, package)? {
+    let prefix = Prefix::from_env()?;
+    let result = force_stop(&prefix, package)?;
+    // The user's force stop: implicit broadcasts no longer start it until it is used again
+    // (`prefix::stopped`), as Android's.
+    if let Err(e) = prefix::stopped::set(&prefix, package, true) {
+        eprintln!("droiduin: warning: {package} not marked stopped: {e}");
+    }
+    match result {
         Some(how) => println!("{package} {how}"),
         None => println!("{package} is not running"),
     }
@@ -55,8 +64,10 @@ pub(crate) fn force_stop(prefix: &Prefix, package: &str) -> Result<Option<&'stat
     Ok(ended)
 }
 
-/// Ends the app's processes (see the module doc): how, `None` when it doesn't run.
-fn end(prefix: &Prefix, package: &str) -> Result<Option<&'static str>> {
+/// Ends the app's processes (see the module doc): how, `None` when it doesn't run. Unlike
+/// [`force_stop`], its alarms and `PendingIntent` records stay (`setup` moving background apps
+/// to a new version).
+pub(crate) fn end(prefix: &Prefix, package: &str) -> Result<Option<&'static str>> {
     let dir = prefix.data_dir(package);
     if !instance::running(&dir, APP_INSTANCE) {
         return Ok(None);

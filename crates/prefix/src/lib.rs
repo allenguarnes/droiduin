@@ -17,14 +17,16 @@
 //! data/system/sandbox_status  whether the app sandbox works on this system
 //! data/system/media_codecs.toml  the media encoders that open on this machine (droiduin's probe)
 //! data/system/queryable  packages that interacted with another, which sees them (the broker's)
+//! data/system/stopped/<pkg>  a marker per stopped package: installed and never launched, or force stopped (`stopped`)
+//! data/system/alarms     the broker's alarms, kept across its restarts (`droiduin-system`)
 //! data/media/0/          shared storage (`/sdcard`) of apps whose storage permission is Allow
 //! data/media/private/<pkg>/   app-only shared storage of the others
 //! log/<pkg>.log          output of the app's last run started with `run --log` (private; see `logs`); the runs before: .log.1, .log.2
 //! ```
 //!
 //! Also shared: the desktop's URI scheme handlers and default applications (`mimeapps`), and
-//! microG's reserved package names and pinned certificate (`microg`), and the preinstalled
-//! system packages (`preinstalled`).
+//! microG's reserved package names and pinned certificate (`microg`), the preinstalled
+//! system packages (`preinstalled`) and which packages are stopped (`stopped`).
 
 pub mod arm64_bridge;
 pub mod components;
@@ -36,6 +38,7 @@ pub mod mimeapps;
 pub mod native_code;
 pub mod packages;
 pub mod preinstalled;
+pub mod stopped;
 
 use std::{
     env, fs, io,
@@ -240,6 +243,12 @@ impl Prefix {
     /// (`<package>\t<Unix ms>` lines), which `droiduin-system` keeps for App Standby.
     pub fn app_usage(&self) -> PathBuf {
         self.root.join("data/system/app_usage")
+    }
+
+    /// `data/system/alarms`: the alarms the `droiduin-system` broker holds, kept across its
+    /// restarts (its `alarms`); a broker writes it as soon as it starts.
+    pub fn alarms(&self) -> PathBuf {
+        self.root.join("data/system/alarms")
     }
 
     pub fn packages_list(&self) -> PathBuf {

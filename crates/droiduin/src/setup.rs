@@ -35,11 +35,14 @@
 //!
 //! Then the prefix's background processes move to the new version, as a phone reboots after a
 //! system update ([`restart_background`]): apps not in use (no window, no foreground service)
-//! are stopped and start again, on this version, when something needs them; the broker is
-//! stopped (apps connect to the next one, which systemd's socket or the next app starts, and
-//! register again, as after a broker crash), and the new broker sends `BOOT_COMPLETED`, so
-//! apps set the alarms the old one held again. Apps in use keep running and are listed, to be
-//! restarted by the user.
+//! end and start again, on this version, when something needs them (not a force stop: their
+//! alarms stay, and they don't become stopped); the broker is stopped (apps connect to the
+//! next one, and register again, as after a broker crash) and a new one started at once, which
+//! restores the alarms the old one kept (`data/system/alarms`). An update is no boot: no
+//! `BOOT_COMPLETED`, as on Android, where an app update isn't a reboot either; only when the
+//! old broker kept no alarms (a version from before it did) does the new one send it, so apps
+//! set their alarms again. Apps in use keep running and are listed, to be restarted by the
+//! user.
 
 use std::{
     env, fs, io,
@@ -283,22 +286,35 @@ fn restart_background(prefix: &Prefix) {
             continue;
         }
         // It starts again, on this version, when something needs it.
-        if let Err(e) = crate::stop::run(std::slice::from_ref(&package.name)) {
-            eprintln!("droiduin: {e}");
-            in_use.push(package.name);
+        match crate::stop::end(prefix, &package.name) {
+            Ok(Some(how)) => println!("{} {how}", package.name),
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("droiduin: {e}");
+                in_use.push(package.name);
+            }
         }
     }
     let brokers = broker_pids(&prefix.root);
+    // Whether the old broker kept its alarms (it wrote the file when it started).
+    let kept = prefix.alarms().exists();
     for &pid in &brokers {
         // SAFETY: kill(2) of this user's droiduin-system of this prefix (`broker_pids`).
         unsafe { libc::kill(pid, libc::SIGTERM) };
-        println!("Restarted droiduin-system (apps connect to the new one)");
     }
-    // Apps' alarms ended with it: the new one tells apps it booted, so they set them again.
-    if !brokers.is_empty()
-        && let Err(e) = crate::broker::send_boot_completed(prefix)
-    {
-        eprintln!("droiduin: no BOOT_COMPLETED after the update: {e}");
+    if !brokers.is_empty() {
+        wait_gone(&brokers);
+        let restarted = match kept {
+            // The new one restores the alarms and stays while any is set.
+            true => crate::broker::start(prefix),
+            // A broker from before alarms were kept: they ended with it, and apps set them
+            // again on BOOT_COMPLETED.
+            false => crate::broker::send_boot_completed(prefix),
+        };
+        match restarted {
+            Ok(()) => println!("Restarted droiduin-system (apps connect to the new one)"),
+            Err(e) => eprintln!("droiduin: droiduin-system not restarted: {e}"),
+        }
     }
     if !in_use.is_empty() {
         println!(
@@ -334,6 +350,19 @@ fn app_in_use(dir: &Path) -> bool {
     let cmdline = instance::holder(dir, APP_INSTANCE)
         .and_then(|pid| fs::read(format!("/proc/{pid}/cmdline")).ok());
     !cmdline.is_some_and(|c| c.split(|&b| b == 0).any(|arg| arg == b"--background"))
+}
+
+/// Waits up to two seconds for processes `pids` to exit, so a new broker isn't asked
+/// while the old one still accepts.
+fn wait_gone(pids: &[i32]) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while pids
+        .iter()
+        .any(|p| Path::new(&format!("/proc/{p}")).exists())
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// This user's running `droiduin-system` processes of the prefix at `root`: the prefix each

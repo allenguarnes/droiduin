@@ -141,7 +141,7 @@ impl Broker {
             flags: FLAG_RECEIVER_INCLUDE_BACKGROUND,
             ..Intent::default()
         };
-        self.am_system_send(&intent, None, false, extras);
+        self.am_system_send(&intent, None, extras);
     }
 }
 

@@ -209,6 +209,13 @@ pub fn run(args: &[String]) -> Result<()> {
     // The process works from `/` (see `sandbox`): a relative path must be resolved now.
     apk = apk.canonicalize()?;
     set_verbose(detailed || crate::app_log::full_for(&prefix.root, &manifest.package));
+    // The user launched it: no longer stopped (`prefix::stopped`), as Android's first launch.
+    if !background && let Err(e) = prefix::stopped::set(&prefix, &manifest.package, false) {
+        eprintln!(
+            "W/droiduin: {}'s stopped state stays: {e}",
+            manifest.package
+        );
+    }
     // Droiduin's own packages, before the app can ask for them (a preinstalled one's own run
     // comes from the broker, after they were).
     if !prefix::preinstalled::is_reserved(&manifest.package)
