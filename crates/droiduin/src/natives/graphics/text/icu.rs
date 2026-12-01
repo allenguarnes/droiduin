@@ -54,6 +54,7 @@ unsafe extern "C" {
         capacity: i32,
         status: *mut i32,
     ) -> i32;
+    fn uloc_getISOCountries() -> *const *const c_char;
     fn uloc_toLanguageTag(
         locale_id: *const c_char,
         tag: *mut c_char,
@@ -259,7 +260,70 @@ pub(crate) fn locale_id(tag: &str) -> Option<CString> {
 /// The BCP 47 tag of `tag` canonicalized with its likely subtags added (`en-US` gives
 /// `en-Latn-US`, `ja` gives `ja-Jpan-JP`), as minikin's locale list cache resolves paint
 /// locales; `None` if ICU fails.
+///
+/// Common languages alone or with a country take [`LIKELY`] instead of ICU: its likely
+/// subtags data, about 0.34 MB once loaded, then never needs loading for the usual default
+/// locale.
 pub(crate) fn likely_tag(tag: &str) -> Option<String> {
+    known_likely_tag(tag).or_else(|| icu_likely_tag(tag))
+}
+
+/// Languages whose likely script is the same with every ISO 3166 country, with that script
+/// and the language's likely country: what `uloc_addLikelySubtags` gives `ll` and `ll-CC`
+/// (the tests check every pair against ICU).
+const LIKELY: [(&str, &str, &str); 20] = [
+    ("cs", "Latn", "CZ"),
+    ("da", "Latn", "DK"),
+    ("de", "Latn", "DE"),
+    ("en", "Latn", "US"),
+    ("es", "Latn", "ES"),
+    ("fi", "Latn", "FI"),
+    ("fr", "Latn", "FR"),
+    ("id", "Latn", "ID"),
+    ("it", "Latn", "IT"),
+    ("ja", "Jpan", "JP"),
+    ("ko", "Kore", "KR"),
+    ("nb", "Latn", "NO"),
+    ("nl", "Latn", "NL"),
+    ("pl", "Latn", "PL"),
+    ("pt", "Latn", "BR"),
+    ("ru", "Cyrl", "RU"),
+    ("sv", "Latn", "SE"),
+    ("tr", "Latn", "TR"),
+    ("uk", "Cyrl", "UA"),
+    ("vi", "Latn", "VN"),
+];
+
+/// [`likely_tag`] of `ll` or `ll-CC` (`CC` a current ISO 3166 country) for a language of
+/// [`LIKELY`], without ICU's data; `None` for any other tag.
+fn known_likely_tag(tag: &str) -> Option<String> {
+    let (lang, country) = match tag.split_once('-') {
+        Some((lang, country)) => (lang, Some(country)),
+        None => (tag, None),
+    };
+    let &(_, script, likely) = LIKELY.iter().find(|(l, _, _)| *l == lang)?;
+    let country = match country {
+        None => likely,
+        Some(c) if iso_countries().any(|i| i.to_bytes() == c.as_bytes()) => c,
+        Some(_) => return None,
+    };
+    Some(format!("{lang}-{script}-{country}"))
+}
+
+/// ICU's current ISO 3166 country codes (a compiled-in list: no data is loaded).
+fn iso_countries() -> impl Iterator<Item = &'static CStr> {
+    // SAFETY: ICU returns a static array of NUL-terminated strings ending in a null pointer.
+    let list = unsafe { uloc_getISOCountries() };
+    (0..)
+        // SAFETY: indices up to the terminating null pointer are in the array.
+        .map(move |i| unsafe { *list.add(i) })
+        .take_while(|p| !p.is_null())
+        // SAFETY: each entry is a static NUL-terminated string.
+        .map(|p| unsafe { CStr::from_ptr(p) })
+}
+
+/// [`likely_tag`] through ICU (`uloc_canonicalize` and `uloc_addLikelySubtags`).
+fn icu_likely_tag(tag: &str) -> Option<String> {
     let id = locale_id(tag)?;
     let mut canon = [0 as c_char; 160];
     let mut likely = [0 as c_char; 160];
@@ -340,6 +404,31 @@ mod tests {
             [13, 19, 23, -1]
         );
         assert!(it.is_boundary(13) && !it.is_boundary(14));
+    }
+
+    #[test]
+    fn known_likely_tags_match_icu() {
+        let countries: Vec<&str> = iso_countries().map(|c| c.to_str().unwrap()).collect();
+        assert!(countries.len() > 200 && countries.contains(&"US"));
+        for (lang, _, _) in LIKELY {
+            for tag in std::iter::once(lang.to_owned())
+                .chain(countries.iter().map(|c| format!("{lang}-{c}")))
+            {
+                assert_eq!(known_likely_tag(&tag), icu_likely_tag(&tag), "{tag}");
+            }
+        }
+        // Other tags go to ICU.
+        for tag in [
+            "zh-TW",
+            "en-us",
+            "en-419",
+            "en-YU",
+            "en-Latn-US",
+            "de-DE-1901",
+            "sr",
+        ] {
+            assert_eq!(known_likely_tag(tag), None, "{tag}");
+        }
     }
 
     #[test]
