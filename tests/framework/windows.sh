@@ -186,7 +186,7 @@ wait-exit 30000
 EOF
 size=450x800 args='--component com.example.interactive.FixedRatio' run fixed none
 expect fixed 'window 0: size mode auto (default), lock Free
-window 0: lock Ratio(Ratio { w: 1000, h: 1500 }) (Shape { orientation: -1, min_aspect: 0.0, max_aspect: 1.5, resizeable: false })
+window 0: lock Auto(Ratio { w: 1000, h: 1500 }, Limits { orientation: Any, min: 0, max: 1500 }) (Shape { orientation: -1, min_aspect: 0.0, max_aspect: 1.5, resizeable: false })
 window 0: letterbox 450x675 at 0,62 in 450x800 logical
 450x675 dp, 450x675 px, view 450x675, portrait'
 
