@@ -5885,9 +5885,22 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public android.view.WindowId getWindowId() {
         return mAttachInfo != null ? WindowId.of(mAttachInfo) : null;
     }
+    /**
+     * As AOSP: the window's controller once attached, else the parent's (a parent
+     * {@link ViewRootImpl} answers between {@code WindowManager.addView} and the first
+     * traversal); null for a view in no window.
+     */
     public android.view.WindowInsetsController getWindowInsetsController() {
-        // The decor view answers with its window's controller (AOSP asks the ViewRootImpl).
-        return mParent instanceof View parent ? parent.getWindowInsetsController() : null;
+        if (mAttachInfo != null) {
+            return mAttachInfo.root.getInsetsController();
+        }
+        if (mParent instanceof View parent) {
+            return parent.getWindowInsetsController();
+        }
+        if (mParent instanceof ViewRootImpl root) {
+            return root.getInsetsController();
+        }
+        return null;
     }
     /**
      * As AOSP: the system UI flags the window's visible views ask for, without the ones it

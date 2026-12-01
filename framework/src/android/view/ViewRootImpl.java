@@ -43,6 +43,12 @@ public abstract class ViewRootImpl implements ViewParent, AttachedSurfaceControl
     /** Schedules a redraw of the whole window. */
     public abstract void invalidate();
 
+    /**
+     * AOSP {@code getInsetsController}: the window's insets controller. Every window has one;
+     * an Activity or Dialog window's is its {@link Window#getInsetsController}.
+     */
+    public abstract WindowInsetsController getInsetsController();
+
     /** The window's root layer, made on first use. */
     final SurfaceLayers.Layer surfaceLayer() {
         synchronized (SurfaceLayers.LOCK) {
