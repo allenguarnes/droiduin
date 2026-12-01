@@ -105,7 +105,7 @@ final class NativeAudio {
         }
     }
 
-    static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    static final java.lang.ref.Cleaner CLEANER = android.system.SystemCleaner.cleaner();
 
     private static final java.util.concurrent.atomic.AtomicInteger SESSION_IDS =
             new java.util.concurrent.atomic.AtomicInteger(1);

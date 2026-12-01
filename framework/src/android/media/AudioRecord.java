@@ -21,7 +21,7 @@ public class AudioRecord implements android.media.AudioRecordingMonitor, android
     // a system permission (voice call, remote submix) are uninitialized too. 16-bit and float
     // PCM only; 8/24/32-bit integer PCM is rejected.
     private static final String TAG = "AudioRecord";
-    private static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    private static final java.lang.ref.Cleaner CLEANER = android.system.SystemCleaner.cleaner();
     /** This process's recording recorders, oldest first (recording configurations). */
     private static final java.util.List<AudioRecord> ACTIVE = new java.util.ArrayList<>();
     private final java.util.Map<AudioManager.AudioRecordingCallback, java.util.concurrent.Executor>

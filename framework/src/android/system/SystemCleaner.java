@@ -20,11 +20,23 @@ package android.system;
 import java.lang.ref.Cleaner;
 
 /**
- * The process-wide {@link Cleaner}: one shared instance, so libraries (e.g. uniffi bindings) don't
- * each start a cleaner thread. Cleaning actions must be quick and must not block.
+ * The process-wide {@link Cleaner}: one shared instance, so the framework and libraries (e.g.
+ * uniffi bindings) don't each start a cleaner thread. Cleaning actions must be quick and must
+ * not block. It is the JDK's own common cleaner (its "Common-Cleaner" thread runs in every
+ * process anyway) where the launcher exported {@code jdk.internal.ref} to the framework, as
+ * AOSP's runs on the runtime's existing daemon; else a cleaner of its own.
  */
 public final class SystemCleaner {
-    private static final Cleaner CLEANER = Cleaner.create();
+    private static final Cleaner CLEANER = create();
+
+    private static Cleaner create() {
+        try {
+            return (Cleaner) Class.forName("jdk.internal.ref.CleanerFactory")
+                    .getMethod("cleaner").invoke(null);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return Cleaner.create();
+        }
+    }
 
     SystemCleaner() {
     }

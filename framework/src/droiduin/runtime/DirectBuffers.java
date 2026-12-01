@@ -73,7 +73,7 @@ public final class DirectBuffers {
                             .asType(MethodType.methodType(Object.class, long.class));
                     segment = nio.findGetter(Buffer.class, "segment", seg)
                             .asType(MethodType.methodType(Object.class, Buffer.class));
-                    cleaner = Cleaner.create();
+                    cleaner = android.system.SystemCleaner.cleaner();
                 }
             } catch (UnsatisfiedLinkError | ReflectiveOperationException | RuntimeException e) {
                 newBuffer = null;

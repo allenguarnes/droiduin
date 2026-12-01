@@ -26,8 +26,6 @@ package android.graphics;
  * allocation when the region fits, else copied in.
  */
 public final class BitmapRegionDecoder {
-    private static java.lang.ref.Cleaner sCleaner;
-
     /** Frees the native handle once: from {@link #recycle} or after the decoder is collected. */
     private static final class Releaser implements Runnable {
         long handle;
@@ -55,12 +53,7 @@ public final class BitmapRegionDecoder {
         mReleaser = new Releaser(handle);
         mWidth = width;
         mHeight = height;
-        synchronized (BitmapRegionDecoder.class) {
-            if (sCleaner == null) {
-                sCleaner = java.lang.ref.Cleaner.create();
-            }
-            sCleaner.register(this, mReleaser);
-        }
+        android.system.SystemCleaner.cleaner().register(this, mReleaser);
     }
 
     private static BitmapRegionDecoder create(byte[] data) throws java.io.IOException {

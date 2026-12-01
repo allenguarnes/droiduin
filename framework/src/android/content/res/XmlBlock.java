@@ -79,16 +79,6 @@ final class XmlBlock {
     /** Reference Error.h BAD_VALUE = -EINVAL. */
     private static final int ERROR_BAD_DOCUMENT = -22;
 
-    /** Frees parse states of parsers dropped without {@link Parser#close}. */
-    private static java.lang.ref.Cleaner sCleaner;
-
-    private static synchronized java.lang.ref.Cleaner cleaner() {
-        if (sCleaner == null) {
-            sCleaner = java.lang.ref.Cleaner.create();
-        }
-        return sCleaner;
-    }
-
     static final class Parser implements XmlResourceParser {
         /** Native parse state; 0 once closed. */
         long mParseState;
@@ -106,7 +96,9 @@ final class XmlBlock {
         Parser(long parseState, String[] strings) {
             mParseState = parseState;
             mStrings = strings;
-            mCleanable = cleaner().register(this, () -> nativeDestroyParseState(parseState));
+            // Frees the parse state of a parser dropped without close().
+            mCleanable = android.system.SystemCleaner.cleaner()
+                    .register(this, () -> nativeDestroyParseState(parseState));
         }
 
         /** The number of strings in the pool of the document of {@code parseState}. */

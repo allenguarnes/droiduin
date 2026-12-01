@@ -63,7 +63,6 @@ public final class Bitmap implements android.os.Parcelable {
     public static final int DENSITY_NONE = 0;
 
     private static volatile int sDefaultDensity = 160;
-    private static java.lang.ref.Cleaner sCleaner;
 
     /**
      * Frees the native handle once: from {@link #recycle} or after the bitmap is collected.
@@ -195,14 +194,7 @@ public final class Bitmap implements android.os.Parcelable {
             mReleaser.bytes = mAllocationByteCount;
             NativeBytes.allocated(mAllocationByteCount);
         }
-        cleaner().register(this, mReleaser);
-    }
-
-    private static synchronized java.lang.ref.Cleaner cleaner() {
-        if (sCleaner == null) {
-            sCleaner = java.lang.ref.Cleaner.create();
-        }
-        return sCleaner;
+        android.system.SystemCleaner.cleaner().register(this, mReleaser);
     }
 
     /**

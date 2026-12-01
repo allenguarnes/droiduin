@@ -28,7 +28,7 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
 
     public static final int REPEAT_INFINITE = -1;
 
-    private static final java.lang.ref.Cleaner CLEANER = java.lang.ref.Cleaner.create();
+    private static final java.lang.ref.Cleaner CLEANER = android.system.SystemCleaner.cleaner();
 
     /** Frees the native codec once the drawable is unreachable. */
     private static final class Releaser implements Runnable {
