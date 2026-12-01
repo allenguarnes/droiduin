@@ -289,12 +289,10 @@ public class Resources {
             if (file.endsWith(".xml")) {
                 t = loadFontFamily(file, id, value.assetCookie);
             } else {
-                byte[] data;
                 try (java.io.InputStream in =
                         mResourcesImpl.mAssets.openNonAsset(value.assetCookie, file)) {
-                    data = in.readAllBytes();
+                    t = android.graphics.Typeface.fromFont(in, 0, -1, 0, null, -1, -1);
                 }
-                t = android.graphics.Typeface.fromFontData(data, 0, null, -1, -1);
             }
         } catch (java.io.IOException | org.xmlpull.v1.XmlPullParserException e) {
             return null;

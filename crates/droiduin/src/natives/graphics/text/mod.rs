@@ -32,7 +32,7 @@ pub(crate) use shape::{BoldBlob, Shaped, Style, shape};
 #[cfg(test)]
 pub(crate) use fonts::typeface_id;
 
-use super::{IAE, throw};
+use super::{IAE, source, throw};
 
 thread_local! {
     static UNITS: RefCell<Vec<u16>> = const { RefCell::new(Vec::new()) };
@@ -77,7 +77,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         "android/graphics/Typeface",
         &[
             m!("nCreate", "(Ljava/lang/String;IZ)I", typeface_create),
-            m!("nCreateFromData", "([BI[I[FII[I)I", typeface_from_data),
+            m!(
+                "nCreateFromData",
+                "(Ljava/lang/Object;JJI[I[FII[I)I",
+                typeface_from_data
+            ),
             m!("nVariation", "(I[I[F)I", variation),
         ],
     )?;
@@ -606,14 +610,19 @@ extern "system" fn typeface_create<'l>(
     }
 }
 
-/// `Typeface.nCreateFromData`: registers font file `data` (see [`fonts::typeface_from_data`];
+/// `Typeface.nCreateFromData`: registers the font file `source` (a `byte[]` or a
+/// `FileDescriptor`, its bytes `[offset, offset + length)` or to the end for a negative
+/// `length`; or an `InputStream` read to its end) (see [`fonts::typeface_from_data`];
 /// `weight` <= 0 and `italic` < 0 take the font's own) and writes `[weight, italic]` to
-/// `out_style`. Returns the face id, or -1 if `data` is not a font.
+/// `out_style`. Returns the face id, or -1 if `source` is not a font (with an `IOException`
+/// pending if it could not be read).
 #[allow(clippy::too_many_arguments)]
 extern "system" fn typeface_from_data<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
-    data: JByteArray<'l>,
+    source: JObject<'l>,
+    offset: jlong,
+    length: jlong,
     ttc_index: jint,
     axis_tags: JIntArray<'l>,
     axis_values: JFloatArray<'l>,
@@ -622,14 +631,28 @@ extern "system" fn typeface_from_data<'l>(
     out_style: JIntArray<'l>,
 ) -> jint {
     let read = (|| {
-        // One copy, straight from the Java array into the face's storage.
-        // SAFETY: the critical section only copies the elements; no JNI call happens in it.
-        let bytes = unsafe { env.get_array_elements_critical(&data, ReleaseMode::NoCopyBack) }
-            .ok()
-            .map(|e| {
-                // SAFETY: `jbyte` is `i8`, of `u8`'s size and alignment.
-                Data::new_copy(unsafe { std::slice::from_raw_parts(e.as_ptr().cast(), e.len()) })
-            })?;
+        let bytes = if env.is_instance_of(&source, "java/io/FileDescriptor").ok()? {
+            Data::new_copy(&source::read_range(&mut env, &source, offset, length)?)
+        } else if env.is_instance_of(&source, "java/io/InputStream").ok()? {
+            let storage = env.new_byte_array(16 * 1024).ok()?;
+            Data::new_copy(&source::read_stream(&mut env, &source, &storage)?)
+        } else {
+            let data = JByteArray::from(source);
+            let len = env.get_array_length(&data).ok()? as i64;
+            let (Ok(start), Ok(end)) = (
+                usize::try_from(offset),
+                usize::try_from(if length < 0 { len } else { offset + length }),
+            ) else {
+                return None;
+            };
+            // One copy, straight from the Java array into the face's storage.
+            // SAFETY: the critical section only copies the elements; no JNI call happens in it.
+            let e =
+                unsafe { env.get_array_elements_critical(&data, ReleaseMode::NoCopyBack) }.ok()?;
+            // SAFETY: `jbyte` is `i8`, of `u8`'s size and alignment.
+            let all: &[u8] = unsafe { std::slice::from_raw_parts(e.as_ptr().cast(), e.len()) };
+            Data::new_copy(all.get(start..end)?)
+        };
         let n = env.get_array_length(&axis_tags).ok()? as usize;
         let (mut tags, mut values) = (vec![0; n], vec![0.0; n]);
         env.get_int_array_region(&axis_tags, 0, &mut tags).ok()?;

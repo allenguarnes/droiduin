@@ -114,7 +114,7 @@ fn check<T: Copy + PartialEq + From<i8>>(env: &mut JNIEnv, function: &str, rc: T
 
 /// The number of a JDK `FileDescriptor` (its `fd` field); -1 for null or a closed one, which
 /// system calls reject with `EBADF` as on Android.
-fn fd_num(env: &mut JNIEnv, fd: &JObject) -> i32 {
+pub(crate) fn fd_num(env: &mut JNIEnv, fd: &JObject) -> i32 {
     if fd.is_null() {
         return -1;
     }

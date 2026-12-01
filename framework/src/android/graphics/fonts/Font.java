@@ -175,8 +175,14 @@ public final class Font {
 
     /** Reads its source when built; a failed read surfaces as {@link #build}'s IOException. */
     public static final class Builder {
+        /**
+         * The font file, as {@code Typeface.fromFont} reads it: a {@code byte[]}, a
+         * {@code FileDescriptor} range or an {@code InputStream} (read natively, never copied
+         * into a Java array).
+         */
         private interface Source {
-            byte[] read() throws java.io.IOException;
+            android.graphics.Typeface load(int ttcIndex, FontVariationAxis[] axes, int weight,
+                    int slant) throws java.io.IOException;
         }
 
         private final Source mSource;
@@ -194,32 +200,40 @@ public final class Font {
             this(bytes(p0), null);
         }
         public Builder(java.io.File p0) {
-            this(() -> java.nio.file.Files.readAllBytes(p0.toPath()), p0);
+            this((ttc, axes, weight, slant) -> {
+                try (java.io.FileInputStream in = new java.io.FileInputStream(p0)) {
+                    return android.graphics.Typeface.fromFont(in.getFD(), 0, -1, ttc, axes,
+                            weight, slant);
+                }
+            }, p0);
         }
         public Builder(android.os.ParcelFileDescriptor p0) {
             this(p0, 0, -1);
         }
         public Builder(android.os.ParcelFileDescriptor p0, long p1, long p2) {
-            this(() -> readRange(p0.getFileDescriptor(), p1, p2), null);
+            this((ttc, axes, weight, slant) -> android.graphics.Typeface.fromFont(
+                    p0.getFileDescriptor(), p1, p2, ttc, axes, weight, slant), null);
         }
         public Builder(android.content.res.AssetManager p0, String p1) {
-            this(() -> {
+            this((ttc, axes, weight, slant) -> {
                 try (java.io.InputStream in = p0.open(p1)) {
-                    return in.readAllBytes();
+                    return android.graphics.Typeface.fromFont(in, 0, -1, ttc, axes, weight,
+                            slant);
                 }
             }, null);
         }
         public Builder(android.content.res.Resources p0, int p1) {
-            this(() -> {
+            this((ttc, axes, weight, slant) -> {
                 try (java.io.InputStream in = p0.openRawResource(p1)) {
-                    return in.readAllBytes();
+                    return android.graphics.Typeface.fromFont(in, 0, -1, ttc, axes, weight,
+                            slant);
                 } catch (android.content.res.Resources.NotFoundException e) {
                     throw new java.io.IOException(e);
                 }
             }, null);
         }
         public Builder(android.graphics.fonts.Font p0) {
-            this(p0::faceBytes, p0.mFile);
+            this(bytes(p0.faceBytes()), p0.mFile);
             mWeight = p0.mStyle.getWeight();
             mSlant = p0.mStyle.getSlant();
             mTtcIndex = p0.mTtcIndex;
@@ -230,31 +244,16 @@ public final class Font {
             java.nio.ByteBuffer b = buffer.duplicate();
             byte[] data = new byte[b.remaining()];
             b.get(data);
-            return () -> data;
+            return bytes(data);
         }
 
-        /** Bytes {@code [offset, offset + length)} of {@code fd}, to its end for length < 0. */
-        static byte[] readRange(java.io.FileDescriptor fd, long offset, long length)
-                throws java.io.IOException {
-            // Not closed: the descriptor belongs to the caller.
-            java.nio.channels.FileChannel ch = new java.io.FileInputStream(fd).getChannel();
-            long n = length >= 0 ? length : ch.size() - offset;
-            if (n < 0 || n > Integer.MAX_VALUE) {
-                throw new java.io.IOException("bad font range");
-            }
-            java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate((int) n);
-            while (buf.hasRemaining()) {
-                if (ch.read(buf, offset + buf.position()) < 0) {
-                    throw new java.io.EOFException();
-                }
-            }
-            return buf.array();
+        private static Source bytes(byte[] data) {
+            return (ttc, axes, weight, slant) -> android.graphics.Typeface.fromFont(data, 0,
+                    data.length, ttc, axes, weight, slant);
         }
 
         public android.graphics.fonts.Font build() throws java.io.IOException {
-            byte[] data = mSource.read();
-            android.graphics.Typeface t = android.graphics.Typeface.fromFontData(
-                    data, mTtcIndex, mAxes, mWeight, mSlant);
+            android.graphics.Typeface t = mSource.load(mTtcIndex, mAxes, mWeight, mSlant);
             if (t == null) {
                 throw new java.io.IOException("Failed to read font: not a font");
             }

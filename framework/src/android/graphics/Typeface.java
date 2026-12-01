@@ -199,12 +199,16 @@ public class Typeface {
     private static final java.util.HashMap<String, Typeface> sDynamic = new java.util.HashMap<>();
 
     /**
-     * Registers font file {@code data} as a new face ({@code weight} <= 0 and {@code italic}
-     * < 0 take the font's own style) and returns it as a typeface; null if it is not a font.
+     * Registers a font file as a new face ({@code weight} <= 0 and {@code italic} < 0 take the
+     * font's own style) and returns it as a typeface; null if it is not a font. The file is
+     * {@code source}: a {@code byte[]} or a {@code FileDescriptor} (its bytes
+     * {@code [offset, offset + length)}, to the end for a negative {@code length}; the
+     * descriptor's offset is left alone), or an {@code InputStream} read to its end.
      */
     @droiduin.Internal
-    public static Typeface fromFontData(byte[] data, int ttcIndex,
-            android.graphics.fonts.FontVariationAxis[] axes, int weight, int italic) {
+    public static Typeface fromFont(Object source, long offset, long length, int ttcIndex,
+            android.graphics.fonts.FontVariationAxis[] axes, int weight, int italic)
+            throws java.io.IOException {
         int n = axes == null ? 0 : axes.length;
         int[] tags = new int[n];
         float[] values = new float[n];
@@ -213,7 +217,8 @@ public class Typeface {
             values[i] = axes[i].getStyleValue();
         }
         int[] style = new int[2];
-        int id = nCreateFromData(data, ttcIndex, tags, values, weight, italic, style);
+        int id = nCreateFromData(source, offset, length, ttcIndex, tags, values, weight, italic,
+                style);
         return id < 0 ? null : get("\0" + id, style[0], style[0], style[1] != 0);
     }
 
@@ -386,9 +391,11 @@ public class Typeface {
     }
 
     /**
-     * Registers font file {@code data}; returns the face id, -1 if it is not a font, and writes
-     * {@code [weight, italic]} to {@code outStyle}.
+     * Registers the font file {@code source} (as {@link #fromFont}); returns the face id, -1 if
+     * it is not a font, and writes {@code [weight, italic]} to {@code outStyle}. Throws the
+     * stream's {@code IOException}, or one for a descriptor range it can't read.
      */
-    private static native int nCreateFromData(byte[] data, int ttcIndex, int[] axisTags,
-            float[] axisValues, int weight, int italic, int[] outStyle);
+    private static native int nCreateFromData(Object source, long offset, long length,
+            int ttcIndex, int[] axisTags, float[] axisValues, int weight, int italic,
+            int[] outStyle) throws java.io.IOException;
 }

@@ -26,6 +26,7 @@ mod region;
 mod region_decoder;
 mod replay;
 mod runtime_effect;
+mod source;
 pub(crate) mod text;
 
 use std::ffi::c_void;
@@ -189,11 +190,19 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     )?;
     env.register_native_methods(
         "android/graphics/BitmapFactory",
-        &[m!(
-            "nDecode",
-            "([BIIIIIZZZ[FJ[I[F)J",
-            bitmap::decode_byte_array
-        )],
+        &[
+            m!("nDecode", "([BII[FJ[I[F)J", bitmap::decode_byte_array),
+            m!(
+                "nDecodeFd",
+                "(Ljava/io/FileDescriptor;Z[FJ[I[F)J",
+                bitmap::decode_fd
+            ),
+            m!(
+                "nDecodeStream",
+                "(Ljava/io/InputStream;[B[FJ[I[F)J",
+                bitmap::decode_stream
+            ),
+        ],
     )?;
     env.register_native_methods(
         "android/graphics/BitmapRegionDecoder",

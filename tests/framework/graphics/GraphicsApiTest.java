@@ -88,6 +88,7 @@ public class GraphicsApiTest {
         pdfRenderer();
         regionDecoder();
         decodeIntoBitmap();
+        decodeSources();
         yuvImage();
         drawables();
         if (failures > 0) {
@@ -1025,6 +1026,62 @@ public class GraphicsApiTest {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         src.compress(format, 100, out);
         return out.toByteArray();
+    }
+
+    /**
+     * BitmapFactory's file and stream sources decode natively (no Java copy of the image) to
+     * the same pixels and outputs as a byte array; decodeFileDescriptor keeps the descriptor's
+     * offset (AOSP), decodeStream reads the stream to its end; a failing stream gives null.
+     */
+    static void decodeSources() throws Exception {
+        byte[] data = halves(Bitmap.CompressFormat.JPEG);
+        byte[] prefixed = new byte[data.length + 7];
+        System.arraycopy(data, 0, prefixed, 7, data.length);
+        File file = new File("target/graphicstest/source.jpg");
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(prefixed);
+        }
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inSampleSize = 2;
+        Bitmap expected = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        check("decodeByteArray outMimeType " + o.outMimeType, "image/jpeg".equals(o.outMimeType));
+        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+            in.skip(7);
+            BitmapFactory.Options f = new BitmapFactory.Options();
+            f.inSampleSize = 2;
+            Bitmap b = BitmapFactory.decodeFileDescriptor(in.getFD(), null, f);
+            check("decodeFileDescriptor pixels, offset kept", b.sameAs(expected)
+                    && in.getChannel().position() == 7 && "image/jpeg".equals(f.outMimeType)
+                    && f.outWidth == expected.getWidth());
+            b = BitmapFactory.decodeStream(in, null, f);
+            check("decodeStream(FileInputStream) pixels, read to the end", b.sameAs(expected)
+                    && in.read() == -1);
+        }
+        // Any other stream goes through a small buffer, inTempStorage when given.
+        BitmapFactory.Options t = new BitmapFactory.Options();
+        t.inSampleSize = 2;
+        t.inTempStorage = new byte[100];
+        java.io.InputStream in = new java.io.ByteArrayInputStream(prefixed, 7, data.length);
+        Bitmap b = BitmapFactory.decodeStream(in, null, t);
+        check("decodeStream(stream) pixels through inTempStorage", b.sameAs(expected)
+                && in.read() == -1 && "image/jpeg".equals(t.outMimeType));
+        BitmapFactory.Options bad = new BitmapFactory.Options();
+        b = BitmapFactory.decodeStream(new java.io.ByteArrayInputStream(new byte[] {1, 2, 3}),
+                null, bad);
+        check("decodeStream(not an image)", b == null && bad.outMimeType == null
+                && bad.outWidth == -1);
+        java.io.InputStream failing = new java.io.InputStream() {
+            int n;
+            @Override public int read() throws java.io.IOException {
+                if (n++ < 100) {
+                    return data[n - 1] & 0xff;
+                }
+                throw new java.io.IOException("gone");
+            }
+        };
+        check("decodeStream(failing stream) is null",
+                BitmapFactory.decodeStream(failing) == null);
+        file.delete();
     }
 
     /**
