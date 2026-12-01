@@ -3,7 +3,9 @@
 //!
 //! Each queue owns an [`EventLoop`]: an epoll instance plus an eventfd that
 //! `nativeWake` signals. The Java handle (`MessageQueue.mPtr`) is the
-//! `Box<EventLoop>` pointer. Other fds (the Wayland display) register with
+//! `Box<EventLoop>` pointer. A queue made on a thread whose native code already prepared an
+//! `ALooper` (`ndk::shim`) watches that looper, as AOSP's queue uses the thread's native
+//! looper. Other fds (the Wayland display) register with
 //! [`EventLoop::add_fd`]; their callbacks run on the looper thread from inside
 //! `nativePollOnce`, so they can call into Java with the poller's `JNIEnv`.
 //! A before-wait hook ([`EventLoop::set_before_wait`]) runs ahead of every
@@ -292,7 +294,20 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
 
 extern "system" fn native_init(mut env: JNIEnv, _: JClass) -> jlong {
     match EventLoop::new() {
-        Ok(lp) => Box::into_raw(Box::new(lp)) as jlong,
+        Ok(lp) => {
+            // The thread's native looper, if native code prepared one: AOSP's queue polls it
+            // (it is the queue's own looper there).
+            if let Some(fd) = crate::ndk::shim::looper_epoll_fd()
+                && let Err(e) = lp.add_fd(
+                    fd,
+                    libc::EPOLLIN as u32,
+                    Box::new(|_, _| crate::ndk::shim::dispatch_looper()),
+                )
+            {
+                eprintln!("W/droiduin: MessageQueue: can't watch the thread's ALooper: {e}");
+            }
+            Box::into_raw(Box::new(lp)) as jlong
+        }
         Err(e) => {
             let _ = env.throw_new(
                 "java/lang/RuntimeException",

@@ -938,6 +938,62 @@ extern "C" jstring Java_com_example_ndk_MainActivity_sem(JNIEnv *env, jclass) {
     return NewStringUTF(env, out);
 }
 
+// An ALooper prepared by native code on a thread before it becomes a Java Looper thread
+// (Lynx's message loops): the thread's MessageQueue polls it, as on Android, where the queue
+// takes the thread's native looper. A native thread then writes the looper's pipe while Java
+// waits, and the callback must run on the looper's thread.
+extern "C" {
+struct ALooper;
+ALooper *ALooper_prepare(int opts);
+int ALooper_addFd(ALooper *l, int fd, int ident, int events, int (*cb)(int, int, void *), void *data);
+pthread_t pthread_self(void);
+long read(int fd, void *buf, size_t n);
+long write(int fd, const void *buf, size_t n);
+}
+static struct {
+    int fds[2];
+    pthread_t thread;
+    int on_thread;
+    sem_t ran;
+} adopted;
+
+static int adopted_readable(int fd, int, void *) {
+    char c;
+    read(fd, &c, 1);
+    adopted.on_thread = pthread_self() == adopted.thread;
+    sem_post(&adopted.ran);
+    return 0;  // unregisters the fd
+}
+
+extern "C" void Java_com_example_ndk_MainActivity_looperPrepare(JNIEnv *, jclass) {
+    pipe2(adopted.fds, 02000000);  // O_CLOEXEC
+    sem_init(&adopted.ran, 0, 0);
+    adopted.thread = pthread_self();
+    ALooper_addFd(ALooper_prepare(0), adopted.fds[0], -2 /* ALOOPER_POLL_CALLBACK */,
+                  1 /* ALOOPER_EVENT_INPUT */, adopted_readable, 0);
+}
+
+static void *adopted_poker(void *) {
+    write(adopted.fds[1], "x", 1);
+    return 0;
+}
+
+extern "C" jstring Java_com_example_ndk_MainActivity_looperPoke(JNIEnv *env, jclass) {
+    pthread_t t;
+    pthread_create(&t, 0, adopted_poker, 0);
+    pthread_join(t, 0);
+    timespec deadline;
+    clock_gettime(0, &deadline);  // CLOCK_REALTIME
+    deadline.tv_sec += 5;
+    int ran = sem_timedwait(&adopted.ran, &deadline) == 0;
+    close(adopted.fds[0]);
+    close(adopted.fds[1]);
+    sem_destroy(&adopted.ran);
+    char out[48];
+    snprintf(out, sizeof out, "ran %d on its thread %d", ran, adopted.on_thread);
+    return NewStringUTF(env, out);
+}
+
 // libmediandk: 160 A-law bytes (0xd5, a quiet sample) decoded through the framework's codec
 // to 16-bit PCM, then end of stream; the output format and the first sample.
 extern "C" jstring Java_com_example_ndk_MainActivity_media(JNIEnv *env, jclass) {
