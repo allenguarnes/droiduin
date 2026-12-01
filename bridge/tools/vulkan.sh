@@ -6,7 +6,7 @@
 # to vulkan_xml.h, where that header includes it from (about 20 MB, so generated, never stored).
 GO_VERSION=1.27.4
 GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
-fetch https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz $GO_SHA256 "$W/dl/go$GO_VERSION.linux-amd64.tar.gz"
+fetch "$W/dl/go$GO_VERSION.linux-amd64.tar.gz" $GO_SHA256 https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz
 [ -x "$W/dl/go$GO_VERSION/bin/go" ] || { rm -rf "$W/dl/go$GO_VERSION" "$W/dl/go$GO_VERSION.tmp"
   mkdir -p "$W/dl/go$GO_VERSION.tmp"; tar -xzf "$W/dl/go$GO_VERSION.linux-amd64.tar.gz" -C "$W/dl/go$GO_VERSION.tmp" --strip-components=1
   mv "$W/dl/go$GO_VERSION.tmp" "$W/dl/go$GO_VERSION"; }
