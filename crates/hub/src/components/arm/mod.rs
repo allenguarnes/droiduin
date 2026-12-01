@@ -16,7 +16,7 @@ mod build;
 use std::{collections::VecDeque, path::Path};
 
 use gpui::{
-    Context, Entity, ParentElement as _, PathPromptOptions, SharedString, Styled as _, Window, div,
+    Context, ParentElement as _, PathPromptOptions, SharedString, Styled as _, Window, div,
     prelude::FluentBuilder as _,
 };
 use gpui_component::{
@@ -33,10 +33,6 @@ use super::{
     ComponentsPage,
     card::{ComponentCard, Credit, Status},
 };
-use crate::{
-    prefs::Prefs,
-    ui::{self, Row},
-};
 
 /// The entry's key: `--page components:arm`.
 pub const KEY: &str = "arm";
@@ -47,7 +43,6 @@ const DOWNLOAD: Option<&str> = None;
 
 pub struct Arm {
     component: Component,
-    prefs: Entity<Prefs>,
     /// The last job's result.
     message: Option<SharedString>,
     /// The running build.
@@ -95,10 +90,9 @@ const CREDITS: [Credit; 4] = [
 ];
 
 impl Arm {
-    pub fn new(prefix: &prefix::Prefix, prefs: Entity<Prefs>) -> Arm {
+    pub fn new(prefix: &prefix::Prefix) -> Arm {
         Arm {
             component: prefix.arm64_bridge(),
-            prefs,
             message: None,
             building: None,
             log: VecDeque::new(),
@@ -232,7 +226,6 @@ impl Arm {
         let version = self.component.current();
         let installed = version.is_some();
         let busy = self.building.is_some();
-        let on = self.prefs.read(cx).store().arm_translation();
         let status = match installed {
             true => Status::Installed,
             false => Status::NotInstalled,
@@ -245,13 +238,6 @@ impl Arm {
             status,
             version,
         )
-        .row(Row::new("ARM translation").control(ui::muted(
-            match on {
-                true => "On",
-                false => "Off (Developer → Experimental)",
-            },
-            cx,
-        )))
         .action(
             Button::new("arm-build")
                 .icon(IconName::Settings)

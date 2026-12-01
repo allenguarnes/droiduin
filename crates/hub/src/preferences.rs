@@ -500,7 +500,8 @@ impl DeveloperPage {
                         cx,
                     )),
             )
-            .child(component);
+            // The component's entry is on the Components page only while the switch is on.
+            .when(on, |c| c.child(component));
         ui::section(
             "Experimental",
             "Features that are not finished. They may break apps.",

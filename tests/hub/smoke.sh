@@ -168,8 +168,9 @@ run_hub() {
 # Appearance, the theme's Light and Dark are at (934,158) and (982,158), the
 # accent's "Match desktop" switch at (883,243). On Developer, scrolled by 7, the
 # Full logs switch is at (989,624), the Background caching switch at (989,201); scrolled to
-# its end, Experimental's ARM translation switch is at (989,480) and its component's
-# "Install…", which opens Components at the ARM translation entry, at (972,623). There the
+# its end, Experimental's ARM translation switch is at (989,553); once it is on, the
+# component's row shows below it, and scrolled to the end again the component's
+# "Install…", which opens Components at the ARM translation entry, is at (972,623). There the
 # sidebar lists the page's entries, and About is at y=634.
 cat > "$root/ui.steps" << EOF
 wait-log "^hub: first frame" 20000
@@ -209,8 +210,10 @@ click 989 201
 wait-log "^hub: background caching = true"
 scroll 700 500 0 40
 wait 500
-click 989 480
+click 989 553
 wait-log "^hub: ARM translation = true"
+wait 500
+scroll 700 500 0 40
 wait 500
 screenshot $root/developer-experimental.png
 click 972 623
@@ -714,13 +717,13 @@ grep -q '^com\.example\.intents	' "$root/prefix/data/system/packages.list" || {
 # Run 11: the ARM translation component, from a stand-in archive (a version directory with
 # the library Droiduin loads and SHA256SUMS, as bridge/package.sh makes; the run skips
 # without zstd): `--page components:arm` opens Components at its entry, where "Install from
-# file…" (601,279; DROIDUIN_ARM_COMPONENT_ARCHIVE names the file instead of a file dialog)
-# checks and installs it, Check files (856,279) finds it intact and Remove (950,279)
-# removes it. Then "Build ARM translation" (422,279) runs `droiduin component build
+# file…" (601,230; DROIDUIN_ARM_COMPONENT_ARCHIVE names the file instead of a file dialog)
+# checks and installs it, Check files (856,230) finds it intact and Remove (950,230)
+# removes it. Then "Build ARM translation" (422,230) runs `droiduin component build
 # arm64-bridge` with a stand-in for the real build (DROIDUIN_ARM_BUILD_STANDIN: it prints a
 # line and leaves the archive where package.sh would), which installs it through the same
 # checked path and leaves no work files. A stand-in that never ends is cancelled
-# (993,318): its process is gone and nothing is installed. An archive with a
+# (993,269): its process is gone and nothing is installed. An archive with a
 # changed file is refused and installs nothing.
 if command -v zstd > /dev/null; then
     arm=$root/arm
@@ -736,38 +739,38 @@ if command -v zstd > /dev/null; then
     cat > "$root/arm-bad.steps" << EOF
 wait-log "^hub: components: showing arm" 20000
 wait 1200
-click 601 279
+click 601 230
 wait-log "^hub: components: Failed: lib/libdroiduin_arm64_bridge.so: SHA-256 "
 EOF
     cat > "$root/arm.steps" << EOF
 wait-log "^hub: components: showing arm" 20000
 wait 1200
-click 601 279
+click 601 230
 wait-log "^hub: components: ARM translation 9.9 installed"
 wait 800
 screenshot $root/components-arm.png
-click 856 279
+click 856 230
 wait-log "^hub: components: All files are intact"
-click 950 279
+click 950 230
 wait-log "^hub: components: ARM translation removed"
 EOF
     cat > "$root/arm-build.steps" << EOF
 wait-log "^hub: components: showing arm" 20000
 wait 1200
-click 422 279
+click 422 230
 wait-log "^hub: components: ARM translation 9.9 installed"
 wait 800
-click 950 279
+click 950 230
 wait-log "^hub: components: ARM translation removed"
 EOF
     cat > "$root/arm-cancel.steps" << EOF
 wait-log "^hub: components: showing arm" 20000
 wait 1200
-click 422 279
+click 422 230
 wait-log "^hub: components: building ARM translation"
 wait 1500
 screenshot $root/components-arm-build.png
-click 993 318
+click 993 269
 wait-log "^hub: components: Build cancelled" 20000
 EOF
     saved_env=$hub_env

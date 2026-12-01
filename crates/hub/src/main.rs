@@ -575,7 +575,9 @@ fn main() {
         let options = WindowOptions {
             app_id: Some("droiduin-hub".into()),
             window_bounds: Some(gpui::WindowBounds::centered(
-                gpui::size(gpui::px(960.), gpui::px(640.)),
+                // The sidebar (255) plus a full-width page column (760, four app tiles a
+                // row) and its scrollbar.
+                gpui::size(gpui::px(1040.), gpui::px(640.)),
                 cx,
             )),
             window_min_size: Some(gpui::size(gpui::px(480.), gpui::px(360.))),

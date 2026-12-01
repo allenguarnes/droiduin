@@ -48,6 +48,18 @@ impl Toc {
         }
     }
 
+    /// Replaces the sections' titles (a section hidden or shown again).
+    pub fn set_titles(&mut self, titles: &'static [&'static str]) {
+        if titles == self.titles {
+            return;
+        }
+        self.titles = titles;
+        let mut state = self.state.borrow_mut();
+        state.tops.resize(titles.len(), None);
+        state.shown = state.shown.min(titles.len().saturating_sub(1));
+        state.jumped = None;
+    }
+
     pub fn titles(&self) -> &'static [&'static str] {
         self.titles
     }
