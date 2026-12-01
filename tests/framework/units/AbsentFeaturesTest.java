@@ -58,6 +58,7 @@ public class AbsentFeaturesTest {
         moreValues();
         hintsAndNsd();
         statusBar();
+        vibration();
         System.out.println("ok AbsentFeaturesTest");
     }
 
@@ -338,6 +339,25 @@ public class AbsentFeaturesTest {
     }
 
     /** No status bar: a tile of the app's own is refused as AOSP does without the service. */
+    /** Vibration compositions are checked as AOSP checks them; nothing plays them. */
+    static void vibration() {
+        check(android.os.VibrationEffect.startComposition()
+                .addPrimitive(android.os.VibrationEffect.Composition.PRIMITIVE_TICK, 0.5f)
+                .addPrimitive(android.os.VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 1f, 20)
+                .compose() != null, "composition");
+        check(thrown(() -> android.os.VibrationEffect.startComposition().compose())
+                .equals("IllegalStateException"), "empty composition");
+        check(thrown(() -> android.os.VibrationEffect.startComposition().addPrimitive(9))
+                .equals("IllegalArgumentException"), "unknown primitive");
+        check(thrown(() -> android.os.VibrationEffect.startComposition().addPrimitive(1, 2f))
+                .equals("IllegalArgumentException"), "scale over 1");
+        check(thrown(() -> android.os.VibrationEffect.startComposition().addPrimitive(1, 1f, -1))
+                .equals("IllegalArgumentException"), "negative delay");
+        check(android.hardware.DataSpace.pack(android.hardware.DataSpace.STANDARD_BT709,
+                android.hardware.DataSpace.TRANSFER_SRGB, android.hardware.DataSpace.RANGE_FULL)
+                == android.hardware.DataSpace.DATASPACE_SRGB, "data space");
+    }
+
     static void statusBar() {
         android.content.Context context = new android.content.ContextWrapper(null) {
             @Override

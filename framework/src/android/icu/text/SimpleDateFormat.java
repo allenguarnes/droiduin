@@ -53,8 +53,15 @@ public class SimpleDateFormat extends android.icu.text.DateFormat {
         mJdk = jdk(p0, java.util.Locale.getDefault(java.util.Locale.Category.FORMAT));
         mJdk.setTimeZone(zone);
     }
+    /** As ICU: {@code p0}'s time, in {@code p0}'s time zone. */
     public StringBuffer format(android.icu.util.Calendar p0, StringBuffer p1, java.text.FieldPosition p2) {
-        throw new droiduin.NotImplemented("android.icu.text.SimpleDateFormat#format(android.icu.util.Calendar,java.lang.StringBuffer,java.text.FieldPosition)");
+        java.util.TimeZone zone = mJdk.getTimeZone();
+        mJdk.setTimeZone(java.util.TimeZone.getTimeZone(p0.getTimeZone().getID()));
+        try {
+            return format(new java.util.Date(p0.getTimeInMillis()), p1, p2);
+        } finally {
+            mJdk.setTimeZone(zone);
+        }
     }
     public java.util.Date get2DigitYearStart() {
         return mJdk.get2DigitYearStart();

@@ -5,7 +5,8 @@ package android.icu.text;
  * CLDR patterns, skeletons resolve through the JDK's CLDR skeleton matching (as
  * {@link android.text.format.DateFormat#getBestDateTimePattern}), and formatting, parsing,
  * the time zone, leniency and the capitalization context apply to {@code java.util.Date}
- * values. ICU {@link android.icu.util.Calendar} arguments are not implemented.
+ * values. A formatter's ICU {@link android.icu.util.Calendar} (always Gregorian here) gives it
+ * its time zone and week rules ({@link #setCalendar}).
  */
 public abstract class DateFormat extends android.icu.text.UFormat {
     public static final String ABBR_GENERIC_TZ = "v";
@@ -137,8 +138,16 @@ public abstract class DateFormat extends android.icu.text.UFormat {
     public boolean getBooleanAttribute(android.icu.text.DateFormat.BooleanAttribute p0) {
         throw new droiduin.NotImplemented("android.icu.text.DateFormat#getBooleanAttribute(android.icu.text.DateFormat.BooleanAttribute)");
     }
+    /**
+     * The calendar {@link #setCalendar} gave, else a Gregorian calendar in the formatter's
+     * time zone.
+     */
     public android.icu.util.Calendar getCalendar() {
-        throw new droiduin.NotImplemented("android.icu.text.DateFormat#getCalendar()");
+        if (calendar == null) {
+            calendar = android.icu.util.Calendar.getInstance(android.icu.util.TimeZone
+                    .getTimeZone(jdk("getCalendar()").getTimeZone().getID()));
+        }
+        return calendar;
     }
     public android.icu.text.DisplayContext getContext(android.icu.text.DisplayContext.Type p0) {
         return switch (p0) {
@@ -212,11 +221,14 @@ public abstract class DateFormat extends android.icu.text.UFormat {
     public static final android.icu.text.DateFormat getInstanceForSkeleton(String p0, android.icu.util.ULocale p1) {
         return getInstanceForSkeleton(p0, p1.toLocale());
     }
+    /** As ICU: the skeleton's best pattern for the locale, formatting with {@code p0}. */
     public static final android.icu.text.DateFormat getInstanceForSkeleton(android.icu.util.Calendar p0, String p1, java.util.Locale p2) {
-        throw new droiduin.NotImplemented("android.icu.text.DateFormat#getInstanceForSkeleton(android.icu.util.Calendar,java.lang.String,java.util.Locale)");
+        android.icu.text.DateFormat format = getInstanceForSkeleton(p1, p2);
+        format.setCalendar(p0);
+        return format;
     }
     public static final android.icu.text.DateFormat getInstanceForSkeleton(android.icu.util.Calendar p0, String p1, android.icu.util.ULocale p2) {
-        throw new droiduin.NotImplemented("android.icu.text.DateFormat#getInstanceForSkeleton(android.icu.util.Calendar,java.lang.String,android.icu.util.ULocale)");
+        return getInstanceForSkeleton(p0, p1, p2.toLocale());
     }
     public android.icu.text.NumberFormat getNumberFormat() {
         throw new droiduin.NotImplemented("android.icu.text.DateFormat#getNumberFormat()");
@@ -231,10 +243,10 @@ public abstract class DateFormat extends android.icu.text.UFormat {
         return getInstanceForSkeleton(p0, p1.toLocale());
     }
     public static final android.icu.text.DateFormat getPatternInstance(android.icu.util.Calendar p0, String p1, java.util.Locale p2) {
-        throw new droiduin.NotImplemented("android.icu.text.DateFormat#getPatternInstance(android.icu.util.Calendar,java.lang.String,java.util.Locale)");
+        return getInstanceForSkeleton(p0, p1, p2);
     }
     public static final android.icu.text.DateFormat getPatternInstance(android.icu.util.Calendar p0, String p1, android.icu.util.ULocale p2) {
-        throw new droiduin.NotImplemented("android.icu.text.DateFormat#getPatternInstance(android.icu.util.Calendar,java.lang.String,android.icu.util.ULocale)");
+        return getInstanceForSkeleton(p0, p1, p2.toLocale());
     }
     public static final android.icu.text.DateFormat getTimeInstance() {
         return of(java.text.DateFormat.getTimeInstance(DEFAULT, java.util.Locale.getDefault(java.util.Locale.Category.FORMAT)));
@@ -286,8 +298,16 @@ public abstract class DateFormat extends android.icu.text.UFormat {
     public android.icu.text.DateFormat setBooleanAttribute(android.icu.text.DateFormat.BooleanAttribute p0, boolean p1) {
         throw new droiduin.NotImplemented("android.icu.text.DateFormat#setBooleanAttribute(android.icu.text.DateFormat.BooleanAttribute,boolean)");
     }
+    /** Formats with {@code p0}'s time zone and week rules from now on (ICU keeps the calendar). */
     public void setCalendar(android.icu.util.Calendar p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DateFormat#setCalendar(android.icu.util.Calendar)");
+        java.text.SimpleDateFormat jdk = jdk("setCalendar(Calendar)");
+        java.util.Calendar c = (java.util.Calendar) jdk.getCalendar().clone();
+        c.setTimeZone(java.util.TimeZone.getTimeZone(p0.getTimeZone().getID()));
+        c.setFirstDayOfWeek(p0.getFirstDayOfWeek());
+        c.setMinimalDaysInFirstWeek(p0.getMinimalDaysInFirstWeek());
+        jdk.setCalendar(c);
+        jdk.setTimeZone(c.getTimeZone());
+        calendar = p0;
     }
     public void setCalendarLenient(boolean p0) {
         throw new droiduin.NotImplemented("android.icu.text.DateFormat#setCalendarLenient(boolean)");
@@ -305,6 +325,9 @@ public abstract class DateFormat extends android.icu.text.UFormat {
     }
     public void setTimeZone(android.icu.util.TimeZone p0) {
         jdk("setTimeZone(TimeZone)").setTimeZone(java.util.TimeZone.getTimeZone(p0.getID()));
+        if (calendar != null) {
+            calendar.setTimeZone(p0);
+        }
     }
     public enum BooleanAttribute {
         PARSE_ALLOW_NUMERIC, PARSE_ALLOW_WHITESPACE, PARSE_MULTIPLE_PATTERNS_FOR_MATCH, PARSE_PARTIAL_LITERAL_MATCH;

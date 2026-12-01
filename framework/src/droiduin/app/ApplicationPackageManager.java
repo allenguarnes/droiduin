@@ -688,9 +688,14 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         throw new NameNotFoundException(String.valueOf(p0));
     }
 
+    /**
+     * Null, AOSP PackageManagerService's answer when no package changed since sequence
+     * number {@code p0}: Droiduin keeps no sequence of package changes, so apps rely on
+     * the package broadcasts and their own rescans instead.
+     */
     @Override
     public android.content.pm.ChangedPackages getChangedPackages(int p0) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#getChangedPackages(int)");
+        return null;
     }
 
     @Override
@@ -808,6 +813,28 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
                 .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
                 .setClassName(p0, found.get(0).activityInfo.name)
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    /**
+     * As AOSP's ResolveIntentHelper: an immutable activity IntentSender, from the app, for
+     * {@code p0}'s launcher activity in a new task; when it has none, for the unresolved
+     * launcher intent, whose sending fails.
+     */
+    @Override
+    public android.content.IntentSender getLaunchIntentSenderForPackage(String p0) {
+        java.util.Objects.requireNonNull(p0);
+        android.content.Intent launch = getLaunchIntentForPackage(p0);
+        android.content.Intent intent = new android.content.Intent(
+                android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                .setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (launch != null && launch.getComponent() != null) {
+            intent.setComponent(launch.getComponent());
+        } else {
+            intent.setPackage(p0);
+        }
+        return android.app.PendingIntent.getActivity(android.app.ActivityThread.currentApplication(),
+                1, intent, android.app.PendingIntent.FLAG_IMMUTABLE).getIntentSender();
     }
 
     /**

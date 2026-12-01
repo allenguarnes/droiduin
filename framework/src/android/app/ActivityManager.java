@@ -184,7 +184,7 @@ public class ActivityManager {
         return false;
     }
     public static boolean isRunningInUserTestHarness() {
-        throw new droiduin.NotImplemented("android.app.ActivityManager#isRunningInUserTestHarness()");
+        return false; // AOSP reads persist.sys.test_harness, never set here
     }
     public static boolean isUserAMonkey() {
         return false;

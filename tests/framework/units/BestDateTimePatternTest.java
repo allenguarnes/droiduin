@@ -5,7 +5,8 @@ import java.util.Locale;
 /**
  * DateFormat.getBestDateTimePattern over skeletons CLDR doesn't list verbatim (two-letter
  * numeric fields, j/C, lone fields, fields no listed skeleton combines): never throws, and
- * matches ICU where the result is fixed.
+ * matches ICU where the result is fixed; ICU's skeleton formatter with a calendar formats in
+ * that calendar's time zone.
  */
 public class BestDateTimePatternTest {
     static void check(Locale locale, String skeleton, String want) {
@@ -17,6 +18,18 @@ public class BestDateTimePatternTest {
     }
 
     public static void main(String[] args) {
+        // A skeleton formatter with an ICU calendar formats in the calendar's time zone.
+        android.icu.util.Calendar utc = android.icu.util.Calendar.getInstance(
+                android.icu.util.TimeZone.getTimeZone("UTC"));
+        utc.setTimeInMillis(0);
+        android.icu.text.DateFormat f = android.icu.text.DateFormat.getInstanceForSkeleton(
+                utc, "yMMMdjm", Locale.US);
+        String epoch = f.format(new java.util.Date(0));
+        if (!epoch.equals("Jan 1, 1970, 12:00\u202fAM") && !epoch.equals("Jan 1, 1970, 12:00 AM")
+                || !epoch.equals(f.format(utc))
+                || !f.getCalendar().getTimeZone().getID().equals("UTC")) {
+            throw new AssertionError("calendar skeleton: " + epoch);
+        }
         Locale us = Locale.US, de = Locale.GERMANY, ja = Locale.JAPAN;
         check(us, "hmm", "h:mm a");
         check(us, "hm", "h:mm a");

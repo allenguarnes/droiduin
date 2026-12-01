@@ -11,7 +11,8 @@ import java.util.function.IntPredicate;
  * JDK's character data ({@link Character}, {@link Character.UnicodeScript},
  * {@link Character.UnicodeBlock}). Supported: General_Category (single values and groups),
  * Script, Block, and the binary properties the JDK can answer exactly (emoji properties,
- * Alphabetic, White_Space, case, ideographs, identifiers, hex digits, POSIX classes...). Other
+ * Alphabetic, White_Space, case, ideographs, identifiers, hex digits, POSIX classes...) or
+ * that are short fixed lists (Default_Ignorable_Code_Point, Join_Control...). Other
  * properties are rejected as ICU rejects unknown names. Each set is computed once by scanning
  * every code point and cached.
  */
@@ -251,6 +252,17 @@ final class UnicodeProperties {
                 || c == 0x2028 || c == 0x2029;
     }
 
+    /** Default_Ignorable_Code_Point (Unicode 15.1 DerivedCoreProperties.txt, as ICU 74). */
+    private static boolean isDefaultIgnorable(int c) {
+        return c == 0xAD || c == 0x34F || c == 0x61C || c == 0x115F || c == 0x1160
+                || c == 0x17B4 || c == 0x17B5 || (c >= 0x180B && c <= 0x180F)
+                || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E)
+                || (c >= 0x2060 && c <= 0x206F) || c == 0x3164 || (c >= 0xFE00 && c <= 0xFE0F)
+                || c == 0xFEFF || c == 0xFFA0 || (c >= 0xFFF0 && c <= 0xFFF8)
+                || (c >= 0x1BCA0 && c <= 0x1BCA3) || (c >= 0x1D173 && c <= 0x1D17A)
+                || (c >= 0xE0000 && c <= 0xE0FFF);
+    }
+
     private static boolean isAsciiHex(int c) {
         return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
     }
@@ -290,6 +302,8 @@ final class UnicodeProperties {
                 "space");
         binary(UProperty.PATTERN_WHITE_SPACE, UnicodeProperties::isPatternWhiteSpace,
                 "Pattern_White_Space", "Pat_WS");
+        binary(UProperty.DEFAULT_IGNORABLE_CODE_POINT, UnicodeProperties::isDefaultIgnorable,
+                "Default_Ignorable_Code_Point", "DI");
         binary(UProperty.JOIN_CONTROL, c -> c == 0x200C || c == 0x200D, "Join_Control", "Join_C");
         binary(UProperty.NONCHARACTER_CODE_POINT,
                 c -> (c >= 0xFDD0 && c <= 0xFDEF) || (c & 0xFFFE) == 0xFFFE,
