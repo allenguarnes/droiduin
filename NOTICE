@@ -28,6 +28,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/provider/CloudMediaProvider.java    frameworks/base core/java/android/provider/CloudMediaProvider.java
   framework/src/android/provider/CloudMediaProviderContract.java  frameworks/base core/java/android/provider/CloudMediaProviderContract.java
   framework/src/dalvik/system/VMStack.java                  libcore dalvik/src/main/java/dalvik/system/VMStack.java
+  framework/src/dalvik/system/DexPathList.java              libcore dalvik/src/main/java/dalvik/system/DexPathList.java (hidden members apps reflect on)
   framework/src/android/content/pm/ChangedPackages.java     frameworks/base core/java/android/content/pm/ChangedPackages.java
   framework/src/android/hardware/DataSpace.java             frameworks/base core/java/android/hardware/DataSpace.java
   framework/src/android/net/Credentials.java                     frameworks/base core/java/android/net/Credentials.java
