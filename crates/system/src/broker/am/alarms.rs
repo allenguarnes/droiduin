@@ -289,15 +289,15 @@ impl Broker {
         if crate::verbose() {
             let now = clock.now();
             eprintln!(
-                "I/droiduin-system: {} sets an alarm in {} ms ({} clock, window {asked_window} \
-                 -> {window} ms, every {interval} ms, flags {flags:#x}{}): {}",
+                "I/droiduin-system: {} sets an alarm at {trigger} ({} clock, in {} ms, window \
+                 {asked_window} -> {window} ms, every {interval} ms, flags {flags:#x}{}): {}",
                 caller.package,
-                trigger - now,
                 if clock == Clock::Rtc {
                     "wall"
                 } else {
                     "elapsed"
                 },
+                trigger - now,
                 if show.is_some() { ", alarm clock" } else { "" },
                 self.am_pending_describe(record)
             );
