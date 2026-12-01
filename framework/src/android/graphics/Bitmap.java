@@ -96,44 +96,62 @@ public final class Bitmap implements android.os.Parcelable {
      * that allocates little else on the Java heap) would otherwise wait for an unrelated
      * collection. When the live bytes grow past the level after the last collection by more
      * than that level, and at least {@link #MIN_GROWTH}, a collection is requested from a
-     * daemon thread, never the allocating one: {@code System.gc()} is a concurrent G1 cycle
-     * here ({@code -XX:+ExplicitGCInvokesConcurrent}), so app threads only see its short young
-     * pause, and its Cleaner frees the dead bitmaps' pixels.
+     * daemon thread: {@code System.gc()} is a concurrent G1 cycle here
+     * ({@code -XX:+ExplicitGCInvokesConcurrent}), so app threads only see its short young
+     * pause, and its Cleaner frees the dead bitmaps' pixels. Past {@link #STOP_FACTOR} times
+     * that growth (the collection lags: a starved CPU stretches a cycle to tens of
+     * milliseconds while a loop allocates megabytes per millisecond), the allocating thread
+     * runs a cycle itself and waits for the Cleaner, as ART blocks native allocations far past
+     * its target ({@code Heap::CheckGCForNative}).
      */
     private static final class NativeBytes {
         static final long MIN_GROWTH = 64L << 20;
+        static final int STOP_FACTOR = 2;
         static final java.util.concurrent.atomic.AtomicLong sLive =
                 new java.util.concurrent.atomic.AtomicLong();
-        /** Live bytes after the last collection (or lower since: frees bring it down). */
-        static volatile long sBaseline;
+        /**
+         * Live bytes after the last collection, less every free since: the Cleaner frees the
+         * bitmaps a cycle found dead only after it, and later the more it is starved.
+         */
+        static final java.util.concurrent.atomic.AtomicLong sBaseline =
+                new java.util.concurrent.atomic.AtomicLong();
         static final java.util.concurrent.atomic.AtomicBoolean sCollecting =
                 new java.util.concurrent.atomic.AtomicBoolean();
 
         static void allocated(long bytes) {
             long live = sLive.addAndGet(bytes);
-            long base = sBaseline;
-            if (live - base > Math.max(MIN_GROWTH, base)
-                    && sCollecting.compareAndSet(false, true)) {
-                Thread t = new Thread(NativeBytes::collect, "BitmapGC");
+            long base = sBaseline.get();
+            long growth = Math.max(MIN_GROWTH, base);
+            if (live - base > STOP_FACTOR * growth) {
+                System.gc();
+                // Waits (bounded) for the Cleaner to free what the cycle found dead, as the
+                // JDK's Bits.reserveMemory does for direct buffers.
+                for (int ms = 1; ms <= 128 && sLive.get() > base + growth; ms <<= 1) {
+                    try {
+                        Thread.sleep(ms);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+                sBaseline.set(sLive.get());
+            } else if (live - base > growth && sCollecting.compareAndSet(false, true)) {
+                Thread t = new Thread(() -> {
+                    try {
+                        System.gc();
+                        sBaseline.set(sLive.get());
+                    } finally {
+                        sCollecting.set(false);
+                    }
+                }, "BitmapGC");
                 t.setDaemon(true);
                 t.start();
             }
         }
 
         static void freed(long bytes) {
-            long live = sLive.addAndGet(-bytes);
-            if (live < sBaseline) {
-                sBaseline = live;
-            }
-        }
-
-        private static void collect() {
-            try {
-                System.gc();
-            } finally {
-                sBaseline = sLive.get();
-                sCollecting.set(false);
-            }
+            sLive.addAndGet(-bytes);
+            sBaseline.accumulateAndGet(bytes, (base, b) -> Math.max(0, base - b));
         }
     }
 
