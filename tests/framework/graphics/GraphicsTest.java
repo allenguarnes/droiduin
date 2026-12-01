@@ -538,9 +538,11 @@ public class GraphicsTest {
                     decoder.setAllocator(ImageDecoder.ALLOCATOR_HARDWARE);
                     decoder.setTargetSize(15, 25);
                 });
-                int px = bm.getPixel(7, 12);
+                // HARDWARE: read back through a software copy, as on Android.
+                int px = bm.copy(Bitmap.Config.ARGB_8888, false).getPixel(7, 12);
                 check("ImageDecoder " + mime[0] + " " + bm.getWidth() + "x" + bm.getHeight()
-                        + " " + hex(px), mime[0].equals(mimes[i] + " 40x60")
+                        + " " + bm.getConfig() + " " + hex(px), mime[0].equals(mimes[i] + " 40x60")
+                        && bm.getConfig() == Bitmap.Config.HARDWARE
                         && bm.getWidth() == 15 && bm.getHeight() == 25
                         && Math.abs(Color.red(px) - 0x30) < 8
                         && Math.abs(Color.green(px) - 0x50) < 8
@@ -555,10 +557,11 @@ public class GraphicsTest {
                 return PixelFormat.OPAQUE;
             });
         });
+        int croppedPx = cropped.copy(Bitmap.Config.ARGB_8888, false).getPixel(3, 3);
         check("ImageDecoder crop + post processor " + cropped.getWidth() + "x"
-                + cropped.getHeight() + " " + hex(cropped.getPixel(3, 3)),
+                + cropped.getHeight() + " " + hex(croppedPx),
                 cropped.getWidth() == 10 && cropped.getHeight() == 20
-                        && cropped.getPixel(3, 3) == Color.RED && !cropped.hasAlpha());
+                        && croppedPx == Color.RED && !cropped.hasAlpha());
         try {
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(new byte[] {1, 2, 3, 4}));
             check("ImageDecoder rejects malformed data", false);

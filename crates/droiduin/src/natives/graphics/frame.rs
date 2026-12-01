@@ -104,11 +104,13 @@ fn range(start: jint, len: jint) -> Option<Range<usize>> {
 }
 
 /// Applies the hand-off `a` to the kept nodes, then runs `f` on the frame (the root at 0, every
-/// slot after it) and its light. `Err(None)` if reading it raised a Java exception,
-/// `Err(Some(_))` if it is inconsistent.
+/// slot after it) and its light; `gpu`: the frame goes to the render thread (HARDWARE bitmaps
+/// draw their textures), else it is drawn on the CPU here. `Err(None)` if reading it raised a
+/// Java exception, `Err(Some(_))` if it is inconsistent.
 pub(super) fn with_frame<R>(
     env: &mut JNIEnv,
     a: &FrameArgs,
+    gpu: bool,
     f: impl FnOnce(&[List], Option<Light>) -> R,
 ) -> Result<R, Option<String>> {
     SCRATCH.with_borrow_mut(|s| {
@@ -176,13 +178,13 @@ pub(super) fn with_frame<R>(
         cover(&mut nodes, root_refs)?;
         // SAFETY: Java holds the display list handle lock across this call, so no handle in
         // the table is freed (recycled) meanwhile.
-        unsafe { bitmap::collect_images(root_raw, &mut s.images) };
+        unsafe { bitmap::collect_images(root_raw, &mut s.images, gpu) };
         for node in nodes.iter_mut().filter(|n| !n.bitmaps.is_empty()) {
             node.images.clear();
             node.images.extend(
                 node.bitmaps
                     .iter()
-                    .map(|b| b.as_ref().and_then(|b| b.image())),
+                    .map(|b| b.as_ref().and_then(|b| b.replay_image(gpu))),
             );
         }
 

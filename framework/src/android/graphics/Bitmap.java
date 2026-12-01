@@ -28,11 +28,17 @@ import droiduin.graphics.DisplayList;
  * replay draws the native image with no pixel copy.
  *
  * <p>Only N32 (ARGB_8888) pixels come from decoding; {@code createBitmap} honors ALPHA_8,
- * RGB_565, ARGB_4444, RGBA_F16 and RGBA_1010102 natively (HARDWARE is plain ARGB_8888). The
+ * RGB_565, ARGB_4444, RGBA_F16 and RGBA_1010102 natively. A HARDWARE bitmap (a decode that
+ * asks for it, a copy to it) is immutable N32 whose pixels move to a texture of the render
+ * thread's GPU ({@code natives/graphics/hardware.rs}) and are freed on the CPU: as AOSP, its
+ * pixels can't be read directly ({@link #getPixels} throws), {@link #copy} and
+ * {@link #compress} read them back, and a software canvas can't draw it. Without a GPU
+ * renderer its pixels stay on the CPU. The
  * pixels carry their color space natively, as AOSP's: a decode keeps the image's ICC space,
  * {@link #setColorSpace} retags, drawing converts to sRGB and {@link #getPixel} reads sRGB. No bitmap
  * is backed by a {@link android.hardware.HardwareBuffer}: {@link #getHardwareBuffer} throws, and
- * {@link #wrapHardwareBuffer} copies the buffer's pixels. Gainmaps are kept, never applied.
+ * {@link #wrapHardwareBuffer} uploads a copy of the buffer's pixels. Gainmaps are kept, never
+ * applied.
  */
 public final class Bitmap implements android.os.Parcelable {
     /** Reads {@link #writeToParcel}'s layout: the pixels come back as ARGB_8888 ints. */
@@ -47,11 +53,16 @@ public final class Bitmap implements android.os.Parcelable {
                     int w = in.readInt();
                     int h = in.readInt();
                     int[] px = in.createIntArray();
-                    Bitmap b = create(null, w, h, config, hasAlpha);
+                    boolean hardware = config == Config.HARDWARE;
+                    Bitmap b = create(null, w, h, hardware ? Config.ARGB_8888 : config,
+                            hasAlpha);
                     b.setPixelsUnchecked(px, 0, w, 0, 0, w, h);
                     b.mDensity = density;
                     b.mMutable = mutable;
                     b.mGainmap = in.readTypedObject(Gainmap.CREATOR);
+                    if (hardware) {
+                        b.makeHardware();
+                    }
                     return b;
                 }
 
@@ -288,6 +299,26 @@ public final class Bitmap implements android.os.Parcelable {
         if (mReleaser.handle == 0) {
             throw new IllegalStateException(message);
         }
+    }
+
+    /** AOSP {@code checkHardware}: HARDWARE pixels can't be accessed directly. */
+    private void checkHardware(String message) {
+        if (mConfig == Config.HARDWARE) {
+            throw new IllegalStateException(message);
+        }
+    }
+
+    /**
+     * Makes this bitmap HARDWARE (AOSP {@code Bitmap::allocateHardwareBitmap}): immutable, its
+     * pixels moved to the GPU by the render thread. Callers own it alone (a new decode or copy).
+     */
+    void makeHardware() {
+        synchronized (DisplayList.HANDLE_LOCK) {
+            checkRecycled("Can't make a recycled bitmap HARDWARE");
+            nSetHardware(mReleaser.handle);
+        }
+        mConfig = Config.HARDWARE;
+        mMutable = false;
     }
 
     private void checkMutable() {
@@ -533,6 +564,9 @@ public final class Bitmap implements android.os.Parcelable {
         if (config == null) {
             throw new NullPointerException("config is null");
         }
+        if (config == Config.HARDWARE) {
+            throw new IllegalArgumentException("can't create mutable bitmap with Config.HARDWARE");
+        }
         boolean alpha = hasAlpha || config == Config.ALPHA_8;
         long h = nCreate(width, height, config.ordinal(), alpha);
         int density = display != null ? display.densityDpi : sDefaultDensity;
@@ -546,8 +580,13 @@ public final class Bitmap implements android.os.Parcelable {
 
     public static Bitmap createBitmap(android.util.DisplayMetrics display, int[] colors,
             int offset, int stride, int width, int height, Config config) {
-        Bitmap b = create(display, width, height, config, true);
+        boolean hardware = config == Config.HARDWARE;
+        Bitmap b = create(display, width, height, hardware ? Config.ARGB_8888 : config, true);
         b.setPixelsUnchecked(colors, offset, stride, 0, 0, width, height);
+        if (hardware) {
+            // AOSP uploads it: an immutable HARDWARE bitmap.
+            b.makeHardware();
+        }
         return b;
     }
 
@@ -587,6 +626,11 @@ public final class Bitmap implements android.os.Parcelable {
         if (!source.isMutable() && x == 0 && y == 0 && width == source.getWidth()
                 && height == source.getHeight() && (m == null || m.isIdentity())) {
             return source;
+        }
+        // As AOSP: a HARDWARE source is read back first, and the result is HARDWARE too.
+        boolean isHardware = source.getConfig() == Config.HARDWARE;
+        if (isHardware) {
+            source = source.copy(Config.ARGB_8888, false);
         }
         int neww = width;
         int newh = height;
@@ -642,6 +686,9 @@ public final class Bitmap implements android.os.Parcelable {
         canvas.concat(m);
         canvas.drawBitmap(source, srcR, dstR, paint);
         canvas.setBitmap(null);
+        if (isHardware) {
+            bitmap.makeHardware();
+        }
         return bitmap;
     }
 
@@ -659,11 +706,22 @@ public final class Bitmap implements android.os.Parcelable {
             src.checkRecycled("Can't call createScaledBitmap on a recycled bitmap");
             h = nCopy(src.mReleaser.handle, dstWidth, dstHeight, filter);
         }
-        return wrapNew(h, dstWidth, dstHeight, Config.ARGB_8888, src.mHasAlpha, src.mDensity);
+        Bitmap b = wrapNew(h, dstWidth, dstHeight, Config.ARGB_8888, src.mHasAlpha, src.mDensity);
+        if (src.mConfig == Config.HARDWARE) {
+            // AOSP scales through createBitmap, which keeps HARDWARE.
+            b.makeHardware();
+        }
+        return b;
     }
 
-    /** Copies to ARGB_8888 whatever {@code config} asks (HARDWARE included). */
+    /**
+     * Copies to ARGB_8888 whatever {@code config} asks, uploaded for HARDWARE; a HARDWARE
+     * source is read back from the GPU.
+     */
     public Bitmap copy(Config config, boolean isMutable) {
+        if (config == Config.HARDWARE && isMutable) {
+            throw new IllegalArgumentException("Hardware bitmaps are always immutable");
+        }
         long h;
         syncPending();
         synchronized (DisplayList.HANDLE_LOCK) {
@@ -677,6 +735,9 @@ public final class Bitmap implements android.os.Parcelable {
                 mDensity, 0);
         if (mConfig != Config.ALPHA_8) {
             b.mColorSpace = mColorSpace;
+        }
+        if (config == Config.HARDWARE) {
+            b.makeHardware();
         }
         return b;
     }
@@ -866,12 +927,28 @@ public final class Bitmap implements android.os.Parcelable {
         syncPending();
         synchronized (DisplayList.HANDLE_LOCK) {
             checkRecycled("Can't call getPixel() on a recycled bitmap");
+            checkHardware("unable to getPixel(), "
+                    + "pixel access is not supported on Config#HARDWARE bitmaps");
             checkXY(x, y);
             return nGetPixel(mReleaser.handle, x, y);
         }
     }
 
     public void getPixels(int[] pixels, int offset, int stride, int x, int y, int width,
+            int height) {
+        checkRecycled("Can't call getPixels() on a recycled bitmap");
+        checkHardware("unable to getPixels(), "
+                + "pixel access is not supported on Config#HARDWARE bitmaps");
+        readPixels(pixels, offset, stride, x, y, width, height);
+    }
+
+    /**
+     * {@link #getPixels} of any bitmap, HARDWARE ones read back from the GPU: what AOSP's
+     * parceling and native code can read where apps can't (a notification's or media
+     * session's image, a cursor).
+     */
+    @Internal
+    public void readPixels(int[] pixels, int offset, int stride, int x, int y, int width,
             int height) {
         syncPending();
         synchronized (DisplayList.HANDLE_LOCK) {
@@ -936,8 +1013,8 @@ public final class Bitmap implements android.os.Parcelable {
         int[] a = new int[mWidth];
         int[] b = new int[mWidth];
         for (int y = 0; y < mHeight; y++) {
-            getPixels(a, 0, mWidth, 0, y, mWidth, 1);
-            other.getPixels(b, 0, mWidth, 0, y, mWidth, 1);
+            readPixels(a, 0, mWidth, 0, y, mWidth, 1);
+            other.readPixels(b, 0, mWidth, 0, y, mWidth, 1);
             if (!java.util.Arrays.equals(a, b)) {
                 return false;
             }
@@ -965,6 +1042,9 @@ public final class Bitmap implements android.os.Parcelable {
 
     /** One more reference on {@code handle}, for a native decode into it to drop. */
     private static native void nRetain(long handle);
+
+    /** Makes the bitmap HARDWARE natively: immutable, its pixels uploaded when a GPU is up. */
+    private static native void nSetHardware(long handle);
 
     /**
      * Lays the first allocation out again as {@code width x height} of {@code config}, in
@@ -1090,6 +1170,8 @@ public final class Bitmap implements android.os.Parcelable {
 
     /** The pixels in Android's memory layout (ARGB_8888 as RGBA bytes), native byte order. */
     public void copyPixelsToBuffer(java.nio.Buffer p0) {
+        checkHardware("unable to copyPixelsToBuffer, "
+                + "pixel access is not supported on Config#HARDWARE bitmaps");
         int shift = shift(p0);
         int size = getByteCount();
         if (((long) p0.remaining() << shift) < size) {
@@ -1113,6 +1195,7 @@ public final class Bitmap implements android.os.Parcelable {
     }
     public void copyPixelsFromBuffer(java.nio.Buffer p0) {
         checkRecycled("copyPixelsFromBuffer called on recycled bitmap");
+        checkHardware("unable to copyPixelsFromBuffer, Config#HARDWARE bitmaps are immutable");
         int shift = shift(p0);
         int size = getByteCount();
         if (((long) p0.remaining() << shift) < size) {
@@ -1144,7 +1227,7 @@ public final class Bitmap implements android.os.Parcelable {
     public static android.graphics.Bitmap createBitmap(android.graphics.Picture p0) {
         return createBitmap(p0, p0.getWidth(), p0.getHeight(), Config.ARGB_8888);
     }
-    /** As AOSP's software path (HARDWARE gives a plain bitmap here): the picture scaled in. */
+    /** The picture scaled into a new immutable bitmap, uploaded for HARDWARE. */
     public static android.graphics.Bitmap createBitmap(android.graphics.Picture p0, int p1, int p2, android.graphics.Bitmap.Config p3) {
         if (p1 <= 0 || p2 <= 0) {
             throw new IllegalArgumentException("width & height must be > 0");
@@ -1153,7 +1236,8 @@ public final class Bitmap implements android.os.Parcelable {
             throw new IllegalArgumentException("Config must not be null");
         }
         p0.endRecording();
-        Bitmap bitmap = createBitmap(p1, p2, p3);
+        boolean hardware = p3 == Config.HARDWARE;
+        Bitmap bitmap = createBitmap(p1, p2, hardware ? Config.ARGB_8888 : p3);
         Canvas canvas = new Canvas(bitmap);
         if (p0.getWidth() != p1 || p0.getHeight() != p2) {
             canvas.scale(p1 / (float) p0.getWidth(), p2 / (float) p0.getHeight());
@@ -1161,6 +1245,9 @@ public final class Bitmap implements android.os.Parcelable {
         canvas.drawPicture(p0);
         canvas.setBitmap(null);
         bitmap.mMutable = false;
+        if (hardware) {
+            bitmap.makeHardware();
+        }
         return bitmap;
     }
     public void eraseColor(long p0) {
@@ -1177,7 +1264,7 @@ public final class Bitmap implements android.os.Parcelable {
     public android.graphics.Bitmap extractAlpha(android.graphics.Paint p0, int[] p1) {
         checkRecycled("Can't extractAlpha on a recycled bitmap");
         int[] px = new int[mWidth * mHeight];
-        getPixels(px, 0, mWidth, 0, 0, mWidth, mHeight);
+        readPixels(px, 0, mWidth, 0, 0, mWidth, mHeight);
         for (int i = 0; i < px.length; i++) {
             px[i] &= 0xFF000000;
         }
@@ -1204,6 +1291,9 @@ public final class Bitmap implements android.os.Parcelable {
         return alpha;
     }
     public android.graphics.Color getColor(int p0, int p1) {
+        checkRecycled("Can't call getColor() on a recycled bitmap");
+        checkHardware("unable to getColor(), "
+                + "pixel access is not supported on Config#HARDWARE bitmaps");
         return Color.valueOf(getPixel(p0, p1));
     }
     public android.graphics.ColorSpace getColorSpace() {
@@ -1355,14 +1445,15 @@ public final class Bitmap implements android.os.Parcelable {
                 p0.getFormat() != android.hardware.HardwareBuffer.RGBX_8888,
                 p1 != null ? p1 : ColorSpace.get(ColorSpace.Named.SRGB));
         b.copyPixelsFromBuffer(p0.pixels());
-        b.mMutable = false;
+        // As AOSP: a HARDWARE bitmap (here, of the buffer's pixels at wrap time).
+        b.makeHardware();
         return b;
     }
     /** Mutability, config, density, alpha, size, ARGB pixels and gainmap: a copy, no sharing. */
     public void writeToParcel(android.os.Parcel p0, int p1) {
         checkRecycled("Can't parcel a recycled bitmap");
         int[] px = new int[mWidth * mHeight];
-        getPixels(px, 0, mWidth, 0, 0, mWidth, mHeight);
+        readPixels(px, 0, mWidth, 0, 0, mWidth, mHeight);
         p0.writeBoolean(mMutable);
         p0.writeInt(mConfig.ordinal());
         p0.writeInt(mDensity);

@@ -32,7 +32,7 @@ import javax.microedition.khronos.opengles.GL10;
  * surface is destroyed) and the GLSurfaceView moves up into its place. With -Dgl.texture=1 it
  * opens {@link TextureActivity} instead, with -Dgl.es1=1 {@link Gles1Activity}, with
  * -Dgl.clip=1 {@link ClipActivity}, with -Dgl.alpha=1 {@link AlphaActivity}, with -Dgl.stale=1
- * {@link StaleLayerActivity}.
+ * {@link StaleLayerActivity}, with -Dgl.hardware=1 {@link HardwareActivity}.
  *
  * <p>Surface callbacks, onStop/onRestart and, after a surface comes back, the GL view's first
  * frame are logged, numbered, so a hidden window (its surfaces destroyed while stopped) can be
@@ -62,6 +62,11 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("gl.stale") != null) {
             startActivity(new Intent(this, StaleLayerActivity.class));
+            finish();
+            return;
+        }
+        if (System.getProperty("gl.hardware") != null) {
+            startActivity(new Intent(this, HardwareActivity.class));
             finish();
             return;
         }

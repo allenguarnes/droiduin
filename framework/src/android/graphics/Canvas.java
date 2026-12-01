@@ -1032,10 +1032,22 @@ public class Canvas {
         restoreToCount(count);
     }
 
+    /**
+     * AOSP {@code throwIfHwBitmapInSwMode}: a canvas drawing straight into a bitmap (software
+     * rendering) can't draw a HARDWARE bitmap, whose pixels are on the GPU.
+     */
+    private void checkSoftware(Bitmap bitmap) {
+        if (mDirect && bitmap.getConfig() == Bitmap.Config.HARDWARE) {
+            throw new IllegalArgumentException("Software rendering doesn't support hardware "
+                    + "bitmaps");
+        }
+    }
+
     private void image(Bitmap bitmap, float sl, float st, float sr, float sb, float dl, float dt,
             float dr, float db, Paint paint) {
         synchronized (mLock) {
             bitmap.checkDrawable();
+            checkSoftware(bitmap);
             DisplayList list = mList;
             int s = imageSlot(paint);
             int obj = list.object(bitmap);
@@ -1071,6 +1083,7 @@ public class Canvas {
             float b, Paint paint) {
         synchronized (mLock) {
             bitmap.checkDrawable();
+            checkSoftware(bitmap);
             DisplayList dl = mList;
             int s = imageSlot(paint);
             int obj = dl.object(bitmap);
@@ -1272,6 +1285,7 @@ public class Canvas {
         synchronized (mLock) {
             if (image != null) {
                 image.checkDrawable();
+                checkSoftware(image);
             }
             DisplayList dl = mList;
             int s = imageSlot(paint);

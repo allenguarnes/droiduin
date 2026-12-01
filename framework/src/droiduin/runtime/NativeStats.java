@@ -14,7 +14,8 @@ import javax.management.ObjectName;
  * kernel (and how much of that is resident), what is in use and what is free but kept (and how
  * much of that is resident: glibc still counts free memory it returned to the kernel); and the
  * bytes in use into the app's own native code (counted from the start: the property also makes
- * app libraries bind to counting allocator wrappers), bitmap pixels, Skia's caches, the JVM's
+ * app libraries bind to counting allocator wrappers), bitmap pixels (those of HARDWARE bitmaps
+ * on the GPU apart), Skia's caches, the JVM's
  * own (with {@code -XX:NativeMemoryTracking=summary}, which also splits what the JVM
  * committed) and the rest. With
  * {@code -Ddroiduin.native_stats_trim=1} each line is followed by a collection, then a
@@ -29,7 +30,7 @@ public final class NativeStats {
     /** {@link #nSnapshot} fields. */
     private static final int APP = 0, ARENA = 1, MMAPPED = 2, IN_USE = 3, FREE = 4, TOP = 5,
             SKIA = 6, FONTS = 7, GPU = 8, WEBVIEW = 9, ANON = 10, FILE = 11, SHMEM = 12,
-            ARENA_RSS = 13, FIELDS = 14;
+            ARENA_RSS = 13, GPU_BITMAPS = 14, FIELDS = 15;
 
     private static final Pattern NMT_TOTAL =
             Pattern.compile("Total: reserved=\\d+KB(?: [+-]\\d+KB)?, committed=(\\d+)KB");
@@ -111,7 +112,9 @@ public final class NativeStats {
     private static String describe(long[] s, long[] jvm) {
         long inUse = s[IN_USE] + s[MMAPPED];
         long bitmaps = android.graphics.Bitmap.nativeBytes();
-        long rest = inUse - Math.max(0, s[APP]) - bitmaps - s[SKIA] - s[FONTS]
+        // HARDWARE bitmaps on the GPU hold no CPU pixels.
+        long cpuBitmaps = bitmaps - s[GPU_BITMAPS];
+        long rest = inUse - Math.max(0, s[APP]) - cpuBitmaps - s[SKIA] - s[FONTS]
                 - (jvm == null ? 0 : jvm[JVM_MALLOC]);
         // Anonymous memory outside malloc's arenas and mmapped blocks: the JVM's heap,
         // metaspace, code and stacks (NMT's committed figure counts pages never touched, so it
@@ -134,7 +137,7 @@ public final class NativeStats {
                 .append(" (resident ").append(s[ARENA_RSS] < 0 ? "?" : mb(freeResident))
                 .append(", top ").append(mb(s[TOP]))
                 .append(") | in use: app native ").append(s[APP] < 0 ? "?" : mb(s[APP]))
-                .append(", bitmaps ").append(mb(bitmaps))
+                .append(", bitmaps ").append(mb(cpuBitmaps))
                 .append(", skia ").append(mb(s[SKIA]))
                 .append(" + glyphs ").append(mb(s[FONTS]))
                 .append(", jvm ").append(jvm == null ? "?" : mb(jvm[JVM_MALLOC]))
@@ -142,6 +145,7 @@ public final class NativeStats {
                 .append(" | jvm committed ").append(jvm == null ? "?" : committed(jvm))
                 .append(", anon outside malloc ").append(mb(outside))
                 .append(" | gpu cache ").append(s[GPU] < 0 ? "-" : mb(s[GPU]))
+                .append(", gpu bitmaps ").append(mb(s[GPU_BITMAPS]))
                 .append(", webview frames ").append(mb(s[WEBVIEW]));
         return sb.toString();
     }

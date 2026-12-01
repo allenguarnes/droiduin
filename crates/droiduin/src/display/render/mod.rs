@@ -85,6 +85,8 @@ use wayland_client::{
     protocol::{wl_shm::WlShm, wl_surface::WlSurface},
 };
 
+use crate::natives::graphics::hardware;
+
 use super::{
     State, WindowId, WindowSize,
     caption::paint::{self, Look},
@@ -215,6 +217,8 @@ struct Queue {
     stats: Stats,
     /// The GPU backend the init thread made, for the render thread to take over.
     gpu: Option<Made>,
+    /// HARDWARE bitmaps wait for uploads or read-backs (`graphics::hardware::serve`).
+    textures: bool,
 }
 
 /// A GPU backend made on the init thread (see [`Ctx::init_gpu`]), and the index in the
@@ -547,6 +551,10 @@ impl Ctx {
                         drop(q.gpu.take());
                         drop(q);
                         backend.save_shaders();
+                        // Before the windows' last pictures and the backend go.
+                        if let Some(context) = backend.gpu() {
+                            hardware::detach(context);
+                        }
                         return;
                     }
                     if let Some(Made(mut gpu, after)) = q.gpu.take() {
@@ -554,6 +562,7 @@ impl Ctx {
                         gpu.adopt();
                         bridge = Some(std::mem::replace(&mut backend, gpu));
                         next = after;
+                        self.attach_textures(&mut *backend);
                         q = self.shared.lock();
                         // What the windows show is drawn again with the GPU backend.
                         for (slot, win) in q.windows.iter_mut().zip(&wins) {
@@ -564,6 +573,15 @@ impl Ctx {
                                 slot.redraw = true;
                             }
                         }
+                        continue;
+                    }
+                    if q.textures {
+                        q.textures = false;
+                        drop(q);
+                        if let Some(context) = backend.gpu() {
+                            hardware::serve(context);
+                        }
+                        q = self.shared.lock();
                         continue;
                     }
                     if !q.retired.is_empty() {
@@ -676,7 +694,11 @@ impl Ctx {
                     }
                     Err(e) => {
                         eprintln!("droiduin: render failed ({e}); trying the next renderer");
+                        if let Some(context) = backend.gpu() {
+                            hardware::detach(context);
+                        }
                         backend = self.select(kinds, &mut next);
+                        self.attach_textures(&mut *backend);
                     }
                 }
             };
@@ -742,6 +764,20 @@ impl Ctx {
             s.max = s.max.max(took);
             s.first_frame.get_or_insert_with(|| self.started.elapsed());
         }
+    }
+
+    /// Lets HARDWARE bitmaps go to `backend`'s GPU, if it has one: their uploads and
+    /// read-backs wake this thread from now on, and the bitmaps waiting are uploaded now.
+    fn attach_textures(&self, backend: &mut dyn Backend) {
+        let Some(context) = backend.gpu() else {
+            return;
+        };
+        let shared = self.shared.clone();
+        hardware::attach(Box::new(move || {
+            shared.lock().textures = true;
+            shared.wake.notify_one();
+        }));
+        hardware::serve(context);
     }
 
     /// Backends to try, from `DROIDUIN_RENDERER` (an override), else the

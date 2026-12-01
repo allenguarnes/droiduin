@@ -45,7 +45,7 @@ pub(super) extern "system" fn dump_frame<'l>(
     let Ok(prefix) = env.get_string(&prefix).map(String::from) else {
         return;
     };
-    let picture = match with_frame(&mut env, &frame, |lists, light| {
+    let picture = match with_frame(&mut env, &frame, false, |lists, light| {
         record(lists, light, width, height)
     }) {
         Ok(Ok(p)) => p,

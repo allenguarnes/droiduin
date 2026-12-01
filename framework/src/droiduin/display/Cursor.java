@@ -36,7 +36,7 @@ public final class Cursor {
         final int w = bitmap.getWidth();
         final int h = bitmap.getHeight();
         final int[] argb = new int[w * h];
-        bitmap.getPixels(argb, 0, w, 0, 0, w, h);
+        bitmap.readPixels(argb, 0, w, 0, 0, w, h);
         Bridge.setCursorImage(window, argb, w, h, Math.round(icon.getHotSpotX()),
                 Math.round(icon.getHotSpotY()));
     }

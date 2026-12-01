@@ -85,6 +85,7 @@ impl GpuCache {
             if self.cleaned.elapsed() >= CLEANUP_EVERY {
                 self.cleaned = Instant::now();
                 context.perform_deferred_cleanup(RETAIN, PurgeResourceOptions::AllResources);
+                crate::natives::graphics::hardware::sweep();
             }
         }
         publish(backend);
@@ -104,6 +105,7 @@ impl GpuCache {
 /// so after every frame and window removal.
 pub(super) fn purge(backend: &mut dyn Backend) {
     if let Some(context) = backend.gpu() {
+        crate::natives::graphics::hardware::sweep();
         context.purge_unlocked_resources(PurgeResourceOptions::AllResources);
         // Completes the frees the GPU still had to sign off.
         context.flush_submit_and_sync_cpu().ok();
