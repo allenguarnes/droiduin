@@ -816,6 +816,28 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     }
 
     /**
+     * As AOSP's ResolveIntentHelper: an immutable activity IntentSender, from the app, for
+     * {@code p0}'s launcher activity in a new task; when it has none, for the unresolved
+     * launcher intent, whose sending fails.
+     */
+    @Override
+    public android.content.IntentSender getLaunchIntentSenderForPackage(String p0) {
+        java.util.Objects.requireNonNull(p0);
+        android.content.Intent launch = getLaunchIntentForPackage(p0);
+        android.content.Intent intent = new android.content.Intent(
+                android.content.Intent.ACTION_MAIN)
+                .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+                .setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (launch != null && launch.getComponent() != null) {
+            intent.setComponent(launch.getComponent());
+        } else {
+            intent.setPackage(p0);
+        }
+        return android.app.PendingIntent.getActivity(android.app.ActivityThread.currentApplication(),
+                1, intent, android.app.PendingIntent.FLAG_IMMUTABLE).getIntentSender();
+    }
+
+    /**
      * The launcher activity of {@code packageName}, an installed package the app sees other
      * than itself, or null (none, or not seen). Starting it launches that app on the host
      * ({@link HostIntents#launch}).
