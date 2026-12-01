@@ -45,7 +45,13 @@ import droiduin.view.ViewRoot;
  *       press is also an ACTION_BUTTON_PRESS after the DOWN, each release an
  *       ACTION_BUTTON_RELEASE before the UP, with the action button, through the generic
  *       motion dispatch: engines that draw their own UI on a SurfaceView (Roblox) ignore a
- *       mouse's DOWN/UP and click on these. Without a button held the pointer hovers: HOVER_ENTER, HOVER_MOVE and HOVER_EXIT go through the
+ *       mouse's DOWN/UP and click on these. With the app's Touch input switch on
+ *       ({@link Bridge#touchInput}, read as the pointer enters and at each press), the primary
+ *       button is a finger instead: its press, drags and release go the touch path below as
+ *       one more touch point (DOWN, MOVE, UP or CANCEL from {@code SOURCE_TOUCHSCREEN}, no
+ *       BUTTON_PRESS/RELEASE), and the pointer never hovers, so engines that pick input by
+ *       source take it for taps; other buttons press only while the finger is up. Without a
+ *       button held the pointer hovers: HOVER_ENTER, HOVER_MOVE and HOVER_EXIT go through the
  *       window's generic motion dispatch, and, as Android's input dispatcher does, a press
  *       exits the hover and a release enters it again. The wheel scrolls as ACTION_SCROLL at
  *       the pointer, AXIS_VSCROLL / AXIS_HSCROLL in detents (positive: up, right); smooth
@@ -113,6 +119,12 @@ final class Input {
     private float mPointerX;
     private float mPointerY;
     private boolean mHovering;
+    /** The primary button is a finger: the app's Touch input switch (class comment). */
+    private boolean mTouchMode;
+    /** The primary button is held as a finger, touch point {@link #FINGER_ID}. */
+    private boolean mFinger;
+    /** The finger's touch id, which no Wayland touch point has. */
+    private static final int FINGER_ID = Integer.MIN_VALUE;
 
     // Touchpad scroll: none, a fake finger, or ACTION_SCROLL (the window ignored the DOWN).
     private static final int SWIPE_NONE = 0;
@@ -168,6 +180,7 @@ final class Input {
         Keyboard.reset(this);
         mButtons = 0;
         mHovering = false;
+        mFinger = false;
         mSwipe = SWIPE_NONE;
         if (mBackSwipe != null) {
             mBackSwipe.end();
@@ -208,6 +221,10 @@ final class Input {
             mEventTime = SystemClock.uptimeMillis();
             sendPointer(root, MotionEvent.ACTION_CANCEL, mPointerX, mPointerY);
         }
+        if (mFinger) {
+            touch(root, 3, 0, 0, 0, 0);
+            mFinger = false;
+        }
         mButtons = 0;
         mHovering = false;
         mSwipe = SWIPE_NONE;
@@ -240,7 +257,8 @@ final class Input {
         final boolean dragging = mButtons != 0;
         switch (kind) {
             case 0: // enter
-                if (!dragging) {
+                mTouchMode = Bridge.touchInput();
+                if (!dragging && !mFinger) {
                     hover(root, MotionEvent.ACTION_HOVER_ENTER, x, y);
                 }
                 break;
@@ -250,11 +268,24 @@ final class Input {
                 }
                 break;
             case 2: // motion
-                motion(root, x, y);
+                if (mFinger) {
+                    touch(root, 1, FINGER_ID, x, y, time);
+                } else {
+                    motion(root, x, y);
+                }
                 break;
             case 3: { // button down
                 final int bit = buttonBit(button);
-                if (bit == 0 || (mButtons & bit) != 0) {
+                if (bit == 0 || (mButtons & bit) != 0 || mFinger) {
+                    break;
+                }
+                if (bit == MotionEvent.BUTTON_PRIMARY && !dragging
+                        && (mTouchMode = Bridge.touchInput())) {
+                    if (mHovering) {
+                        hover(root, MotionEvent.ACTION_HOVER_EXIT, x, y);
+                    }
+                    mFinger = true;
+                    touch(root, 0, FINGER_ID, x, y, time);
                     break;
                 }
                 mButtons |= bit;
@@ -272,6 +303,11 @@ final class Input {
             }
             case 4: { // button up
                 final int bit = buttonBit(button);
+                if (mFinger && bit == MotionEvent.BUTTON_PRIMARY) {
+                    mFinger = false;
+                    touch(root, 2, FINGER_ID, x, y, time);
+                    break;
+                }
                 if ((mButtons & bit) == 0) {
                     break;
                 }
@@ -351,6 +387,9 @@ final class Input {
      */
     private void motion(ViewRoot root, float x, float y) {
         final boolean hover = mButtons == 0;
+        if (hover && mTouchMode) {
+            return;
+        }
         if (hover) {
             mHovering = true;
             fillMouse(x, y, 0f);
@@ -406,8 +445,14 @@ final class Input {
         }
     }
 
-    /** Sends a hover event; ENTER and EXIT track whether the pointer hovers the window. */
+    /**
+     * Sends a hover event; ENTER and EXIT track whether the pointer hovers the window. In
+     * touch mode it never starts hovering.
+     */
     private void hover(ViewRoot root, int action, float x, float y) {
+        if (mTouchMode && action != MotionEvent.ACTION_HOVER_EXIT) {
+            return;
+        }
         mHovering = action != MotionEvent.ACTION_HOVER_EXIT;
         fillMouse(x, y, 0f);
         dispatchGeneric(root, mEventTime, action, mMetaState);

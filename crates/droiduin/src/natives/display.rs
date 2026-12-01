@@ -22,6 +22,7 @@
 //! `onAppInfo`, its Foldable preview's hinge posture as `onFold`, and a size chosen in its
 //! size menu as `onRestart` (the app restarts at it); `nSetCaptionColor` paints the bar in
 //! the app's status bar color (and re-reads the night mode), and `nBackKeys` says which shortcuts work as Back (the Hub's switches).
+//! `nTouchInput` says whether the app's primary mouse button is a finger (its Touch input switch).
 //! `nSetPointerCapture` asks for pointer capture, granted or lost through
 //! `onPointerCapture`. `nKeyboardLayouts` reads the keyboard's layouts and the active one (any thread);
 //! `onKeyboardLayout` says they changed.
@@ -600,6 +601,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 set_caption_color as *mut c_void,
             ),
             native("nBackKeys", "()I", back_keys as *mut c_void),
+            native("nTouchInput", "()Z", touch_input as *mut c_void),
             native(
                 "nKeyboardLayouts",
                 "()[Ljava/lang/String;",
@@ -1189,6 +1191,15 @@ extern "system" fn back_keys(_: JNIEnv, _: JClass) -> jint {
         .iter()
         .enumerate()
         .fold(0, |bits, (i, on)| if *on { bits | 1 << i } else { bits })
+}
+
+/// Whether the app's primary mouse button is a finger on the touchscreen (its Touch input
+/// switch in the Hub).
+extern "system" fn touch_input(_: JNIEnv, _: JClass) -> jboolean {
+    live_settings::package()
+        .and_then(|p| live_settings::with(|s| s.permissions.touch_input(p)))
+        .unwrap_or(false)
+        .into()
 }
 
 /// The keyboard's layouts (`display::keyboard_layouts`): the active one's index, then five
