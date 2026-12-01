@@ -498,8 +498,9 @@ fn upload_pixels(handle: jlong, format: i32) -> Option<(Vec<u8>, i32, i32)> {
     if handle == 0 {
         return None;
     }
+    // A HARDWARE bitmap read back from the GPU, as AOSP's GLUtils reads it.
     // SAFETY: the Java side passes a live handle under the bitmap handle lock.
-    let image = unsafe { bitmap::from_handle(handle) }.image()?;
+    let image = unsafe { bitmap::from_handle(handle) }.cpu_image()?;
     let (w, h) = (image.width(), image.height());
     let (ct, bpp) = match format {
         GL_ALPHA => (ColorType::Alpha8, 1),

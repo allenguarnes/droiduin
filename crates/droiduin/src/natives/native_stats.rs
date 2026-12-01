@@ -6,7 +6,7 @@
 //!
 //! The figures come from glibc (`mallinfo2(3)`: what all arenas obtained from the kernel, what
 //! is in use, what is free but kept), Skia (its CPU resource and glyph caches, the GPU context's
-//! resource cache), the WebView frame buffers, and the kernel (`/proc/self/status` resident
+//! resource cache, HARDWARE bitmaps' textures), the WebView frame buffers, and the kernel (`/proc/self/status` resident
 //! anonymous, file and shared memory; `/proc/self/smaps` for how much of the arenas is
 //! resident, since glibc still counts free memory it has returned to the kernel, with
 //! `malloc_trim(3)` or by itself, as free and kept). Java adds bitmap pixels and the JVM's own
@@ -103,6 +103,7 @@ extern "system" fn snapshot<'l>(env: JNIEnv<'l>, _: JClass<'l>, out: JLongArray<
         file,
         shmem,
         arenas_resident().unwrap_or(-1),
+        super::graphics::hardware::gpu_bytes(),
     ];
     // A null or short array leaves its exception pending.
     let _ = env.set_long_array_region(&out, 0, &figures);

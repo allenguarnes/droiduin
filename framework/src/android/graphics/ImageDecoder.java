@@ -41,8 +41,9 @@ import java.util.concurrent.Callable;
 /**
  * AOSP's decoder API over {@link BitmapFactory}'s Skia decode: each source is read into memory,
  * the header gives the {@link ImageInfo}, and the full decode samples down by a power of two
- * before an exact filtered scale to the target size, then crops and post-processes. Every
- * allocator gives plain ARGB_8888 pixels (as {@link Bitmap} treats HARDWARE). The EXIF
+ * before an exact filtered scale to the target size, then crops and post-processes. As AOSP,
+ * the default and hardware allocators give an immutable HARDWARE bitmap (unless it must be
+ * mutable or is an alpha mask), the software ones ARGB_8888 pixels. The EXIF
  * orientation (JPEG, WebP, PNG) is applied as AOSP's: sizes are those of the oriented image.
  * {@code decodeDrawable} gives an {@link AnimatedImageDrawable} for a GIF or WebP of more than
  * one frame, a bitmap drawable otherwise. Color spaces follow AOSP: the image's embedded one
@@ -756,6 +757,13 @@ public final class ImageDecoder implements AutoCloseable {
             }
         } else if (mMutable && !bm.isMutable()) {
             bm = bm.copy(Bitmap.Config.ARGB_8888, true);
+        }
+        // AOSP: the default and hardware allocators give a HARDWARE bitmap unless it must be
+        // mutable or is an alpha mask (ImageDecoder.cpp `isHardware`).
+        if (!mMutable && !mDecodeAsAlphaMask && bm.getConfig() != Bitmap.Config.ALPHA_8
+                && bm.getConfig() != Bitmap.Config.HARDWARE
+                && (mAllocator == ALLOCATOR_DEFAULT || mAllocator == ALLOCATOR_HARDWARE)) {
+            bm.makeHardware();
         }
         return bm;
     }

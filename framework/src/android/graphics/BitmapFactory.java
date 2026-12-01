@@ -223,7 +223,9 @@ public class BitmapFactory {
             if (opts.outMimeType != null) {
                 opts.outWidth = info[0];
                 opts.outHeight = info[1];
-                opts.outConfig = Bitmap.Config.values()[info[5]];
+                // AOSP reports what the bitmap will be: HARDWARE when asked for.
+                opts.outConfig = hardware(opts) ? Bitmap.Config.HARDWARE
+                        : Bitmap.Config.values()[info[5]];
                 opts.outColorSpace = Bitmap.fromNative(colorSpace, opts.outConfig);
                 opts.origin = info[4];
             } else {
@@ -244,8 +246,17 @@ public class BitmapFactory {
             reuse.reinit(info);
             return finish(reuse, outPadding, opts);
         }
-        return finish(Bitmap.fromDecode(h, info, mutable, Bitmap.DENSITY_NONE), outPadding,
-                opts);
+        Bitmap bitmap = Bitmap.fromDecode(h, info, mutable, Bitmap.DENSITY_NONE);
+        if (hardware(opts)) {
+            // AOSP uploads the decoded pixels (Bitmap::allocateHardwareBitmap).
+            bitmap.makeHardware();
+        }
+        return finish(bitmap, outPadding, opts);
+    }
+
+    /** {@code inPreferredConfig} is HARDWARE (never mutable: {@link #validate} checks). */
+    private static boolean hardware(Options opts) {
+        return opts != null && opts.inPreferredConfig == Bitmap.Config.HARDWARE;
     }
 
     /** AOSP {@code Options.validate}. */

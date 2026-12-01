@@ -13,7 +13,8 @@
 //! A handle is an `Arc<NativeBitmap>` pointer (`Arc::into_raw`); each Java `Bitmap` owns one
 //! strong count and drops it in `nFree` (recycle or cleaner). Replay never copies pixels per
 //! frame: [`NativeBitmap::image`] hands out a shared `SkImage` over the pixels, rebuilt only
-//! after a mutation, and a GPU backend uploads it once per image id.
+//! after a mutation, and a GPU backend uploads it once per image id. A HARDWARE bitmap's
+//! pixels move to a texture of the render thread's GPU context instead ([`hardware`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -30,7 +31,7 @@ use skia_safe::{
     IRect, ISize, Image, ImageInfo, MipmapMode, SamplingOptions, images,
 };
 
-use super::{color_space, ninepatch, source};
+use super::{color_space, hardware, ninepatch, source};
 
 /// `Bitmap.Config` ordinal to Skia color type (AOSP order: ALPHA_8, RGB_565, ARGB_4444,
 /// ARGB_8888, RGBA_F16, HARDWARE, RGBA_1010102). HARDWARE bitmaps are plain N32 here.
@@ -53,6 +54,11 @@ struct Pixels {
     backing: Option<Bitmap>,
     /// Serialized nine-patch chunk (see [`ninepatch`]), scaled like the pixels.
     chunk: Option<Box<[u8]>>,
+    /// `Bitmap.Config.HARDWARE`: the pixels go to the GPU once the render thread has one.
+    hardware: bool,
+    /// The GPU copy of a HARDWARE bitmap's pixels ([`hardware`]); `bitmap` then has none of
+    /// its own (only its layout) and replay draws this.
+    texture: Option<Image>,
 }
 
 impl Pixels {
@@ -106,6 +112,8 @@ impl NativeBitmap {
                 image: None,
                 backing: None,
                 chunk,
+                hardware: false,
+                texture: None,
             }),
         }
     }
@@ -119,6 +127,9 @@ impl NativeBitmap {
     /// to sRGB here, once, as hwui's draw into an sRGB surface converts it.
     pub fn image(&self) -> Option<Image> {
         let mut p = self.lock();
+        if let Some(t) = &p.texture {
+            return Some(t.clone());
+        }
         if p.image.is_none() {
             let image = images::raster_from_bitmap(&p.bitmap);
             p.image = match p.bitmap.color_space() {
@@ -129,6 +140,105 @@ impl NativeBitmap {
             };
         }
         p.image.clone()
+    }
+
+    /// [`Self::image`] for a GPU frame (`gpu`), else [`Self::cpu_image`].
+    pub(crate) fn replay_image(&self, gpu: bool) -> Option<Image> {
+        if gpu { self.image() } else { self.cpu_image() }
+    }
+
+    /// [`Self::image`] for drawing on the CPU (a bitmap's canvas, a PNG): a GPU-only bitmap's
+    /// pixels read back from its texture.
+    pub(crate) fn cpu_image(&self) -> Option<Image> {
+        let p = self.lock();
+        if p.texture.is_none() {
+            drop(p);
+            return self.image();
+        }
+        drop(p);
+        let image = self.with_pixels(images::raster_from_bitmap)??;
+        match image.color_space() {
+            Some(_) => image.make_color_space(None, ColorSpace::new_srgb(), Default::default()),
+            None => Some(image),
+        }
+    }
+
+    /// Runs `f` on the pixels: the bitmap's own (under its lock), or those of a GPU-only
+    /// bitmap read back from its texture. `None` if they could not be read back.
+    pub(super) fn with_pixels<R>(&self, f: impl FnOnce(&Bitmap) -> R) -> Option<R> {
+        let p = self.lock();
+        let Some(texture) = p.texture.clone() else {
+            return Some(f(&p.bitmap));
+        };
+        let info = p.bitmap.info().clone();
+        let cs = p.bitmap.color_space();
+        // Unlocked while the render thread reads: it locks bitmaps to upload them.
+        drop(p);
+        let mut pixels = hardware::read_back(texture, info)?;
+        pixels.set_color_space(cs);
+        Some(f(&pixels))
+    }
+
+    /// Makes this a HARDWARE bitmap (immutable from now on): its pixels go to the GPU.
+    pub(super) fn set_hardware(self: &Arc<Self>) {
+        let mut p = self.lock();
+        if p.hardware {
+            return;
+        }
+        p.hardware = true;
+        p.bitmap.set_immutable();
+        drop(p);
+        hardware::queue(Arc::downgrade(self));
+    }
+
+    /// Render thread: a HARDWARE bitmap's pixels into a texture of `ctx`, then freed. The
+    /// texture image, for [`hardware`]'s registry; `None` if nothing was uploaded.
+    pub(super) fn upload(&self, ctx: &mut skia_safe::gpu::DirectContext) -> Option<Image> {
+        let mut p = self.lock();
+        if !p.hardware || p.texture.is_some() {
+            return None;
+        }
+        let raster = images::raster_from_bitmap(&p.bitmap)?;
+        // Made at once on a direct context: the pixels are copied into the texture (or its
+        // staging buffer) by the time this returns, and the texture keeps no reference to them.
+        let texture = skia_safe::gpu::images::texture_from_image(
+            ctx,
+            &raster,
+            skia_safe::gpu::Mipmapped::No,
+            skia_safe::gpu::Budgeted::No,
+        )?;
+        drop(raster);
+        let mut layout = Bitmap::new();
+        if !layout.set_info(p.bitmap.info(), None) {
+            return None;
+        }
+        p.bitmap = layout;
+        p.backing = None;
+        p.image = None;
+        p.texture = Some(texture.clone());
+        Some(texture)
+    }
+
+    /// Render thread, before the texture's context goes: the pixels back on the CPU, from
+    /// `read` (transparent if it fails). The texture is dropped here.
+    pub(super) fn download(&self, read: impl FnOnce(&Image, &ImageInfo) -> Option<Bitmap>) {
+        let mut p = self.lock();
+        let Some(texture) = p.texture.take() else {
+            return;
+        };
+        let info = p.bitmap.info().clone();
+        let cs = p.bitmap.color_space();
+        let Some(mut pixels) = read(&texture, &info).or_else(|| {
+            let b = alloc(&info)?;
+            b.erase_color(Color::TRANSPARENT);
+            Some(b)
+        }) else {
+            return;
+        };
+        pixels.set_color_space(cs);
+        pixels.set_immutable();
+        p.bitmap = pixels;
+        p.image = None;
     }
 
     /// Runs `f` on a raster canvas over the pixels, as a mutation; `None` if the pixels cannot
@@ -172,7 +282,10 @@ impl NativeBitmap {
         }
         let mut p = self.lock();
         let b = &mut p.bitmap;
-        if (b.width(), b.height()) != size || b.color_type() != ColorType::BGRA8888 {
+        if (b.width(), b.height()) != size
+            || b.color_type() != ColorType::BGRA8888
+            || b.pixels().is_null()
+        {
             return false;
         }
         p.image = None;
@@ -583,6 +696,15 @@ pub(super) extern "system" fn retain<'l>(_: JNIEnv<'l>, _: JClass<'l>, h: jlong)
     unsafe { Arc::increment_strong_count(h as *const NativeBitmap) };
 }
 
+/// `Bitmap.nSetHardware(h)`: the bitmap is HARDWARE from now on (immutable, its pixels on the
+/// GPU once the render thread has one).
+pub(super) extern "system" fn set_hardware<'l>(_: JNIEnv<'l>, _: JClass<'l>, h: jlong) {
+    // SAFETY: Java passes its live handle, under the display list handle lock.
+    if let Some(b) = unsafe { keep(h) } {
+        b.set_hardware();
+    }
+}
+
 /// Takes over the count `Bitmap.nRetain` added to handle `h` (0 is none).
 ///
 /// # Safety
@@ -689,28 +811,23 @@ pub(super) extern "system" fn copy<'l>(
 ) -> jlong {
     // SAFETY: Java passes its live handle.
     let src = unsafe { from_handle(h) };
-    let p = src.lock();
-    let info = ImageInfo::new_n32(
-        (width, height),
-        p.bitmap.alpha_type(),
-        p.bitmap.color_space(),
-    );
-    let Some(dst) = alloc(&info) else {
-        return 0;
-    };
-    let Some(mut pm) = dst.peek_pixels() else {
-        return 0;
-    };
     let mode = if filter != 0 {
         FilterMode::Linear
     } else {
         FilterMode::Nearest
     };
-    if !p.bitmap.pixmap().scale_pixels(&mut pm, mode) {
-        return 0;
+    let dst = src.with_pixels(|b| {
+        let info = ImageInfo::new_n32((width, height), b.alpha_type(), b.color_space());
+        let dst = alloc(&info)?;
+        let mut pm = dst.peek_pixels()?;
+        b.pixmap().scale_pixels(&mut pm, mode).then_some(())?;
+        drop(pm);
+        Some(dst)
+    });
+    match dst.flatten() {
+        Some(dst) => Arc::into_raw(Arc::new(NativeBitmap::new(dst, None, false))) as jlong,
+        None => 0,
     }
-    drop(p);
-    Arc::into_raw(Arc::new(NativeBitmap::new(dst, None, false))) as jlong
 }
 
 /// `Bitmap.nColorSpace(h, out)`: `[kind, float form]` of the pixels' color space (see
@@ -750,18 +867,19 @@ pub(super) extern "system" fn get_pixel<'l>(
     y: jint,
 ) -> jint {
     // SAFETY: Java passes its live handle and checks the coordinates.
-    let p = unsafe { from_handle(h) }.lock();
-    if p.bitmap.color_space().is_some() {
-        // Converted to sRGB, as AOSP's `Bitmap_getPixel`.
-        let mut px = [0i32];
-        p.bitmap
-            .pixmap()
-            .read_pixels(&argb_info(1, 1), &mut px, 4, (x, y));
-        return px[0];
-    }
-    let c = p.bitmap.get_color((x, y));
-    (u32::from(c.a()) << 24 | u32::from(c.r()) << 16 | u32::from(c.g()) << 8 | u32::from(c.b()))
-        as jint
+    let b = unsafe { from_handle(h) };
+    b.with_pixels(|b| {
+        if b.color_space().is_some() {
+            // Converted to sRGB, as AOSP's `Bitmap_getPixel`.
+            let mut px = [0i32];
+            b.pixmap().read_pixels(&argb_info(1, 1), &mut px, 4, (x, y));
+            return px[0];
+        }
+        let c = b.get_color((x, y));
+        (u32::from(c.a()) << 24 | u32::from(c.r()) << 16 | u32::from(c.g()) << 8 | u32::from(c.b()))
+            as jint
+    })
+    .unwrap_or(0)
 }
 
 pub(super) extern "system" fn set_pixel<'l>(
@@ -810,24 +928,24 @@ pub(super) extern "system" fn get_pixels<'l>(
         return;
     }
     let mut row = vec![0i32; width as usize];
-    // SAFETY: Java passes its live handle.
-    let b = unsafe { from_handle(h) }.lock();
     let info = argb_info(width, 1);
-    for r in 0..height {
-        if !b
-            .bitmap
-            .pixmap()
-            .read_pixels(&info, &mut row, 4 * width as usize, (x, y + r))
-        {
-            return;
+    // SAFETY: Java passes its live handle.
+    unsafe { from_handle(h) }.with_pixels(|b| {
+        for r in 0..height {
+            if !b
+                .pixmap()
+                .read_pixels(&info, &mut row, 4 * width as usize, (x, y + r))
+            {
+                return;
+            }
+            if env
+                .set_int_array_region(&out, offset + r * stride, &row)
+                .is_err()
+            {
+                return;
+            }
         }
-        if env
-            .set_int_array_region(&out, offset + r * stride, &row)
-            .is_err()
-        {
-            return;
-        }
-    }
+    });
 }
 
 /// `setPixels(colors, offset, stride, x, y, w, h)`; Java checks every bound.
@@ -888,11 +1006,14 @@ pub(super) extern "system" fn copy_pixels_to<'l>(
     out: JByteArray<'l>,
 ) {
     // SAFETY: Java passes its live handle.
-    let p = unsafe { from_handle(h) }.lock();
-    let (info, row) = raw_info(&p.bitmap);
-    let mut buf = vec![0u8; row * info.height() as usize];
-    if p.bitmap.pixmap().read_pixels(&info, &mut buf, row, (0, 0)) {
-        drop(p);
+    let buf = unsafe { from_handle(h) }.with_pixels(|b| {
+        let (info, row) = raw_info(b);
+        let mut buf = vec![0u8; row * info.height() as usize];
+        b.pixmap()
+            .read_pixels(&info, &mut buf, row, (0, 0))
+            .then_some(buf)
+    });
+    if let Some(buf) = buf.flatten() {
         // SAFETY: u8 and i8 share their layout.
         let signed = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast(), buf.len()) };
         let _ = env.set_byte_array_region(&out, 0, signed);
@@ -938,9 +1059,10 @@ pub(super) extern "system" fn read_direct<'l>(
         return;
     };
     // SAFETY: Java passes its live handle.
-    let p = unsafe { from_handle(h) }.lock();
-    let (info, row) = raw_info(&p.bitmap);
-    p.bitmap.pixmap().read_pixels(&info, out, row, (0, 0));
+    unsafe { from_handle(h) }.with_pixels(|b| {
+        let (info, row) = raw_info(b);
+        b.pixmap().read_pixels(&info, out, row, (0, 0));
+    });
 }
 
 /// `Bitmap.nWriteDirect(h, src)`: `nCopyPixelsFrom` from a direct buffer.
@@ -988,7 +1110,7 @@ pub(super) extern "system" fn compress<'l>(
 ) -> jbyteArray {
     use skia_safe::{jpeg_encoder, png_encoder, webp_encoder};
     // SAFETY: Java passes its live handle under its handle lock.
-    let Some(image) = unsafe { from_handle(h) }.image() else {
+    let Some(image) = unsafe { from_handle(h) }.cpu_image() else {
         return std::ptr::null_mut();
     };
     let q = quality.clamp(0, 100);
@@ -1192,16 +1314,17 @@ pub(super) fn hand_over_reused(
 }
 
 /// Clones the images behind `handles` into `out` (`None` for a 0 handle, i.e. a recycled
-/// bitmap), for one replay.
+/// bitmap), for one replay: for the render thread's GPU (`gpu`, a window's frame), or for
+/// drawing on the CPU ([`NativeBitmap::cpu_image`]).
 ///
 /// # Safety
 /// Every non-zero handle must be live for the duration of the call.
-pub(crate) unsafe fn collect_images(handles: &[jlong], out: &mut Vec<Option<Image>>) {
+pub(crate) unsafe fn collect_images(handles: &[jlong], out: &mut Vec<Option<Image>>, gpu: bool) {
     out.clear();
     out.extend(handles.iter().map(|&h| {
         // SAFETY: per the contract.
         (h != 0)
-            .then(|| unsafe { from_handle(h) }.image())
+            .then(|| unsafe { from_handle(h) }.replay_image(gpu))
             .flatten()
     }));
 }
@@ -1366,7 +1489,7 @@ mod tests {
         assert_ne!(second.unique_id(), first.unique_id());
         let mut images = Vec::new();
         // SAFETY: `h` is live.
-        unsafe { collect_images(&[h, 0], &mut images) };
+        unsafe { collect_images(&[h, 0], &mut images, true) };
         assert_eq!(
             images[0].as_ref().map(Image::unique_id),
             Some(second.unique_id())

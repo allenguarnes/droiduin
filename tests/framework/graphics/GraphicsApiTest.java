@@ -66,7 +66,8 @@ import javax.imageio.stream.ImageOutputStream;
  * MeasuredText), AnimatedImageDrawable, ImageDecoder EXIF orientation, decoded color spaces
  * (a Display P3 PNG, display-p3.png from regen-fixtures.py), PdfDocument and
  * PdfRenderer, BitmapRegionDecoder regions and samples, YuvImage NV21 to JPEG,
- * ColorStateListDrawable, Gainmap,
+ * ColorStateListDrawable, Gainmap, HARDWARE bitmaps' rules (no GPU here: their pixels stay on
+ * the CPU, read through the same paths),
  * LightingColorFilter and HardwareBuffer's unsupported-device answers.
  */
 public class GraphicsApiTest {
@@ -89,6 +90,7 @@ public class GraphicsApiTest {
         regionDecoder();
         decodeIntoBitmap();
         decodeSources();
+        hardwareBitmaps();
         yuvImage();
         drawables();
         if (failures > 0) {
@@ -577,7 +579,9 @@ public class GraphicsApiTest {
         check("animated restarts at frame 0", bm.getPixel(12, 12) == Color.RED && ad.isRunning());
         ad.stop();
         check("animated stop", !ad.isRunning() && events[1] == 2);
-        Bitmap still2 = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(gif)));
+        // Software pixels, to read them (the default allocator gives HARDWARE, as on Android).
+        Bitmap still2 = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(gif)),
+                (dec, info, src) -> dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE));
         check("decodeBitmap of animated GIF", still2.getPixel(4, 4) == Color.RED);
     }
 
@@ -649,6 +653,7 @@ public class GraphicsApiTest {
                 ImageDecoder.createSource(java.nio.ByteBuffer.wrap(png)), (d, info, src) -> {
                     header[0] = info.getColorSpace();
                     d.setTargetColorSpace(adobe);
+                    d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                 });
         check("ImageDecoder header " + header[0] + ", target " + decoded.getColorSpace() + " "
                 + Integer.toHexString(decoded.getPixel(0, 0)), header[0] == p3
@@ -694,6 +699,7 @@ public class GraphicsApiTest {
                 (decoder, info, src) -> {
                     size[0] = info.getSize().getWidth();
                     size[1] = info.getSize().getHeight();
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                 });
         int top = bm.getPixel(4, 2);
         int bottom = bm.getPixel(4, 13);
@@ -704,7 +710,10 @@ public class GraphicsApiTest {
                 && Color.blue(top) < 60 && Color.blue(bottom) > 200 && Color.red(bottom) < 60);
         ImageDecoder.Source half = ImageDecoder.createSource(ByteBuffer.wrap(data));
         Bitmap scaled = ImageDecoder.decodeBitmap(half,
-                (decoder, info, src) -> decoder.setTargetSize(4, 8));
+                (decoder, info, src) -> {
+                    decoder.setTargetSize(4, 8);
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                });
         check("EXIF rotated and scaled", scaled.getWidth() == 4 && scaled.getHeight() == 8
                 && Color.red(scaled.getPixel(2, 1)) > 200 && Color.blue(scaled.getPixel(2, 6)) > 200);
         Bitmap raw = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length);
@@ -1250,6 +1259,79 @@ public class GraphicsApiTest {
         check("yuv jpeg " + (b == null ? null : Integer.toHexString(b.getPixel(0, 1)) + ","
                 + Integer.toHexString(b.getPixel(3, 1))), b != null && b.getWidth() == 4
                 && Color.red(b.getPixel(0, 1)) < 40 && Color.red(b.getPixel(3, 1)) > 215);
+    }
+
+    /**
+     * HARDWARE bitmaps as AOSP: asked for from BitmapFactory and ImageDecoder's default
+     * allocator (not its software one), immutable, no direct pixel access (getPixel, getPixels,
+     * copyPixelsToBuffer throw IllegalStateException), no empty or mutable ones, not drawable
+     * by a software canvas; copy, createBitmap, sameAs, compress and parceling read them.
+     */
+    static void hardwareBitmaps() throws Exception {
+        Bitmap src = Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888);
+        src.eraseColor(Color.BLUE);
+        src.setPixel(1, 2, Color.RED);
+        ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+        src.compress(Bitmap.CompressFormat.PNG, 100, encoded);
+        byte[] png = encoded.toByteArray();
+
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inPreferredConfig = Bitmap.Config.HARDWARE;
+        Bitmap hw = BitmapFactory.decodeByteArray(png, 0, png.length, o);
+        check("BitmapFactory HARDWARE " + hw.getConfig() + " " + o.outConfig,
+                hw.getConfig() == Bitmap.Config.HARDWARE && o.outConfig == Bitmap.Config.HARDWARE
+                && !hw.isMutable());
+        check("HARDWARE getPixel throws", throwsIse(() -> hw.getPixel(0, 0)));
+        check("HARDWARE getPixels throws",
+                throwsIse(() -> hw.getPixels(new int[12], 0, 4, 0, 0, 4, 3)));
+        check("HARDWARE copyPixelsToBuffer throws",
+                throwsIse(() -> hw.copyPixelsToBuffer(ByteBuffer.allocate(48))));
+        check("HARDWARE setPixel throws", throwsIse(() -> hw.setPixel(0, 0, 0)));
+        check("Canvas over HARDWARE throws", throwsIse(() -> new Canvas(hw)));
+        check("software canvas drawing HARDWARE throws", throwsIae(() ->
+                new Canvas(Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888))
+                        .drawBitmap(hw, 0, 0, null)));
+        check("createBitmap(w, h, HARDWARE) throws",
+                throwsIae(() -> Bitmap.createBitmap(4, 3, Bitmap.Config.HARDWARE)));
+        check("copy(HARDWARE, mutable) throws",
+                throwsIae(() -> src.copy(Bitmap.Config.HARDWARE, true)));
+
+        Bitmap back = hw.copy(Bitmap.Config.ARGB_8888, false);
+        check("HARDWARE copy reads back", back.getConfig() == Bitmap.Config.ARGB_8888
+                && back.getPixel(1, 2) == Color.RED && back.getPixel(3, 0) == Color.BLUE);
+        Bitmap hw2 = src.copy(Bitmap.Config.HARDWARE, false);
+        check("copy to HARDWARE", hw2.getConfig() == Bitmap.Config.HARDWARE && hw2.sameAs(hw));
+        Bitmap sub = Bitmap.createBitmap(hw, 1, 1, 2, 2);
+        check("createBitmap of HARDWARE stays HARDWARE",
+                sub.getConfig() == Bitmap.Config.HARDWARE
+                && sub.copy(Bitmap.Config.ARGB_8888, false).getPixel(0, 1) == Color.RED);
+        Bitmap scaled = Bitmap.createScaledBitmap(hw, 8, 6, false);
+        check("createScaledBitmap of HARDWARE stays HARDWARE",
+                scaled.getConfig() == Bitmap.Config.HARDWARE);
+        ByteArrayOutputStream again = new ByteArrayOutputStream();
+        check("HARDWARE compress", hw.compress(Bitmap.CompressFormat.PNG, 100, again)
+                && BitmapFactory.decodeByteArray(again.toByteArray(), 0, again.size())
+                        .getPixel(1, 2) == Color.RED);
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        hw.writeToParcel(parcel, 0);
+        parcel.setDataPosition(0);
+        Bitmap unparceled = Bitmap.CREATOR.createFromParcel(parcel);
+        parcel.recycle();
+        check("HARDWARE parcels", unparceled.getConfig() == Bitmap.Config.HARDWARE
+                && unparceled.sameAs(hw));
+
+        Bitmap byDefault = ImageDecoder.decodeBitmap(
+                ImageDecoder.createSource(ByteBuffer.wrap(png)));
+        Bitmap software = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(png)),
+                (d, info, s) -> d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE));
+        Bitmap mutableDecode = ImageDecoder.decodeBitmap(
+                ImageDecoder.createSource(ByteBuffer.wrap(png)), (d, info, s) -> d.setMutableRequired(true));
+        check("ImageDecoder allocators: default " + byDefault.getConfig() + ", software "
+                + software.getConfig() + ", mutable " + mutableDecode.getConfig(),
+                byDefault.getConfig() == Bitmap.Config.HARDWARE
+                && software.getConfig() == Bitmap.Config.ARGB_8888
+                && mutableDecode.getConfig() == Bitmap.Config.ARGB_8888
+                && software.getPixel(1, 2) == Color.RED);
     }
 
     static void check(String what, boolean ok) {

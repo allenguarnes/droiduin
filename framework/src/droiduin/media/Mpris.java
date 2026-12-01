@@ -107,7 +107,7 @@ public final class Mpris {
                 h = scaled.getHeight();
             }
             artPixels = new int[w * h];
-            scaled.getPixels(artPixels, 0, w, 0, 0, w, h);
+            scaled.readPixels(artPixels, 0, w, 0, 0, w, h);
             artWidth = w;
         }
         sArt = art;

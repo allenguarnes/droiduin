@@ -14,5 +14,6 @@
         <activity android:name=".ClipActivity" />
         <activity android:name=".AlphaActivity" />
         <activity android:name=".StaleLayerActivity" />
+        <activity android:name=".HardwareActivity" />
     </application>
 </manifest>

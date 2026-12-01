@@ -53,6 +53,10 @@
 #    checked, and live, the screenshot. Prints the app's 1080x1920 frame read back timing.
 #    Headless, a GL frame rendered into an RGBA_8888 ImageReader's Surface (camera effects
 #    read frames back this way) comes out as an upright RGBA Image.
+# 4. A HARDWARE bitmap (-Dgl.hardware=1) on a GPU cage (--renderer gles2; skipped without a
+#    render node or when cage can't start): decoded as HARDWARE, its pixels move to the GPU
+#    renderer's texture (the native statistics count it under gpu bitmaps), it draws there, and
+#    copy() reads it back.
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -486,6 +490,36 @@ grep -q '^D/Gl: texture gl available 300x200$' "$live" || fail "texture listener
 check_texture "$live"
 cat "$texture" "$live" >> "$log"
 
+# ---- 4. a HARDWARE bitmap on the GPU ----
+hardware_result="HARDWARE bitmap skipped (no render node)"
+if ls /dev/dri/renderD* > /dev/null 2>&1; then
+    cat > "$root/steps-hardware" <<STEPS
+wait-log "^D/Gl: hardware " 60000
+screenshot $root/hardware.png
+expect-pixel 100 450 #e91e63 4
+expect-pixel 320 450 #3f51b5 4
+key Escape
+wait-exit 30000
+STEPS
+    live=$root/hardware.log
+    if target/debug/wl-inject --renderer gles2 --size 420x900 --log "$live" \
+        --script "$root/steps-hardware" -- env DROIDUIN_ROOT="$root/prefix" \
+        target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+        -J-Ddroiduin.native_stats=1 -J-Dgl.hardware=1 "$apk"; then
+        grep -q '^droiduin: renderer \(Vulkan\|Gl\) ' "$live" || fail "GPU cage: no GPU renderer" "$live"
+        grep -q '^D/Gl: hardware HARDWARE copy #e91e63 #3f51b5$' "$live" ||
+            fail "HARDWARE bitmap copy read back" "$live"
+        # 1000x1000 N32: 4 MB in a texture, none on the CPU.
+        grep -q 'gpu bitmaps 4M' "$live" || fail "HARDWARE bitmap not on the GPU" "$live"
+        hardware_result="HARDWARE bitmap on $(grep -o '^droiduin: renderer [A-Za-z]*' "$live" | tail -n 1 | cut -d' ' -f3)"
+        cat "$live" >> "$log"
+    elif ! grep -q '^D/Gl: ' "$live"; then
+        hardware_result="HARDWARE bitmap skipped (cage did not start)"
+    else
+        fail "live HARDWARE bitmap" "$live"
+    fi
+fi
+
 if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
     grep -B2 -A6 'NotImplemented\|^Exception in thread' "$log" >&2
@@ -497,4 +531,4 @@ sed -n 's/^I\/Gl: \(texture 1080x1920.*\)$/  debug natives: \1/p' "$texture"
 sed -n 's/^I\/Gl: \(es1 GL10 calls.*\)$/  debug natives: \1/p' "$es1"
 echo "ok: gl (headless canvas + GL readback; snapshot composites surfaces; $es1_result; live subsurfaces in cage: $renderer; canvas" \
     "$canvas; hide + move; hidden window destroys and recreates surfaces; clipped to parent and window; stale layers redrawn; TextureView GL + lockCanvas + transform, headless and live; layers keep erases, opaque" \
-    "window over black: $backdrop)"
+    "window over black: $backdrop; $hardware_result)"

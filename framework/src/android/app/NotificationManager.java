@@ -473,7 +473,7 @@ public class NotificationManager {
             // Drawn at the size it is shown at: not scaled down like other images.
             width = custom.getWidth();
             pixels = new int[width * custom.getHeight()];
-            custom.getPixels(pixels, 0, width, 0, 0, width, custom.getHeight());
+            custom.readPixels(pixels, 0, width, 0, 0, width, custom.getHeight());
         } else if (image != null && !image.isRecycled()) {
             int w = image.getWidth();
             int h = image.getHeight();
@@ -485,7 +485,7 @@ public class NotificationManager {
                 h = image.getHeight();
             }
             pixels = new int[w * h];
-            image.getPixels(pixels, 0, w, 0, 0, w, h);
+            image.readPixels(pixels, 0, w, 0, 0, w, h);
             width = w;
         }
         nNotify(key, label(), mContext.getPackageName(), str(title), str(body),

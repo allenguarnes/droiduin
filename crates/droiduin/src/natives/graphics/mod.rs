@@ -17,6 +17,7 @@ pub(crate) mod bitmap;
 mod color_space;
 mod dump;
 mod frame;
+pub(crate) mod hardware;
 mod movie;
 mod ninepatch;
 mod pathops;
@@ -126,6 +127,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nCreate", "(IIIZ)J", bitmap::create),
             m!("nFree", "(J)V", bitmap::free),
             m!("nRetain", "(J)V", bitmap::retain),
+            m!("nSetHardware", "(J)V", bitmap::set_hardware),
             m!("nReconfigure", "(JIIIZ)Z", bitmap::reconfigure),
             m!("nCopy", "(JIIZ)J", bitmap::copy),
             m!("nColorSpace", "(J[F)V", bitmap::get_color_space),
@@ -264,8 +266,9 @@ fn replay_args(
     a: &FrameArgs,
     canvas: &skia_safe::Canvas,
     target: Target,
+    gpu: bool,
 ) -> Result<(), Option<String>> {
-    with_frame(env, a, |frame, light| {
+    with_frame(env, a, gpu, |frame, light| {
         replay_frame(frame, canvas, target, light).map_err(|e| Some(e.to_string()))
     })?
 }
@@ -334,7 +337,7 @@ extern "system" fn record_picture<'l>(
     }
     let mut record = |rec: &mut PictureRecorder| {
         let canvas = rec.begin_recording(Rect::from_wh(width as f32, height as f32), false);
-        let replayed = replay_args(&mut env, &frame, canvas, Target::Window);
+        let replayed = replay_args(&mut env, &frame, canvas, Target::Window, true);
         // Ended either way, so the next frame starts a fresh recording.
         let picture = rec.finish_recording_as_picture(None);
         replayed.map(|()| picture)
@@ -417,7 +420,7 @@ extern "system" fn replay_into<'l>(
     }
     // SAFETY: a non-zero handle is live: Java holds the handle lock across this call.
     let target = unsafe { bitmap::from_handle(target) };
-    match with_frame(&mut env, &frame, |lists, light| {
+    match with_frame(&mut env, &frame, false, |lists, light| {
         target.draw(|canvas| replay_frame(lists, canvas, Target::Bitmap, light))
     }) {
         Ok(Some(Ok(()))) | Err(None) => {}
@@ -490,7 +493,7 @@ extern "system" fn render_png<'l>(
     let Some(mut surface) = surfaces::raster(&info, None, Some(&surface_props())) else {
         return throw(&mut env, IAE, "bad surface size");
     };
-    if let Err(e) = replay_args(&mut env, &frame, surface.canvas(), Target::Window) {
+    if let Err(e) = replay_args(&mut env, &frame, surface.canvas(), Target::Window, false) {
         if let Some(e) = e {
             throw(&mut env, IAE, &e);
         }
@@ -553,7 +556,7 @@ extern "system" fn raster_replay_nanos<'l>(
     for k in 0..=n {
         canvas.clear(Color::TRANSPARENT);
         let t = Instant::now();
-        if let Err(e) = replay_args(&mut env, &frame, canvas, Target::Window) {
+        if let Err(e) = replay_args(&mut env, &frame, canvas, Target::Window, false) {
             if let Some(e) = e {
                 throw(&mut env, IAE, &e);
             }
