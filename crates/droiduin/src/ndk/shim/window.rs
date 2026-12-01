@@ -2,10 +2,12 @@
 //!
 //! An `ANativeWindow*` is a reference-counted [`NativeWindow`] holding the Surface's
 //! [`Subsurface`]. Its software path is CPU-only: `ANativeWindow_lock` hands out a buffer
-//! of the requested geometry (default: the surface's size, `RGBA_8888`) that persists
-//! between frames, and `unlockAndPost` wraps a copy of it in a Skia image, scaled to the
-//! surface as Android scales buffers, and posts that as the surface's next frame (telling a
-//! SurfaceTexture consuming the surface, as Java posts do). EGL window surfaces take the
+//! of the requested geometry (default: the surface's size, `RGBA_8888`; also `RGBX_8888`,
+//! `RGB_565` and `YV12`, the planar YUV that software video players such as TikTok's fill,
+//! laid out as gralloc lays it out) that persists between frames, and `unlockAndPost` wraps a
+//! copy of it in a Skia image (YV12 converted to BGRA first), scaled to the surface as Android
+//! scales buffers, and posts that as the surface's next frame (telling a SurfaceTexture
+//! consuming the surface, as Java posts do). EGL window surfaces take the
 //! subsurface from the window instead ([`super::egl`]).
 //!
 //! Every window starts with AOSP's `struct ANativeWindow` ([`Header`]), because vendor
@@ -37,11 +39,13 @@ use super::{
     choreographer::FRAME_NANOS,
     platform,
 };
-use crate::display::Subsurface;
+use crate::{display::Subsurface, ffmpeg::to_bgra};
 
 const FORMAT_RGBA_8888: i32 = 1;
 const FORMAT_RGBX_8888: i32 = 2;
 const FORMAT_RGB_565: i32 = 4;
+/// `HAL_PIXEL_FORMAT_YV12` (`system/graphics.h`): a Y plane, then V (Cr), then U (Cb).
+const FORMAT_YV12: i32 = 0x3231_5659;
 
 pub(super) fn lookup(name: &[u8]) -> Option<usize> {
     Some(match name {
@@ -84,6 +88,8 @@ struct State {
     height: i32,
     format: i32,
     buffer: Vec<u8>,
+    /// A posted YV12 buffer as BGRA, reused between frames.
+    converted: Vec<u8>,
     /// The locked buffer's geometry, while locked.
     locked: Option<(i32, i32, i32)>,
 }
@@ -153,6 +159,7 @@ fn new(sub: Arc<Subsurface>) -> *mut c_void {
             height: 0,
             format: FORMAT_RGBA_8888,
             buffer: Vec::new(),
+            converted: Vec::new(),
             locked: None,
         }),
     }))
@@ -204,7 +211,7 @@ impl NativeWindow {
 
     /// Sets the buffer format if the software path can draw it; 0 keeps the current one.
     fn set_format(&self, format: i32) {
-        if bytes_per_pixel(format).is_some() {
+        if supported(format) {
             self.state().format = format;
         }
     }
@@ -246,7 +253,7 @@ unsafe extern "C" fn format(w: *mut c_void) -> i32 {
 /// # Safety
 /// `w` is a live window.
 unsafe extern "C" fn set_geometry(w: *mut c_void, width: i32, height: i32, format: i32) -> c_int {
-    if format != 0 && bytes_per_pixel(format).is_none() {
+    if format != 0 && !supported(format) {
         return -::libc::EINVAL;
     }
     // SAFETY: per the contract.
@@ -260,11 +267,30 @@ unsafe extern "C" fn set_geometry(w: *mut c_void, width: i32, height: i32, forma
     }
 }
 
-fn bytes_per_pixel(format: i32) -> Option<usize> {
+fn supported(format: i32) -> bool {
+    matches!(
+        format,
+        FORMAT_RGBA_8888 | FORMAT_RGBX_8888 | FORMAT_RGB_565 | FORMAT_YV12
+    )
+}
+
+/// A software buffer's stride (pixels; YV12: the Y plane's, with its chroma planes' in bytes)
+/// and size in bytes, as gralloc allocates `format` at `width` x `height` (YV12: rows of
+/// 16-byte multiples, `system/graphics.h`).
+fn layout(format: i32, width: usize, height: usize) -> (usize, usize, usize) {
+    let align16 = |n: usize| n.next_multiple_of(16);
     match format {
-        FORMAT_RGBA_8888 | FORMAT_RGBX_8888 => Some(4),
-        FORMAT_RGB_565 => Some(2),
-        _ => None,
+        FORMAT_YV12 => {
+            let stride = align16(width);
+            let c_stride = align16(stride / 2);
+            (
+                stride,
+                c_stride,
+                stride * height + 2 * c_stride * height.div_ceil(2),
+            )
+        }
+        FORMAT_RGB_565 => (width, 0, width * height * 2),
+        _ => (width, 0, width * height * 4),
     }
 }
 
@@ -278,15 +304,15 @@ unsafe extern "C" fn lock(w: *mut c_void, out: *mut Buffer, dirty: *mut [i32; 4]
         return -::libc::EINVAL;
     }
     let (width, height) = w.size(&s);
-    let bpp = bytes_per_pixel(s.format).unwrap_or(4);
-    s.buffer.resize(width as usize * height as usize * bpp, 0);
+    let (stride, _, len) = layout(s.format, width as usize, height as usize);
+    s.buffer.resize(len, 0);
     s.locked = Some((width, height, s.format));
     // SAFETY: per the contract.
     unsafe {
         *out = Buffer {
             width,
             height,
-            stride: width,
+            stride: stride as i32,
             format: s.format,
             bits: s.buffer.as_mut_ptr().cast(),
             reserved: [0; 6],
@@ -312,11 +338,22 @@ unsafe extern "C" fn unlock_and_post(w: *mut c_void) -> c_int {
         let (ct, alpha) = match format {
             FORMAT_RGB_565 => (ColorType::RGB565, AlphaType::Opaque),
             FORMAT_RGBX_8888 => (ColorType::RGB888x, AlphaType::Opaque),
+            FORMAT_YV12 => (ColorType::BGRA8888, AlphaType::Opaque),
             _ => (ColorType::RGBA8888, AlphaType::Premul),
         };
         let info = ImageInfo::new((width, height), ct, alpha, None);
-        let row = width as usize * bytes_per_pixel(format).unwrap_or(4);
-        images::raster_from_data(&info, Data::new_copy(&s.buffer), row)
+        let (bw, bh) = (width as usize, height as usize);
+        let (stride, c_stride, len) = layout(format, bw, bh);
+        if format == FORMAT_YV12 {
+            let s = &mut *s;
+            s.converted.resize(bw * bh * 4, 0);
+            let planes = (stride, c_stride);
+            to_bgra::yv12_to_bgra(&s.buffer[..len], (bw, bh), planes, &mut s.converted);
+            images::raster_from_data(&info, Data::new_copy(&s.converted), bw * 4)
+        } else {
+            let row = len / bh.max(1);
+            images::raster_from_data(&info, Data::new_copy(&s.buffer[..len]), row)
+        }
     };
     let Some(image) = image else {
         return -::libc::ENOMEM;
@@ -840,6 +877,27 @@ mod tests {
             let no_dirty = std::ptr::null_mut::<[i32; 4]>();
             assert_eq!((h.perform)(w, NATIVE_WINDOW_LOCK, &mut buffer, no_dirty), 0);
             assert_eq!((buffer.width, buffer.height, buffer.format), (320, 200, 4));
+            release(w);
+        }
+    }
+
+    /// YV12, as software video players set it: gralloc's plane layout, and posted.
+    #[test]
+    fn yv12_buffers_lock_with_gralloc_strides_and_post() {
+        let (w, _) = test_window();
+        // SAFETY: the test's window; the buffer is written within its locked size.
+        unsafe {
+            assert_eq!(set_geometry(w, 100, 50, FORMAT_YV12), 0);
+            assert_eq!(set_geometry(w, 100, 50, 0x11), -::libc::EINVAL);
+            assert_eq!(format(w), FORMAT_YV12);
+            let mut buffer = std::mem::zeroed::<Buffer>();
+            assert_eq!(lock(w, &mut buffer, std::ptr::null_mut()), 0);
+            assert_eq!((buffer.width, buffer.height, buffer.stride), (100, 50, 112));
+            // Y 112x50, then V and U of 64x25 each.
+            let len = 112 * 50 + 2 * 64 * 25;
+            assert_eq!(window(w).state().buffer.len(), len);
+            std::ptr::write_bytes(buffer.bits.cast::<u8>(), 128, len);
+            assert_eq!(unlock_and_post(w), 0);
             release(w);
         }
     }

@@ -2,7 +2,7 @@
 //! `pixels`' RGB to YUV inverts), stretched with the nearest pixel when the Surface's size
 //! differs. At the frame's own size, eight pixels at a time with SSE2 on x86_64 (part of its
 //! baseline), exactly as the scalar [`bgra`]: a 1080x1920 frame converts in ~1 ms instead of
-//! ~15 ms.
+//! ~15 ms. Also YV12 window buffers that players fill in software ([`yv12_to_bgra`]).
 
 use super::codec::i420_size;
 
@@ -31,6 +31,28 @@ pub(crate) fn i420_to_bgra(src: &[u8], w: usize, h: usize, dst: &mut [u8], dw: u
             scope.spawn(move || bgra_rows(src, (w, h), rows, (dw, dh), i * band));
         }
     });
+}
+
+/// A frame in Android's YV12 layout (`HAL_PIXEL_FORMAT_YV12`: `h` rows of `stride` luma
+/// bytes, then the V plane and the U plane, each of `h.div_ceil(2)` rows of `c_stride` bytes)
+/// to opaque BGRA rows of its own size (`w * 4` bytes each) in `dst`: a software window
+/// buffer (`ANativeWindow_lock`) as players fill it.
+pub(crate) fn yv12_to_bgra(
+    src: &[u8],
+    (w, h): (usize, usize),
+    (stride, c_stride): (usize, usize),
+    dst: &mut [u8],
+) {
+    let (ch, cw) = (h.div_ceil(2), w.div_ceil(2));
+    if w == 0 || stride < w || c_stride < cw || src.len() < stride * h + 2 * c_stride * ch {
+        return;
+    }
+    let (y, chroma) = src.split_at(stride * h);
+    let (v, u) = chroma.split_at(c_stride * ch);
+    for (r, row) in dst[..w * h * 4].chunks_exact_mut(w * 4).enumerate() {
+        let c = (r / 2) * c_stride;
+        same_row(&y[r * stride..][..w], &u[c..][..cw], &v[c..][..cw], row);
+    }
 }
 
 /// Rows `first..` of [`i420_to_bgra`]'s output, as many as `out` holds.
@@ -190,6 +212,31 @@ mod tests {
                 .iter()
                 .all(|p| p[2] > 250 && p[1] < 5 && p[0] < 5)
         );
+    }
+
+    /// YV12's planes are found by their strides, V before U.
+    #[test]
+    fn yv12_strides_and_plane_order() {
+        // 3x2 frame, luma and chroma rows of 16 bytes: white, black, white over black, white,
+        // black.
+        let (stride, c_stride) = (16, 16);
+        let mut src = vec![0u8; stride * 2 + 2 * c_stride];
+        src[..3].copy_from_slice(&[235, 16, 235]);
+        src[stride..stride + 3].copy_from_slice(&[16, 235, 16]);
+        // V (Cr) first: a red cast; U (Cb) neutral.
+        src[2 * stride..2 * stride + 2].copy_from_slice(&[240, 240]);
+        src[2 * stride + c_stride..2 * stride + c_stride + 2].copy_from_slice(&[128, 128]);
+        let mut out = vec![0; 3 * 2 * 4];
+        yv12_to_bgra(&src, (3, 2), (stride, c_stride), &mut out);
+        let px = out.as_chunks::<4>().0;
+        assert_eq!(px[0], pixel(235, 128, 240));
+        assert_eq!(px[1], pixel(16, 128, 240));
+        assert_eq!(px[3], pixel(16, 128, 240));
+        assert!(px[1][2] > 150 && px[1][0] == 0, "red from V: {:?}", px[1]);
+        // Too short a buffer converts nothing.
+        let mut untouched = vec![7; 24];
+        yv12_to_bgra(&src[..40], (3, 2), (stride, c_stride), &mut untouched);
+        assert_eq!(untouched, vec![7; 24]);
     }
 
     /// The vector rows equal [`pixel`] for every pixel, over every luma and chroma value and

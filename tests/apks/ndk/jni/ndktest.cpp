@@ -38,6 +38,7 @@ extern "C" {
 void *malloc(size_t);
 void free(void *);
 size_t strlen(const char *);
+void *memset(void *, int, size_t);
 long pread(int fd, void *buf, size_t n, long off);
 const char *strstr(const char *, const char *);
 int snprintf(char *, size_t, const char *, ...);
@@ -1206,7 +1207,9 @@ static long critical_mix(long a, long b, int c, double d, long e, long f, long g
     return a + 10 * b + 100 * c + (long)(1000 * d) + 10000 * e + 100000 * f + 1000000 * g;
 }
 
-// ANativeWindow CPU path: fills a half-size RGBA buffer with `argb` (scaled to the surface).
+// ANativeWindow CPU path: fills a half-size RGBA buffer with `argb` (scaled to the surface),
+// twice, then a YV12 one (HAL_PIXEL_FORMAT_YV12, as software video players lock: gralloc's
+// planes, Y then V then U, rows of 16-byte multiples) of the same color in BT.601.
 extern "C" jstring Java_com_example_ndk_MainActivity_window(JNIEnv *env, jclass, jobject surface, jint argb) {
     ANativeWindow *w = ANativeWindow_fromSurface(env, surface);
     if (!w) return NewStringUTF(env, "no window");
@@ -1227,9 +1230,22 @@ extern "C" jstring Java_com_example_ndk_MainActivity_window(JNIEnv *env, jclass,
         return NewStringUTF(env, out);
     }
     w->perform(w, 5, sw / 2, sh / 2, 1);  // WINDOW_FORMAT_RGBA_8888
-    int posted = 0;
+    int posted = 0, yv12_stride = -1;
     for (int frame = 0; frame < 3; frame++) {
         ANativeWindow_Buffer b;
+        if (frame == 2) {
+            if (ANativeWindow_setBuffersGeometry(w, sw / 2, sh / 2, 0x32315659) != 0) break;
+            if (ANativeWindow_lock(w, &b, 0) != 0) break;
+            int r = (argb >> 16) & 0xff, g = (argb >> 8) & 0xff, bl = argb & 0xff;
+            int cs = ((b.stride / 2) + 15) & ~15, ch = (b.height + 1) / 2;
+            unsigned char *yp = (unsigned char *)b.bits, *vp = yp + b.stride * b.height;
+            memset(yp, ((66 * r + 129 * g + 25 * bl + 128) >> 8) + 16, b.stride * b.height);
+            memset(vp, ((112 * r - 94 * g - 18 * bl + 128) >> 8) + 128, cs * ch);
+            memset(vp + cs * ch, ((-38 * r - 74 * g + 112 * bl + 128) >> 8) + 128, cs * ch);
+            yv12_stride = b.format == 0x32315659 ? b.stride : -1;
+            if (ANativeWindow_unlockAndPost(w) == 0) posted++;
+            break;
+        }
         if (ANativeWindow_lock(w, &b, 0) != 0) break;
         for (int y = 0; y < b.height; y++) {
             unsigned char *row = (unsigned char *)b.bits + y * b.stride * 4;
@@ -1242,7 +1258,7 @@ extern "C" jstring Java_com_example_ndk_MainActivity_window(JNIEnv *env, jclass,
     }
     ANativeWindow_release(w);
     char out[64];
-    snprintf(out, sizeof out, "%dx%d posted %d", sw, sh, posted);
+    snprintf(out, sizeof out, "%dx%d posted %d yv12 stride %d", sw, sh, posted, yv12_stride);
     return NewStringUTF(env, out);
 }
 
