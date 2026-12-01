@@ -578,7 +578,7 @@ public class TelephonyManager {
         return false; // no phone: no emergency number list
     }
     public boolean isHearingAidCompatibilitySupported() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isHearingAidCompatibilitySupported()");
+        return false; // AOSP's answer with no phone service (getITelephony() is null)
     }
     public boolean isManualNetworkSelectionAllowed() {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isManualNetworkSelectionAllowed()");
@@ -599,7 +599,7 @@ public class TelephonyManager {
         throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isRadioInterfaceCapabilitySupported(java.lang.String)");
     }
     public boolean isRttSupported() {
-        throw new droiduin.NotImplemented("android.telephony.TelephonyManager#isRttSupported()");
+        return false; // AOSP's answer with no phone service (getITelephony() is null)
     }
     @Deprecated public boolean isSmsCapable() {
         return false;
