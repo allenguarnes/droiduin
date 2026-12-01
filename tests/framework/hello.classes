@@ -56,7 +56,9 @@ android.content.pm.PackageManager$NameNotFoundException
 android.content.pm.ProviderInfo
 android.content.pm.ServiceInfo
 android.content.res.AssetManager
+android.content.res.AssetManager$1
 android.content.res.AssetManager$AssetInputStream
+android.content.res.AssetManager$XmlKey
 android.content.res.ColorStateList
 android.content.res.ColorStateList$1
 android.content.res.Configuration
@@ -221,6 +223,7 @@ android.security.net.config.ManifestConfigSource
 android.security.net.config.NetworkSecurityConfigProvider
 android.system.ErrnoException
 android.system.Os
+android.system.SystemCleaner
 android.text.BoringLayout
 android.text.BoringLayout$Metrics
 android.text.DynamicLayout

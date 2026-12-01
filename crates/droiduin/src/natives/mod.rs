@@ -75,7 +75,6 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     ndk::register(env)?;
     network::register(env)?;
     os::register(env)?;
-    local_socket::register(env)?;
     packages::register(env)?;
     permissions::register(env)?;
     processes::register(env)?;
@@ -135,6 +134,7 @@ fn bind(env: &mut JNIEnv, name: &str) -> jni::errors::Result<bool> {
         "android.renderscript.Intrinsics" => renderscript::register(env)?,
         "droiduin.speech.SpeechConnection" => speech::register(env)?,
         "droiduin.display.Subsurface" => surface::register(env)?,
+        "android.net.LocalSocketImpl" => local_socket::register(env)?,
         "android.net.VpnService" => vpn::register(env)?,
         "droiduin.app.VulkanFeatures" => vulkan_features::register(env)?,
         "android.webkit.WebViewHost" => webview::register(env)?,

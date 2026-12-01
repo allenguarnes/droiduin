@@ -35,6 +35,10 @@ import java.net.SocketOptions;
  */
 class LocalSocketImpl
 {
+    static {
+        droiduin.Native.bind(LocalSocketImpl.class);
+    }
+
     private SocketInputStream fis;
     private SocketOutputStream fos;
     private Object readMonitor = new Object();
