@@ -13,11 +13,14 @@
 //! [`Negotiation`] that shows it ignores our answers), the window takes that size and the
 //! content is letterboxed: the largest rect of the locked shape, centered. A ratio within
 //! [`RATIO_SLACK`] of the forced size takes the whole window instead: a few px of bars help
-//! nobody. A size the user dragged a held window to ([`Chosen`]) is the content's whatever
+//! nobody. An Auto lock ([`Lock::Auto`]) letterboxes a forced size only where Android would
+//! ([`Limits`]): a phone screen of the activity's orientation is filled whatever its ratio. A size the user dragged a held window to ([`Chosen`]) is the content's whatever
 //! the locked ratio: the user picked it, and the compositor won't take the ratio's.
 //!
 //! Spec: xdg-shell (`xdg_toplevel.configure` states, `set_min_size`/`set_max_size`), AOSP
-//! `ActivityInfo` (`screenOrientation`, `minAspectRatio`/`maxAspectRatio`, `resizeMode`).
+//! `ActivityInfo` (`screenOrientation`, `minAspectRatio`/`maxAspectRatio`, `resizeMode`),
+//! AOSP `ActivityRecord` (`resolveFixedOrientationConfiguration`,
+//! `resolveAspectRatioRestriction`).
 
 use settings::{SizeMode, WindowDefaults};
 
@@ -149,6 +152,64 @@ impl Ratio {
     }
 }
 
+/// What an activity asks of a size the compositor forces on its window, as Android asks it
+/// of its screen: its orientation, when it fixes one, and its aspect ratio limits (long side
+/// over short side, in thousandths; 0 when unset).
+///
+/// Android letterboxes for orientation only when the screen's orientation differs from the
+/// requested one (`ActivityRecord.resolveFixedOrientationConfiguration`), and for aspect
+/// ratio only beyond the limits (`resolveAspectRatioRestriction`): a portrait activity fills
+/// a portrait phone of any ratio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Limits {
+    orientation: Orientation,
+    min: u32,
+    max: u32,
+}
+
+impl Limits {
+    /// The part of the forced `size` the activity fills; `None` when the orientation differs
+    /// (the content then takes the lock's own shape).
+    fn fill(self, (w, h): (u32, u32)) -> Option<(u32, u32)> {
+        // Android's landscape is wider than tall; a square screen is portrait.
+        let landscape = w > h;
+        match self.orientation {
+            Orientation::Portrait if landscape => return None,
+            Orientation::Landscape if !landscape => return None,
+            _ => {}
+        }
+        let (long, short) = (w.max(h) as u64, w.min(h).max(1) as u64);
+        let long = if self.max >= 1000 {
+            long.min(short * self.max as u64 / 1000)
+        } else {
+            long
+        };
+        let short = if self.min >= 1000 {
+            short.min(long * 1000 / self.min as u64)
+        } else {
+            short
+        };
+        let (long, short) = (long.max(1) as u32, short.max(1) as u32);
+        Some(if landscape {
+            (long, short)
+        } else {
+            (short, long)
+        })
+    }
+
+    fn turned(self) -> Limits {
+        let orientation = match self.orientation {
+            Orientation::Any => Orientation::Any,
+            Orientation::Portrait => Orientation::Landscape,
+            Orientation::Landscape => Orientation::Portrait,
+        };
+        Limits {
+            orientation,
+            ..self
+        }
+    }
+}
+
 /// What keeps a window's shape. Sizes in dp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Lock {
@@ -157,6 +218,10 @@ pub(super) enum Lock {
     Free,
     /// This shape; any size.
     Ratio(Ratio),
+    /// The Auto mode's lock of an activity that fixes its orientation, limits its aspect
+    /// ratio or is not resizeable: this shape while the window floats; a forced size as
+    /// Android treats its screen.
+    Auto(Ratio, Limits),
     /// This size.
     Size(u32, u32),
 }
@@ -167,6 +232,7 @@ impl Lock {
         match self {
             Lock::Free => Lock::Free,
             Lock::Ratio(r) => Lock::Ratio(Ratio { w: r.h, h: r.w }),
+            Lock::Auto(r, l) => Lock::Auto(Ratio { w: r.h, h: r.w }, l.turned()),
             Lock::Size(w, h) => Lock::Size(h, w),
         }
     }
@@ -180,7 +246,8 @@ pub(super) fn fixes_orientation(shape: Option<Shape>) -> bool {
 /// The lock `policy` gives a window showing an activity of `shape` (`None` until one is
 /// shown). An explicit ratio or size turns with the activity's requested orientation; Auto
 /// locks only an activity that fixes its orientation, limits its aspect ratio or is not
-/// resizeable, to the default preset's shape turned and clamped to what it asks.
+/// resizeable, to the default preset's shape turned and clamped to what it asks
+/// ([`Lock::Auto`]).
 pub(super) fn resolve(policy: Policy, shape: Option<Shape>) -> Lock {
     let o = shape.map_or(Orientation::Any, |s| orientation(s.orientation));
     match policy.mode {
@@ -219,7 +286,19 @@ pub(super) fn resolve(policy: Policy, shape: Option<Shape>) -> Lock {
                     h: 1000,
                 }
             };
-            Lock::Ratio(r.turned(o))
+            let milli = |a: f32| {
+                if a >= 1.0 {
+                    (a * 1000.0).round() as u32
+                } else {
+                    0
+                }
+            };
+            let limits = Limits {
+                orientation: orientation(s.orientation),
+                min: milli(s.min_aspect),
+                max: milli(s.max_aspect),
+            };
+            Lock::Auto(r.turned(o), limits)
         }
     }
 }
@@ -236,7 +315,7 @@ pub(super) fn initial_dp(
         .unwrap_or(defaults.size);
     match lock {
         Lock::Free => base,
-        Lock::Ratio(r) => r.reshape(base),
+        Lock::Ratio(r) | Lock::Auto(r, _) => r.reshape(base),
         Lock::Size(w, h) => (w, h),
     }
 }
@@ -247,6 +326,7 @@ pub(super) enum Logical {
     #[default]
     Free,
     Ratio(Ratio),
+    Auto(Ratio, Limits),
     Size(u32, u32),
 }
 
@@ -255,6 +335,7 @@ impl Logical {
         match lock {
             Lock::Free => Logical::Free,
             Lock::Ratio(r) => Logical::Ratio(r),
+            Lock::Auto(r, l) => Logical::Auto(r, l),
             Lock::Size(w, h) => Logical::Size(dp_to_logical(w), dp_to_logical(h)),
         }
     }
@@ -263,7 +344,7 @@ impl Logical {
     pub(super) fn hints(self, min: u32) -> ((u32, u32), (u32, u32)) {
         match self {
             Logical::Free => ((min, min), (0, 0)),
-            Logical::Ratio(r) => (r.at_least(min), (0, 0)),
+            Logical::Ratio(r) | Logical::Auto(r, _) => (r.at_least(min), (0, 0)),
             Logical::Size(w, h) => ((w, h), (w, h)),
         }
     }
@@ -273,8 +354,8 @@ impl Logical {
     pub(super) fn relock(self, current: (u32, u32), min: u32) -> Option<(u32, u32)> {
         let size = match self {
             Logical::Free => return None,
-            Logical::Ratio(r) if r.matches(current) => return None,
-            Logical::Ratio(r) => at_least(r.reshape(current), r, min),
+            Logical::Ratio(r) | Logical::Auto(r, _) if r.matches(current) => return None,
+            Logical::Ratio(r) | Logical::Auto(r, _) => at_least(r.reshape(current), r, min),
             Logical::Size(w, h) => (w, h),
         };
         (size != current).then_some(size)
@@ -374,6 +455,8 @@ pub(super) fn fit(lock: Logical, p: Proposal, current: (u32, u32), min: u32) -> 
             Logical::Free => size,
             Logical::Ratio(r) if r.matches(size) || p.chosen => size,
             Logical::Ratio(r) => r.inside(size),
+            Logical::Auto(_, _) if p.chosen => size,
+            Logical::Auto(r, l) => l.fill(size).unwrap_or_else(|| r.inside(size)),
             Logical::Size(w, h) if w <= size.0 && h <= size.1 => (w, h),
             Logical::Size(w, h) => Ratio::of((w, h)).inside(size),
         };
@@ -389,9 +472,11 @@ pub(super) fn fit(lock: Logical, p: Proposal, current: (u32, u32), min: u32) -> 
     Fit::Window(match lock {
         Logical::Free => size,
         Logical::Size(w, h) => (w, h),
-        Logical::Ratio(r) if r.matches(size) => size,
-        Logical::Ratio(r) if p.resizing => at_least(drag(r, size, current), r, min),
-        Logical::Ratio(r) => at_least(r.inside(size), r, min),
+        Logical::Ratio(r) | Logical::Auto(r, _) if r.matches(size) => size,
+        Logical::Ratio(r) | Logical::Auto(r, _) if p.resizing => {
+            at_least(drag(r, size, current), r, min)
+        }
+        Logical::Ratio(r) | Logical::Auto(r, _) => at_least(r.inside(size), r, min),
     })
 }
 
@@ -528,35 +613,60 @@ mod tests {
         Lock::Ratio(Ratio { w, h })
     }
 
+    fn auto_lock(w: u32, h: u32, orientation: Orientation, min: u32, max: u32) -> Lock {
+        Lock::Auto(
+            Ratio { w, h },
+            Limits {
+                orientation,
+                min,
+                max,
+            },
+        )
+    }
+
+    use Orientation::{Any, Landscape, Portrait};
+
     #[test]
     fn auto_follows_the_manifest() {
         let auto = policy(SizeMode::Auto);
         assert_eq!(resolve(auto, None), Lock::Free);
         assert_eq!(resolve(auto, Some(shape(UNSPECIFIED))), Lock::Free);
         // Orientation: the default preset's shape (450x800), turned.
-        assert_eq!(resolve(auto, Some(shape(PORTRAIT))), ratio(450, 800));
-        assert_eq!(resolve(auto, Some(shape(LANDSCAPE))), ratio(800, 450));
+        assert_eq!(
+            resolve(auto, Some(shape(PORTRAIT))),
+            auto_lock(450, 800, Portrait, 0, 0)
+        );
+        assert_eq!(
+            resolve(auto, Some(shape(LANDSCAPE))),
+            auto_lock(800, 450, Landscape, 0, 0)
+        );
         assert_eq!(
             resolve(auto, Some(shape(SENSOR_LANDSCAPE))),
-            ratio(800, 450)
+            auto_lock(800, 450, Landscape, 0, 0)
         );
         // Not resizeable: the preset's own shape.
         let fixed = Shape {
             resizeable: false,
             ..shape(UNSPECIFIED)
         };
-        assert_eq!(resolve(auto, Some(fixed)), ratio(450, 800));
+        assert_eq!(resolve(auto, Some(fixed)), auto_lock(450, 800, Any, 0, 0));
         // An aspect limit clamps the preset's 1.78.
         let max = Shape {
             max_aspect: 1.6,
             ..shape(LANDSCAPE)
         };
-        assert_eq!(resolve(auto, Some(max)), ratio(1600, 1000));
+        assert_eq!(
+            resolve(auto, Some(max)),
+            auto_lock(1600, 1000, Landscape, 0, 1600)
+        );
         let min = Shape {
             min_aspect: 2.4,
             ..shape(PORTRAIT)
         };
-        assert_eq!(resolve(auto, Some(min)), ratio(1000, 2400));
+        assert_eq!(
+            resolve(auto, Some(min)),
+            auto_lock(1000, 2400, Portrait, 2400, 0)
+        );
         // A landscape default preset gives orientation-free locks its landscape shape.
         let wide = Policy {
             mode: SizeMode::Auto,
@@ -566,8 +676,11 @@ mod tests {
                 ..WindowDefaults::default()
             },
         };
-        assert_eq!(resolve(wide, Some(fixed)), ratio(1024, 576));
-        assert_eq!(resolve(wide, Some(shape(PORTRAIT))), ratio(576, 1024));
+        assert_eq!(resolve(wide, Some(fixed)), auto_lock(1024, 576, Any, 0, 0));
+        assert_eq!(
+            resolve(wide, Some(shape(PORTRAIT))),
+            auto_lock(576, 1024, Portrait, 0, 0)
+        );
     }
 
     #[test]
@@ -587,6 +700,10 @@ mod tests {
     #[test]
     fn rotating_swaps_the_lock_unless_the_activity_fixes_its_orientation() {
         assert_eq!(ratio(16, 9).turned(), ratio(9, 16));
+        assert_eq!(
+            auto_lock(16, 9, Any, 0, 0).turned(),
+            auto_lock(9, 16, Any, 0, 0)
+        );
         assert_eq!(Lock::Size(300, 400).turned(), Lock::Size(400, 300));
         assert_eq!(Lock::Free.turned(), Lock::Free);
         assert!(fixes_orientation(Some(shape(PORTRAIT))));
@@ -715,6 +832,54 @@ mod tests {
             fit(Logical::Free, forced((1000, 400)), (1, 1), 200),
             Fit::Window((1000, 400))
         );
+    }
+
+    #[test]
+    fn auto_letterboxes_a_forced_size_only_where_android_would() {
+        let forced = |size| Proposal {
+            size: Some(size),
+            forced: true,
+            resizing: false,
+            chosen: false,
+        };
+        let logical = |lock| Logical::of(lock, |dp| dp);
+        // A portrait activity fills a portrait screen of any ratio (TikTok at 9:19.5).
+        let portrait = logical(auto_lock(450, 800, Portrait, 0, 0));
+        assert_eq!(
+            fit(portrait, forced((270, 585)), (270, 585), 200),
+            Fit::Window((270, 585))
+        );
+        // A landscape screen: the lock's shape, centered.
+        assert_eq!(
+            fit(portrait, forced((900, 420)), (1, 1), 200),
+            Fit::Letterbox {
+                outer: (900, 420),
+                content: (236, 420)
+            }
+        );
+        // Not resizeable without limits: any screen.
+        let fixed = logical(auto_lock(450, 800, Any, 0, 0));
+        assert_eq!(
+            fit(fixed, forced((900, 420)), (1, 1), 200),
+            Fit::Window((900, 420))
+        );
+        // Aspect limits cut the long side (max) or the short side (min).
+        let max = logical(auto_lock(1000, 2000, Any, 0, 2000));
+        assert_eq!(
+            fit(max, forced((420, 900)), (1, 1), 200).content(),
+            (420, 840)
+        );
+        let min = logical(auto_lock(1000, 2400, Any, 2400, 0));
+        assert_eq!(
+            fit(min, forced((420, 900)), (1, 1), 200).content(),
+            (375, 900)
+        );
+        // A size the user chose is the content's.
+        let chosen = Proposal {
+            chosen: true,
+            ..forced((900, 420))
+        };
+        assert_eq!(fit(portrait, chosen, (1, 1), 200), Fit::Window((900, 420)));
     }
 
     #[test]

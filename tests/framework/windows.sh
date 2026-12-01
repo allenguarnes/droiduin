@@ -11,10 +11,11 @@
 #    coordinates. Requesting portrait turns the lock to 9:16: 420x747 at y=76.
 #    With 16:9 as the default mode instead (the Hub's Windows page) and none of the app's
 #    own, the same lock applies.
-# 2. Auto (the default), in a 450x800 output (the default preset's size): a resizable
-#    activity fills the window; requesting landscape locks it to the default preset's shape
-#    turned (800:450 -> 450x253 at y=273); portrait again is the preset's own shape, which
-#    fits 450x800, so no bars.
+# 2. Auto (the default), in the 420x900 output (not the default preset's 9:16): a resizable
+#    activity fills the window; requesting portrait still fills it, as on a portrait phone
+#    of any ratio (Android letterboxes only for the other orientation); requesting landscape
+#    locks it to the default preset's shape turned (800:450 -> 420x236 at y=332); portrait
+#    again fills it.
 # 3. Locked size 300x400: centered at its size (60,250).
 # 4. Overlay windows: the interactive APK's service (-Dinteractive.overlay) sees "display
 #    over other apps" granted (the app op; SYSTEM_ALERT_WINDOW itself is a signature permission
@@ -143,15 +144,17 @@ window 0: letterbox 420x236 at 0,332 in 420x900 logical
 420x236 dp, 420x236 px, view 420x236, landscape'
 
 cat > "$root/auto.steps" << EOF
-wait-log "^D/Size: 450x800 dp" 30000
+wait-log "^D/Size: 420x900 dp" 30000
 key r
-wait-log "^D/Size: request orientation 1"
+wait-log "^I/droiduin: window 0: lock Auto"
+wait 500
+expect-pixel 10 10 $app 8
 key r
-wait-log "^D/Size: 450x253 dp"
+wait-log "^D/Size: 420x236 dp"
 wait 300
 screenshot $root/auto-landscape.png
-expect-pixel 10 271 $bar 4
-expect-pixel 10 275 $app 8
+expect-pixel 10 330 $bar 4
+expect-pixel 10 334 $app 8
 key r
 wait-log "^I/droiduin: window 0: letterbox off"
 wait 500
@@ -159,19 +162,19 @@ expect-pixel 10 10 $app 8
 key Escape
 wait-exit 30000
 EOF
-size=450x800 run auto none
+run auto none
 expect auto 'window 0: size mode auto (default), lock Free
-450x800 dp, 450x800 px, view 450x800, portrait
+420x900 dp, 420x900 px, view 420x900, portrait
 request orientation 1
-window 0: lock Ratio(Ratio { w: 450, h: 800 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
+window 0: lock Auto(Ratio { w: 450, h: 800 }, Limits { orientation: Portrait, min: 0, max: 0 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
 request orientation 0
-window 0: lock Ratio(Ratio { w: 800, h: 450 }) (Shape { orientation: 0, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
-window 0: letterbox 450x253 at 0,273 in 450x800 logical
-450x253 dp, 450x253 px, view 450x253, landscape
+window 0: lock Auto(Ratio { w: 800, h: 450 }, Limits { orientation: Landscape, min: 0, max: 0 }) (Shape { orientation: 0, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
+window 0: letterbox 420x236 at 0,332 in 420x900 logical
+420x236 dp, 420x236 px, view 420x236, landscape
 request orientation 1
-window 0: lock Ratio(Ratio { w: 450, h: 800 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
+window 0: lock Auto(Ratio { w: 450, h: 800 }, Limits { orientation: Portrait, min: 0, max: 0 }) (Shape { orientation: 1, min_aspect: 0.0, max_aspect: 0.0, resizeable: true })
 window 0: letterbox off
-450x800 dp, 450x800 px, view 450x800, portrait'
+420x900 dp, 420x900 px, view 420x900, portrait'
 
 cat > "$root/size.steps" << EOF
 wait-log "^D/Size: 300x400 dp" 30000
@@ -264,4 +267,4 @@ window 0: lock Ratio(Ratio { w: 9, h: 16 }) (Shape { orientation: 1, min_aspect:
     floating=weston
 fi
 
-echo "ok: windows (locked ratio and size letterboxed in a forced size, the default mode for apps without their own, bars take no input, the app sees its content size; Auto locks a requested orientation; rotation turns the lock; overlay windows are desktop windows of their own that outlive the Activity; floating: $floating)"
+echo "ok: windows (locked ratio and size letterboxed in a forced size, the default mode for apps without their own, bars take no input, the app sees its content size; Auto letterboxes a requested orientation only in the other one; rotation turns the lock; overlay windows are desktop windows of their own that outlive the Activity; floating: $floating)"
