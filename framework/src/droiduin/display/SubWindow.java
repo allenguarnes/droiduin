@@ -723,6 +723,14 @@ public final class SubWindow extends Surface {
         return mInput;
     }
 
+    @Override
+    String describe() {
+        final String kind = mKind == POPUP ? "popup" : mKind == DIALOG ? "dialog"
+                : mKind == TOAST ? "toast" : "overlay";
+        return kind + (mSubsurface ? " (subsurface)" : "") + " type " + mParams.type + " \""
+                + mParams.getTitle() + "\"";
+    }
+
     // ---- FrameSink ----
 
     @Override

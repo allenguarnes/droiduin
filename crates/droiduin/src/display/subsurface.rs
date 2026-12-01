@@ -367,6 +367,11 @@ impl ShmBuffers {
 }
 
 impl Subsurface {
+    /// Whether `surface` is this subsurface's Wayland surface (input diagnostics).
+    pub(super) fn is(&self, surface: &WlSurface) -> bool {
+        self.wl.as_ref().is_some_and(|wl| wl.surface == *surface)
+    }
+
     /// A surface with nothing on screen: software frames go to memory and EGL uses pbuffers.
     pub fn headless(width: u32, height: u32) -> Arc<Subsurface> {
         Self::offscreen(width, height, false)

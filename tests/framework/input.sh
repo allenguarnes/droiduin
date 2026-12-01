@@ -3,14 +3,16 @@
 # inside a headless cage through tools/wl-inject (1280x720 output, density 1)
 # and checks the app's log: a Button click as the very first input, two more clicks, three
 # gap-free taps, typed keys, BackSpace, key repeat from a held key, the Button background
-# (resting and hovered) in screenshots, and Escape (BACK) finishing the Activity so the app
-# and cage exit 0 with no message sent to the quit Looper.
+# (resting and hovered) in screenshots, the touch trace of the first click (detailed logs),
+# and Escape (BACK) finishing the Activity so the app and cage exit 0 with no message sent to
+# the quit Looper.
 # A second run checks the clipboard against cage's Wayland selection (see the phase below), a
-# third clicks links (ClickableSpan, autoLink URL), a fourth checks OnBackInvokedCallbacks, a
-# fifth selects non-editable selectable text with the mouse and keys and copies it (and
-# checks requestFocusFromTouch leaving touch mode), a sixth checks that screen wake locks and
-# keep-screen-on put a Wayland idle inhibitor on the window (and partial wake locks don't), a
-# seventh sets the cursor from views' pointer icons, an eighth scrolls a row of chips by mouse
+# third clicks links (ClickableSpan, autoLink URL) with detailed logs off (no touch trace), a
+# fourth checks OnBackInvokedCallbacks, a fifth selects non-editable selectable text with the
+# mouse and keys and copies it (and checks requestFocusFromTouch leaving touch mode), a sixth
+# checks that screen wake locks and keep-screen-on put a Wayland idle inhibitor on the window
+# (and partial wake locks don't), a seventh sets the cursor from views' pointer icons, an
+# eighth scrolls a row of chips by mouse
 # drag and Shift+wheel, a ninth releases a (stand-in) Compose pull-to-refresh after a wheel,
 # a tenth (headless) feeds an EditText input method edits, an eleventh switches the
 # keyboard's layouts and checks the input method's subtypes follow, and a twelfth checks key
@@ -94,6 +96,12 @@ check() {
     }
 }
 check "button bounds" '^D/ViewRoot:         android.widget.Button app:id/button \[540,358\]\[740,414\]$'
+# The touch trace (detailed logs): where the first click arrived, the root it went to, and the
+# Button as the view that took its press and release.
+check "touch trace arrival" '^I/Touch: in: pointer press (mouse, button 0x110, tool finger) on window 0 top-level ".*" at 640.0,386.0 -> 640.0,386.0$'
+check "touch trace dispatch" '^I/Touch: dispatch: DOWN (mouse, tool finger) to ViewRoot of .* (Activity window) at 640.0,386.0$'
+check "touch trace press" '^I/Touch: views: DOWN (mouse, tool finger) handled by android.widget.Button id/button \[540,[0-9]*\]\[740,[0-9]*\]$'
+check "touch trace release" '^I/Touch: views: UP (mouse, tool finger) handled by android.widget.Button id/button \[540,[0-9]*\]\[740,[0-9]*\]$'
 check "first input click" '^D/Input: click 1$'
 check "click 3" '^D/Input: click 3$'
 check "0 ms taps" '^D/Input: click 6$'
@@ -151,7 +159,8 @@ if grep -q 'dead thread' "$clog"; then
 fi
 # Links: a press on the ClickableSpan "here" selects it, the release clicks it; a click on the
 # autoLink URL, and on the link in selectable text, starts ACTION_VIEW, handed to an opener
-# that does nothing (never xdg-open).
+# that does nothing (never xdg-open). This phase runs with detailed logs off: its clicks leave
+# no touch trace.
 llog=$root/links.log
 cat > "$root/link-steps" <<'EOF'
 wait-log "^I/Window: First frame on screen" 30000
@@ -167,7 +176,7 @@ key Escape
 wait-exit 30000
 EOF
 target/debug/wl-inject --log "$llog" --script "$root/link-steps" -- \
-    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    env -u DROIDUIN_VERBOSE DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 -J-Dinteractive.links=1 -J-Ddroiduin.xdg_open=true \
     tests/apks/interactive/build/interactive.apk || {
     echo "FAIL: links phase failed; app log:" >&2
@@ -177,6 +186,11 @@ target/debug/wl-inject --log "$llog" --script "$root/link-steps" -- \
 log=$llog
 check "Linkify URL" '^D/Links: linkify true 1 https://example.com/page at 9$'
 check "autoLink" '^D/Links: autolink 1 true$'
+if grep -q '^I/Touch: \|^I/droiduin: touch: ' "$llog"; then
+    echo "FAIL: touch trace lines with detailed logs off; app log:" >&2
+    grep -v '\[INFO\]' "$llog" >&2
+    exit 1
+fi
 if [ "$(grep -c '^D/Links: clicked here' "$llog")" != 1 ]; then
     echo "FAIL: a click off the links clicked one; app log:" >&2
     grep -v '\[INFO\]' "$llog" >&2

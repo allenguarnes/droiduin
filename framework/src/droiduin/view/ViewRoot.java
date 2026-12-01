@@ -1271,7 +1271,12 @@ public final class ViewRoot extends android.view.ViewRootImpl {
      * {@code mUnbufferedInputDispatch}).
      */
     public boolean dispatchTouch(MotionEvent event) {
+        final boolean trace = TouchTrace.ON && TouchTrace.traced(event);
         if (!mAdded || mFirst) {
+            if (trace) {
+                TouchTrace.log("dispatch: " + TouchTrace.name(event) + " dropped: "
+                        + traceName() + " is not laid out yet");
+            }
             return false;
         }
         final int action = event.getActionMasked();
@@ -1287,6 +1292,10 @@ public final class ViewRoot extends android.view.ViewRootImpl {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 mTouchTarget = null;
             }
+            if (trace) {
+                TouchTrace.log("dispatch: " + TouchTrace.name(event) + " passed from "
+                        + traceName() + " to the embedded Activity window beside it");
+            }
             return beside.dispatchTouch(event);
         }
         final long start = FrameStats.ENABLED ? System.nanoTime() : 0;
@@ -1297,11 +1306,20 @@ public final class ViewRoot extends android.view.ViewRootImpl {
         mAttachInfo.unbufferedDispatchRequested = false;
         // A wrapped Activity window's root view is placed in the frame (window coordinates).
         event.offsetLocation(-mFrameLeft, -mFrameTop);
+        if (trace) {
+            TouchTrace.log("dispatch: " + TouchTrace.name(event) + " to " + traceName()
+                    + " at " + event.getX() + "," + event.getY()
+                    + WindowManagerGlobal.getInstance().describeAbove(this));
+            TouchTrace.begin();
+        }
         final boolean handled;
         try {
             handled = mView.dispatchTouchEvent(event);
         } finally {
             event.offsetLocation(mFrameLeft, mFrameTop);
+        }
+        if (trace) {
+            TouchTrace.end(event, mView, handled);
         }
         if (mAttachInfo.unbufferedDispatchRequested) {
             mAttachInfo.unbufferedDispatchRequested = false;
@@ -1314,6 +1332,16 @@ public final class ViewRoot extends android.view.ViewRootImpl {
             FrameStats.input(System.nanoTime() - start);
         }
         return handled;
+    }
+
+    /** This root for the touch trace: its view and window type, title and flags. */
+    private String traceName() {
+        final String view = "ViewRoot of " + mView.getClass().getName();
+        if (mParams == null) {
+            return view + " (Activity window)";
+        }
+        return view + " (sub-window type " + mParams.type + " \"" + mParams.getTitle()
+                + "\", flags 0x" + Integer.toHexString(mParams.flags) + ")";
     }
 
     /**

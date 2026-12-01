@@ -28,6 +28,7 @@ import android.view.animation.LayoutAnimationController;
 import android.view.animation.Transformation;
 
 import droiduin.view.AttachInfo;
+import droiduin.view.TouchTrace;
 
 /**
  * A view that contains other views. Child management, measure helpers
@@ -1336,6 +1337,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
                 if (!disallowIntercept) {
                     intercepted = onInterceptTouchEvent(ev);
                     ev.setAction(action); // restore action in case it was changed
+                    if (TouchTrace.ON && intercepted) {
+                        TouchTrace.intercepted(this);
+                    }
                 } else {
                     intercepted = false;
                 }
@@ -1669,6 +1673,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
 
                         event.offsetLocation(-offsetX, -offsetY);
                     }
+                    if (TouchTrace.ON && handled && !cancel) {
+                        TouchTrace.handled(child != null ? child : this);
+                    }
                     return handled;
                 }
                 transformedEvent = MotionEvent.obtain(event);
@@ -1692,6 +1699,9 @@ public abstract class ViewGroup extends android.view.View implements android.vie
 
             // Done.
             transformedEvent.recycle();
+            if (TouchTrace.ON && handled && !cancel) {
+                TouchTrace.handled(child != null ? child : this);
+            }
             return handled;
 
         } finally {

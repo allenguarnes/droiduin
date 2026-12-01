@@ -6,6 +6,7 @@ import android.util.Log;
 import android.view.KeyEvent;
 import android.view.WindowManagerGlobal;
 
+import droiduin.view.TouchTrace;
 import droiduin.view.ViewRoot;
 
 /**
@@ -502,12 +503,28 @@ final class Bridge {
     private static void onPointer(int id, int kind, float x, float y, int button,
             int metaState, long time) {
         Surface w = window(id);
+        final boolean trace = TouchTrace.ON && (kind == 3 || kind == 4);
+        if (trace) {
+            traceArrival(id, w, (kind == 3 ? "pointer press (mouse, button 0x"
+                    : "pointer release (mouse, button 0x") + Integer.toHexString(button)
+                    + (button == 0x110 ? ", tool finger)" : ", tool mouse)"), x, y);
+        }
         if (w != null && (kind == 3 || kind == 4) && sideButton(w, kind == 3, button, time)) {
+            if (trace) {
+                TouchTrace.log("dispatch: a back/forward side button: a key, not a touch");
+            }
             return;
         }
+        // Taken before the press: a touch-modal window may close on its ACTION_OUTSIDE.
+        final String above = trace ? traceAbove(w) : null;
         if (w != null && !blocked(w, kind == 3, kind == 4, kind == 2)) {
+            if (trace) {
+                traceInput(w, true);
+            }
             w.input().pointer(w.root(), kind, x - w.insetLeft(), y - w.insetTop(), button,
                     metaState, time);
+        } else if (trace) {
+            traceDrop(id, w, kind == 3, above);
         }
     }
 
@@ -643,8 +660,60 @@ final class Bridge {
     /** {@code kind}: 0 down, 1 motion, 2 up, 3 cancel (all points; no {@code time}). */
     private static void onTouch(int id, int kind, int pointer, float x, float y, long time) {
         Surface w = window(id);
+        final boolean trace = TouchTrace.ON && (kind == 0 || kind == 2);
+        if (trace) {
+            traceArrival(id, w, (kind == 0 ? "touch down" : "touch up")
+                    + " (touchscreen, point " + pointer + ", tool finger)", x, y);
+        }
+        final String above = trace ? traceAbove(w) : null;
         if (w != null && !blocked(w, kind == 0, kind == 2 || kind == 3, kind == 1)) {
+            if (trace) {
+                traceInput(w, false);
+            }
             w.input().touch(w.root(), kind, pointer, x - w.insetLeft(), y - w.insetTop(), time);
+        } else if (trace) {
+            traceDrop(id, w, kind == 0, above);
+        }
+    }
+
+    // ---- touch trace (detailed logs; TouchTrace) ----
+
+    /** A press or release ({@code what}) arrived on window {@code id} at surface px x, y. */
+    private static void traceArrival(int id, Surface w, String what, float x, float y) {
+        TouchTrace.log("in: " + what + " on window " + id + " "
+                + (w != null ? w.describe() : "(none)") + " at " + x + "," + y
+                + (w != null ? " -> " + (x - w.insetLeft()) + "," + (y - w.insetTop()) : ""));
+    }
+
+    /** The windows above {@code w}'s root ({@link WindowManagerGlobal#describeAbove}). */
+    private static String traceAbove(Surface w) {
+        return w != null && w.root() != null
+                ? WindowManagerGlobal.getInstance().describeAbove(w.root()) : "";
+    }
+
+    /**
+     * Why a traced press or release on window {@code id} never reached its input;
+     * {@code above}: the windows above it before the press.
+     */
+    private static void traceDrop(int id, Surface w, boolean down, String above) {
+        if (w == null) {
+            TouchTrace.log("dispatch: dropped: no window found for id " + id);
+        } else if (down) {
+            TouchTrace.log("dispatch: dropped: a touch-modal window above takes the press as"
+                    + " ACTION_OUTSIDE" + above);
+        } else {
+            TouchTrace.log("dispatch: dropped: its press went to a touch-modal window above");
+        }
+    }
+
+    /** What {@code w}'s input does with a traced event short of its root's dispatch. */
+    private static void traceInput(Surface w, boolean pointer) {
+        final ViewRoot root = w.root();
+        if (root == null) {
+            TouchTrace.log("dispatch: dropped: no view root on the window yet");
+        } else if (pointer && root.hasPointerCapture()) {
+            TouchTrace.log("dispatch: the pointer is captured: captured motion to the focused"
+                    + " view, no DOWN/UP");
         }
     }
 

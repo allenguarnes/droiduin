@@ -16,7 +16,9 @@
 //! that start there are dropped. Input on Droiduin's title bar and resize band, and on an
 //! overlay's resize edges (`overlay`), goes to `caption` instead (a press there keeps the
 //! pointer until released), and on the size menu
-//! to `caption::menu`, as do keys while the menu has the keyboard.
+//! to `caption::menu`, as do keys while the menu has the keyboard. With detailed logs on, a
+//! press or release that reaches no app this way (chrome, letterbox, a SurfaceView's
+//! subsurface, the not-responding prompt) is logged as `touch: ...`.
 //!
 //! The keymap and its active group (layout) go to `keyboard_layout`, and a change of either
 //! to the framework as [`Event::KeyboardLayout`].
@@ -117,6 +119,30 @@ impl State {
         }
     }
 
+    /// Logs a press or release on a surface that is no window of the app (detailed logs):
+    /// a SurfaceView's subsurface above its window (it has the default input region, so it
+    /// takes the input there), or the not-responding prompt. The app never sees it.
+    fn log_stray(&self, what: &str, surface: &WlSurface) {
+        let parent = self.windows.iter().enumerate().find_map(|(i, w)| {
+            let w = w.as_ref()?;
+            let mine = w
+                .subsurfaces
+                .iter()
+                .any(|s| s.upgrade().is_some_and(|s| s.is(surface)));
+            mine.then_some(i)
+        });
+        match parent {
+            Some(i) => eprintln!(
+                "I/droiduin: touch: {what} on a SurfaceView subsurface of window {i}: dropped, \
+                 not delivered to the app"
+            ),
+            None => eprintln!(
+                "I/droiduin: touch: {what} on a surface that is no app window (the \
+                 not-responding prompt?): not delivered to the app"
+            ),
+        }
+    }
+
     fn push_pointer(&mut self, window: WindowId, x: f32, y: f32, kind: PointerKind, time_ms: u64) {
         self.events.push_back(Event::Pointer {
             window,
@@ -196,6 +222,25 @@ impl State {
     }
 }
 
+/// Where on a window a press that is not the app's went, for input diagnostics.
+fn hit_name(hit: Hit) -> String {
+    match hit {
+        Hit::Content => "content".into(),
+        Hit::Nothing => "letterbox bar or outer shadow".into(),
+        Hit::Part(part) => format!("title bar ({part:?})"),
+        Hit::Edge(edge) => format!("resize edge ({edge:?})"),
+    }
+}
+
+/// "pointer press"/"pointer release" for a button event, for input diagnostics; else none.
+fn press_name(kind: &PointerEventKind) -> Option<&'static str> {
+    match kind {
+        PointerEventKind::Press { .. } => Some("pointer press"),
+        PointerEventKind::Release { .. } => Some("pointer release"),
+        _ => None,
+    }
+}
+
 fn steps(a: &AxisScroll) -> i32 {
     if a.value120 != 0 {
         a.value120 / 120
@@ -226,6 +271,11 @@ impl PointerHandler for State {
                 _ => {}
             }
             let Some(window) = self.window_of(&e.surface) else {
+                if crate::run::verbose()
+                    && let Some(what) = press_name(&e.kind)
+                {
+                    self.log_stray(what, &e.surface);
+                }
                 continue;
             };
             if self.is_menu(window) {
@@ -260,6 +310,15 @@ impl PointerHandler for State {
                 self.overlay_released(window);
             }
             if !captured && self.chrome_or_out(conn, window, e, x, y, time) {
+                if crate::run::verbose()
+                    && let Some(what) = press_name(&e.kind)
+                {
+                    let hit = self.hit(window, e.position);
+                    eprintln!(
+                        "I/droiduin: touch: {what} on window {window}'s {}: not the app's",
+                        hit_name(hit)
+                    );
+                }
                 continue;
             }
             let kind = match e.kind {
@@ -308,6 +367,9 @@ impl TouchHandler for State {
     ) {
         self.input_serial = serial;
         let Some(window) = self.window_of(&surface) else {
+            if crate::run::verbose() {
+                self.log_stray("touch down", &surface);
+            }
             return;
         };
         match self.hit(window, position) {
@@ -315,7 +377,15 @@ impl TouchHandler for State {
                 self.touches.push((id, window, 0.0, 0.0));
                 self.touch(id, Some(position), TouchKind::Down, time);
             }
-            hit => self.chrome_touch(window, serial, hit),
+            hit => {
+                if crate::run::verbose() {
+                    eprintln!(
+                        "I/droiduin: touch: touch down on window {window}'s {}: not the app's",
+                        hit_name(hit)
+                    );
+                }
+                self.chrome_touch(window, serial, hit)
+            }
         }
     }
 
