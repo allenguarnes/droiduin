@@ -3,14 +3,17 @@
     package="com.example.interactive">
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <application android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" android:label="@string/app_name">
+        <!-- Resizeable (target SDK 35): Android ignores its maxAspectRatio. -->
         <activity android:name=".MainActivity" android:exported="true"
-            android:enableOnBackInvokedCallback="true">
+            android:enableOnBackInvokedCallback="true" android:maxAspectRatio="1.5">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
         <activity android:name=".SecondActivity" />
+        <activity android:name=".FixedRatio" android:exported="true"
+            android:resizeableActivity="false" android:maxAspectRatio="1.5" />
         <activity android:name=".CaptureActivity" android:exported="true" />
         <activity android:name=".FullscreenVideo" android:label="Fullscreen"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
