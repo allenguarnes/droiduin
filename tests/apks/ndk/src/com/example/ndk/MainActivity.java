@@ -277,7 +277,9 @@ public class MainActivity extends Activity {
         String yuvDesc = yuv == null ? null
                 : yuv.getWidth() + "x" + yuv.getHeight() + "/" + yuv.getFormat();
         Log.d(TAG, "hardwareBuffer " + hbGot + " wrap "
-                + Integer.toHexString(wrapped.getPixel(0, 0)) + " mutable=" + wrapped.isMutable()
+                // HARDWARE (as AOSP): pixels are read through a software copy.
+                + Integer.toHexString(wrapped.copy(Bitmap.Config.ARGB_8888, false).getPixel(0, 0))
+                + " config=" + wrapped.getConfig() + " mutable=" + wrapped.isMutable()
                 + " closed=" + hb.isClosed() + " yuv=" + yuvDesc
                 + " depth=" + HardwareBuffer.isSupported(4, 4, HardwareBuffer.D_16, 1,
                         HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE));

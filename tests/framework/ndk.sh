@@ -97,7 +97,7 @@ D/Ndk: trap hooked 995 after 5 dlopen=1 segv=0 usr1=1 jail=42 1011
 D/Ndk: jit traps seen=true app=0
 D/Ndk: asset hello from an asset (20 bytes) missing=null
 D/Ndk: bitmap 1080x1920 stride 4320 format 1 first 336699ff java ff112233 80ff0000
-D/Ndk: hardwareBuffer 4x2 format 1 stride 4 unlock 0 fence -1 wrap ff112233 mutable=false closed=true yuv=6x4/35 depth=false
+D/Ndk: hardwareBuffer 4x2 format 1 stride 4 unlock 0 fence -1 wrap ff112233 config=HARDWARE mutable=false closed=true yuv=6x4/35 depth=false
 D/Ndk: hardwareBufferGl ext=1 fbo=8cd5 gpu 336699ff 336699ff rb ff0000ff cpu 00ff00ff 0000ffff destroyed=1 err=0
 D/Ndk: surfaceTexture window 64x32 posted 0 attach 0 again -38 update 0 timestamp ok matrix -1 1 bottom 0000ffff top ff0000ff detach 0 again -38 err 0
 D/Ndk: tls main 6 60 thread 5 9 then 77
