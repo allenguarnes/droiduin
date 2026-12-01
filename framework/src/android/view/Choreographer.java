@@ -1,5 +1,7 @@
 package android.view;
 
+import android.os.Handler;
+import android.os.Looper;
 import droiduin.view.Frames;
 
 /**
@@ -8,25 +10,60 @@ import droiduin.view.Frames;
  * this class is its public face. {@code FrameCallback}s run in the animation phase, before
  * view traversals. {@code VsyncCallback}s run there too, with one frame timeline: the next
  * refresh of the display (Wayland gives no deadlines further ahead).
+ *
+ * <p>As in AOSP, it holds a {@code FrameHandler} ({@code mHandler}) and a
+ * {@code FrameDisplayEventReceiver} ({@code mDisplayEventReceiver}), and a frame clock's own
+ * frame message is {@code Message.obtain(mHandler, mDisplayEventReceiver)}: apps find it in the
+ * main queue by those two and move it (TikTok).
  */
 public final class Choreographer {
     private static final ThreadLocal<Choreographer> sThreadInstance = new ThreadLocal<>();
     /** Marks FrameCallbacks in the animation queue, as AOSP's FRAME_CALLBACK_TOKEN does. */
     private static final Object FRAME_CALLBACK_TOKEN = new Object();
 
+    /** AOSP: the Handler of this thread's frame messages. */
+    private final FrameHandler mHandler;
+    /** AOSP: the vsync receiver; its {@code run} is the frame message's callback. */
+    private final FrameDisplayEventReceiver mDisplayEventReceiver;
     private final Frames mFrames;
 
-    Choreographer() {
-        mFrames = Frames.current();
+    private Choreographer(Looper looper) {
+        mHandler = new FrameHandler(looper);
+        mDisplayEventReceiver = new FrameDisplayEventReceiver(looper);
+        mFrames = Frames.create(looper, mHandler, mDisplayEventReceiver);
     }
 
     public static android.view.Choreographer getInstance() {
         Choreographer c = sThreadInstance.get();
         if (c == null) {
-            c = new Choreographer();
+            Looper looper = Looper.myLooper();
+            if (looper == null) {
+                throw new IllegalStateException("The current thread must have a looper!");
+            }
+            c = new Choreographer(looper);
             sThreadInstance.set(c);
         }
         return c;
+    }
+
+    /** AOSP: a Handler on the Choreographer's Looper; frame messages are its callbacks. */
+    private static final class FrameHandler extends Handler {
+        FrameHandler(Looper looper) {
+            super(looper);
+        }
+    }
+
+    /** AOSP: receives the vsync and, as its frame message's callback, runs the frame. */
+    private final class FrameDisplayEventReceiver extends DisplayEventReceiver
+            implements Runnable {
+        FrameDisplayEventReceiver(Looper looper) {
+            super(looper);
+        }
+
+        @Override
+        public void run() {
+            mFrames.onVsync();
+        }
     }
 
     public void postFrameCallback(android.view.Choreographer.FrameCallback callback) {

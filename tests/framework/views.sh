@@ -12,7 +12,8 @@
 # pixel probes, the themed spinner's animated drawable starting on draw), ScaleGestureDetector
 # (a synthetic pinch, a double-tap-drag quick scale), PointerIcon (system, bitmap, XML, resolved
 # under a hover point), TextView auto-size (XML attributes, the largest size fitting a fixed
-# box, presets) and paint flags, ViewStub (inflating on visibility, listener, inflated id), transient state (counted up the tree; asked on every add, so a placeholder can replace itself), TextAppearanceSpan (styles, paint, parcel),
+# box, presets) and paint flags, ViewStub (inflating on visibility, listener, inflated id), transient state (counted up the tree; asked on every add, so a placeholder can replace itself),
+# hidden members apps reflect on (Choreographer's mHandler and mDisplayEventReceiver making its frame message, View.getViewRootImpl, the accessibility controller), TextAppearanceSpan (styles, paint, parcel),
 # TextView marquee limit, cursor drawable and IME action label (stored, in the EditorInfo), line height and letter spacing (measured), OrientationEventListener (no sensors),
 # TextView ems bounds and text scale X (measured widths), first/last baseline heights (as padding), justification,
 # locales, size unit and text metrics params, IME private options and extras (in the EditorInfo), stored
@@ -170,6 +171,7 @@ D/Views: pointer shared=true equal=true/false hash=true outside=IllegalArgument 
 D/Views: autosize xml=1,20,80,4,16 box size=32 fits=true next=false ignored=true short=true presets=[10, 20, 30] step=-1 picked=30 none=0,-1,7 bad=IllegalArgument flags aa=true strike=true paint=true
 D/Views: stub visibility=8 ids=true,true inflater=true shown=true,true,Stubbed,40x60 parent=null children=2 hidden=8 nolayout=IllegalArgument code=1,true detached=IllegalState
 D/Views: transient set=true,true nested=true removed=false,false readded=true cleared=false placeholder=true,1,2,null
+D/Views: hidden choreographer=true,true,true vsyncMessage=true viewRoot=true,true,null a11y=true,true
 D/Views: appearance family=monospace style=1 size=20 color=ff112233 locales=[fr-FR] paint size=20.0 color=ff112233 link=ff00ff00 fakeBold=false spacing=0.1 features=smcp shadow=2.0,1.0,3.0,ff0000ff large size=44 color=true plain=serif,2,30 parcel=20,monospace,ff112233,[fr-FR],0.1 type=17
 D/Views: textMembers lineHeight=40,40,60 letterSpacing=0.5,+20 break=0 hyphenation=1
 D/Views: textMembers imeAction=Add,42 editorInfo=Add,42,2

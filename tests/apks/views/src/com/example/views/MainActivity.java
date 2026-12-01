@@ -78,6 +78,7 @@ public class MainActivity extends Activity {
                 autoSize();
                 viewStubs();
                 transientState();
+                hiddenMembers();
                 textAppearanceSpans();
                 textMembers();
                 textLayoutMembers();
@@ -322,6 +323,64 @@ public class MainActivity extends Activity {
         sb.append(" placeholder=").append(found instanceof android.view.ViewGroup).append(',')
                 .append(root.indexOfChild(found)).append(',').append(root.getChildCount())
                 .append(',').append(placeholder.getParent());
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * Hidden AOSP members apps reflect on (TikTok): Choreographer's mHandler and
+     * mDisplayEventReceiver, and its frame message in the main queue made of them; View's
+     * getViewRootImpl (the window's root while attached, else null); the accessibility
+     * controller class, member and ViewRootImpl field native libraries look up.
+     */
+    private void hiddenMembers() {
+        StringBuilder sb = new StringBuilder("hidden");
+        try {
+            android.view.Choreographer c = android.view.Choreographer.getInstance();
+            java.lang.reflect.Field fh = c.getClass().getDeclaredField("mHandler");
+            java.lang.reflect.Field fr = c.getClass().getDeclaredField("mDisplayEventReceiver");
+            fh.setAccessible(true);
+            fr.setAccessible(true);
+            Object handler = fh.get(c);
+            Object receiver = fr.get(c);
+            sb.append(" choreographer=")
+                    .append(((android.os.Handler) handler).getLooper() == getMainLooper())
+                    .append(',').append(receiver instanceof Runnable).append(',')
+                    .append(Class.forName("android.view.DisplayEventReceiver").isInstance(receiver));
+            // A frame callback asks for a frame; the frame message is AOSP's vsync message.
+            c.postFrameCallback(new android.view.Choreographer.FrameCallback() {
+                @Override
+                public void doFrame(long frameTimeNanos) {
+                }
+            });
+            java.lang.reflect.Field fm = android.os.MessageQueue.class.getDeclaredField("mMessages");
+            java.lang.reflect.Field fn = android.os.Message.class.getDeclaredField("next");
+            fm.setAccessible(true);
+            fn.setAccessible(true);
+            boolean found = false;
+            synchronized (getMainLooper().getQueue()) {
+                for (Object m = fm.get(getMainLooper().getQueue()); m != null; m = fn.get(m)) {
+                    android.os.Message msg = (android.os.Message) m;
+                    found |= msg.getTarget() == handler && msg.getCallback() == receiver;
+                }
+            }
+            sb.append(" vsyncMessage=").append(found);
+
+            java.lang.reflect.Method root = View.class.getMethod("getViewRootImpl");
+            View decor = getWindow().getDecorView();
+            Object attached = root.invoke(decor);
+            sb.append(" viewRoot=").append(attached != null)
+                    .append(',').append(attached == decor.getRootSurfaceControl())
+                    .append(',').append(root.invoke(new View(this)));
+
+            Class<?> aic = Class.forName("android.view.AccessibilityInteractionController");
+            sb.append(" a11y=")
+                    .append(aic.getDeclaredMethod("performAccessibilityActionUiThread",
+                            android.os.Message.class) != null)
+                    .append(',').append(Class.forName("android.view.ViewRootImpl")
+                            .getDeclaredField("mAccessibilityInteractionController").getType() == aic);
+        } catch (Exception e) {
+            sb.append(" error=").append(e);
+        }
         Log.d(TAG, sb.toString());
     }
 

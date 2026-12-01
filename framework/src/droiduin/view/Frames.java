@@ -19,7 +19,9 @@ import droiduin.graphics.FrameStats;
  * <p>Frames come from a driver: the display bridge calls {@link #setDriver} with a request
  * hook (it asks the compositor for a frame callback) and then {@link #doFrame} on each
  * Wayland frame callback. Without a driver, a Handler fallback produces frames at 60 Hz, and
- * only while callbacks are pending, so an idle app does not wake up.
+ * only while callbacks are pending, so an idle app does not wake up. Its frame message is
+ * AOSP's vsync message: {@code Message.obtain(mHandler, mDisplayEventReceiver)} of the thread's
+ * {@link Choreographer}, which makes this clock ({@link #create}).
  */
 public final class Frames {
     public static final int CALLBACK_INPUT = 0;
@@ -28,12 +30,14 @@ public final class Frames {
     private static final int CALLBACK_COUNT = 3;
 
     private static final long FALLBACK_FRAME_NANOS = 1_000_000_000L / 60;
-    private static final int MSG_DO_FRAME = 0;
     private static final int MSG_REQUEST_FRAME = 1;
 
     private static final ThreadLocal<Frames> sThreadInstance = new ThreadLocal<>();
 
     private final Handler mHandler;
+    /** The Choreographer's {@code mHandler} and {@code mDisplayEventReceiver}. */
+    private final Handler mVsyncHandler;
+    private final Runnable mVsync;
     private final Queue[] mQueues = new Queue[CALLBACK_COUNT];
     /** Callbacks taken from a queue for the frame being run; reused across frames. */
     private Object[] mRunActions = new Object[8];
@@ -44,18 +48,16 @@ public final class Frames {
     private boolean mStopped;
     private long mLastFrameTimeNanos;
 
-    private Frames(Looper looper) {
+    private Frames(Looper looper, Handler vsyncHandler, Runnable vsync) {
         mHandler = new Handler(looper, new Handler.Callback() {
             @Override
             public boolean handleMessage(Message msg) {
-                if (msg.what == MSG_DO_FRAME) {
-                    runFrame(System.nanoTime());
-                } else {
-                    scheduleFrame(SystemClock.uptimeMillis());
-                }
+                scheduleFrame(SystemClock.uptimeMillis()); // MSG_REQUEST_FRAME
                 return true;
             }
         });
+        mVsyncHandler = vsyncHandler;
+        mVsync = vsync;
         for (int i = 0; i < CALLBACK_COUNT; i++) {
             mQueues[i] = new Queue();
         }
@@ -65,14 +67,25 @@ public final class Frames {
     public static Frames current() {
         Frames frames = sThreadInstance.get();
         if (frames == null) {
-            Looper looper = Looper.myLooper();
-            if (looper == null) {
-                throw new IllegalStateException("The current thread must have a looper!");
-            }
-            frames = new Frames(looper);
-            sThreadInstance.set(frames);
+            Choreographer.getInstance(); // makes the thread's clock (create)
+            frames = sThreadInstance.get();
         }
         return frames;
+    }
+
+    /**
+     * Makes the calling thread's frame clock; only its {@link Choreographer} does, with its
+     * {@code mHandler} and {@code mDisplayEventReceiver} for the fallback's frame message.
+     */
+    public static Frames create(Looper looper, Handler vsyncHandler, Runnable vsync) {
+        Frames frames = new Frames(looper, vsyncHandler, vsync);
+        sThreadInstance.set(frames);
+        return frames;
+    }
+
+    /** The fallback's frame message ran (the Choreographer's vsync receiver): runs a frame. */
+    public void onVsync() {
+        runFrame(System.nanoTime());
     }
 
     /**
@@ -91,7 +104,7 @@ public final class Frames {
     public static void setDriver(Runnable requestFrame) {
         Frames frames = current();
         frames.mDriver = requestFrame;
-        frames.mHandler.removeMessages(MSG_DO_FRAME);
+        frames.mVsyncHandler.removeCallbacks(frames.mVsync);
         if (frames.mFrameScheduled) {
             frames.mFrameScheduled = false;
             frames.scheduleFrame(SystemClock.uptimeMillis());
@@ -114,6 +127,7 @@ public final class Frames {
         frames.mDriver = null;
         frames.mFrameScheduled = false;
         frames.mHandler.removeCallbacksAndMessages(null);
+        frames.mVsyncHandler.removeCallbacks(frames.mVsync);
         for (Queue q : frames.mQueues) {
             q.clearFrom(0);
         }
@@ -174,7 +188,10 @@ public final class Frames {
         } else {
             long next = (mLastFrameTimeNanos + FALLBACK_FRAME_NANOS - System.nanoTime())
                     / 1_000_000;
-            mHandler.sendMessageAtTime(asynchronous(MSG_DO_FRAME), now + Math.max(0, next));
+            // AOSP's vsync message: FrameDisplayEventReceiver.onVsync posts the same.
+            Message msg = Message.obtain(mVsyncHandler, mVsync);
+            msg.setAsynchronous(true);
+            mVsyncHandler.sendMessageAtTime(msg, now + Math.max(0, next));
         }
     }
 
@@ -199,7 +216,7 @@ public final class Frames {
 
     private void runFrame(long frameTimeNanos) {
         mFrameScheduled = false;
-        mHandler.removeMessages(MSG_DO_FRAME);
+        mVsyncHandler.removeCallbacks(mVsync);
         mLastFrameTimeNanos = frameTimeNanos;
         mInFrame = true;
         if (FrameStats.ENABLED) {
