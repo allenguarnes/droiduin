@@ -1,6 +1,6 @@
 #!/bin/sh
 # Memory benchmark (not part of the gate): installs each app into a fresh prefix under
-# target/bench/memory/, launches it until its AOT cache exists (what every launch after the
+# target/bench/memory/ (or --out), launches it until its AOT cache exists (what every launch after the
 # first sees: each warm launch is stopped, which writes the training data, and the detached
 # creation is waited for; a measured run without the cache prints a warning, since its memory
 # differs by up to ~100 MB), then measures settled launches: headless (-Ddroiduin.headless=1 with a snapshot
@@ -22,11 +22,13 @@
 # annotated memory map (System.map: which VM subsystem owns each mapping, and how much of it
 # is resident) and
 # --histo a class histogram, both as files beside the run's smaps breakdown
-# (target/bench/memory/<app>/<mode>-<n>.*, with the thread names counted in .threads; for the
+# (<out>/<app>/<mode>-<n>.*, with the thread names counted in .threads; for the
 # split of a saved .smaps by kind of mapping see tests/bench/smaps-report.py); --nmt also
-# changes the AOT cache's key, so it warms its own cache.
+# changes the AOT cache's key, so it warms its own cache. --out DIR puts the prefixes and
+# results under DIR/<app> instead of target/bench/memory/<app> (relative to the repository
+# root; keep it under target/), so two runs at once of the same app don't wipe each other's.
 #
-#   tests/bench/memory.sh [--live|--gpu] [--use] [--hide] [--runs N] [--settle S] [--nmt] [--histo] <apk|pkg|calc>...
+#   tests/bench/memory.sh [--live|--gpu] [--use] [--hide] [--runs N] [--settle S] [--nmt] [--histo] [--out DIR] <apk|pkg|calc>...
 #
 # A package name runs target/apks/compat/<pkg>_*.apk (see tests/compat/survey.sh); calc builds
 # tests/apks/calc. JFLAGS adds launcher options to every launch (e.g. JFLAGS=-J-Xms16m), and
@@ -34,7 +36,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
-live= gpu= use= hide= nmt= histo= runs=3 settle=12
+live= gpu= use= hide= nmt= histo= runs=3 settle=12 base=target/bench/memory
 while [ $# -gt 0 ]; do
     case $1 in
         --live) live=1; shift ;;
@@ -45,16 +47,17 @@ while [ $# -gt 0 ]; do
         --histo) histo=1; shift ;;
         --runs) runs=$2; shift 2 ;;
         --settle) settle=$2; shift 2 ;;
+        --out) base=$2; shift 2 ;;
         *) break ;;
     esac
 done
-[ $# -gt 0 ] || { echo "usage: $0 [--live|--gpu] [--use] [--hide] [--runs N] [--settle S] [--nmt] [--histo] <apk|pkg|calc>..." >&2; exit 2; }
+[ $# -gt 0 ] || { echo "usage: $0 [--live|--gpu] [--use] [--hide] [--runs N] [--settle S] [--nmt] [--histo] [--out DIR] <apk|pkg|calc>..." >&2; exit 2; }
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 sh tests/build.sh --release -p droiduin -p wl-inject
 bin=$PWD/target/release
-base=target/bench/memory
+case $base in /*) ;; *) base=$PWD/$base ;; esac
 mode=headless
 renderer=pixman
 [ -n "$live" ] && mode=live
@@ -92,7 +95,7 @@ launch() {
                     printf 'scroll 270 480 0 %s\nwait 30\n' "$d"
                 done
             fi
-            echo "screenshot $PWD/$1/ready.png"
+            echo "screenshot $1/ready.png"
             [ -n "$hide" ] && echo 'output off'
             printf 'wait %s\nkey Escape\nwait 1000\nkey Escape\nwait 1000\nkey Escape\nwait-exit 20000\n' "$4"
         } > "$1/steps"
@@ -104,7 +107,7 @@ launch() {
     else
         # shellcheck disable=SC2086
         timeout -k 5 300 env ${MEMENV:-} "$bin/droiduin" run --framework target/framework \
-            -J-Ddroiduin.headless=1 "-J-Ddroiduin.snapshot=$PWD/$1/snapshot.png" \
+            -J-Ddroiduin.headless=1 "-J-Ddroiduin.snapshot=$1/snapshot.png" \
             -J-Ddroiduin.snapshot_settle_ms=600000 -J-Ddroiduin.snapshot_max_ms=600000 \
             $flags "$2" > "$3" 2>&1 &
     fi
@@ -191,7 +194,7 @@ for target in "$@"; do
     name=$(basename "$apk" .apk)
     dir=$base/$name
     rm -rf "$dir" && mkdir -p "$dir"
-    export DROIDUIN_ROOT=$PWD/$dir/prefix XDG_DATA_HOME=$PWD/$dir/xdg
+    export DROIDUIN_ROOT=$dir/prefix XDG_DATA_HOME=$dir/xdg
     "$bin/droiduin" install --framework target/framework "$apk" > "$dir/install.log" 2>&1 || {
         echo "FAIL: $name install" >&2; tail -n 5 "$dir/install.log" >&2; continue; }
     pkg=$(sed -n 's/^Installed \([^ ]*\) .*/\1/p' "$dir/install.log")
@@ -200,7 +203,7 @@ for target in "$@"; do
     for _ in 1 2 3 4; do
         launch "$dir" "$pkg" "$dir/warm.log" 30000
         ready "$dir" "$dir/warm.log" && sleep 3
-        DROIDUIN_ROOT=$PWD/$dir/prefix "$bin/droiduin" stop "$pkg" > /dev/null 2>&1 || true
+        DROIDUIN_ROOT=$dir/prefix "$bin/droiduin" stop "$pkg" > /dev/null 2>&1 || true
         wait "$launched" 2> /dev/null || true
         # The detached creation removes the training data once done (bounded: it may fail).
         i=0
@@ -229,7 +232,7 @@ for target in "$@"; do
         else
             echo "FAIL: $name run $n: not ready; log $log" >&2
         fi
-        DROIDUIN_ROOT=$PWD/$dir/prefix "$bin/droiduin" stop "$pkg" > /dev/null 2>&1 || true
+        DROIDUIN_ROOT=$dir/prefix "$bin/droiduin" stop "$pkg" > /dev/null 2>&1 || true
         wait "$launched" 2> /dev/null || true
         n=$((n + 1))
     done
