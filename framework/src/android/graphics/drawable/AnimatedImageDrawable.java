@@ -16,7 +16,7 @@ import java.util.ArrayList;
  * An animated GIF or WebP from {@code ImageDecoder.decodeDrawable}. The codec stays open
  * natively ({@code natives/graphics/movie.rs}) and decodes the frame due at each draw into one
  * bitmap of the image's size, so memory is one frame plus the encoded data, which stays native
- * (a file or a stored asset is mapped, not copied). Frames advance on
+ * (a stored asset is read in place from the mapped APK). Frames advance on
  * draws: a running drawable schedules its next invalidation for when the next frame is due
  * (late draws skip frames). As on Android it does not start by itself; {@link #start} begins at
  * the next draw. The repeat count is the encoded one until set; once the last repetition ends
@@ -138,9 +138,9 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
 
     /**
      * {@link #openHandle(byte[], int, int, int[])} of {@code fd}'s bytes
-     * {@code [offset, offset + length)} (to its end for a negative {@code length}), never
-     * copied: the file is mapped until the image is freed, so the descriptor may be closed.
-     * Throws for a descriptor that is no regular file (a pipe).
+     * {@code [offset, offset + length)} (to its end for a negative {@code length}), read
+     * once into native memory (never a Java array) without moving its offset, so the
+     * descriptor may be closed.
      */
     @droiduin.Internal
     public static long openHandle(java.io.FileDescriptor fd, long offset, long length,

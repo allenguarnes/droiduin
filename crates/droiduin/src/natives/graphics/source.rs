@@ -3,7 +3,8 @@
 //! `InputStream` so the bytes never get copied into a Java array. A stream is read through a
 //! small Java buffer, as AOSP's `CreateJavaInputStreamAdaptor`.
 //!
-//! Whole sources are read into memory ([`read_rest`], [`read_range`], [`read_stream`]). A codec
+//! Whole sources are read into memory ([`read_rest`], [`read_range`], [`read_stream`],
+//! [`read_asset`]). A codec
 //! that reads only what it needs (an image's header) reads a [`Window`] of a descriptor or an
 //! asset instead, or a Java stream through [`Replay`], as AOSP hands `SkCodec` an
 //! `SkFILEStream`, an `AssetStreamAdaptor` or a buffered Java stream.
@@ -131,6 +132,22 @@ pub(super) fn read_stream(env: &mut JNIEnv, is: &JObject, storage: &JByteArray) 
         let dst = unsafe { &mut *(&mut bytes[at..] as *mut [u8] as *mut [i8]) };
         env.get_byte_array_region(storage, 0, dst).ok()?;
     }
+}
+
+/// The rest of `stream`; `None` with an `IOException` pending on a read error.
+pub(super) fn read_asset(env: &mut JNIEnv, stream: &mut AssetStream) -> Option<Vec<u8>> {
+    let n = usize::try_from(stream.remaining()).unwrap_or(0);
+    let mut bytes = vec![0; n];
+    let mut done = 0;
+    while done < n {
+        match stream.read(&mut bytes[done..]) {
+            Ok(0) => break,
+            Ok(k) => done += k,
+            Err(e) => return io_error(env, e),
+        }
+    }
+    bytes.truncate(done);
+    Some(bytes)
 }
 
 /// Bytes a [`Window`] reads by offset, leaving no position of its own behind (a descriptor is

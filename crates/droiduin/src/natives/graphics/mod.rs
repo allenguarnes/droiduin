@@ -16,6 +16,7 @@
 pub(crate) mod bitmap;
 mod color_space;
 mod dump;
+mod factory;
 mod frame;
 pub(crate) mod hardware;
 mod movie;
@@ -194,23 +195,23 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     env.register_native_methods(
         "android/graphics/BitmapFactory",
         &[
-            m!("nDecode", "([BII[FJ[I[F)J", bitmap::decode_byte_array),
+            m!("nDecode", "([BII[FJ[I[F)J", factory::decode_byte_array),
             m!(
                 "nDecodeFd",
                 "(Ljava/io/FileDescriptor;Z[FJ[I[F)J",
-                bitmap::decode_fd
+                factory::decode_fd
             ),
             m!(
                 "nDecodeFdRange",
                 "(Ljava/io/FileDescriptor;JJ[FJ[I[F)J",
-                bitmap::decode_fd_range
+                factory::decode_fd_range
             ),
             m!(
                 "nDecodeStream",
                 "(Ljava/io/InputStream;[B[FJ[I[F)J",
-                bitmap::decode_stream
+                factory::decode_stream
             ),
-            m!("nDecodeAsset", "(J[FJ[I[F)J", bitmap::decode_asset),
+            m!("nDecodeAsset", "(J[FJ[I[F)J", factory::decode_asset),
         ],
     )?;
     env.register_native_methods(

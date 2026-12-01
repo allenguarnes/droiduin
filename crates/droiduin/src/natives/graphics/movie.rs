@@ -10,15 +10,14 @@
 //! decodes each frame once and memory stays at one frame plus the encoded data. Replay
 //! snapshots the bitmap once per new frame, like any mutated bitmap.
 //!
-//! The drawable's codec reads its source where it is, never through a Java array: a file (or
-//! a range of one) mapped, a stored asset from the mapped APK, a deflated one inflated once
-//! into native memory. Skia's GIF codec needs a seekable stream with a length to count frames,
-//! which a Rust stream can't be, so a file is mapped rather than streamed (AOSP's
-//! `SkFILEStream`); a mapping's pages are the page cache's, read as frames are decoded.
+//! The drawable's codec never reads its source through a Java array: a stored asset is read
+//! where it is, in the mapped APK; a file (or a range of one) is read once into native memory,
+//! as is a deflated asset. Skia's GIF codec counts frames only on a stream with a position and
+//! a length, which a Rust stream can't be, so a file is not streamed (AOSP's `SkFILEStream`);
+//! nor is it mapped, as a file truncated while mapped would fault (SIGBUS) where Android reads.
 
 use std::ops::Range;
 use std::ptr::null_mut;
-use std::sync::Arc;
 
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JIntArray, JObject};
@@ -28,7 +27,7 @@ use skia_safe::{AlphaType, Bitmap, Codec, Color, Data, ImageInfo};
 
 use super::bitmap;
 use super::source;
-use crate::natives::mapping::{Mapped, Mapping};
+use crate::natives::mapping::Mapped;
 use crate::natives::resources::asset_stream;
 
 /// `Movie.nDecode(data, offset, length, info)`: `[handles of n frames, n durations in ms]`,
@@ -172,10 +171,9 @@ pub(super) extern "system" fn open<'l>(
 }
 
 /// `AnimatedImageDrawable.nOpenFd(fd, offset, length, info)`: [`open`] of `fd`'s bytes
-/// `[offset, offset + length)` (to its end for a negative `length`), mapped: the mapping
-/// outlives the descriptor. 0 with an `IOException` pending for a descriptor that is no
-/// regular file (a pipe) or can't be mapped. A file truncated in place while mapped would fault
-/// the next frame decode (SIGBUS); files are replaced by rename (caches) or left alone.
+/// `[offset, offset + length)` (to its end for a negative `length`), read into native memory
+/// without moving its offset ([`source::read_range`]). 0 with an `IOException` pending on a
+/// read error.
 pub(super) extern "system" fn open_fd<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
@@ -184,20 +182,10 @@ pub(super) extern "system" fn open_fd<'l>(
     length: jlong,
     info: JIntArray<'l>,
 ) -> jlong {
-    let Some((file, range)) = source::fd_range(&mut env, &fd, offset.max(0), length) else {
-        if !env.exception_check().unwrap_or(true) {
-            super::throw(&mut env, "java/io/IOException", "not a regular file");
-        }
+    let Some(bytes) = source::read_range(&mut env, &fd, offset.max(0), length) else {
         return 0;
     };
-    let map = match Mapping::new(&file) {
-        Ok(m) => Mapped(Arc::new(m)),
-        Err(e) => return source::io_error(&mut env, e).unwrap_or(0),
-    };
-    // Within the file's size (`fd_range`), which fits the mapped address space.
-    let range = range.start as usize..range.end as usize;
-    let data = Data::new_with_owner(Stored(map, range));
-    Codec::from_data_with_decoders(data, &bitmap::decoders())
+    Codec::from_data_with_decoders(Data::new_with_owner(bytes), &bitmap::decoders())
         .map_or(0, |codec| into_handle(&env, codec, &info))
 }
 
@@ -215,7 +203,7 @@ pub(super) extern "system" fn open_asset<'l>(
     let stream = unsafe { asset_stream::stream(asset) };
     let data = match stream.stored() {
         Some((map, range)) => Data::new_with_owner(Stored(map, range)),
-        None => match bitmap::read_asset(&mut env, stream) {
+        None => match source::read_asset(&mut env, stream) {
             Some(bytes) => Data::new_with_owner(bytes),
             None => return 0,
         },
@@ -224,7 +212,7 @@ pub(super) extern "system" fn open_asset<'l>(
         .map_or(0, |codec| into_handle(&env, codec, &info))
 }
 
-/// Bytes of a mapped file, kept mapped while Skia holds them.
+/// Bytes of a mapped APK, kept mapped while Skia holds them.
 struct Stored(Mapped, Range<usize>);
 
 impl AsRef<[u8]> for Stored {
