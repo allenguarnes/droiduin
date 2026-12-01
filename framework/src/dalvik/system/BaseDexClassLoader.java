@@ -225,25 +225,32 @@ public class BaseDexClassLoader extends ClassLoader {
 
     /**
      * The path of native library {@code name} ({@code lib<name>.so}) in the library search
-     * path, or null.
+     * path ({@link DexPathList#findLibrary}), or null.
      */
     public String findLibrary(String name) {
-        String file = System.mapLibraryName(name);
-        for (File dir : pathList.nativeLibraryDirectories()) {
-            File lib = new File(dir, file);
-            if (lib.isFile()) {
-                return lib.getPath();
-            }
-        }
-        // A library the app has for ARM only, which the arm64 bridge runs: installs put
-        // those in arm64/ beside the library directory (lib/x86_64).
-        for (File dir : pathList.nativeLibraryDirectories()) {
-            File lib = new File(new File(dir.getParentFile(), "arm64"), file);
-            if (lib.isFile()) {
-                return lib.getPath();
-            }
-        }
-        return null;
+        return pathList.findLibrary(name);
+    }
+
+    /**
+     * Android's hidden {@code addDexPath}: appends the dex, jar or APK files of
+     * {@code dexPath} to the path classes are looked up in. Resources of the added files
+     * are not served.
+     */
+    @droiduin.Internal
+    public void addDexPath(String dexPath) {
+        addDexPath(dexPath, false);
+    }
+
+    /** Android's hidden {@code addDexPath}; {@code isTrusted} is ignored. */
+    @droiduin.Internal
+    public void addDexPath(String dexPath, boolean isTrusted) {
+        pathList.addDexPath(dexPath, null, isTrusted);
+    }
+
+    /** Android's hidden {@code addNativePath}: directories or {@code apk!/dir} paths. */
+    @droiduin.Internal
+    public void addNativePath(java.util.Collection<String> libPaths) {
+        pathList.addNativePath(libPaths);
     }
 
     @Override

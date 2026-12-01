@@ -241,6 +241,40 @@ public class MainActivity extends Activity {
                 + " own=" + (c.getClassLoader() == memGrown) + " " + g.greet(new AppGreeter())
                 + " position=" + dexBytes.position());
 
+        // What split installers (TikTok's) and Tinker-style loaders call: the hidden
+        // makePathElements forms, for dex (no loader given) and for native library
+        // directories, whose elements then join a loader's dexElements and
+        // nativeLibraryPathElements.
+        PathClassLoader split = new PathClassLoader(new File(files, "none.dex").getPath(), app);
+        java.lang.reflect.Method makePath = pathListClass.getDeclaredMethod("makePathElements",
+                List.class, File.class, List.class);
+        makePath.setAccessible(true);
+        List<java.io.IOException> splitFailed = new java.util.ArrayList<>();
+        Object[] pathAdded = (Object[]) makePath.invoke(null,
+                new java.util.ArrayList<>(Collections.singletonList(dex)), files, splitFailed);
+        Object splitList = pathListField.get(split);
+        Object[] splitOld = (Object[]) elementsField.get(splitList);
+        Object[] splitAll = (Object[]) java.lang.reflect.Array.newInstance(elementClass,
+                splitOld.length + pathAdded.length);
+        System.arraycopy(splitOld, 0, splitAll, 0, splitOld.length);
+        System.arraycopy(pathAdded, 0, splitAll, splitOld.length, pathAdded.length);
+        elementsField.set(splitList, splitAll);
+        c = split.loadClass(PLUGIN);
+        g = (Greeter) c.getDeclaredConstructor().newInstance();
+        java.lang.reflect.Method makeNative = pathListClass.getDeclaredMethod("makePathElements",
+                List.class);
+        makeNative.setAccessible(true);
+        Object[] libElements = (Object[]) makeNative.invoke(null,
+                Collections.singletonList(new File(files, "libs")));
+        java.lang.reflect.Field nativeField =
+                pathListClass.getDeclaredField("nativeLibraryPathElements");
+        nativeField.setAccessible(true);
+        String before = split.findLibrary("foo");
+        nativeField.set(splitList, libElements);
+        Log.d(TAG, "pathElements added=" + pathAdded.length + " failed=" + splitFailed.size()
+                + " own=" + (c.getClassLoader() == split) + " " + g.greet(new AppGreeter())
+                + " lib=" + before + "," + split.findLibrary("foo").endsWith("/libs/libfoo.so"));
+
         // Splice a loader in as the app loader's parent.
         java.lang.reflect.Field parentField = ClassLoader.class.getDeclaredField("parent");
         parentField.setAccessible(true);
