@@ -253,9 +253,31 @@ fn panic_report(
     text
 }
 
+/// Commands that use the prefix on the user's behalf: a system installation's binary sets the
+/// prefix up first when it isn't yet (`setup::ensure_set_up`). Not the internal commands
+/// setup itself runs, nor `doctor`, which reports it.
+const SETS_UP: &[&str] = &[
+    "accounts",
+    "call-log",
+    "calendar",
+    "clear-data",
+    "component",
+    "contacts",
+    "install",
+    "list",
+    "microg",
+    "pinned-shortcuts",
+    "run",
+    "stop",
+    "uninstall",
+];
+
 fn main() {
     report_panics();
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|c| SETS_UP.contains(&c.as_str())) {
+        setup::ensure_set_up();
+    }
     let result = match args.first().map(String::as_str) {
         Some("--version" | "-V") => {
             println!("droiduin {VERSION}");

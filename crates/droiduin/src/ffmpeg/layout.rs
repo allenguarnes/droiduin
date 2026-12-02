@@ -1,8 +1,9 @@
 //! Byte offsets of the FFmpeg struct fields we read or write directly, for the releases in
-//! `api.rs` (FFmpeg 7, 8 and 9: libavcodec 61, 62 and 63). Everything else goes through
-//! functions and AVOptions. Most fields sit at the head of their structs and have not moved
-//! across those releases (checked against each release's headers); the few that moved are
-//! functions of the libavcodec major (`frame::pict_type`, `frame::ch_layout`).
+//! `api.rs` (FFmpeg 6.1, 7, 8 and 9: libavcodec 60, 61, 62 and 63). Everything else goes
+//! through functions and AVOptions. Most fields sit at the head of their structs and have not
+//! moved across those releases (checked against each release's headers); those that moved are
+//! functions of the libavcodec major (`frame::pict_type`, `frame::ch_layout`, and FFmpeg 6.1's
+//! with [`by_release`]).
 //! `tests/ffmpeg_layout.rs` compares them with the installed headers' `offsetof`.
 //!
 //! Standalone (no crate imports) so the T2 test can include it.
@@ -27,9 +28,13 @@ pub(crate) mod frame {
         if major <= 61 { 124 } else { 120 }
     }
 
-    /// `AVChannelLayout ch_layout`.
+    /// `AVChannelLayout ch_layout` (FFmpeg 6.1 still has the deprecated channel fields).
     pub(crate) const fn ch_layout(major: u32) -> usize {
-        if major <= 61 { 408 } else { 384 }
+        match major {
+            ..=60 => 448,
+            61 => 408,
+            _ => 384,
+        }
     }
 }
 
@@ -45,40 +50,78 @@ pub(crate) mod packet {
     pub(crate) const DURATION: usize = 64;
 }
 
-/// `AVCodecParameters` (libavcodec).
+/// `AVCodecParameters` (libavcodec). FFmpeg 6.1 still has the deprecated `channel_layout` and
+/// `channels` fields, so the fields from `format` on sit elsewhere, and its `coded_side_data`
+/// (new in 6.1) is appended at the end.
 pub(crate) mod par {
+    use super::by_release;
+
     pub(crate) const CODEC_TYPE: usize = 0;
     pub(crate) const CODEC_ID: usize = 4;
     pub(crate) const EXTRADATA: usize = 16;
     pub(crate) const EXTRADATA_SIZE: usize = 24;
     /// `AVPacketSideData *coded_side_data` and its count (an int).
-    pub(crate) const CODED_SIDE_DATA: usize = 32;
-    pub(crate) const NB_CODED_SIDE_DATA: usize = 40;
+    pub(crate) const fn coded_side_data(major: u32) -> usize {
+        by_release(major, 176, 32)
+    }
+    pub(crate) const fn nb_coded_side_data(major: u32) -> usize {
+        by_release(major, 184, 40)
+    }
     /// Pixel or sample format.
-    pub(crate) const FORMAT: usize = 44;
-    pub(crate) const BIT_RATE: usize = 48;
-    pub(crate) const PROFILE: usize = 64;
-    pub(crate) const LEVEL: usize = 68;
-    pub(crate) const WIDTH: usize = 72;
-    pub(crate) const HEIGHT: usize = 76;
+    pub(crate) const fn format(major: u32) -> usize {
+        by_release(major, 28, 44)
+    }
+    pub(crate) const fn bit_rate(major: u32) -> usize {
+        by_release(major, 32, 48)
+    }
+    pub(crate) const fn profile(major: u32) -> usize {
+        by_release(major, 48, 64)
+    }
+    pub(crate) const fn level(major: u32) -> usize {
+        by_release(major, 52, 68)
+    }
+    pub(crate) const fn width(major: u32) -> usize {
+        by_release(major, 56, 72)
+    }
+    pub(crate) const fn height(major: u32) -> usize {
+        by_release(major, 60, 76)
+    }
     /// `AVRational framerate`.
-    pub(crate) const FRAMERATE: usize = 88;
+    pub(crate) const fn framerate(major: u32) -> usize {
+        by_release(major, 168, 88)
+    }
     /// `enum AVColorRange`, then `AVColorPrimaries`, `AVColorTransferCharacteristic` and
     /// `AVColorSpace`.
-    pub(crate) const COLOR_RANGE: usize = 100;
-    pub(crate) const COLOR_PRIMARIES: usize = 104;
-    pub(crate) const COLOR_TRC: usize = 108;
-    pub(crate) const COLOR_SPACE: usize = 112;
+    pub(crate) const fn color_range(major: u32) -> usize {
+        by_release(major, 76, 100)
+    }
+    pub(crate) const fn color_primaries(major: u32) -> usize {
+        color_range(major) + 4
+    }
+    pub(crate) const fn color_trc(major: u32) -> usize {
+        color_range(major) + 8
+    }
+    pub(crate) const fn color_space(major: u32) -> usize {
+        color_range(major) + 12
+    }
     /// `AVChannelLayout ch_layout`; its `nb_channels` is 4 bytes in.
-    pub(crate) const CH_LAYOUT: usize = 128;
-    pub(crate) const SAMPLE_RATE: usize = 152;
-    pub(crate) const FRAME_SIZE: usize = 160;
+    pub(crate) const fn ch_layout(major: u32) -> usize {
+        by_release(major, 144, 128)
+    }
+    pub(crate) const fn sample_rate(major: u32) -> usize {
+        by_release(major, 116, 152)
+    }
+    pub(crate) const fn frame_size(major: u32) -> usize {
+        by_release(major, 124, 160)
+    }
 }
 
 /// `AVCodecContext` (libavcodec).
 pub(crate) mod ctx {
     /// `AVBufferRef *hw_frames_ctx`.
-    pub(crate) const HW_FRAMES_CTX: usize = 552;
+    pub(crate) const fn hw_frames_ctx(major: u32) -> usize {
+        super::by_release(major, 840, 552)
+    }
 }
 
 /// `AVCodecParserContext` (libavcodec).
@@ -87,13 +130,24 @@ pub(crate) mod parser {
     pub(crate) const FLAGS: usize = 184;
 }
 
-/// `AVHWFramesContext` (libavutil), the `data` of a frames `AVBufferRef`.
+/// `AVHWFramesContext` (libavutil), the `data` of a frames `AVBufferRef`. FFmpeg 6.1 has an
+/// `internal` pointer before these fields.
 pub(crate) mod hwframes {
-    pub(crate) const INITIAL_POOL_SIZE: usize = 56;
-    pub(crate) const FORMAT: usize = 60;
-    pub(crate) const SW_FORMAT: usize = 64;
-    pub(crate) const WIDTH: usize = 68;
-    pub(crate) const HEIGHT: usize = 72;
+    pub(crate) const fn initial_pool_size(major: u32) -> usize {
+        super::by_release(major, 64, 56)
+    }
+    pub(crate) const fn format(major: u32) -> usize {
+        initial_pool_size(major) + 4
+    }
+    pub(crate) const fn sw_format(major: u32) -> usize {
+        initial_pool_size(major) + 8
+    }
+    pub(crate) const fn width(major: u32) -> usize {
+        initial_pool_size(major) + 12
+    }
+    pub(crate) const fn height(major: u32) -> usize {
+        initial_pool_size(major) + 16
+    }
 }
 
 /// `AVBufferRef` (libavutil).
@@ -107,9 +161,13 @@ pub(crate) mod format {
     pub(crate) const NB_STREAMS: usize = 44;
     pub(crate) const STREAMS: usize = 48;
     /// `int64_t duration` in `AV_TIME_BASE` (µs).
-    pub(crate) const DURATION: usize = 104;
+    pub(crate) const fn duration(major: u32) -> usize {
+        super::by_release(major, 72, 104)
+    }
     /// `AVDictionary *metadata`.
-    pub(crate) const METADATA: usize = 192;
+    pub(crate) const fn metadata(major: u32) -> usize {
+        super::by_release(major, 176, 192)
+    }
 }
 
 /// `AVStream` (libavformat).
@@ -127,6 +185,11 @@ pub(crate) mod stream {
 pub(crate) mod avio {
     /// `unsigned char *buffer` (reallocated by FFmpeg; freed by us after close).
     pub(crate) const BUFFER: usize = 8;
+}
+
+/// The offset of a field FFmpeg 6.1 (libavcodec 60) has at `old` and later releases at `new`.
+pub(crate) const fn by_release(major: u32, old: usize, new: usize) -> usize {
+    if major <= 60 { old } else { new }
 }
 
 /// Reads field `T` at `offset` of struct `base`.

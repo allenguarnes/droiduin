@@ -1,11 +1,18 @@
 //! The per-user Droiduin prefix (`$DROIDUIN_ROOT`, default `~/.droiduin`) and where things
 //! live in it, shared by the `droiduin` CLI and the hub:
 //!
+//! Droiduin's own read-only files (binaries, framework) are either in the prefix (a source
+//! install: `install.sh` runs `droiduin setup`, which copies them there) or in a system
+//! installation the running binary belongs to ([`system_install`]: a release package's
+//! `/usr/lib/droiduin`), which has the same `bin/` and `system/` layout; then the prefix
+//! holds only the user's state.
+//!
 //! ```text
 //! bin/                   droiduin, droiduin-hub, droiduin-webview (written by `droiduin setup`)
 //! components/<name>/     hub-managed components, e.g. cef/ (see `components`)
 //! system/framework/      framework.jar, framework-res.apk, fonts/, priv-app/ (unless --framework names another dir)
 //! system/bridge/         the arm64 bridge's build scripts and sources (the source tree's bridge/, written by setup)
+//! cache/aot-base/        the shared base archive of a system installation's framework (`droiduin`'s `cds::base`)
 //! cache/arm64-bridge-build/  `droiduin component build arm64-bridge`'s work directory (its downloads stay for the next build)
 //! data/app/<pkg>/        base.apk (installed apps), classes.jar + its stamp, aot-<id>.aot (droiduin's AOT cache)
 //! data/app/<pkg>/lib/<isa>/  its native libraries (x86_64/, arm64/), and lib/.stamp (see `native_code`)
@@ -15,6 +22,7 @@
 //! data/data/<pkg>/.droiduin_exit  how its last run ended (`last_exit`)
 //! data/data/<pkg>/.droiduin_window  its window's remembered size (the runtime writes it)
 //! data/system/packages.list   installed packages (see `packages`)
+//! data/system/setup      the installation this prefix was last set up for (`droiduin setup`)
 //! data/system/sandbox_status  whether the app sandbox works on this system
 //! data/system/media_codecs.toml  the media encoders that open on this machine (droiduin's probe)
 //! data/system/queryable  packages that interacted with another, which sees them (the broker's)
@@ -50,6 +58,31 @@ use std::{
 
 /// This process's prefix when set by [`set_process_root`].
 static PROCESS_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// The marker file at a system installation's root, naming how it was installed (`deb`,
+/// `arch` or `tarball`): see [`system_install`].
+pub const PACKAGED: &str = "packaged";
+
+/// The system installation this process's binary belongs to: the directory above the
+/// binary's `bin/` when it holds a [`PACKAGED`] marker (a release package's
+/// `/usr/lib/droiduin`, or the release tarball's `lib/droiduin`). `None` for a source install
+/// (the binaries in the prefix's `bin/`) and a cargo build.
+pub fn system_install() -> Option<&'static Path> {
+    static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    ROOT.get_or_init(|| install_root(&env::current_exe().ok()?))
+        .as_deref()
+}
+
+/// The system installation of binary `exe` (see [`system_install`]).
+fn install_root(exe: &Path) -> Option<PathBuf> {
+    // `/proc/self/exe` of a binary replaced since it started.
+    let exe = exe
+        .to_str()
+        .and_then(|s| s.strip_suffix(" (deleted)"))
+        .map_or(exe, Path::new);
+    let root = exe.parent()?.parent()?;
+    root.join(PACKAGED).is_file().then(|| root.to_owned())
+}
 
 /// The disk space of `path` and everything below it, links not followed.
 pub fn disk_usage(path: &Path) -> u64 {
@@ -121,9 +154,16 @@ impl Prefix {
         })
     }
 
-    /// `bin/`: the installed `droiduin`, `droiduin-hub` and `droiduin-webview`.
+    /// The directory of Droiduin's own read-only files: the [`system_install`] this binary
+    /// belongs to, else the prefix (a source install, or a cargo build).
+    fn install_dir(&self) -> &Path {
+        system_install().unwrap_or(&self.root)
+    }
+
+    /// `bin/` of the installation in use: `droiduin`, `droiduin-hub`, `droiduin-webview`,
+    /// `droiduin-speech` and `droiduin-system`.
     pub fn bin_dir(&self) -> PathBuf {
-        self.root.join("bin")
+        self.install_dir().join("bin")
     }
 
     /// The CEF (Chromium) component behind `android.webkit.WebView`.
@@ -137,15 +177,22 @@ impl Prefix {
         components::Component::new(self.root.join("components/arm64-bridge"))
     }
 
-    /// The prefix's own framework directory: framework.jar, framework-res.apk and fonts/.
+    /// The framework directory of the installation in use: framework.jar, framework-res.apk
+    /// and fonts/.
     pub fn system_framework(&self) -> PathBuf {
-        self.root.join("system/framework")
+        self.install_dir().join("system/framework")
     }
 
-    /// `system/bridge/`: the arm64 bridge's build scripts and sources (the source tree's
-    /// `bridge/`), from which `droiduin component build arm64-bridge` builds the component.
+    /// `system/bridge/` of the installation in use: the arm64 bridge's build scripts and
+    /// sources (the source tree's `bridge/`), from which `droiduin component build
+    /// arm64-bridge` builds the component.
     pub fn system_bridge(&self) -> PathBuf {
-        self.root.join("system/bridge")
+        self.install_dir().join("system/bridge")
+    }
+
+    /// `data/system/setup`: the installation the prefix was last set up for.
+    pub fn setup_stamp(&self) -> PathBuf {
+        self.root.join("data/system/setup")
     }
 
     /// The directory holding framework.jar and framework-res.apk: `dir` if given, else the
@@ -288,6 +335,22 @@ impl Prefix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_root_needs_the_marker_above_bin() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/prefix-tests/install-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let exe = root.join("bin/droiduin");
+        assert_eq!(install_root(&exe), None);
+        fs::write(root.join(PACKAGED), "deb\n").unwrap();
+        assert_eq!(install_root(&exe).as_deref(), Some(root.as_path()));
+        let replaced = PathBuf::from(format!("{} (deleted)", exe.display()));
+        assert_eq!(install_root(&replaced).as_deref(), Some(root.as_path()));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn clear_data_empties_the_dir_and_keeps_it() {

@@ -1,0 +1,27 @@
+# Libraries Droiduin needs from the system, and their packages:
+#   <soname> <Debian/Ubuntu package> <Arch package> <req|opt> [what it is for, Arch optdepends]
+# packaging/package.sh fails when a binary links a library missing here. Libraries loaded at
+# run time (dlopen) are listed by hand. Ubuntu 24.04 and Debian 13 share these names (the t64
+# transition's names where they changed).
+# A Debian field may list alternatives (a|b) and a minimum version (pkg>=1.2).
+libc.so.6               libc6>=2.39                 glibc>=2.39         req
+libgcc_s.so.1           libgcc-s1                   gcc-libs            req
+libstdc++.so.6          libstdc++6                  gcc-libs            req
+libpipewire-0.3.so.0    libpipewire-0.3-0t64        libpipewire         req
+libwayland-client.so.0  libwayland-client0          wayland             req
+libwayland-egl.so.1     libwayland-egl1             wayland             req
+libxkbcommon.so.0       libxkbcommon0               libxkbcommon        req
+libfontconfig.so.1      libfontconfig1              fontconfig          req
+libfreetype.so.6        libfreetype6                freetype2           req
+libEGL.so.1             libegl1                     libglvnd            req
+libGL.so.1              libgl1                      libglvnd            req
+libGLESv2.so.2          libgles2                    libglvnd            req
+# Loaded at run time: zlib (apps' native code).
+dlopen:libz.so.1        zlib1g                      zlib                req
+# Optional, loaded at run time.
+dlopen:libvulkan.so.1   libvulkan1                  vulkan-icd-loader   opt Vulkan rendering
+dlopen:libavcodec       libavcodec61|libavcodec60|libavcodec62 ffmpeg    opt audio and video codecs
+dlopen:libavformat      libavformat61|libavformat60|libavformat62 ffmpeg opt audio and video codecs
+dlopen:libavutil        libavutil59|libavutil58|libavutil60 ffmpeg       opt audio and video codecs
+dlopen:libpulse.so.0    libpulse0                   libpulse            opt sound in apps' web pages
+dlopen:libfdk-aac.so.2  libfdk-aac2                 libfdk-aac          opt xHE-AAC audio

@@ -31,7 +31,7 @@ type CreateJavaVm =
 /// The oldest JDK droiduin runs on: the AOT cache (`crate::cds`) needs JDK 25.
 pub(crate) const MIN_JDK: u32 = 25;
 
-/// The host JVM: `$JAVA_HOME/lib/server/libjvm.so`, else the JDK that `java` on `PATH` belongs to.
+/// The host JVM: `lib/server/libjvm.so` of the [`find_java_home`] runtime.
 pub fn find_libjvm() -> Result<PathBuf> {
     let lib = find_java_home()?.join("lib/server/libjvm.so");
     if !lib.is_file() {
@@ -40,23 +40,70 @@ pub fn find_libjvm() -> Result<PathBuf> {
     Ok(lib)
 }
 
-/// `$JAVA_HOME`, else the JDK that `java` on `PATH` belongs to.
-pub(crate) fn find_java_home() -> Result<PathBuf> {
-    Ok(match env::var_os("JAVA_HOME") {
-        Some(home) => PathBuf::from(home),
-        None => {
-            let java = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-                .map(|dir| dir.join("java"))
-                .find(|p| p.is_file())
-                .ok_or("no JDK found: set JAVA_HOME or put java on PATH")?;
-            // <home>/bin/java, possibly behind symlinks (e.g. /usr/bin/java).
-            java.canonicalize()?
-                .ancestors()
-                .nth(2)
-                .ok_or("unexpected java path")?
-                .to_owned()
+/// Overrides the Java runtime, a package's bundled one included (for developers).
+pub(crate) const JAVA_HOME_ENV: &str = "DROIDUIN_JAVA_HOME";
+
+/// Where the Java runtime comes from ([`java_home`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JavaSource {
+    /// `$DROIDUIN_JAVA_HOME`.
+    Override,
+    /// The system installation's own `jre/`, jlink'd from the JDK it was tested with.
+    Bundled,
+    /// `$JAVA_HOME`.
+    JavaHome,
+    /// The JDK that `java` on `PATH` belongs to.
+    Path,
+}
+
+impl JavaSource {
+    pub(crate) fn describe(self) -> &'static str {
+        match self {
+            JavaSource::Override => JAVA_HOME_ENV,
+            JavaSource::Bundled => "bundled",
+            JavaSource::JavaHome => "JAVA_HOME",
+            JavaSource::Path => "java on PATH",
         }
-    })
+    }
+}
+
+/// The Java runtime droiduin runs apps on: see [`java_home`].
+pub(crate) fn find_java_home() -> Result<PathBuf> {
+    java_home().map(|(home, _)| home)
+}
+
+/// The Java runtime and where it comes from: `$DROIDUIN_JAVA_HOME`, else the bundled
+/// runtime of the system installation this binary belongs to (`prefix::system_install`),
+/// else `$JAVA_HOME`, else the JDK that `java` on `PATH` belongs to.
+pub(crate) fn java_home() -> Result<(PathBuf, JavaSource)> {
+    let var = |name| {
+        env::var_os(name)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(home) = var(JAVA_HOME_ENV) {
+        return Ok((home, JavaSource::Override));
+    }
+    if let Some(jre) = prefix::system_install().map(|root| root.join("jre"))
+        && jre.join("lib/server/libjvm.so").is_file()
+    {
+        return Ok((jre, JavaSource::Bundled));
+    }
+    if let Some(home) = var("JAVA_HOME") {
+        return Ok((home, JavaSource::JavaHome));
+    }
+    let java = env::split_paths(&env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("java"))
+        .find(|p| p.is_file())
+        .ok_or("no JDK found: set JAVA_HOME or put java on PATH")?;
+    // <home>/bin/java, possibly behind symlinks (e.g. /usr/bin/java).
+    let home = java
+        .canonicalize()?
+        .ancestors()
+        .nth(2)
+        .ok_or("unexpected java path")?
+        .to_owned();
+    Ok((home, JavaSource::Path))
 }
 
 /// The JDK home of `lib`, `<home>/lib/server/libjvm.so`.

@@ -8,6 +8,7 @@
 <p align="center"><b>Run Android apps on Linux as if they were Linux apps.</b></p>
 
 <p align="center">
+  <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-works-today">What works</a> ·
   <a href="#limitations">Limitations</a> ·
@@ -24,7 +25,6 @@ Droiduin converts each app once, when you install it, into something your comput
 > **Droiduin is in early development.** It runs many real apps today, but it is not finished:
 >
 > - Expect bugs, missing features and apps that don't start yet.
-> - There are no release packages yet. You build Droiduin from source.
 > - Updates can change how things work. Back up app data you can't afford to lose.
 > - The app sandbox hasn't had an outside security review. Don't rely on it to contain apps you don't trust.
 >
@@ -61,15 +61,56 @@ Waydroid and emulators run *real Android*, so more apps work on them today. Droi
 
 Other projects, such as Android Translation Layer, share the "no Android system" idea. Droiduin's own approach is to translate apps to standard Java bytecode at install time and run them on the regular OpenJDK runtime, with the rest written in Rust.
 
-## Quick start
+## Install
 
-You need Linux on x86_64 with a Wayland desktop, JDK 25 or newer, Rust and the Android SDK build-tools. See [Requirements](#requirements) for the full list.
+Droiduin needs Linux on **x86_64** (64-bit Intel or AMD) with a **Wayland** desktop (GNOME, KDE Plasma, Sway, Hyprland, ...). Its packages bring their own Java runtime; your distribution provides the rest.
+
+Download the package for your distribution from the [Releases page](https://github.com/allenguarnes/droiduin/releases), then:
+
+- **Ubuntu 24.04 or newer, Debian 13 or newer:**
+
+  ```sh
+  sudo apt install ./droiduin_0.1.0_amd64.deb
+  ```
+
+- **Arch Linux:**
+
+  ```sh
+  sudo pacman -U droiduin-0.1.0-1-x86_64.pkg.tar.zst
+  ```
+
+- **Other distributions** (glibc 2.39 or newer): the tarball installs into `/usr/local`. Install your distribution's packages of PipeWire, Wayland, xkbcommon, fontconfig, FreeType, zlib and EGL/OpenGL ES (Mesa or your GPU driver) first; the `README` inside the tarball lists them.
+
+  ```sh
+  sudo tar -xf droiduin-0.1.0-x86_64-linux.tar.zst -C /usr/local --strip-components 2
+  ```
+
+  The tarball can't install the AppArmor profile the `.deb` brings, which the app sandbox needs where AppArmor restricts user namespaces (Ubuntu 24.04 and newer): there, use the `.deb`.
+
+Optional, but most apps want them. The `.deb` pulls them in (as Recommends) where your distribution has them; on Arch they are optional dependencies, which `sudo pacman -S --asdeps ffmpeg libpulse` installs:
+
+- **FFmpeg** 6.1 or newer (libavcodec 60, 61, 62 or 63), for audio and video;
+- **libpulse** (`libpulse.so.0`, part of most desktops), for sound and the microphone in apps' web pages;
+- **libfdk-aac** 2 or newer, for xHE-AAC audio (used by Instagram reels; on Ubuntu it is in the multiverse component, on Debian in non-free);
+- **Vulkan** (`libvulkan.so.1`), for rendering through Vulkan.
+
+**Check the download.** Each release has a `SHA256SUMS` file. In the folder you downloaded to:
 
 ```sh
-git clone https://github.com/allenguarnes/droiduin.git
-cd droiduin
-./install.sh                        # builds and installs into ~/.droiduin
-export PATH="$HOME/.droiduin/bin:$PATH"
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+**Updating.** Install the newer package the same way. Your apps and their data stay: the first app you open or install afterwards moves them to the new version (open apps keep running the old one until you restart them).
+
+**Uninstalling.** Remove the package (`sudo apt remove droiduin`, `sudo pacman -R droiduin`; for the tarball, the `README` inside it lists its files). Your apps and their data stay in `~/.droiduin`, and their menu entries in `~/.local/share`, so a later install finds them again. To remove everything, uninstall your apps before the package (`droiduin uninstall <package>`, or in the Hub), then delete `~/.droiduin`.
+
+[Building from source](#building-from-source) is the other way to install Droiduin, and the way to get the newest code.
+
+## Quick start
+
+After [installing](#install):
+
+```sh
 droiduin doctor                     # checks that everything is in place
 droiduin install SomeApp.apk        # adds the app to your app menu
 ```
@@ -300,21 +341,18 @@ flowchart TB
 
 ## Building from source
 
-Droiduin doesn't have release packages yet. Building from source is the way to install it today, and it will stay the way to get the newest version.
+Building from source gets you the newest code. The source install lives in `~/.droiduin` beside your apps; don't keep it together with a package: `droiduin doctor` tells you when both are installed and which one runs.
 
 ### Requirements
 
 - Linux on **x86_64** (64-bit Intel or AMD), with a **Wayland** desktop (GNOME, KDE Plasma, Sway, Hyprland, ...). Droiduin is developed and tested on x86_64 only.
-- **JDK 25** or newer, with `javac` and `java` on your `PATH`. Droiduin runs apps on the JDK that `JAVA_HOME` names, else the one of `java` on your `PATH`. Apps started from the app menu look it up the same way, so set it for your whole desktop session, not only in a terminal.
+- **JDK 25** or newer, with `javac` and `java` on your `PATH`. A source install runs apps on the JDK that `JAVA_HOME` names, else the one of `java` on your `PATH` (`DROIDUIN_JAVA_HOME` overrides both, and a package's own runtime). Apps started from the app menu look it up the same way, so set it for your whole desktop session, not only in a terminal.
 - **Rust**, stable, through [rustup](https://rustup.rs).
 - **Android SDK build-tools 36.0.0**, for the `aapt2` tool that builds Android's system resources. The build looks in `~/Android/Sdk/build-tools/36.0.0/`; set `ANDROID_HOME` (or `AAPT2`) if yours is elsewhere. You can get it with Android Studio or the command-line `sdkmanager "build-tools;36.0.0"`.
 - **Python 3**, to compile Android's hyphenation patterns at build time (without it, text hyphenates only at soft hyphens).
-- Optional, but most apps want them:
-  - **PipeWire**, for sound;
-  - **FFmpeg** 7 or newer (libavcodec 61, 62 or 63), for audio and video;
-  - **libpulse** (`libpulse.so.0`, part of most desktops), for sound and the microphone in apps' web pages (without it those pages are silent);
-  - **libfdk-aac** 2 or newer, for xHE-AAC audio (used by Instagram reels; most desktops have it as a PipeWire dependency).
-- Only to build the experimental ARM translation component: **clang**, LLVM's tools (`llvm-ar`, `llvm-strip`), **make**, **zstd**, **git**, **curl** and **patch** (packages `clang llvm make zstd git curl patch` on Arch, Fedora, Debian and Ubuntu), Python 3 (above), and a network connection: the build downloads its pinned sources (about 50 MB) the first time. The build checks for them first and names what is missing.
+- The development packages of the libraries Droiduin links: PipeWire, Wayland, xkbcommon, fontconfig, FreeType, EGL, OpenGL and OpenGL ES, and `clang` with libclang (for PipeWire's bindings). [`packaging/deps.sh`](packaging/deps.sh) lists Ubuntu's names.
+- The optional libraries of [Install](#install) (FFmpeg, libpulse, libfdk-aac).
+- Only to build the experimental ARM translation component: **clang**, LLVM's tools (`llvm-ar`, `llvm-strip`), **make**, **zstd**, **git**, **curl** and **patch** (packages `clang llvm make zstd git curl patch` on Arch, Fedora, Debian and Ubuntu), Python 3 (above), and a network connection: the build downloads its pinned sources (about 50 MB) the first time. The build checks for them first and names what is missing. With a package installed, the Hub's **Build ARM translation** needs the same.
 
 ### Build and install
 
@@ -378,11 +416,11 @@ The Hub follows your dark mode and accent color, tinting its whole window with t
 
 ### Where Droiduin keeps things
 
-Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries and icons it adds to `~/.local/share`.
+Everything Droiduin stores lives in `~/.droiduin`, apart from the menu entries and icons it adds to `~/.local/share`. A package installs Droiduin itself under `/usr/lib/droiduin` (the tarball: `/usr/local/lib/droiduin`), read-only; your apps, their data, caches, components and logs are in `~/.droiduin` either way, created the first time you use Droiduin.
 
 ## Reporting a problem
 
-1. **Run `droiduin doctor`.** It checks your system (JDK, Wayland, FFmpeg, PipeWire, libpulse, the sandbox, the keyring), the installation, the Hub's components and your installed apps, and says what to do about each problem. `droiduin doctor --fix` repairs what Droiduin can rebuild by itself, such as outdated menu entries and stale caches. It never deletes app data.
+1. **Run `droiduin doctor`.** It checks your system (Java, Wayland, FFmpeg, PipeWire, libpulse, the sandbox, the keyring), the installation, the Hub's components and your installed apps, and says what to do about each problem. `droiduin doctor --fix` repairs what Droiduin can rebuild by itself, such as outdated menu entries and stale caches. It never deletes app data.
 2. **Turn on full logs.** In the Hub, turn on **Full logs** for one app (its page, **Advanced**) or for all apps (Developer page). Or run the app with `droiduin run --log --verbose <package>`. Full logs turn themselves off after a day.
 3. **Reproduce the problem**, then attach the app's log, `~/.droiduin/log/<package>.log`, to your report, together with the app's name and version and your Linux distribution and desktop. If the app crashed in native code, also attach `~/.droiduin/log/<package>.crash.txt` (the log names it on its `crash report:` line).
 

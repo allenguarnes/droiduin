@@ -77,7 +77,7 @@ pub(super) unsafe fn picture(api: &Api, ctx: Ptr, name: &str, id: c_int, first: 
             (api.avcodec_parameters_free)(&mut par);
             return Size::default();
         }
-        let mut size = Size::of(par);
+        let mut size = Size::of(api.major, par);
         if size.width == 0 || size.height == 0 {
             if name == "vp9" {
                 if let Some((width, height)) = csd::vp9_key_frame_size(first) {
@@ -88,7 +88,7 @@ pub(super) unsafe fn picture(api: &Api, ctx: Ptr, name: &str, id: c_int, first: 
                     };
                 }
             } else if parse(api, par, id, first) {
-                size = Size::of(par);
+                size = Size::of(api.major, par);
             }
         }
         (api.avcodec_parameters_free)(&mut par);
@@ -106,14 +106,14 @@ pub(super) struct Size {
 
 impl Size {
     /// # Safety
-    /// `par` is a live `AVCodecParameters`.
-    unsafe fn of(par: Ptr) -> Self {
+    /// `par` is a live `AVCodecParameters` of libavcodec `major`.
+    unsafe fn of(major: u32, par: Ptr) -> Self {
         // SAFETY: per the contract.
         let (w, h, rate): (c_int, c_int, api::Rational) = unsafe {
             (
-                layout::get(par, par::WIDTH),
-                layout::get(par, par::HEIGHT),
-                layout::get(par, par::FRAMERATE),
+                layout::get(par, par::width(major)),
+                layout::get(par, par::height(major)),
+                layout::get(par, par::framerate(major)),
             )
         };
         Self {

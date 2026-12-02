@@ -214,7 +214,7 @@ fn app_entries(ctx: &Context, installed: &[Package], entries: &[Entry]) -> Check
     if !missing.is_empty() {
         check = check.hint("Install the apps without an entry again");
     } else if !has_bin {
-        check = check.hint(super::installation::REINSTALL);
+        check = check.hint(super::installation::reinstall());
     }
     if !stale.is_empty() && has_bin {
         check = check.fix(move || {

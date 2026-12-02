@@ -1,0 +1,27 @@
+# PKGBUILD for an AUR package droiduin-bin: Droiduin's release tarball repackaged for Arch
+# Linux (the release's own droiduin-<v>-<r>-x86_64.pkg.tar.zst is the same files). Not
+# published yet. Update pkgver and the checksum from the release's SHA256SUMS.
+pkgname=droiduin-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Run Android apps on Linux as native Wayland apps"
+arch=(x86_64)
+url="https://github.com/allenguarnes/droiduin"
+license=('Apache-2.0' 'GPL-2.0-only WITH Classpath-exception-2.0')
+depends=(glibc gcc-libs libpipewire wayland libxkbcommon fontconfig freetype2 libglvnd zlib)
+optdepends=('ffmpeg: audio and video codecs'
+            'vulkan-icd-loader: Vulkan rendering'
+            'libpulse: sound in apps'"'"' web pages'
+            'libfdk-aac: xHE-AAC audio')
+provides=(droiduin)
+conflicts=(droiduin)
+options=(!strip !debug)
+source=("$url/releases/download/v$pkgver/droiduin-$pkgver-x86_64-linux.tar.zst")
+sha256sums=('SKIP') # the tarball's line of the release's SHA256SUMS
+
+package() {
+    cp -a "droiduin-$pkgver/usr" "$pkgdir/"
+    printf 'arch\n' > "$pkgdir/usr/lib/droiduin/packaged"
+    install -Dm644 "$pkgdir/usr/share/doc/droiduin/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 "$pkgdir/usr/share/doc/droiduin/NOTICE" "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+}

@@ -282,8 +282,12 @@ impl Encoder {
             }
             layout::set::<c_int>(p, par::CODEC_TYPE, if video { 0 } else { 1 });
             layout::set::<c_int>(p, par::CODEC_ID, id);
-            layout::set::<c_int>(p, par::PROFILE, profile);
-            layout::set::<i64>(p, par::BIT_RATE, if mode == MODE_CQ { 0 } else { bitrate });
+            layout::set::<c_int>(p, par::profile(api.major), profile);
+            layout::set::<i64>(
+                p,
+                par::bit_rate(api.major),
+                if mode == MODE_CQ { 0 } else { bitrate },
+            );
             if video {
                 let fmt = match fam {
                     Family::Vaapi => api.ids.vaapi,
@@ -292,25 +296,27 @@ impl Encoder {
                     _ if self.nv12 => api.ids.nv12,
                     _ => api.ids.yuv420p,
                 };
-                layout::set::<c_int>(p, par::FORMAT, fmt);
-                layout::set::<c_int>(p, par::WIDTH, config.width);
-                layout::set::<c_int>(p, par::HEIGHT, config.height);
+                layout::set::<c_int>(p, par::format(api.major), fmt);
+                layout::set::<c_int>(p, par::width(api.major), config.width);
+                layout::set::<c_int>(p, par::height(api.major), config.height);
                 let rate = api::Rational {
                     num: (fps * 1000.0).round() as c_int,
                     den: 1000,
                 };
-                layout::set(p, par::FRAMERATE, rate);
+                layout::set(p, par::framerate(api.major), rate);
                 if self.backend.mime == "video/avc" {
-                    layout::set::<c_int>(p, par::LEVEL, avc_level(config));
+                    layout::set::<c_int>(p, par::level(api.major), avc_level(config));
                 } else {
-                    layout::set::<c_int>(p, par::LEVEL, -99);
+                    layout::set::<c_int>(p, par::level(api.major), -99);
                 }
             } else {
                 let kind = sample_kind(fam);
-                layout::set::<c_int>(p, par::FORMAT, api.ids.sample[kind]);
-                layout::set::<c_int>(p, par::SAMPLE_RATE, config.rate);
-                layout::set::<c_int>(p, par::LEVEL, -99);
-                let l = p.byte_add(par::CH_LAYOUT).cast::<ChannelLayout>();
+                layout::set::<c_int>(p, par::format(api.major), api.ids.sample[kind]);
+                layout::set::<c_int>(p, par::sample_rate(api.major), config.rate);
+                layout::set::<c_int>(p, par::level(api.major), -99);
+                let l = p
+                    .byte_add(par::ch_layout(api.major))
+                    .cast::<ChannelLayout>();
                 (api.av_channel_layout_default)(l, config.channels);
             }
             let ret = (api.avcodec_parameters_to_context)(self.ctx, p);
@@ -513,17 +519,17 @@ impl Encoder {
                 return Err("out of memory".into());
             }
             let fc: Ptr = layout::get(self.hw_frames, layout::buffer::DATA);
-            layout::set::<c_int>(fc, hwframes::FORMAT, format);
-            layout::set::<c_int>(fc, hwframes::SW_FORMAT, api.ids.nv12);
-            layout::set::<c_int>(fc, hwframes::WIDTH, config.width);
-            layout::set::<c_int>(fc, hwframes::HEIGHT, config.height);
-            layout::set::<c_int>(fc, hwframes::INITIAL_POOL_SIZE, pool);
+            layout::set::<c_int>(fc, hwframes::format(api.major), format);
+            layout::set::<c_int>(fc, hwframes::sw_format(api.major), api.ids.nv12);
+            layout::set::<c_int>(fc, hwframes::width(api.major), config.width);
+            layout::set::<c_int>(fc, hwframes::height(api.major), config.height);
+            layout::set::<c_int>(fc, hwframes::initial_pool_size(api.major), pool);
             self.check((api.av_hwframe_ctx_init)(self.hw_frames))?;
             let r = (api.av_buffer_ref)(self.hw_frames);
             if r.is_null() {
                 return Err("out of memory".into());
             }
-            layout::set(self.ctx, layout::ctx::HW_FRAMES_CTX, r);
+            layout::set(self.ctx, layout::ctx::hw_frames_ctx(api.major), r);
             self.hw_frame = (api.av_frame_alloc)();
             if self.hw_frame.is_null() {
                 return Err("out of memory".into());
@@ -545,7 +551,7 @@ impl Encoder {
             let ret = (api.avcodec_parameters_from_context)(p, self.ctx);
             let extra: *const u8 = layout::get(p, par::EXTRADATA);
             let len: c_int = layout::get(p, par::EXTRADATA_SIZE);
-            let frame_size: c_int = layout::get(p, par::FRAME_SIZE);
+            let frame_size: c_int = layout::get(p, par::frame_size(api.major));
             if ret >= 0 && !extra.is_null() && len > 0 {
                 let extra = std::slice::from_raw_parts(extra, len as usize);
                 self.csd = csd::from_encoder(self.codec, extra);
