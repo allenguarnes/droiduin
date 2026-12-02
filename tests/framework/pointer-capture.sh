@@ -2,7 +2,8 @@
 # Pointer capture (View.requestPointerCapture) over real Wayland input, in a headless KWin
 # (cage has no pointer constraints): the interactive APK's CaptureActivity, driven by
 # tools/wl-inject's kwin-input (KWin's fake input moves the pointer by relative deltas, which
-# KWin sends on as relative pointer motion). Checks that a request is granted (the view and
+# KWin sends on as relative pointer motion). First, uncaptured, a lone drag motion reaches the
+# app within 300 ms though this KWin answers no frame callback. Checks that a request is granted (the view and
 # the Activity hear it), relative motion arrives as captured MOVEs from SOURCE_MOUSE_RELATIVE
 # with the deltas as X/Y and AXIS_RELATIVE_X/Y, buttons as DOWN/BUTTON_PRESS/BUTTON_RELEASE/UP
 # and the wheel as SCROLL; Escape alone reaches the app and keeps capture; Ctrl+Shift+Esc
@@ -111,6 +112,20 @@ wait_for "$log" '^D/Capture: focus true'
 # KWin centers the window on the 1280x900 output: the pointer goes onto it.
 send "abs 640 450" "wait 200"
 
+# ---- a lone drag motion is dispatched at the next frame ----
+# Motion is batched for the next frame, and this KWin answers no frame callback: the frame
+# must come anyway, as a vsync always does, without a later event flushing the batch.
+send "button $BTN_LEFT 1"
+wait_for "$log" '^D/Capture: pointer ACTION_DOWN src=0x2002 '
+send "rel 9 0"
+start=$(date +%s%N)
+for _ in $(seq 300); do grep -q '^D/Capture: drag ' "$log" && break; sleep 0.01; done
+ms=$((($(date +%s%N) - start) / 1000000))
+grep -q '^D/Capture: drag ' "$log" || fail "a lone drag motion was held back (${ms} ms)" "$log"
+[ "$ms" -le 300 ] || fail "a lone drag motion took $ms ms" "$log"
+send "button $BTN_LEFT 0"
+wait_for "$log" '^D/Capture: pointer ACTION_UP src=0x2002 '
+
 # ---- granted ----
 key $KEY_C
 wait_for "$log" '^D/Capture: view capture true'
@@ -209,4 +224,4 @@ target/debug/wl-inject --size 1280x720 --log "$clog" \
 D/Capture: pointer ACTION_BUTTON_PRESS src=0x2002 ab=1
 D/Capture: pointer ACTION_BUTTON_RELEASE src=0x2002 ab=1
 D/Capture: pointer ACTION_UP src=0x2002 ab=0" ] || fail "uncaptured click events" "$clog"
-echo "ok: pointer-capture (granted with relative motion, buttons and wheel as captured events; Esc kept, Ctrl+Shift+Esc, focus loss and release end it; refused without pointer constraints; uncaptured clicks with button events$native)"
+echo "ok: pointer-capture (a lone drag motion in $ms ms; granted with relative motion, buttons and wheel as captured events; Esc kept, Ctrl+Shift+Esc, focus loss and release end it; refused without pointer constraints; uncaptured clicks with button events$native)"
