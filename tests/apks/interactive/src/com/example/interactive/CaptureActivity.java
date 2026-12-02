@@ -15,7 +15,8 @@ import android.view.View;
  * them; window focus changes; and every other key, Escape included (handled here, so it never
  * becomes Back). Uncaptured, it takes mouse clicks as engines drawing their own UI do (Roblox):
  * the touch listener's DOWN/UP and the generic motion listener's BUTTON_PRESS/RELEASE are
- * logged as {@code pointer} lines with the source and action button.
+ * logged as {@code pointer} lines with the source and action button, and a drag's MOVEs as
+ * {@code drag} lines with their position.
  */
 public class CaptureActivity extends Activity {
     private static final String TAG = "Capture";
@@ -92,7 +93,9 @@ public class CaptureActivity extends Activity {
     }
 
     private static void logPointer(MotionEvent e) {
-        if (e.getActionMasked() != MotionEvent.ACTION_MOVE) {
+        if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+            Log.d(TAG, "drag " + e.getX() + "," + e.getY());
+        } else {
             Log.d(TAG, "pointer " + MotionEvent.actionToString(e.getActionMasked())
                     + " src=0x" + Integer.toHexString(e.getSource())
                     + " ab=" + e.getActionButton());
