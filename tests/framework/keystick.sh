@@ -25,7 +25,9 @@
 # 3. look: the toggle key locks the pointer; relative motion drags a finger from the anchor
 #    (by the sensitivity); a motion out of reach lifts it and puts it down on the anchor
 #    again, as does the first motion after a pause; a bound mouse button and a bound key are
-#    further pointers meanwhile, and an unbound button is nobody's; the toggle key lifts the
+#    further pointers meanwhile, a button bound to a macro plays it, and an unbound button
+#    is nobody's; a button the app held when mouse-look started still gets its release
+#    there; the toggle key lifts the
 #    finger and frees the mouse, which clicks as a mouse again; Ctrl+Shift+Esc ends it too
 #    (never reaching the app), and so does the window losing the keyboard.
 # The layout format, the finger's geometry, the re-centering rules and the editor are
@@ -348,7 +350,7 @@ send() { printf '%s\n' "$@" >&4; }
 # key <evdev code>: a press and release.
 key() { send "key $1 1" "key $1 0" "wait 50"; }
 KEY_ESC=1 KEY_Q=16 KEY_E=18 KEY_LEFTCTRL=29 KEY_GRAVE=41 KEY_LEFTSHIFT=42
-BTN_LEFT=272 BTN_RIGHT=273
+BTN_LEFT=272 BTN_RIGHT=273 BTN_MIDDLE=274
 # kwin <name> <script>: runs a KWin script on the app's window (`w`).
 kwin() {
     printf 'for (const w of workspace.windowList()) if (w.normalWindow) { %s }\n' "$2" \
@@ -359,8 +361,9 @@ kwin() {
 }
 
 # A square layout: mouse-look anchored on the center, twice the mouse's travel, with a
-# quarter of the side as its reach; the left button and E are fingers.
-prefix look "$app\nkey_mapping = \"true\"\nkey_layout = \"1:1 MOUSE_LEFT@0.25,0.75 E@0.75,0.75 LOOK:GRAVE,2@0.5,0.5,0.25\"\n"
+# quarter of the side as its reach; the left button and E are fingers, and the middle button
+# plays a macro of one tap.
+prefix look "$app\nkey_mapping = \"true\"\nkey_layout = \"1:1 MOUSE_LEFT@0.25,0.75 E@0.75,0.75 LOOK:GRAVE,2@0.5,0.5,0.25 MACRO:MOUSE_MIDDLE@tap(0.25,0.25,50)\"\n"
 XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY=wl DBUS_SESSION_BUS_ADDRESS="$bus" \
     DROIDUIN_ROOT="$root/look/prefix" timeout 300 target/debug/droiduin run \
     --framework target/framework -J-Ddroiduin.density=1 "$apk" > "$log" 2>&1 &
@@ -374,8 +377,14 @@ c=$((w / 2)) r=$((w / 4)) q=$((w / 4)) tq=$((w * 3 / 4))
 # KWin centers the window on the 1280x900 output: the pointer goes onto it.
 send "abs 640 450" "wait 300"
 
+# A mouse button held as mouse-look starts was the app's press: its release is the app's
+# too, though the pointer is mouse-look's by then.
+send "button $BTN_LEFT 1"
+wait_for "$log" '^D/KeyTap: touch DOWN index=0 source=0x2002 '
 key $KEY_GRAVE
 wait_for "$log" '^I/droiduin: window 0: mouse look on$'
+send "button $BTN_LEFT 0"
+wait_for "$log" '^D/KeyTap: touch UP index=0 source=0x2002 '
 # 10 right and 5 up, twice over.
 send "rel 10 -5"
 wait_for "$log" "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 $((c + 20)),$((c - 10)).$"
@@ -384,6 +393,9 @@ send "button $BTN_LEFT 1" "button $BTN_LEFT 0" "button $BTN_RIGHT 1" "button $BT
 wait_for "$log" '^D/KeyTap: touch POINTER_UP index=1 '
 key $KEY_E
 wait_count '^D/KeyTap: touch POINTER_UP index=1 ' 2
+# The middle button plays its macro: a tap, lifted by itself.
+send "button $BTN_MIDDLE 1" "button $BTN_MIDDLE 0"
+wait_count '^D/KeyTap: touch POINTER_UP index=1 ' 3
 # Out of reach (the reach less 10 px more to the right): from the anchor again.
 send "rel $(((r - 10) / 2)) 0"
 wait_for "$log" "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 $((c + r - 10)),$c.$"
@@ -394,7 +406,7 @@ wait_for "$log" "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 $c,$((c + 8)).$"
 key $KEY_GRAVE
 wait_for "$log" '^I/droiduin: window 0: mouse look off$'
 send "rel 7 7" "wait 200" "button $BTN_LEFT 1" "button $BTN_LEFT 0"
-wait_for "$log" '^D/KeyTap: touch UP index=0 source=0x2002 '
+wait_count '^D/KeyTap: touch UP index=0 source=0x2002 ' 2
 # Ctrl+Shift+Esc ends it; the Esc is not the app's (its modifiers are, as any are).
 key $KEY_GRAVE
 wait_count '^I/droiduin: window 0: mouse look on$' 2
@@ -419,12 +431,16 @@ wait_for "$log" '^D/KeyTap: done$'
 for _ in $(seq 100); do kill -0 "$apid" 2> /dev/null || break; sleep 0.1; done
 gaps look "$log"
 m="touch MOVE index=0 $t"
-same look "touch DOWN index=0 $t [id=0 tool=1 $c,$c]
+same look "touch DOWN index=0 source=0x2002 buttons=0 [id=0 tool=1 at the pointer]
+touch UP index=0 source=0x2002 buttons=0 [id=0 tool=1 at the pointer]
+touch DOWN index=0 $t [id=0 tool=1 $c,$c]
 $m [id=0 tool=1 $((c + 20)),$((c - 10))]
 touch POINTER_DOWN index=1 $t [id=0 tool=1 $((c + 20)),$((c - 10))] [id=1 tool=1 $q,$tq]
 touch POINTER_UP index=1 $t [id=0 tool=1 $((c + 20)),$((c - 10))] [id=1 tool=1 $q,$tq]
 touch POINTER_DOWN index=1 $t [id=0 tool=1 $((c + 20)),$((c - 10))] [id=1 tool=1 $tq,$tq]
 touch POINTER_UP index=1 $t [id=0 tool=1 $((c + 20)),$((c - 10))] [id=1 tool=1 $tq,$tq]
+touch POINTER_DOWN index=1 $t [id=0 tool=1 $((c + 20)),$((c - 10))] [id=1 tool=1 $q,$q]
+touch POINTER_UP index=1 $t [id=0 tool=1 $((c + 20)),$((c - 10))] [id=1 tool=1 $q,$q]
 touch UP index=0 $t [id=0 tool=1 $((c + 20)),$((c - 10))]
 touch DOWN index=0 $t [id=0 tool=1 $c,$c]
 $m [id=0 tool=1 $((c + r - 10)),$c]
@@ -447,4 +463,4 @@ touch UP index=0 $t [id=0 tool=1 $c,$((c - 10))]
 key down KEYCODE_Q repeat=0
 key up KEYCODE_Q"
 
-echo "ok: keystick (the joystick by keys, eight directions and a tap beside it, and by a controller's stick, at rest for the app; the hat as keys; the editor adds, moves, sizes and binds the joystick and mouse-look and a mouse button, Rotate off under the lock; mouse-look locks the pointer, drags from the anchor, starts over out of reach and after a pause, taps bound buttons and keys, and ends by its key, Ctrl+Shift+Esc and focus loss)"
+echo "ok: keystick (the joystick by keys, eight directions and a tap beside it, and by a controller's stick, at rest for the app; the hat as keys; the editor adds, moves, sizes and binds the joystick and mouse-look and a mouse button, Rotate off under the lock; mouse-look locks the pointer, drags from the anchor, starts over out of reach and after a pause, taps bound buttons and keys, plays a button's macro, leaves a held button's release to the app, and ends by its key, Ctrl+Shift+Esc and focus loss)"

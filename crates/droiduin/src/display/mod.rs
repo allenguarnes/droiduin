@@ -431,7 +431,7 @@ impl Display {
             pending: Vec::new(),
             menu: None,
             menu_closed: None,
-            keys: keymap::KeyMapping::default(),
+            keys: keymap::KeyMapping::new(wake.clone()),
             black: backdrop::black_pixel(&globals, &qh),
             hang: None,
             toplevels: Arc::new(toplevel::Toplevels::new(&conn, wake.clone())),
@@ -962,6 +962,7 @@ impl Display {
             self.state.toplevel_event(event);
         }
         self.state.settle_visibility();
+        self.state.play_gestures();
         self.flush_chrome();
         lost.map_or(Ok(()), |e| Err(io_err(e)))
     }

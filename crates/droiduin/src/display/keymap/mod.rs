@@ -12,35 +12,44 @@
 //!   joystick's center (`stick`). The finger is made here, as touch events on the path real
 //!   touches take; the framework only says when the key comes up ([`Display::key_up`]).
 //! - **Mouse-look.** The layout's toggle key locks the pointer on the window (`capture`) and
-//!   the mouse's relative motion drags a finger from the layout's anchor (`mouselook`), until
-//!   the key, Ctrl+Shift+Esc, the window losing the keyboard or the editor ends it. While it
-//!   is on, mouse buttons bound to points are fingers there, and nothing else of the mouse
-//!   reaches the app.
+//!   the mouse's relative motion drags a finger from the layout's anchor (`looking`,
+//!   `mouselook`), until the key, Ctrl+Shift+Esc, the window losing the keyboard or the
+//!   editor ends it. While it is on, mouse buttons are triggers too, and nothing else of
+//!   the mouse reaches the app.
+//! - **Gestures.** A trigger bound to a swipe or a macro starts a finger that plays it by
+//!   the clock, and the pinch's keys or the mouse wheel move its two fingers (`gestures`).
 //! - **Ratio lock.** While the mapping is on and the app has a layout, its toplevels are
 //!   locked to the layout's ratio (`sizing::Policy::keys`), whatever their size mode, which
 //!   stays stored and applies again once the mapping is off. The lock follows the settings
 //!   live ([`Display::sync_key_mapping`]), without a restart.
-//! - **Editor.** The title bar menu's "Edit key mapping…" opens the editor (`editor`) over
-//!   the window's content: drawn here (`paint`), never by the app, which keeps running below
+//! - **Editor.** The title bar menu's "Edit key mapping…", or the Hub's button for a window
+//!   without Droiduin's title bar ([`Display::edit_key_mapping`]), opens the editor
+//!   (`editor`) over the window's content: drawn here (`overlay`), never by the app, which keeps running below
 //!   and gets no input meanwhile. The window's pointer, touches and keys go to the editor
 //!   (the title bar keeps working), and the framework is told ([`Event::KeyEditing`]) so it
 //!   cancels held gestures and keeps game controllers from the app. Finishing stores the
 //!   layout with the content's ratio as it is then and turns the mapping on.
-//! - **Hints.** With "Show keys while playing" the bound keys, the joystick and mouse-look's
-//!   anchor are drawn faintly over the running app.
+//! - **Hints.** With "Show keys while playing" the bound keys, the joystick, mouse-look's
+//!   anchor and the gestures are drawn faintly over the running app.
 //!
-//! The overlay is a picture in the content's px that the render thread draws over each frame
-//! (`Renderer::set_cover`), recorded again when the window's size, the editor or the settings
-//! change.
+//! What the editor and the hints show is drawn over the window's content as its overlay
+//! (`overlay`, `paint`).
 
 mod editor;
+mod gestures;
+mod looking;
 mod mouselook;
+mod overlay;
 mod paint;
+mod pinch;
+mod play;
 mod stick;
 
+use std::{os::fd::OwnedFd, sync::Arc};
+
 use settings::{
-    KeyLayout, MouseLook, PadStick,
-    keymap::{Trigger, key_label, mouse_trigger},
+    KeyLayout, PadStick,
+    keymap::{Trigger, mouse_trigger},
 };
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
 use wayland_client::Connection;
@@ -80,19 +89,7 @@ impl Steps {
     }
 }
 
-/// Mouse-look from its toggle until it ends: asked for, then on once the compositor locks
-/// the pointer.
-struct Looking {
-    window: WindowId,
-    /// The layout's mouse-look as it was turned on.
-    config: MouseLook,
-    finger: mouselook::LookFinger,
-    /// The mouse buttons held as fingers: their trigger and point (content px).
-    taps: Vec<(i32, (f32, f32))>,
-}
-
 /// The display's key mapping state.
-#[derive(Default)]
 pub(super) struct KeyMapping {
     /// The open editor, and the toplevel it edits.
     editor: Option<(WindowId, Editor)>,
@@ -103,7 +100,23 @@ pub(super) struct KeyMapping {
     /// The joystick's finger, and the toplevel it touches while it is down.
     stick: stick::StickFinger,
     stick_window: WindowId,
-    look: Option<Looking>,
+    look: Option<looking::Looking>,
+    gestures: gestures::Gestures,
+}
+
+impl KeyMapping {
+    /// `wake`: the display's wake eventfd, for the gestures' clock.
+    pub(super) fn new(wake: Arc<OwnedFd>) -> KeyMapping {
+        KeyMapping {
+            editor: None,
+            taken: Vec::new(),
+            stale: Vec::new(),
+            stick: stick::StickFinger::default(),
+            stick_window: 0,
+            look: None,
+            gestures: gestures::Gestures::new(wake),
+        }
+    }
 }
 
 /// What a key or game controller button going down is ([`Display::key_tap`]).
@@ -188,114 +201,14 @@ impl State {
         self.finger(window, STICK_ID, steps, monotonic_ms());
     }
 
-    /// The mouse moved by `by` (the device's counts) at `time_ms` while mouse-look has the
-    /// pointer.
-    pub(super) fn look_motion(&mut self, by: (f32, f32), time_ms: u64) {
-        let Some(l) = &self.keys.look else {
-            return;
-        };
-        let window = l.window;
-        let Some(size) = self.win(window).map(|w| w.size) else {
-            return;
-        };
-        let px = (size.width_px as f32, size.height_px as f32);
-        // Finger travel in logical units per count, so a turn is as long at any scale.
-        let k = l.config.sensitivity * size.scale_120.max(1) as f32 / SCALE_DENOM as f32;
-        let (anchor, reach) = l.config.place(px);
-        let area = mouselook::Area {
-            anchor,
-            reach,
-            size: px,
-        };
-        let Some(l) = &mut self.keys.look else {
-            return;
-        };
-        let steps = l.finger.motion((by.0 * k, by.1 * k), time_ms, &area);
-        self.finger(window, LOOK_ID, steps, time_ms);
-    }
-
-    /// Mouse button `button` (evdev) went down or up while mouse-look has the pointer: a
-    /// finger at its point when it is bound to one, and nothing for the app either way.
-    pub(super) fn look_button(&mut self, button: u32, down: bool, time_ms: u64) {
-        let Some(code) = mouse_trigger(button) else {
-            return;
-        };
-        let Some(window) = self.keys.look.as_ref().map(|l| l.window) else {
-            return;
-        };
-        let px = self.key_px(window);
-        let Some(l) = &mut self.keys.look else {
-            return;
-        };
-        let held = l.taps.iter().position(|(c, _)| *c == code);
-        let (kind, at) = match (down, held) {
-            (true, None) => {
-                let point = crate::live_settings::key_mapping_with(|l| l.trigger(code));
-                let Some(Some(Trigger::Tap(x, y))) = point else {
-                    return;
-                };
-                let at = (x * px.0, y * px.1);
-                l.taps.push((code, at));
-                (TouchKind::Down, at)
-            }
-            (false, Some(i)) => (TouchKind::Up, l.taps.swap_remove(i).1),
-            _ => return,
-        };
-        self.events.push_back(Event::Touch {
-            window,
-            id: -1 - code,
-            x: at.0,
-            y: at.1,
-            kind,
-            time_ms,
-        });
-    }
-
-    /// The pointer lock of mouse-look on `window` is gone (`capture`): its fingers lift.
-    pub(super) fn look_ended(&mut self, window: WindowId) {
-        let Some(mut l) = self.keys.look.take_if(|l| l.window == window) else {
-            return;
-        };
-        let now = monotonic_ms();
-        let steps = l.finger.lift();
-        self.finger(window, LOOK_ID, steps, now);
-        for (code, (x, y)) in l.taps {
-            self.events.push_back(Event::Touch {
-                window,
-                id: -1 - code,
-                x,
-                y,
-                kind: TouchKind::Up,
-                time_ms: now,
-            });
-        }
-        if crate::run::verbose() {
-            eprintln!("I/droiduin: window {window}: mouse look off");
-        }
-    }
-
     /// The key mapping's own fingers end: the window lost the keyboard (the keys' releases
-    /// won't come), the editor opened, or the mapping went off. The joystick's finger
-    /// lifts, and mouse-look gives the pointer back.
+    /// won't come), the editor opened, or the mapping went off. The joystick's finger and
+    /// the gestures' lift, and mouse-look gives the pointer back.
     pub(super) fn drop_key_fingers(&mut self, conn: &Connection) {
         let steps = self.keys.stick.drop_keys();
         self.finger(self.keys.stick_window, STICK_ID, steps, monotonic_ms());
+        self.drop_gestures();
         self.drop_look(conn);
-    }
-
-    /// Mouse-look ends, if it is on or asked for: the pointer is free again.
-    fn drop_look(&mut self, conn: &Connection) {
-        if let Some(window) = self.keys.look.as_ref().map(|l| l.window) {
-            // Ends it through `look_ended`, as every end of the lock does.
-            self.release_capture(conn, Some(window));
-        }
-    }
-
-    /// Window `id`'s overlay is to be recorded again.
-    pub(super) fn keys_stale(&mut self, id: WindowId) {
-        if !self.keys.stale.contains(&id) {
-            self.keys.stale.push(id);
-        }
     }
 
     /// Takes what an input did to the editor of window `id`.
@@ -314,6 +227,7 @@ impl State {
         let Some((_, editor)) = &mut self.keys.editor else {
             return;
         };
+        editor.clock(monotonic_ms());
         let outcome = match kind {
             TouchKind::Down => editor.press(at, size),
             TouchKind::Motion => editor.motion(at, size),
@@ -378,67 +292,6 @@ impl State {
         true
     }
 
-    /// What is drawn over window `id`'s content: its editor, or the bound keys as hints.
-    fn key_look(&self, id: WindowId) -> Option<paint::Look> {
-        let size = self.key_area(id);
-        let name = |key: i32| {
-            if key == 0 {
-                String::new()
-            } else {
-                key_label(key)
-            }
-        };
-        let marker = |t: settings::KeyTap, selected| paint::Marker {
-            at: (t.x * size.0, t.y * size.1),
-            label: name(t.key),
-            selected,
-        };
-        let stick = |s: settings::Joystick, next: Option<usize>, selected| {
-            let (at, radius) = s.place(size);
-            paint::Stick {
-                at,
-                radius,
-                keys: s.keys.map(name),
-                pad: s.pad.map_or("", PadStick::label),
-                selected,
-                next,
-            }
-        };
-        let anchor = |l: MouseLook, selected| {
-            let (at, reach) = l.place(size);
-            paint::Anchor {
-                at,
-                reach,
-                key: name(l.toggle),
-                sensitivity: l.sensitivity,
-                selected,
-            }
-        };
-        if let Some((_, editor)) = self.keys.editor.as_ref().filter(|(w, _)| *w == id) {
-            return Some(paint::Look {
-                size,
-                markers: editor.markers().map(|(t, s)| marker(t, s)).collect(),
-                stick: editor
-                    .stick()
-                    .map(|(s, next)| stick(s, next, next.is_some())),
-                anchor: editor.look().map(|(l, selected)| anchor(l, selected)),
-                editing: Some(editor.pressed()),
-            });
-        }
-        if !self.takes_keys(id) {
-            return None;
-        }
-        let (layout, hints) = crate::live_settings::key_mapping();
-        let layout = layout.filter(|_| hints)?;
-        Some(paint::Look {
-            size,
-            markers: layout.taps.iter().map(|t| marker(*t, false)).collect(),
-            stick: layout.stick.map(|s| stick(s, None, false)),
-            anchor: layout.look.map(|l| anchor(l, false)),
-            editing: None,
-        })
-    }
-
     /// The toplevel window `id` is a sub-window of (itself, for a toplevel).
     fn root_of(&self, mut id: WindowId) -> WindowId {
         while let Some(parent) = self.win(id).and_then(|w| w.parent) {
@@ -451,8 +304,8 @@ impl State {
 impl Display {
     /// What key (or game controller button) `key`, an Android key code, going down for
     /// window `window` is: the editor's while it is open; while the app's Key mapping is on,
-    /// a finger at the key's point, a push of the joystick or mouse-look's toggle, as the
-    /// key is bound; else a key.
+    /// a finger at the key's point, a push of the joystick, mouse-look's toggle or the start
+    /// of a gesture, as the key is bound; else a key.
     pub fn key_tap(&mut self, window: WindowId, key: i32) -> KeyTap {
         let s = &mut self.state;
         if let Some((id, editor)) = &mut s.keys.editor {
@@ -485,6 +338,7 @@ impl Display {
                 self.toggle_look(root, look);
                 KeyTap::Held
             }
+            Some((Some(trigger), _)) if s.gesture(root, key, trigger) => KeyTap::Held,
             _ => KeyTap::Key,
         }
     }
@@ -495,6 +349,7 @@ impl Display {
         if s.keys.stick.release(key) {
             s.move_stick(s.keys.stick_window);
         }
+        s.gesture_key_up(key);
     }
 
     /// A game controller's sticks moved while window `window` has the keyboard: `at` is the
@@ -532,25 +387,6 @@ impl Display {
             s.move_stick(root);
         }
         pad.map_or(0, bit)
-    }
-
-    /// Mouse-look's toggle key went down for toplevel `root`: turns it on (the pointer is
-    /// locked on the window once the compositor grants it), or off.
-    fn toggle_look(&mut self, root: WindowId, config: MouseLook) {
-        if self.state.keys.look.is_some() {
-            self.state.drop_look(&self.conn);
-            return;
-        }
-        if self.lock_pointer(root, true) {
-            self.state.keys.look = Some(Looking {
-                window: root,
-                config,
-                finger: mouselook::LookFinger::default(),
-                taps: Vec::new(),
-            });
-        } else if crate::run::verbose() {
-            eprintln!("I/droiduin: window {root}: mouse look: the pointer can't be locked here");
-        }
     }
 
     /// Follows the app's key mapping settings as they are now: locks its toplevels to its
@@ -595,6 +431,22 @@ impl Display {
         self.state.keys_stale(id);
         if crate::run::verbose() {
             eprintln!("I/droiduin: window {id}: key mapping editor open");
+        }
+    }
+
+    /// Opens the key mapping editor on the app's window, asked for from outside it (the
+    /// Hub's button, for a window without Droiduin's title bar and its menu): the toplevel
+    /// with the keyboard, else the app's first.
+    pub fn edit_key_mapping(&mut self) {
+        let s = &self.state;
+        let focused = s.key_focus.map(|w| s.root_of(w));
+        let id = focused
+            .into_iter()
+            .chain(0..s.windows.len() as WindowId)
+            .find(|id| s.takes_keys(*id));
+        if let Some(id) = id {
+            self.edit_keys(id);
+            self.flush_chrome();
         }
     }
 
@@ -646,28 +498,7 @@ impl Display {
             // Nothing is left to lift it from.
             self.state.keys.stick.drop_keys();
         }
-    }
-
-    /// Records the overlays of windows whose look changed and hands them to the render
-    /// thread.
-    pub(super) fn flush_keys(&mut self) {
-        for id in std::mem::take(&mut self.state.keys.stale) {
-            let look = self.state.key_look(id);
-            let Some(w) = self.state.win_mut(id) else {
-                continue;
-            };
-            if look.is_none() && !w.key_cover {
-                continue;
-            }
-            w.key_cover = look.is_some();
-            let scale = w.size.scale_120 as f32 / SCALE_DENOM as f32;
-            let configured = w.configured;
-            let picture = look.and_then(|l| paint::picture(&l, scale));
-            self.renderer.set_cover(id, picture);
-            if configured && let Some((size, layout)) = self.state.frame_target(id) {
-                self.renderer.redraw(id, size, layout);
-            }
-        }
+        self.state.keys.gestures.forget(id);
     }
 }
 

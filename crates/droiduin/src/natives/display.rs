@@ -26,7 +26,8 @@
 //! Key mapping (`display::keymap`): `nKeyTap` says whether a key going down is a finger at a
 //! point instead, or the mapping's own (the joystick's, mouse-look's toggle: `nKeyUp` then
 //! brings its release), `nPadSticks` gives it a game controller's sticks, `onKeyEditing` that the key mapping editor opened or closed over a window,
-//! and `nSyncKeyMapping` has the windows follow the app's key mapping settings after a change.
+//! `nSyncKeyMapping` has the windows follow the app's key mapping settings after a change,
+//! and `nEditKeyMapping` opens the editor when the Hub asked for it.
 //! `nSetPointerCapture` asks for pointer capture, granted or lost through
 //! `onPointerCapture`. `nKeyboardLayouts` reads the keyboard's layouts and the active one (any thread);
 //! `onKeyboardLayout` says they changed.
@@ -543,6 +544,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nKeyUp", "(I)V", key_up as *mut c_void),
             native("nPadSticks", "(IFFFFFF)I", pad_sticks as *mut c_void),
             native("nSyncKeyMapping", "()V", sync_key_mapping as *mut c_void),
+            native("nEditKeyMapping", "()V", edit_key_mapping as *mut c_void),
             native(
                 "nKeyboardLayouts",
                 "()[Ljava/lang/String;",
@@ -1196,6 +1198,15 @@ extern "system" fn pad_sticks(
 ) -> jint {
     with_display(|d| Ok(d.pad_sticks(window as u32, [lx, ly, rx, ry, hx, hy])))
         .map_or(0, jint::from)
+}
+
+/// `nEditKeyMapping()`: the Hub asked for the key mapping editor
+/// (`Display::edit_key_mapping`).
+extern "system" fn edit_key_mapping(_: JNIEnv, _: JClass) {
+    let _ = with_display(|d| {
+        d.edit_key_mapping();
+        Ok(())
+    });
 }
 
 /// The app's key mapping settings changed outside the display: its windows follow them.

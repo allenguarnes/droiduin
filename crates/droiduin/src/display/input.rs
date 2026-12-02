@@ -261,6 +261,20 @@ fn steps(a: &AxisScroll) -> i32 {
     }
 }
 
+/// A vertical scroll in notches of a wheel turned away from the user (which zooms in): a
+/// wheel's own notches, or for a touchpad's scroll the distance a notch stands for.
+fn notches(a: &AxisScroll) -> f32 {
+    /// What libinput reports for one notch of a wheel.
+    const NOTCH: f64 = 15.0;
+    if a.value120 != 0 {
+        -a.value120 as f32 / 120.0
+    } else if a.discrete != 0 {
+        -a.discrete as f32
+    } else {
+        (-a.absolute / NOTCH) as f32
+    }
+}
+
 impl PointerHandler for State {
     fn pointer_frame(
         &mut self,
@@ -304,7 +318,17 @@ impl PointerHandler for State {
                         self.look_button(button, true, uptime_ms(time));
                     }
                     PointerEventKind::Release { button, time, .. } => {
-                        self.look_button(button, false, uptime_ms(time));
+                        let time = uptime_ms(time);
+                        // A button the app saw go down before the pointer locked: its
+                        // release is the app's too.
+                        if !self.look_button(button, false, time) && self.pointer_buttons > 0 {
+                            self.pointer_buttons -= 1;
+                            let (x, y, _) = self.content_px(window, e.position);
+                            self.push_pointer(window, x, y, PointerKind::Up { button }, time);
+                        }
+                    }
+                    PointerEventKind::Axis { vertical, .. } => {
+                        self.pinch_wheel(window, notches(&vertical), self.modifiers.ctrl);
                     }
                     _ => {}
                 }
@@ -375,6 +399,12 @@ impl PointerHandler for State {
             };
             if self.editing_keys(window) {
                 self.editor_pointer(window, e);
+                continue;
+            }
+            // The wheel is the key mapping's pinch, when its layout says so (`keymap`).
+            if let PointerEventKind::Axis { vertical, .. } = &e.kind
+                && self.pinch_wheel(window, notches(vertical), self.modifiers.ctrl)
+            {
                 continue;
             }
             self.push_pointer(window, x, y, kind, time);
