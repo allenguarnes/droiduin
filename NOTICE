@@ -607,6 +607,8 @@ Droiduin's release packages (packaging/) also include:
   under the GNU General Public License, version 2, with the Classpath Exception. Its
   license files are in the runtime's legal/ directory (/usr/lib/droiduin/jre/legal), and
   its SOURCE file names where to get its source code (packaging/versions.sh pins it);
-- the Rust crates linked into its binaries, under their own licenses (MIT, Apache-2.0,
-  BSD and others), listed with their license files in
-  /usr/share/doc/droiduin/third-party/.
+- the Rust crates linked into its binaries, Skia and the libraries in its prebuilt
+  binary, fonts, hyphenation patterns and other data, under their own licenses (MIT,
+  Apache-2.0, BSD, OFL, Unicode and others), with their license texts and notices in
+  THIRD-PARTY-NOTICES (/usr/share/doc/droiduin/, and /usr/share/licenses/droiduin/ on
+  Arch), written by packaging/third-party.sh.

@@ -83,9 +83,11 @@ mkdir -p "$deb/DEBIAN"
     echo "License: GPL-2.0-only WITH Classpath-exception-2.0"
     echo " See /usr/lib/droiduin/jre/legal/ and /usr/lib/droiduin/jre/SOURCE (source code)."
     echo
-    echo "Files: usr/lib/droiduin/bin/*"
-    echo "Copyright: the authors of the Rust crates listed in /usr/share/doc/droiduin/third-party/CRATES.txt"
-    echo "License: various (MIT, Apache-2.0, BSD and others; see third-party/)"
+    echo "Files: usr/lib/droiduin/bin/* usr/lib/droiduin/system/*"
+    echo "Copyright: the authors named in /usr/share/doc/droiduin/THIRD-PARTY-NOTICES"
+    echo "License: various (Apache-2.0, MIT, BSD, OFL, Unicode and others)"
+    echo " See /usr/share/doc/droiduin/THIRD-PARTY-NOTICES: the Rust crates in the binaries, Skia"
+    echo " and the libraries in its prebuilt binary, fonts, hyphenation patterns, AOSP code and data."
 } > "$deb/usr/share/doc/droiduin/copyright"
 cat > "$deb/DEBIAN/control" <<EOF
 Package: droiduin
@@ -130,7 +132,7 @@ dpkg-deb --root-owner-group -Zxz --build "$deb" "$out/droiduin_${v}_amd64.deb" >
 arch=$work/arch
 with_marker "$arch" arch
 mkdir -p "$arch/usr/share/licenses/droiduin"
-cp LICENSE NOTICE "$arch/usr/share/licenses/droiduin/"
+cp LICENSE NOTICE "$arch/usr/share/doc/droiduin/THIRD-PARTY-NOTICES" "$arch/usr/share/licenses/droiduin/"
 now=$(date +%s)
 {
     echo "pkgname = droiduin"
