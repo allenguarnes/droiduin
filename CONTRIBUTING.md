@@ -1,10 +1,10 @@
 # Contributing to Droiduin
 
-This guide is for developers who want to change Droiduin. For what Droiduin is and how to build and install it, see the [README](README.md#building-from-source).
+This guide is for developers who want to change Droiduin. For what Droiduin is, see the [README](README.md); for how to build and install it, [docs/building.md](docs/building.md).
 
 ## Development setup
 
-Start from the README's requirements. [`install.sh`](install.sh) lists the individual build steps; while developing, rerun only the ones for what you changed. You also need:
+Start from the [build requirements](docs/building.md#requirements). [`install.sh`](install.sh) lists the individual build steps; while developing, rerun only the ones for what you changed. You also need:
 
 - `d8` from the same Android build-tools and the SDK platform's `android.jar` (`platforms/android-37.0`): they build the test APKs and the translator tests' dex;
 - **cage** (a headless Wayland compositor), `dbus-daemon` and `ss` (iproute2), for the end-to-end tests;
