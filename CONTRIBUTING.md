@@ -263,6 +263,7 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | `DROIDUIN_MICROG_RELEASE=<file>` | stands in for microG's pinned downloads on the Hub's Components page, one `<package> <size> <sha256> <url>` line per APK (`tests/hub/smoke.sh` serves a test-signed stand-in locally) |
 | `DROIDUIN_MICROG_APKS=<dir>` | where `tests/framework/microg-run.sh` finds microG's pinned APKs (default `target/microg-dl`) |
 | `DROIDUIN_MICROG_CERT_PIN=<sha256>` | replaces microG's pinned signing certificate (64 hex digits) for `droiduin install` and the framework's Google-signature rule, so tests can install test-signed stand-ins of `com.google.android.gms` (`tests/framework/microg.sh`) |
+| `DROIDUIN_TEST_GAMEPADS=<dir>` | `tests/framework/gamepad.sh`: game controllers are read from `event<N>` FIFOs in `<dir>`, each with its capabilities in `event<N>.caps`, instead of `/dev/input` |
 | `DROIDUIN_TEST_KOKORO=1` | `tests/framework/tts.sh` also speaks through Natural voices, when the component is installed in `target/kokoro-prefix` (`cargo run --release -p speech --example kokoro_say` downloads it there) |
 
 ### Debug properties

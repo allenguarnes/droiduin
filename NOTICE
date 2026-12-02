@@ -28,6 +28,10 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/provider/CloudMediaProvider.java    frameworks/base core/java/android/provider/CloudMediaProvider.java
   framework/src/android/provider/CloudMediaProviderContract.java  frameworks/base core/java/android/provider/CloudMediaProviderContract.java
   framework/src/dalvik/system/VMStack.java                  libcore dalvik/src/main/java/dalvik/system/VMStack.java
+  crates/droiduin/src/gamepad/layout.rs  frameworks/base data/keyboards (Generic.kl, Vendor_045e_Product_* Xbox, Vendor_054c_Product_* DualShock 4 / DualSense)
+  crates/droiduin/src/gamepad/device.rs  frameworks/native services/inputflinger/reader (JoystickInputMapper, EventHub)
+  framework/src/droiduin/display/SyntheticJoystick.java  frameworks/base core/java/android/view/ViewRootImpl.java (SyntheticJoystickHandler)
+  framework/src/droiduin/display/Gamepads.java  frameworks/native services/inputflinger/reader/EventHub.cpp (descriptor, controller number), frameworks/base data/keyboards/Generic.kcm (fallback keys)
   framework/src/dalvik/system/DexPathList.java              libcore dalvik/src/main/java/dalvik/system/DexPathList.java (hidden members apps reflect on)
   framework/src/android/content/pm/ChangedPackages.java     frameworks/base core/java/android/content/pm/ChangedPackages.java
   framework/src/android/hardware/DataSpace.java             frameworks/base core/java/android/hardware/DataSpace.java

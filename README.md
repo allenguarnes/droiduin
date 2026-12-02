@@ -107,6 +107,7 @@ Expand a section below for the details.
 - **Starting window:** apps open at once with their splash screen or theme background, as on Android, until their first frame.
 - **Title bar and Back:** Droiduin draws its own title bar on app windows, colored to match the app: a Back button, a size menu (size modes, locked ratios, Foldable preview, Mouse or Touch input, Rotate, App info) and the window buttons. Back also works with Esc, Alt+Left, the mouse's back button and a two-finger swipe toward the left on a touchpad, each switchable in the Hub. The Hub can also give you your desktop's own title bar instead, or Droiduin's even on desktops that insist on their own (Hyprland, which draws none).
 - **Touch input:** a per-app switch in the Hub and in the title bar's menu (Input: Mouse or Touch), off by default, makes the left mouse button a finger on a touchscreen, for games made for touchscreens: clicks are taps and drags are swipes. Other buttons, the wheel and the keyboard stay as they are.
+- **Game controllers:** gamepads (Xbox, DualShock 4, DualSense and others through Android's generic layout) reach the focused app as on Android: buttons, sticks, triggers and D-pad, D-pad and A for moving focus and clicking in ordinary menus, plugging in and out while the app runs. No rumble yet.
 - **Closing:** closing a window quits the app, as removing it from Android's recents does. An app that doesn't close or stops responding gets a Wait / Force quit prompt.
 
 </details>
