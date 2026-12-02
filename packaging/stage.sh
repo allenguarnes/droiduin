@@ -19,6 +19,7 @@ cp crates/hub/droiduin-hub.desktop "$usr/share/applications/droiduin-hub.desktop
 cp assets/icon.svg "$usr/share/icons/hicolor/scalable/apps/droiduin-hub.svg"
 cp crates/hub/droiduin-mime.xml "$usr/share/mime/packages/droiduin.xml"
 cp LICENSE NOTICE README.md "$usr/share/doc/droiduin/"
+cp -R docs "$usr/share/doc/droiduin/docs"
 # The licenses and notices of everything shipped that isn't Droiduin's own code.
 sh packaging/third-party.sh "$usr/share/doc/droiduin/THIRD-PARTY-NOTICES"
 chmod -R u=rwX,go=rX "$usr"

@@ -6,10 +6,11 @@
 //! the prefix (`Prefix::system_bridge`), so the installed Droiduin builds the bridge that
 //! matches it without its source tree. First the tools the build runs are checked
 //! ([`missing`]), each missing one named with its package for the common distributions, and
-//! the network, for a first build (it downloads pinned sources, about 50 MB). Then
-//! `build.sh` and `package.sh` run in the prefix's `cache/arm64-bridge-build/` (one build at
-//! a time: [`LOCK`]), and the archive is installed through the same checked path as the
-//! hub's "Install from file" (`prefix::arm64_bridge::install`). Afterwards only the downloads
+//! the network, for a first build (it downloads pinned sources, about 50 MB, and a Go
+//! toolchain, about 70 MB). Then `build.sh` and `package.sh` run in the prefix's
+//! `cache/arm64-bridge-build/` (one build at a time: [`LOCK`]), and the archive is installed
+//! through the same checked path as the hub's "Install from file"
+//! (`prefix::arm64_bridge::install`). Afterwards only the downloads
 //! stay there, for the next build.
 //!
 //! Output: the scripts' own, with a line `== <step>` before each step (the hub shows the
@@ -244,7 +245,7 @@ fn network() -> Result<()> {
         true => Ok(()),
         false => Err(format!(
             "no connection to {host}: building ARM translation the first time downloads its \
-             sources (about 50 MB). Connect to the internet and try again"
+             sources and a Go toolchain (about 120 MB). Connect to the internet and try again"
         )
         .into()),
     }
