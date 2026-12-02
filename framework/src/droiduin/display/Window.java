@@ -105,6 +105,15 @@ public final class Window extends Surface implements FrameSink {
      */
     private static final long HIDDEN_UNPACED_FRAME_MS = 1000;
     /**
+     * How long a shown window's frame callback may stay unanswered before the next wanted
+     * frame runs without it. A compositor that doesn't repaint the surface doesn't answer
+     * (headless KWin never does), and Android's vsync always comes: input batched for the
+     * next frame, and a frame an app posted, must not wait forever. Long enough that a
+     * callback merely late under load still paces frames (three 60 Hz periods); while the
+     * callback stays unanswered, frames come this far apart.
+     */
+    private static final long STALLED_CALLBACK_MS = 50;
+    /**
      * A frame callback sooner than this share of the output's refresh period after the last
      * display-paced frame ({@link #mPacedNanos}) came without the compositor waiting for a
      * refresh (KWin can answer at once for a window it doesn't show): that frame waits for the
@@ -165,6 +174,12 @@ public final class Window extends Surface implements FrameSink {
     private int mFrameHeight;
     /** A submitted frame's callback has not fired yet. */
     private boolean mCallbackPending;
+    /** Frames submitted, for the stats of frames that drew. */
+    private int mSubmits;
+    /** When the last frame was submitted, by this window or a sub-window. */
+    private static long sSubmittedMs;
+    /** The posted {@link #mUnpacedFrame} runs past an unanswered frame callback. */
+    private boolean mStalled;
     /** Frames asked for a frame that has not run yet. */
     private boolean mWanted;
     private boolean mUnpacedPosted;
@@ -250,6 +265,7 @@ public final class Window extends Surface implements FrameSink {
         @Override
         public void run() {
             mUnpacedPosted = false;
+            mStalled = false;
             if (mDeferred) {
                 mDeferred = false;
                 mPacedNanos = System.nanoTime();
@@ -904,6 +920,8 @@ public final class Window extends Surface implements FrameSink {
             // The display owns the picture from here, even if the submit fails.
             if (Bridge.submit(mId, mList.recordPicture())) {
                 mCallbackPending = true;
+                mSubmits++;
+                sSubmittedMs = SystemClock.uptimeMillis();
                 mFirstSubmitted = true;
             }
         }
@@ -965,6 +983,7 @@ public final class Window extends Surface implements FrameSink {
     /** A sub-window submitted a frame: frames wait for its callback too. */
     static void subSubmitted() {
         sSubCallbacks++;
+        sSubmittedMs = SystemClock.uptimeMillis();
     }
 
     /**
@@ -977,6 +996,7 @@ public final class Window extends Surface implements FrameSink {
             return;
         }
         if (fired) {
+            sDriver.cancelStalled();
             sDriver.postCallbackFrame();
         } else {
             sDriver.maybeRunUnpaced();
@@ -986,14 +1006,32 @@ public final class Window extends Surface implements FrameSink {
     // ---- frames ----
 
     private void maybeRunUnpaced() {
-        if (!mWanted || !mConfigured || mCallbackPending || sSubCallbacks > 0 || mUnpacedPosted
-                || mCallbackFramePosted || mId < 0) {
+        if (!mWanted || !mConfigured || mUnpacedPosted || mCallbackFramePosted || mId < 0) {
             return;
+        }
+        long at = SystemClock.uptimeMillis();
+        mStalled = mCallbackPending || sSubCallbacks > 0;
+        if (mStalled) {
+            // A hidden window's frames keep waiting: it gets no callback until shown again.
+            if (!mVisible) {
+                mStalled = false;
+                return;
+            }
+            at = Math.max(at, sSubmittedMs + STALLED_CALLBACK_MS);
         }
         mUnpacedPosted = true;
         // ponytail: frames that draw nothing get no callback, so they are paced by this floor.
         long floor = mVisible ? MIN_UNPACED_FRAME_MS : HIDDEN_UNPACED_FRAME_MS;
-        postUnpacedFrame(Math.max(SystemClock.uptimeMillis(), mLastFrameMs + floor));
+        postUnpacedFrame(Math.max(at, mLastFrameMs + floor));
+    }
+
+    /** A frame callback came: a frame posted to run without it is called off. */
+    private void cancelStalled() {
+        if (mStalled) {
+            mStalled = false;
+            mUnpacedPosted = false;
+            mHandler.removeCallbacks(mUnpacedFrame);
+        }
     }
 
     /**
@@ -1029,6 +1067,7 @@ public final class Window extends Surface implements FrameSink {
             return;
         }
         mWanted = false;
+        mStalled = false;
         if (mUnpacedPosted) {
             mDeferred = false;
             mHandler.removeCallbacks(mUnpacedFrame);
@@ -1036,8 +1075,9 @@ public final class Window extends Surface implements FrameSink {
         }
         mLastFrameMs = SystemClock.uptimeMillis();
         final long start = System.nanoTime();
+        final int submits = mSubmits;
         Frames.doFrame(start);
-        if (mCallbackPending) {
+        if (mSubmits != submits) {
             long took = System.nanoTime() - start;
             mFrames++;
             mFrameNanos += took;
@@ -1133,6 +1173,7 @@ public final class Window extends Surface implements FrameSink {
             }
         }
         mCallbackPending = false;
+        cancelStalled();
         long period = Output.periodNanos();
         long now = System.nanoTime();
         if (mPacedNanos != 0 && now - mPacedNanos < (long) (period * EARLY_SHARE)) {
@@ -1175,11 +1216,15 @@ public final class Window extends Surface implements FrameSink {
             return;
         }
         mVisible = visible;
-        if (visible && mUnpacedPosted) {
+        if (!visible) {
+            cancelStalled();
+        } else {
             // Shown again: the next frame comes at the display rate, not the hidden one's.
-            mHandler.removeCallbacks(mUnpacedFrame);
-            mUnpacedPosted = false;
-            mDeferred = false;
+            if (mUnpacedPosted) {
+                mHandler.removeCallbacks(mUnpacedFrame);
+                mUnpacedPosted = false;
+                mDeferred = false;
+            }
             maybeRunUnpaced();
         }
         if (mVisibilityCallback != null) {
