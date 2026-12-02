@@ -332,6 +332,12 @@ pub(crate) fn key_mapping() -> (Option<settings::KeyLayout>, bool) {
         .unwrap_or((None, false))
 }
 
+/// What `read` makes of the app's layout while its key mapping is on, without a copy of
+/// it (the input path asks at each mapped key and controller motion).
+pub(crate) fn key_mapping_with<R>(read: impl FnOnce(&settings::KeyLayout) -> R) -> Option<R> {
+    with(|s| s.permissions.key_mapping(package()?).map(read)).flatten()
+}
+
 /// Records a real access to `group` for the hub's recent access list.
 pub(crate) fn record_access(group: Group) -> io::Result<()> {
     let package = package().ok_or_else(|| io::Error::other("no package"))?;

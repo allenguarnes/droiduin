@@ -376,12 +376,28 @@ final class Bridge {
     }
 
     /**
-     * What key {@code keyCode} going down for window {@code window} is ({@link KeyTaps}): -2 a
-     * key for the app, -1 the key mapping editor's, else the toplevel it touches, at the px
-     * written to {@code at}.
+     * What key {@code keyCode} going down for window {@code window} is ({@link KeyTaps}): -3
+     * the key mapping's own (a joystick direction, mouse-look's toggle), whose release goes
+     * to {@link #keyUp}, -2 a key for the app, -1 the key mapping editor's, else the toplevel
+     * it touches, at the px written to {@code at}.
      */
     static int keyTap(int window, int keyCode, float[] at) {
         return nKeyTap(window, keyCode, at);
+    }
+
+    /** A key {@link #keyTap} answered -3 for went up. */
+    static void keyUp(int keyCode) {
+        nKeyUp(keyCode);
+    }
+
+    /**
+     * A game controller's left stick, right stick and D-pad hat as they are now (each axis
+     * -1..1, 0 at rest), for the key mapping of focused window {@code window}. Returns which
+     * of them are not the app's: bit 0 the left stick, 1 the right, 2 the hat.
+     */
+    static int padSticks(int window, float lx, float ly, float rx, float ry, float hx,
+            float hy) {
+        return nPadSticks(window, lx, ly, rx, ry, hx, hy);
     }
 
     /** A touch point made here ({@link KeyTaps}), as one the compositor delivered. */
@@ -928,6 +944,11 @@ final class Bridge {
     private static native boolean nTouchInput();
 
     private static native int nKeyTap(int window, int keyCode, float[] at);
+
+    private static native void nKeyUp(int keyCode);
+
+    private static native int nPadSticks(int window, float lx, float ly, float rx, float ry,
+            float hx, float hy);
 
     private static native void nSyncKeyMapping();
 

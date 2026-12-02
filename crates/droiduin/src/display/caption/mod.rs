@@ -378,6 +378,20 @@ fn choose(env: Option<bool>, setting: settings::TitleBar) -> Option<bool> {
     }
 }
 
+/// What the title bar's size button says of a window sized by `policy`: "Keys" while its key
+/// mapping locks it to the layout's ratio (whatever its size mode, which then neither shows
+/// nor turns), "Foldable" in the Foldable preview, else its size mode, turned a quarter when
+/// `rotated`.
+pub(super) fn size_label(policy: &super::Policy, fold: bool, rotated: bool) -> String {
+    if policy.keys.is_some() {
+        "Keys".into()
+    } else if fold {
+        "Foldable".into()
+    } else {
+        menu::bar_label(policy.mode, rotated)
+    }
+}
+
 impl State {
     /// Toplevel `id`'s title bar, while it is drawn.
     pub(super) fn decor(&self, id: WindowId) -> Option<&Decor> {
@@ -491,6 +505,18 @@ impl State {
         if !self.redecorate.contains(&id) {
             self.redecorate.push(id);
         }
+    }
+
+    /// Shows on window `id`'s title bar what sizes it now ([`size_label`]).
+    pub(super) fn relabel(&mut self, id: WindowId) {
+        let Some(w) = self.win_mut(id) else {
+            return;
+        };
+        let label = size_label(&w.policy, w.fold.is_some(), w.rotated);
+        if let Some(d) = &mut w.decor {
+            d.set_label(label);
+        }
+        self.redecorate(id);
     }
 
     /// What the render thread draws as window `id`'s chrome.

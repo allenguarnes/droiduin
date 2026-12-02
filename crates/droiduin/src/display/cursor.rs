@@ -204,7 +204,7 @@ impl State {
         };
         // Window chrome under the pointer shows its own cursor over the app's; a captured
         // pointer shows none.
-        let cursor = if self.capture.captured().is_some() {
+        let cursor = if self.capture.locked() {
             Cursor::Hidden
         } else {
             self.chrome_cursor.map_or(self.cursor, Cursor::Icon)

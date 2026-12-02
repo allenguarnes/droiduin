@@ -125,7 +125,8 @@ pub(super) struct Choices<'a> {
 }
 
 /// An app's key mapping as the menu shows it: its switch, whether it has bound keys (without
-/// any the switch does nothing), and whether they show while playing.
+/// any the switch does nothing: with both, the window is locked to the layout's ratio), and
+/// whether they show while playing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) struct Keys {
     pub on: bool,
@@ -263,11 +264,17 @@ pub(super) fn items(c: &Choices) -> Vec<Item> {
         Action::EditKeys,
     ));
     items.push(Item::Separator);
+    // A key mapping's layout is of one shape: the window can't turn under it.
+    let key_locked = c.keys.on && c.keys.bound;
     items.push(Item::Action {
         label: "Rotate".into(),
-        detail: String::new(),
+        detail: if key_locked {
+            "off with key mapping".into()
+        } else {
+            String::new()
+        },
         checked: false,
-        enabled: c.can_rotate,
+        enabled: c.can_rotate && !key_locked,
         action: Action::Rotate,
     });
     items.push(action(
@@ -501,7 +508,7 @@ impl Display {
                     let app = s.permissions.apps.get(p)?;
                     Some(Keys {
                         on: app.key_mapping,
-                        bound: app.key_layout.as_ref().is_some_and(|l| !l.taps.is_empty()),
+                        bound: app.key_layout.as_ref().is_some_and(|l| !l.is_empty()),
                         hints: app.key_hints,
                     })
                 })
@@ -808,6 +815,32 @@ mod tests {
             keys(false, true, true),
             ["Automatic", "Mouse", "Show keys while playing"]
         );
+        // The window can't turn under a key mapping, and Rotate says why.
+        let rotate = |on, bound| {
+            let all = items(&Choices {
+                keys: Keys {
+                    on,
+                    bound,
+                    hints: false,
+                },
+                ..choices(SizeMode::Auto, &p)
+            });
+            all.into_iter().find_map(|i| match i {
+                Item::Action {
+                    detail,
+                    enabled,
+                    action: Action::Rotate,
+                    ..
+                } => Some((enabled, detail)),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            rotate(true, true),
+            Some((false, "off with key mapping".into()))
+        );
+        assert_eq!(rotate(true, false), Some((true, String::new())));
+        assert_eq!(rotate(false, true), Some((true, String::new())));
         assert_eq!(label(SizeMode::Size(720, 960), false, &p), "Tablet");
         assert_eq!(label(SizeMode::Auto, false, &p), "Auto");
         assert_eq!(label(SizeMode::Ratio(3, 4), false, &p), "3:4");

@@ -15,6 +15,11 @@ package droiduin.display;
  * then. The window losing the keyboard takes the keys' releases with it, so the fingers they
  * hold are cancelled.
  *
+ * <p>A key bound to a direction of the layout's joystick, or as mouse-look's toggle, is the
+ * display's own: it makes the joystick's finger and mouse-look's itself, as touch points on
+ * the same path, and only hears here when such a key comes up ({@link Bridge#keyUp}). When
+ * the window loses the keyboard it lifts them itself.
+ *
  * <p>While the key mapping editor is open over a window ({@link #setEditing}) the app gets no
  * input: keyboard keys never come here (the display keeps them), and game controller buttons
  * go to the editor, which binds them.
@@ -24,6 +29,7 @@ final class KeyTaps {
     private static final int MAX_HELD = 10;
     /** The display's answers to {@link Bridge#keyTap}. */
     private static final int KEY = -2;
+    private static final int MAPPED = -3;
 
     private static final int[] sKeyCodes = new int[MAX_HELD];
     /** The toplevel each held key touches, and where. */
@@ -31,6 +37,9 @@ final class KeyTaps {
     private static final float[] sX = new float[MAX_HELD];
     private static final float[] sY = new float[MAX_HELD];
     private static int sHeld;
+    /** The keys held that are the display's own ({@link #MAPPED}). */
+    private static final int[] sMapped = new int[MAX_HELD];
+    private static int sMappedCount;
     private static final float[] sAt = new float[2];
     private static boolean sEditing;
 
@@ -45,6 +54,13 @@ final class KeyTaps {
         final int i = indexOf(keyCode);
         if (!pressed) {
             if (i < 0) {
+                for (int m = 0; m < sMappedCount; m++) {
+                    if (sMapped[m] == keyCode) {
+                        sMapped[m] = sMapped[--sMappedCount];
+                        Bridge.keyUp(keyCode);
+                        return true;
+                    }
+                }
                 return sEditing;
             }
             final int window = sWindows[i];
@@ -63,6 +79,18 @@ final class KeyTaps {
         final int window = Bridge.keyTap(w.id(), keyCode, sAt);
         if (window == KEY) {
             return false;
+        }
+        if (window == MAPPED) {
+            // Held again without a release seen (the repeat of a key the window got back
+            // with): one entry.
+            boolean held = false;
+            for (int m = 0; m < sMappedCount; m++) {
+                held |= sMapped[m] == keyCode;
+            }
+            if (!held && sMappedCount < MAX_HELD) {
+                sMapped[sMappedCount++] = keyCode;
+            }
+            return true;
         }
         if (window >= 0 && sHeld < MAX_HELD) {
             sKeyCodes[sHeld] = keyCode;
@@ -88,6 +116,8 @@ final class KeyTaps {
      * come, so their fingers are cancelled (with the rest of each window's touch gesture).
      */
     static void cancel() {
+        // The display lifted its own fingers already.
+        sMappedCount = 0;
         while (sHeld > 0) {
             final int window = sWindows[--sHeld];
             Bridge.touch(window, 3, 0, 0f, 0f, 0);

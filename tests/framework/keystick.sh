@@ -1,0 +1,450 @@
+#!/bin/sh
+# End-to-end key mapping test of the joystick and mouse-look. The keytap test APK logs every
+# touch, key, controller motion and size it gets. No real input device is used: keys come
+# from wl-inject (or KWin's fake input), and the game controller is a FIFO in a directory
+# the test hook DROIDUIN_TEST_GAMEPADS stands in for /dev/input (as
+# tests/framework/gamepad.sh).
+#
+# Under tools/wl-inject's headless cage (420x900, density 1, Droiduin's title bar on: the
+# content is 420x860 below the 40 px bar):
+# 1. stick: with a stored layout and Key mapping on, the joystick's keys drag one finger
+#    from its center (DOWN there, then MOVEs of the same pointer to center + radius x
+#    direction: straight, a diagonal as long, back), lifted by the last key up; a tap key
+#    held meanwhile is a second pointer; a held key repeats nothing. The controller's stick
+#    drags the finger in proportion and lifts it at rest (inside the axis's flat), and the
+#    app sees that stick at rest while the other stick still moves for it. A direction of
+#    the D-pad hat bound as its D-pad key is a finger; an unbound one stays the app's.
+# 2. editor: the Joystick button adds the joystick, a drag moves it, a drag of its ring
+#    sizes it, four keys bind its directions and a pushed stick drives it; the Mouse look
+#    button adds mouse-look, a key is its toggle and + raises its sensitivity; a click on
+#    the selected marker binds the mouse button. Escape saves it all, the title bar says
+#    Keys, Rotate does nothing while the layout locks the window, and the saved joystick
+#    works.
+# In a headless KWin (cage has no pointer constraints; skipped without kwin_wayland), driven
+# by tools/wl-inject's kwin-input:
+# 3. look: the toggle key locks the pointer; relative motion drags a finger from the anchor
+#    (by the sensitivity); a motion out of reach lifts it and puts it down on the anchor
+#    again, as does the first motion after a pause; a bound mouse button and a bound key are
+#    further pointers meanwhile, and an unbound button is nobody's; the toggle key lifts the
+#    finger and frees the mouse, which clicks as a mouse again; Ctrl+Shift+Esc ends it too
+#    (never reaching the app), and so does the window losing the keyboard.
+# The layout format, the finger's geometry, the re-centering rules and the editor are
+# unit-tested (crates/settings keymap, crates/droiduin display/keymap).
+#
+# Isolation of the KWin part: as tests/framework/pointer-capture.sh (KWin's own runtime dir,
+# private bus, HOME and XDG dirs under target/, no system bus).
+set -eu
+cd "$(dirname "$0")/../.."
+ulimit -c 0
+# Detailed logs: the steps wait for Droiduin's diagnostic lines.
+export DROIDUIN_VERBOSE=1
+# Settings from the store only, never from the desktop running the test.
+export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
+unset DISPLAY
+# Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
+case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
+[ -f target/framework/framework.jar ] || sh framework/build.sh
+[ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
+[ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
+sh tests/apks/keytap/build.sh > /dev/null
+sh tests/build.sh -p droiduin -p wl-inject
+
+root=target/framework-tests/keystick
+rm -rf "$root" && mkdir -p "$root/dev"
+apk=tests/apks/keytap/build/keytap.apk
+dev=$PWD/$root/dev
+app='[app."com.example.keytap"]'
+
+# run NAME: runs the APK in prefix $root/NAME with the steps in $root/NAME.steps.
+run() {
+    log=$root/$1.log
+    DROIDUIN_TEST_GAMEPADS=$dev target/debug/wl-inject --size 420x900 --log "$log" \
+        --script "$root/$1.steps" -- env DROIDUIN_CAPTION=always \
+        DROIDUIN_ROOT="$root/$1/prefix" target/debug/droiduin run --framework target/framework \
+        -J-Ddroiduin.density=1 "$apk" || {
+        echo "FAIL: $1: wl-inject failed; app log:" >&2
+        grep -v '\[INFO\]' "$log" >&2 || true
+        exit 1
+    }
+    gaps "$1" "$log"
+}
+
+# gaps NAME LOG: fails on framework gaps, uncaught exceptions or panics in LOG.
+gaps() {
+    if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION\|panicked' "$2"; then
+        echo "FAIL: $1: framework gaps, uncaught exceptions or panics:" >&2
+        grep -B2 -A6 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION\|panicked' "$2" >&2
+        exit 1
+    fi
+}
+
+# prefix NAME PERMISSIONS: a fresh prefix with this permissions.toml.
+prefix() {
+    mkdir -p "$root/$1/prefix/data/system"
+    printf '%b' "$2" > "$root/$1/prefix/data/system/permissions.toml"
+}
+
+# got NAME: what the app logged in run NAME, without its sizes, and without where the mouse
+# clicked (in KWin that depends on its decoration).
+got() {
+    grep '^D/KeyTap: ' "$root/$1.log" | sed -e 's/^D\/KeyTap: //' \
+        -e 's/\(source=0x2002 buttons=0 .id=0 tool=1\) [0-9]*,[0-9]*/\1 at the pointer/' |
+        grep -v '^size \|^done$' || true
+}
+
+# same NAME WANT: the app of run NAME logged exactly WANT.
+same() {
+    if [ "$(got "$1")" != "$2" ]; then
+        echo "FAIL: $1: the app saw:" >&2
+        got "$1" >&2
+        echo "wanted:" >&2
+        echo "$2" >&2
+        exit 1
+    fi
+}
+
+# stored NAME LINE: run NAME's permissions.toml has LINE.
+stored() {
+    grep -qxF "$2" "$root/$1/prefix/data/system/permissions.toml" || {
+        echo "FAIL: $1: permissions.toml has no line $2:" >&2
+        cat "$root/$1/prefix/data/system/permissions.toml" >&2
+        exit 1
+    }
+}
+
+# An Xbox 360 pad as xpad reports it (sticks, and the D-pad as a hat); its FIFO stays open
+# here so the app never sees its end.
+cat > "$dev/event0.caps" << 'CAPS'
+name Microsoft X-Box 360 pad
+uniq
+id 3 45e 28e 114
+key 130 131 133 134 136 137 13a 13b 13c 13d 13e
+abs 0 -32768 32767 16 128 0
+abs 1 -32768 32767 16 128 0
+abs 3 -32768 32767 16 128 0
+abs 4 -32768 32767 16 128 0
+abs 10 -1 1 0 0 0
+abs 11 -1 1 0 0 0
+CAPS
+mkfifo "$dev/event0"
+exec 3<> "$dev/event0"
+# pad.py <axis> <value>...: axis events (evdev EV_ABS) and their SYN_REPORT.
+cat > "$root/pad.py" << PAD
+import struct, sys
+a = sys.argv[1:]
+with open("$dev/event0", "wb") as f:
+    for i in range(0, len(a), 2):
+        f.write(struct.pack("qqHHi", 0, 0, 3, int(a[i], 0), int(a[i + 1])))
+    f.write(struct.pack("qqHHi", 0, 0, 0, 0, 0))
+PAD
+pad="run python3 -I $root/pad.py"
+ABS_X=0 ABS_Y=1 ABS_RX=3 ABS_HAT0X=0x10 ABS_HAT0Y=0x11
+
+t='source=0x1002 buttons=0'
+
+# 1. A stored layout: the joystick at (210,430) with a radius of 105 px (a quarter of the
+# content's shorter side), on W, A, S, D and the left stick; E at (105,645); the hat's up at
+# (210,215).
+cat > "$root/stick.steps" << STEPS
+wait-log "^D/KeyTap: size 420x860$" 30000
+wait-log "^I/droiduin: game controller 1: "
+wait 300
+keydown w
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 210,325.$"
+keydown d
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 284,356.$"
+keyup w
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 315,430.$"
+key e
+wait-log "^D/KeyTap: touch POINTER_UP index=1 "
+keyup d
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 315,430.$"
+hold s 1500
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,535.$"
+$pad $ABS_X 20000
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 274,430.$"
+$pad $ABS_Y -10000
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 274,398.$"
+$pad $ABS_RX 32767
+wait-log "^D/KeyTap: joystick X=0.00 Y=0.00 Z=1.00 "
+$pad $ABS_X 100 $ABS_Y -100
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 274,398.$"
+$pad $ABS_RX 0
+wait 300
+$pad $ABS_HAT0Y -1
+wait-log "^D/KeyTap: touch DOWN index=0 $t .id=0 tool=1 210,215.$"
+$pad $ABS_HAT0Y 0
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,215.$"
+$pad $ABS_HAT0X -1
+wait-log "^D/KeyTap: joystick X=0.00 Y=0.00 Z=0.00 HAT=-1,0$"
+$pad $ABS_HAT0X 0
+wait 300
+key q
+wait-exit 30000
+STEPS
+prefix stick "$app\nkey_mapping = \"true\"\nkey_layout = \"21:43 E@0.25,0.75 DPAD_UP@0.5,0.25 STICK:W,A,S,D,PAD_LEFT@0.5,0.5,0.25\"\n"
+run stick
+same stick "touch DOWN index=0 $t [id=0 tool=1 210,430]
+touch MOVE index=0 $t [id=0 tool=1 210,325]
+touch MOVE index=0 $t [id=0 tool=1 284,356]
+touch MOVE index=0 $t [id=0 tool=1 315,430]
+touch POINTER_DOWN index=1 $t [id=0 tool=1 315,430] [id=1 tool=1 105,645]
+touch POINTER_UP index=1 $t [id=0 tool=1 315,430] [id=1 tool=1 105,645]
+touch UP index=0 $t [id=0 tool=1 315,430]
+touch DOWN index=0 $t [id=0 tool=1 210,430]
+touch MOVE index=0 $t [id=0 tool=1 210,535]
+touch UP index=0 $t [id=0 tool=1 210,535]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch DOWN index=0 $t [id=0 tool=1 210,430]
+touch MOVE index=0 $t [id=0 tool=1 274,430]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch MOVE index=0 $t [id=0 tool=1 274,398]
+joystick X=0.00 Y=0.00 Z=1.00 HAT=0,0
+joystick X=0.00 Y=0.00 Z=1.00 HAT=0,0
+touch UP index=0 $t [id=0 tool=1 274,398]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch DOWN index=0 $t [id=0 tool=1 210,215]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch UP index=0 $t [id=0 tool=1 210,215]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+joystick X=0.00 Y=0.00 Z=0.00 HAT=-1,0
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+key down KEYCODE_Q repeat=0
+key up KEYCODE_Q"
+
+# 2. The editor, from the menu (its button at (300,20); Edit key mapping… at (200,685),
+# Rotate at (200,726)). Content y is the output's less the 40 px bar: the Joystick button
+# is at (356,106) and Mouse look at (356,142); the new joystick is at (105,685) with a ring
+# 50 px out, and mouse-look's anchor at (294,427) with its + at (324,467).
+cat > "$root/editor.steps" << STEPS
+wait-log "^D/KeyTap: size 420x860$" 30000
+wait-log "^I/droiduin: game controller 1: "
+wait 300
+click 300 20
+wait-log "size menu open"
+wait 300
+click 200 685
+wait-log "key mapping editor open$"
+wait 300
+click 356 106
+drag 105 685 210 470
+drag 260 470 315 470
+key Up
+key Left
+key Down
+key Right
+click 210 470
+$pad $ABS_RX 32767
+$pad $ABS_RX 0
+click 356 142
+key l
+click 294 427
+click 324 467
+click 105 250
+click 105 250
+wait 300
+screenshot $root/editor.png
+key Escape
+wait-log "key mapping saved: 21:43 MOUSE_LEFT@0.25,0.2442 STICK:DPAD_UP,DPAD_LEFT,DPAD_DOWN,DPAD_RIGHT,PAD_RIGHT@0.5,0.5,0.25 LOOK:L,1.1@0.7,0.45,0.25$"
+wait-log "^I/droiduin: window 0: lock Ratio.Ratio . w: 21, h: 43 .. .key mapping.$"
+wait 300
+click 300 20
+wait-log "size menu open"
+wait 300
+screenshot $root/menu.png
+click 200 726
+wait 300
+key Up
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,325.$"
+$pad $ABS_RX 32767
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 315,430.$"
+$pad $ABS_RX 0
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 315,430.$"
+key q
+wait-exit 30000
+STEPS
+prefix editor ''
+run editor
+# Nothing of the editing reached the app: only the saved joystick's finger, then Q.
+same editor "touch DOWN index=0 $t [id=0 tool=1 210,430]
+touch MOVE index=0 $t [id=0 tool=1 210,325]
+touch UP index=0 $t [id=0 tool=1 210,325]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch DOWN index=0 $t [id=0 tool=1 210,430]
+touch MOVE index=0 $t [id=0 tool=1 315,430]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch UP index=0 $t [id=0 tool=1 315,430]
+key down KEYCODE_Q repeat=0
+key up KEYCODE_Q"
+stored editor 'key_mapping = "true"'
+stored editor 'key_layout = "21:43 MOUSE_LEFT@0.25,0.2442 STICK:DPAD_UP,DPAD_LEFT,DPAD_DOWN,DPAD_RIGHT,PAD_RIGHT@0.5,0.5,0.25 LOOK:L,1.1@0.7,0.45,0.25"'
+if grep -q 'size menu Rotate\|(rotate)' "$root/editor.log"; then
+    echo "FAIL: editor: Rotate turned a window its key mapping locks:" >&2
+    grep '^I/droiduin: window' "$root/editor.log" >&2
+    exit 1
+fi
+exec 3>&-
+
+# 3. Mouse-look, in a headless KWin.
+if ! command -v kwin_wayland > /dev/null || ! command -v qdbus6 > /dev/null; then
+    echo "ok: keystick (the joystick by keys and by a controller's stick, the hat as keys, the editor's joystick and mouse-look; mouse-look itself skipped: no kwin_wayland or qdbus6)"
+    exit 0
+fi
+# KWin's virtual output takes shm buffers.
+export DROIDUIN_RENDERER=raster DROIDUIN_CAPTION=off
+k=$PWD/$root/kwin
+mkdir -p "$k/home" "$k/config" "$k/data" "$k/cache" "$k/state"
+rt=/run/user/$(id -u)/droiduin-ks.$$
+mkdir -m 700 "$rt"
+bus_out=$(dbus-daemon --config-file=tests/hub/bus.conf --print-address=1 --print-pid=1 --fork)
+bus=$(echo "$bus_out" | sed -n 1p)
+buspid=$(echo "$bus_out" | sed -n 2p)
+kpid=""
+ipid=""
+apid=""
+cleanup() {
+    exec 4>&- 2> /dev/null || true
+    for p in $apid $ipid $kpid; do kill "$p" 2> /dev/null || true; done
+    for p in $apid $ipid $kpid; do wait "$p" 2> /dev/null || true; done
+    kill "$buspid" 2> /dev/null || true
+    rm -rf "$rt"
+}
+trap cleanup EXIT
+env -i PATH="$PATH" HOME="$k/home" XDG_CONFIG_HOME="$k/config" \
+    XDG_DATA_HOME="$k/data" XDG_CACHE_HOME="$k/cache" XDG_STATE_HOME="$k/state" \
+    XDG_RUNTIME_DIR="$rt" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent KWIN_COMPOSE=Q \
+    KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 \
+    timeout 600 kwin_wayland --virtual --no-lockscreen --no-global-shortcuts --socket wl \
+    --width 1280 --height 900 > "$k/kwin.log" 2>&1 &
+kpid=$!
+for _ in $(seq 100); do [ -S "$rt/wl" ] && break; sleep 0.1; done
+[ -S "$rt/wl" ] || { echo "FAIL: KWin did not start:" >&2; cat "$k/kwin.log" >&2; exit 1; }
+
+log=$root/look.log
+fail() {
+    echo "FAIL: look: $1; the app saw:" >&2
+    got look >&2
+    grep '^I/droiduin: window\|^E/' "$log" | tail -20 >&2
+    exit 1
+}
+# wait_for <file> <regex>: up to 60 s.
+wait_for() {
+    for _ in $(seq 600); do grep -q "$2" "$1" 2> /dev/null && return 0; sleep 0.1; done
+    fail "no line $2 in $1"
+}
+# wait_count <regex> <n>: until the app's log has <n> lines matching, up to 10 s.
+wait_count() {
+    for _ in $(seq 100); do [ "$(grep -c "$1" "$log" || true)" = "$2" ] && return 0; sleep 0.1; done
+    fail "wanted $2 lines of $1"
+}
+# The input device first, so the app's seat has a pointer and a keyboard from the start.
+mkfifo "$k/input"
+target/debug/kwin-input "$rt/wl" < "$k/input" > "$k/input.log" 2>&1 &
+ipid=$!
+exec 4> "$k/input"
+wait_for "$k/input.log" '^ready$'
+send() { printf '%s\n' "$@" >&4; }
+# key <evdev code>: a press and release.
+key() { send "key $1 1" "key $1 0" "wait 50"; }
+KEY_ESC=1 KEY_Q=16 KEY_E=18 KEY_LEFTCTRL=29 KEY_GRAVE=41 KEY_LEFTSHIFT=42
+BTN_LEFT=272 BTN_RIGHT=273
+# kwin <name> <script>: runs a KWin script on the app's window (`w`).
+kwin() {
+    printf 'for (const w of workspace.windowList()) if (w.normalWindow) { %s }\n' "$2" \
+        > "$k/$1.js"
+    qdbus6 --bus "$bus" org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript \
+        "$k/$1.js" "$1" > /dev/null
+    qdbus6 --bus "$bus" org.kde.KWin /Scripting org.kde.kwin.Scripting.start > /dev/null
+}
+
+# A square layout: mouse-look anchored on the center, twice the mouse's travel, with a
+# quarter of the side as its reach; the left button and E are fingers.
+prefix look "$app\nkey_mapping = \"true\"\nkey_layout = \"1:1 MOUSE_LEFT@0.25,0.75 E@0.75,0.75 LOOK:GRAVE,2@0.5,0.5,0.25\"\n"
+XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY=wl DBUS_SESSION_BUS_ADDRESS="$bus" \
+    DROIDUIN_ROOT="$root/look/prefix" timeout 300 target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.density=1 "$apk" > "$log" 2>&1 &
+apid=$!
+wait_for "$log" '^D/KeyTap: size '
+size=$(sed -n 's/^D\/KeyTap: size \([0-9]*\)x\([0-9]*\)$/\1 \2/p' "$log" | tail -1)
+w=${size% *}
+[ "$w" = "${size#* }" ] && [ $((w % 8)) = 0 ] || fail "the content is $size, not a square of whole eighths"
+# The anchor, the reach, and the fingers' points.
+c=$((w / 2)) r=$((w / 4)) q=$((w / 4)) tq=$((w * 3 / 4))
+# KWin centers the window on the 1280x900 output: the pointer goes onto it.
+send "abs 640 450" "wait 300"
+
+key $KEY_GRAVE
+wait_for "$log" '^I/droiduin: window 0: mouse look on$'
+# 10 right and 5 up, twice over.
+send "rel 10 -5"
+wait_for "$log" "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 $((c + 20)),$((c - 10)).$"
+# The left button is a finger at its point; the right one is bound to nothing.
+send "button $BTN_LEFT 1" "button $BTN_LEFT 0" "button $BTN_RIGHT 1" "button $BTN_RIGHT 0"
+wait_for "$log" '^D/KeyTap: touch POINTER_UP index=1 '
+key $KEY_E
+wait_count '^D/KeyTap: touch POINTER_UP index=1 ' 2
+# Out of reach (the reach less 10 px more to the right): from the anchor again.
+send "rel $(((r - 10) / 2)) 0"
+wait_for "$log" "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 $((c + r - 10)),$c.$"
+# A pause, and the next motion starts from the anchor too.
+send "wait 500" "rel 0 4"
+wait_for "$log" "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 $c,$((c + 8)).$"
+# The toggle key again: the finger lifts, and the mouse is a mouse.
+key $KEY_GRAVE
+wait_for "$log" '^I/droiduin: window 0: mouse look off$'
+send "rel 7 7" "wait 200" "button $BTN_LEFT 1" "button $BTN_LEFT 0"
+wait_for "$log" '^D/KeyTap: touch UP index=0 source=0x2002 '
+# Ctrl+Shift+Esc ends it; the Esc is not the app's (its modifiers are, as any are).
+key $KEY_GRAVE
+wait_count '^I/droiduin: window 0: mouse look on$' 2
+send "rel 5 0"
+wait_count "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 $((c + 10)),$c.$" 1
+send "key $KEY_LEFTCTRL 1" "key $KEY_LEFTSHIFT 1" "key $KEY_ESC 1" "key $KEY_ESC 0" \
+    "key $KEY_LEFTSHIFT 0" "key $KEY_LEFTCTRL 0"
+wait_count '^I/droiduin: window 0: mouse look off$' 2
+# The window losing the keyboard ends it.
+key $KEY_GRAVE
+wait_count '^I/droiduin: window 0: mouse look on$' 3
+send "rel 0 -5"
+wait_count "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 $c,$((c - 10)).$" 1
+kwin minimize 'w.minimized = true;'
+wait_count '^I/droiduin: window 0: mouse look off$' 3
+kwin restore 'w.minimized = false; workspace.activeWindow = w;'
+wait_for "$log" '^I/droiduin: window 0: visible$'
+# Back with the keyboard, it is not on again unasked.
+send "abs 640 450" "wait 300" "rel 3 3" "wait 300"
+key $KEY_Q
+wait_for "$log" '^D/KeyTap: done$'
+for _ in $(seq 100); do kill -0 "$apid" 2> /dev/null || break; sleep 0.1; done
+gaps look "$log"
+m="touch MOVE index=0 $t"
+same look "touch DOWN index=0 $t [id=0 tool=1 $c,$c]
+$m [id=0 tool=1 $((c + 20)),$((c - 10))]
+touch POINTER_DOWN index=1 $t [id=0 tool=1 $((c + 20)),$((c - 10))] [id=1 tool=1 $q,$tq]
+touch POINTER_UP index=1 $t [id=0 tool=1 $((c + 20)),$((c - 10))] [id=1 tool=1 $q,$tq]
+touch POINTER_DOWN index=1 $t [id=0 tool=1 $((c + 20)),$((c - 10))] [id=1 tool=1 $tq,$tq]
+touch POINTER_UP index=1 $t [id=0 tool=1 $((c + 20)),$((c - 10))] [id=1 tool=1 $tq,$tq]
+touch UP index=0 $t [id=0 tool=1 $((c + 20)),$((c - 10))]
+touch DOWN index=0 $t [id=0 tool=1 $c,$c]
+$m [id=0 tool=1 $((c + r - 10)),$c]
+touch UP index=0 $t [id=0 tool=1 $((c + r - 10)),$c]
+touch DOWN index=0 $t [id=0 tool=1 $c,$c]
+$m [id=0 tool=1 $c,$((c + 8))]
+touch UP index=0 $t [id=0 tool=1 $c,$((c + 8))]
+touch DOWN index=0 source=0x2002 buttons=0 [id=0 tool=1 at the pointer]
+touch UP index=0 source=0x2002 buttons=0 [id=0 tool=1 at the pointer]
+touch DOWN index=0 $t [id=0 tool=1 $c,$c]
+$m [id=0 tool=1 $((c + 10)),$c]
+key down KEYCODE_CTRL_LEFT repeat=0
+key down KEYCODE_SHIFT_LEFT repeat=0
+touch UP index=0 $t [id=0 tool=1 $((c + 10)),$c]
+key up KEYCODE_SHIFT_LEFT
+key up KEYCODE_CTRL_LEFT
+touch DOWN index=0 $t [id=0 tool=1 $c,$c]
+$m [id=0 tool=1 $c,$((c - 10))]
+touch UP index=0 $t [id=0 tool=1 $c,$((c - 10))]
+key down KEYCODE_Q repeat=0
+key up KEYCODE_Q"
+
+echo "ok: keystick (the joystick by keys, eight directions and a tap beside it, and by a controller's stick, at rest for the app; the hat as keys; the editor adds, moves, sizes and binds the joystick and mouse-look and a mouse button, Rotate off under the lock; mouse-look locks the pointer, drags from the anchor, starts over out of reach and after a pause, taps bound buttons and keys, and ends by its key, Ctrl+Shift+Esc and focus loss)"

@@ -52,7 +52,7 @@
 //! touch_input = "true"
 //! key_mapping = "true"
 //! key_hints = "true"
-//! key_layout = "9:16 A@0.25,0.8 SPACE@0.5,0.9"
+//! key_layout = "9:16 A@0.25,0.8 SPACE@0.5,0.9 STICK:W,A,S,D@0.2,0.75,0.12"
 //! max_heap = "2048"
 //! full_logs_until = "1800000000"
 //! open_links = "false"
@@ -633,7 +633,7 @@ impl Permissions {
     /// and its window keeps the layout's ratio.
     pub fn key_mapping(&self, package: &str) -> Option<&KeyLayout> {
         let app = self.apps.get(package).filter(|a| a.key_mapping)?;
-        app.key_layout.as_ref().filter(|l| !l.taps.is_empty())
+        app.key_layout.as_ref().filter(|l| !l.is_empty())
     }
 
     /// Whether `package`'s bound keys show over it while it runs.

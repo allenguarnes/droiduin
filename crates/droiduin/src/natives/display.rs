@@ -24,7 +24,8 @@
 //! the app's status bar color (and re-reads the night mode), and `nBackKeys` says which shortcuts work as Back (the Hub's switches).
 //! `nTouchInput` says whether the app's primary mouse button is a finger (its Touch input switch).
 //! Key mapping (`display::keymap`): `nKeyTap` says whether a key going down is a finger at a
-//! point instead, `onKeyEditing` that the key mapping editor opened or closed over a window,
+//! point instead, or the mapping's own (the joystick's, mouse-look's toggle: `nKeyUp` then
+//! brings its release), `nPadSticks` gives it a game controller's sticks, `onKeyEditing` that the key mapping editor opened or closed over a window,
 //! and `nSyncKeyMapping` has the windows follow the app's key mapping settings after a change.
 //! `nSetPointerCapture` asks for pointer capture, granted or lost through
 //! `onPointerCapture`. `nKeyboardLayouts` reads the keyboard's layouts and the active one (any thread);
@@ -539,6 +540,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nBackKeys", "()I", back_keys as *mut c_void),
             native("nTouchInput", "()Z", touch_input as *mut c_void),
             native("nKeyTap", "(II[F)I", key_tap as *mut c_void),
+            native("nKeyUp", "(I)V", key_up as *mut c_void),
+            native("nPadSticks", "(IFFFFFF)I", pad_sticks as *mut c_void),
             native("nSyncKeyMapping", "()V", sync_key_mapping as *mut c_void),
             native(
                 "nKeyboardLayouts",
@@ -1147,8 +1150,9 @@ extern "system" fn touch_input(_: JNIEnv, _: JClass) -> jboolean {
 }
 
 /// `nKeyTap(window, keyCode, at)`: what key or game controller button `keyCode` going down
-/// for window `window` is (`Display::key_tap`): -2 a key for the app, -1 the key mapping
-/// editor's, else the toplevel it touches, at the content px written to `at`.
+/// for window `window` is (`Display::key_tap`): -3 the key mapping's own, whose release is
+/// to come through `nKeyUp`, -2 a key for the app, -1 the key mapping editor's, else the
+/// toplevel it touches, at the content px written to `at`.
 extern "system" fn key_tap(
     env: JNIEnv,
     _: JClass,
@@ -1161,9 +1165,37 @@ extern "system" fn key_tap(
             Ok(()) => window as jint,
             Err(_) => -2,
         },
+        Some(KeyTap::Held) => -3,
         Some(KeyTap::Taken) => -1,
         Some(KeyTap::Key) | None => -2,
     }
+}
+
+/// `nKeyUp(keyCode)`: a key `nKeyTap` answered -3 for went up (`Display::key_up`).
+extern "system" fn key_up(_: JNIEnv, _: JClass, key: jint) {
+    with_display(|d| {
+        d.key_up(key);
+        Ok(())
+    });
+}
+
+/// `nPadSticks(window, lx, ly, rx, ry, hx, hy)`: a game controller's sticks and D-pad hat as
+/// they are now, for the key mapping of focused window `window` (`Display::pad_sticks`).
+/// Returns which are not the app's: bit 0 the left stick, 1 the right, 2 the hat.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn pad_sticks(
+    _: JNIEnv,
+    _: JClass,
+    window: jint,
+    lx: f32,
+    ly: f32,
+    rx: f32,
+    ry: f32,
+    hx: f32,
+    hy: f32,
+) -> jint {
+    with_display(|d| Ok(d.pad_sticks(window as u32, [lx, ly, rx, ry, hx, hy])))
+        .map_or(0, jint::from)
 }
 
 /// The app's key mapping settings changed outside the display: its windows follow them.

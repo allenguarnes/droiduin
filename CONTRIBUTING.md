@@ -19,7 +19,7 @@ Start from the [build requirements](docs/building.md#requirements). For developm
 | `cargo-deny` (`cargo install cargo-deny`) | the license check in `tests/gate.sh` |
 | the `aarch64-unknown-linux-gnu` Rust target (`rustup target add aarch64-unknown-linux-gnu`) | the gate's ARM64 build check, `tests/aarch64.sh` (see below) |
 | **weston** (optional) | the floating-window checks in `tests/framework/windows.sh`, `prompt.sh`, `caption.sh` and `gl.sh` |
-| **kwin_wayland** (optional, KDE Plasma) | `tests/framework/parent-windows.sh` (system dialogs and other apps' activities open as modal children of the app's window) and `tests/framework/pointer-capture.sh` (pointer lock and relative motion, which cage lacks) |
+| **kwin_wayland** (optional, KDE Plasma) | `tests/framework/parent-windows.sh` (system dialogs and other apps' activities open as modal children of the app's window) and `tests/framework/pointer-capture.sh` and the mouse-look part of `keystick.sh` (pointer lock and relative motion, which cage lacks) |
 | `libclang` | only for regenerating the CEF bindings with `tools/cefgen` |
 
 Tests whose optional tool is missing are skipped.
