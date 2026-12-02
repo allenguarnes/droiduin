@@ -1,0 +1,29 @@
+Droiduin, release tarball for x86_64 Linux
+==========================================
+
+This is Droiduin's /usr tree, for distributions without a Droiduin package. It needs glibc
+2.39 or newer, a Wayland desktop, and these libraries from your distribution: PipeWire
+(libpipewire-0.3), Wayland (libwayland-client, libwayland-egl), xkbcommon, fontconfig,
+FreeType, zlib, EGL and OpenGL ES (Mesa or your GPU driver), and optionally Vulkan, FFmpeg 6.1
+or newer (libavcodec 60-63), libpulse and libfdk-aac. Java is included.
+
+Install into /usr/local:
+
+    sudo tar -xf droiduin-*-x86_64-linux.tar.zst -C /usr/local --strip-components 2
+
+Then run `droiduin doctor`, and open Droiduin Hub from your app menu.
+
+Uninstall (your apps and their data stay in ~/.droiduin):
+
+    sudo rm -rf /usr/local/lib/droiduin /usr/local/bin/droiduin /usr/local/bin/droiduin-hub \
+        /usr/local/share/applications/droiduin-hub.desktop \
+        /usr/local/share/icons/hicolor/scalable/apps/droiduin-hub.svg \
+        /usr/local/share/mime/packages/droiduin.xml /usr/local/share/doc/droiduin
+
+It also runs from any other directory: unpack it there and run usr/bin/droiduin or
+usr/bin/droiduin-hub (the app menu entry needs droiduin-hub on PATH).
+
+The app sandbox needs unprivileged user namespaces. Where AppArmor restricts them (Ubuntu
+24.04 and newer), the .deb package installs a profile that allows them for Droiduin; with the
+tarball, apps run unsandboxed there (`droiduin doctor` says so) unless you add a profile like
+the one in the Droiduin source tree's packaging/apparmor-droiduin with your paths.

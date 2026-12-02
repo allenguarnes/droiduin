@@ -126,6 +126,7 @@ framework/android-common/  AOSP's frameworks/ex/common classes, compiled into bo
 framework/fonts/    fetch of the bundled fonts (those AOSP's fonts.xml names) and the hyphenation patterns
 framework/aot-base.classlist  the classes in the shared startup archive (regenerate with tests/bench/aot-base-classes.sh)
 bridge/            the arm64 bridge (ARM translation, experimental; not part of the normal build): the out-of-Soong build of Berberis' arm64 -> x86_64 runtime for a glibc host from pinned sources (build.sh, patches/, tools/), our glibc host layer, JNI entry library and the proxies that route guest NDK libraries to Droiduin's NDK shim (glibc_host/, glibc_host/proxy_ndk/), and the component packaging (package.sh: the archive the Hub's Components page installs, with a SHA256SUMS list it checks)
+packaging/          the release packages (.deb, Arch package, tarball, with a bundled Java runtime) and their container smoke test; see Releases
 tools/wl-inject/    test tool: drives an app inside a headless cage with real Wayland input (plus `kwin-input`, fake input for headless KWin when a test needs protocols cage lacks)
 tools/cefgen/       generates the CEF C API bindings
 tools/glgen/        generates the JNI side of android.opengl.GLES* from AOSP's GLES classes
@@ -242,6 +243,7 @@ Apps run sandboxed in tests too: a path an app reads or writes outside the prefi
 | Variable | Effect |
 |---|---|
 | `DROIDUIN_ROOT` | prefix directory (default `~/.droiduin`) |
+| `DROIDUIN_JAVA_HOME` | the Java runtime apps run on, over a package's bundled one (`/usr/lib/droiduin/jre`), `JAVA_HOME` and `java` on `PATH` |
 | `DROIDUIN_VERBOSE=1` | full logs: Droiduin's own diagnostic lines, and every line in `run --log` files (what `run --verbose` sets for the app, the framework and the WebView helper). End-to-end tests that check those lines export it |
 | `DROIDUIN_HOST=none` | ignore the host desktop's settings (theme, fonts, accent), and reach no desktop notifications, media controls or location unless the variables below name a bus |
 | `DROIDUIN_NOTIFICATIONS_BUS`, `DROIDUIN_MPRIS_BUS`, `DROIDUIN_GEOCLUE_BUS` = `<address>` | the bus for notifications, media controls (MPRIS) and location (GeoClue) instead of the desktop's (tests: a private bus with a fake service) |
@@ -277,6 +279,16 @@ Pass these to `droiduin run` as `-J-D<property>=1` (or the value shown).
 | `droiduin.dump_frame` | `<dir>` (an absolute path): dump frames to that directory, to see what an app draws. The next frame each window draws 10 s after the app's first frame (`droiduin.dump_frame_delay=<seconds>` changes that), and the next after each time you create a file named `dump-now` there, goes to `<dir>/frame-<n>/`: per window, `list-<id>.skp` (the frame as a Skia picture, with every layer drawn in place and the bitmaps embedded as PNG; open it in [Skia's debugger](https://debugger.skia.org)), `list-<id>.png` (that picture rendered) and `list-<id>.txt` (the frame's render nodes with their bounds, alpha, overlapping rendering, clips, elevation, layer and render effect). A window draws only when something changes, so hover or scroll it after a trigger. Off by default; the dump holds only what the window draws |
 | `droiduin.native_stats` | `<seconds>`: every that many seconds, log one `I/droiduin: native memory:` line saying who holds the app's native memory: resident anonymous, file and shared memory; glibc malloc's arenas and mmapped blocks, split into in use and free but kept (`mallinfo2`); the bytes in use split into the app's own native code, bitmap pixels, Skia's caches, the JVM's own malloc and the rest (Droiduin's other natives, drivers, host libraries); the JVM's committed memory; anonymous memory outside malloc; the GPU cache and the WebView frame buffers. The app's native code is counted by allocator wrappers its libraries bind to when the property is set at startup (about 10 ns per malloc and free; nothing when off). It is an estimate: memory glibc allocates for the app (`asprintf`, `getline`) and the app then frees is subtracted without having been counted. The JVM figures need `-J-XX:NativeMemoryTracking=summary` too, and show `?` in a run that records the app's AOT cache (JDK 25 crashes reporting them then; that happens after changing `-J-XX:` flags or the framework): run the app once more with the same flags. Code: `crates/droiduin/src/natives/native_stats.rs`, `droiduin.runtime.NativeStats` |
 | `droiduin.native_stats_trim` | `1`, with `droiduin.native_stats`: after each line, run a garbage collection, then `malloc_trim(0)`, and log what each gave back (dead bitmaps' pixels; freed memory glibc kept resident). It changes the app's memory behavior: use it to tell live memory from garbage and from retained free memory |
+
+## Releases
+
+Release packages are built by [`packaging/`](packaging/): `packaging/build.sh` builds everything once in an `ubuntu:24.04` container (glibc 2.39, the oldest supported base) after `packaging/deps.sh` installed the pinned toolchains (`packaging/versions.sh`), stages Droiduin under `/usr/lib/droiduin` with a jlink'd Temurin runtime (`packaging/jre-modules`), and writes the `.deb`, the Arch package, the tarball and `SHA256SUMS` to `target/pkg/out`. Their dependencies come from `packaging/deps`; packaging fails when a binary links a library missing there, or needs a newer glibc than 2.39.
+
+- `packaging/container.sh` runs the same build on your machine in podman or docker.
+- `packaging/smoke.sh` installs each package in a clean Ubuntu 24.04, Debian 13 and Arch container, runs `droiduin doctor` and a small F-Droid app to its first frame under a headless cage, and checks updating over an older package and that uninstalling keeps `~/.droiduin`. It is not part of `tests/gate.sh` (it downloads distribution packages and takes several minutes): run it before a release.
+- Pushing a `v*` tag, or running the **Release** workflow by hand (`.github/workflows/release.yml`), builds the packages on GitHub Actions and uploads them to a **draft** release, published by hand after checking it.
+
+A packaged `droiduin` finds its own files beside its binary (`prefix::system_install`: the `packaged` marker above `bin/`) and keeps only the user's state in the prefix, which the first command that uses it sets up (`setup::ensure_set_up`; `droiduin setup` for a source install).
 
 ## Submitting changes
 

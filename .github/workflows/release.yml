@@ -1,0 +1,76 @@
+# Builds the release packages (packaging/build.sh, in ubuntu:24.04 for its glibc 2.39
+# baseline) and uploads them with SHA256SUMS to a draft GitHub Release, which a maintainer
+# checks and publishes. Runs on a v* tag push, or by hand (the draft is then named after
+# packaging/versions.sh's version, on the commit it ran for).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    container: docker.io/library/ubuntu:24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write # the draft release
+      id-token: write # artifact attestation
+      attestations: write
+    steps:
+      - name: Tools of the steps below
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            ca-certificates git gh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Cache downloads and crates
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /var/cache/droiduin-pkg
+            /opt/droiduin-build/cargo/registry
+            target/aosp
+          key: release-${{ hashFiles('packaging/versions.sh', 'Cargo.lock') }}
+          restore-keys: release-
+      - name: Build dependencies
+        run: sh packaging/deps.sh
+      - name: Build and package
+        run: sh packaging/build.sh
+      # Provenance only for a public repository (attestations of a private one need a plan
+      # that has them).
+      - name: Attest the packages
+        if: github.event.repository.visibility == 'public'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            target/pkg/out/*.deb
+            target/pkg/out/*.pkg.tar.zst
+            target/pkg/out/*-linux.tar.zst
+      - name: Upload to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          . packaging/versions.sh
+          case "$GITHUB_REF" in
+            refs/tags/v*) tag=${GITHUB_REF#refs/tags/} ;;
+            *) tag=v$DROIDUIN_VERSION ;;
+          esac
+          if gh release view "$tag" > /dev/null 2>&1; then
+            [ "$(gh release view "$tag" --json isDraft -q .isDraft)" = true ] ||
+              { echo "$tag is already published: not replacing its files" >&2; exit 1; }
+            gh release upload "$tag" --clobber target/pkg/out/*
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Droiduin $DROIDUIN_VERSION" \
+              --notes "Draft built from $GITHUB_SHA. Install instructions: README.md, Install." \
+              target/pkg/out/*
+          fi
