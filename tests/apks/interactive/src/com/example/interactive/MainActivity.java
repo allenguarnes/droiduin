@@ -67,6 +67,8 @@ import android.widget.TextView;
  * logged at start and on each {@code ACTION_INPUT_METHOD_CHANGED} and
  * {@code selected_input_method_subtype} change (tag {@code Layouts}, see {@link #logLayouts}).
  * With {@code interactive.enter}, text fields check what Enter does ({@link EnterFields}).
+ * With {@code interactive.multitouch}, two-finger touch frames are fed to the display bridge
+ * and the batched touch events logged ({@link MultiTouch}).
  * With {@code interactive.events}, each touch and generic motion event the Activity gets is
  * logged with its action, source, tool type and button state (tag {@code Events}).
  * Stops and restarts are logged (tag {@code Life}).
@@ -177,6 +179,9 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("interactive.transformed") != null) {
             showTransformed();
+        }
+        if (System.getProperty("interactive.multitouch") != null) {
+            MultiTouch.start(this);
         }
         if (System.getProperty("interactive.fullscreen") != null) {
             startActivity(new android.content.Intent(this, FullscreenVideo.class));
@@ -401,6 +406,9 @@ public class MainActivity extends Activity {
             Log.d("Size", "touch " + Math.round(e.getX()) + "," + Math.round(e.getY()));
         }
         logEvent("touch", e);
+        if (System.getProperty("interactive.multitouch") != null) {
+            MultiTouch.log(e);
+        }
         return super.dispatchTouchEvent(e);
     }
 

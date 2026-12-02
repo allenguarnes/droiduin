@@ -86,7 +86,13 @@ import droiduin.view.ViewRoot;
  *       is dispatched as it arrives: games sum the deltas of every event, and few read a
  *       batch's history. A gesture held when capture begins or ends is cancelled.
  *   <li>Touch: multi-pointer DOWN, POINTER_DOWN, MOVE, POINTER_UP, UP and CANCEL from
- *       {@code SOURCE_TOUCHSCREEN}; Android pointer ids are the lowest free ones.
+ *       {@code SOURCE_TOUCHSCREEN}; Android pointer ids are the lowest free ones. As Android's
+ *       touch input mapper sends one MOVE per sync carrying every pointer, the motions of one
+ *       Wayland touch frame are one sample: the toolkit replays a frame's events back to back
+ *       but drops the frame event itself, and they share the frame's time, so the motions
+ *       with the same time are one sample. Samples go into the frame's motion batch like
+ *       pointer motions; for a window that asked for unbatched input each sample is
+ *       dispatched once its frame is complete (after this round of display events).
  * </ul>
  *
  * <p>Keys are the seat's, not a window's: {@link Keyboard}.
@@ -158,6 +164,10 @@ final class Input {
     private final float[] mTouchY = new float[MAX_POINTERS];
     private int mTouchCount;
     private long mTouchDownTime;
+    /** Touch points moved at {@link #mTouchMoveTime}: a sample not yet in {@link #mBatch}. */
+    private boolean mTouchMoved;
+    private long mTouchMoveTime;
+    private ViewRoot mTouchRoot;
 
     Input() {
         for (int i = 0; i < MAX_POINTERS; i++) {
@@ -176,6 +186,8 @@ final class Input {
             mBatch = null;
             mBatchRoot = null;
         }
+        mTouchMoved = false;
+        mTouchRoot = null;
         unpostFlush();
         Keyboard.reset(this);
         mButtons = 0;
@@ -390,6 +402,9 @@ final class Input {
         if (hover && mTouchMode) {
             return;
         }
+        if (mTouchMoved || mBatch != null && mBatch.getSource() != InputDevice.SOURCE_MOUSE) {
+            flushMotion(); // a touch batch; before mProps/mCoords hold this motion
+        }
         if (hover) {
             mHovering = true;
             fillMouse(x, y, 0f);
@@ -421,12 +436,18 @@ final class Input {
         if (mFlushPosted) {
             mFlushPosted = false;
             Frames.current().remove(Frames.CALLBACK_INPUT, mFlushBatch, null);
+            mHandler.removeCallbacks(mFlushBatch);
         }
     }
 
-    /** Dispatches the motion batch, if one is waiting. */
+    /** Dispatches the motion batch, with a waiting touch sample, if one is waiting. */
     void flushMotion() {
         unpostFlush();
+        commitTouchMove();
+        dispatchBatch();
+    }
+
+    private void dispatchBatch() {
         final MotionEvent ev = mBatch;
         if (ev == null) {
             return;
@@ -784,8 +805,15 @@ final class Input {
 
     // ---- touch ----
 
-    /** {@code kind} 3 (cancel) has no {@code time}: it takes its own. */
+    /**
+     * {@code kind}: 0 down, 1 motion, 2 up, 3 cancel (all points; no {@code time}: it takes
+     * its own).
+     */
     void touch(ViewRoot root, int kind, int id, float x, float y, long time) {
+        if (kind == 1 && root != null) {
+            touchMove(root, id, x, y, time);
+            return;
+        }
         flushMotion();
         if (root == null) {
             return;
@@ -820,9 +848,7 @@ final class Input {
         mTouchX[index] = x;
         mTouchY[index] = y;
         final int action;
-        if (kind == 1) {
-            action = MotionEvent.ACTION_MOVE;
-        } else if (kind == 0) {
+        if (kind == 0) {
             if (mTouchCount == 1) {
                 mTouchDownTime = mEventTime;
                 action = MotionEvent.ACTION_DOWN;
@@ -845,6 +871,66 @@ final class Input {
                 mTouchY[i] = mTouchY[i + 1];
             }
         }
+    }
+
+    /** A touch point moved: part of the sample at {@code time} (class comment). */
+    private void touchMove(ViewRoot root, int id, float x, float y, long time) {
+        int index = mTouchCount - 1;
+        while (index >= 0 && mTouchIds[index] != id) {
+            index--;
+        }
+        if (index < 0) {
+            return;
+        }
+        final boolean unbuffered = root.unbufferedDispatch(InputDevice.SOURCE_TOUCHSCREEN);
+        if (mTouchMoved && (time != mTouchMoveTime || root != mTouchRoot)) {
+            commitTouchMove();
+            if (unbuffered) {
+                unpostFlush();
+                dispatchBatch();
+            }
+        }
+        mTouchX[index] = x;
+        mTouchY[index] = y;
+        if (!mTouchMoved) {
+            mTouchMoved = true;
+            mTouchMoveTime = time;
+            mTouchRoot = root;
+        }
+        if (!mFlushPosted) {
+            mFlushPosted = true;
+            if (unbuffered) {
+                // The frame's other motions come in this round of display events.
+                mHandler.post(mFlushBatch);
+            } else {
+                Frames.current().post(Frames.CALLBACK_INPUT, mFlushBatch, null, 0);
+            }
+        }
+    }
+
+    /**
+     * Adds the waiting touch sample to {@link #mBatch} (a MOVE with every point), first
+     * dispatching a batch it can't join, as Android's input consumer ends a batch at a sample
+     * from another source or window.
+     */
+    private void commitTouchMove() {
+        if (!mTouchMoved) {
+            return;
+        }
+        mTouchMoved = false;
+        final ViewRoot root = mTouchRoot;
+        mTouchRoot = null;
+        fillTouch();
+        if (mBatch != null && mBatchRoot == root
+                && mBatch.getSource() == InputDevice.SOURCE_TOUCHSCREEN) {
+            mBatch.addBatch(mTouchMoveTime, mCoords, mMetaState);
+            return;
+        }
+        dispatchBatch();
+        mBatch = MotionEvent.obtain(mTouchDownTime, mTouchMoveTime, MotionEvent.ACTION_MOVE,
+                mTouchCount, mProps, mCoords, mMetaState, 0, 1f, 1f, 0, 0,
+                InputDevice.SOURCE_TOUCHSCREEN, 0);
+        mBatchRoot = root;
     }
 
     /** The lowest Android pointer id not used by the first {@code count} points. */
