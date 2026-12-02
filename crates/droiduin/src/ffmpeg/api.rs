@@ -12,8 +12,9 @@ use std::{
 use libloading::Library;
 
 /// (libavcodec major, libavutil major, libavformat major) per supported release: FFmpeg 9,
-/// 8 and 7.
-const RELEASES: [(u32, u32, u32); 3] = [(63, 61, 63), (62, 60, 62), (61, 59, 61)];
+/// 8, 7 and 6.1 (Ubuntu 24.04's; 6.0 lacks `av_packet_side_data_new` and the parameters'
+/// coded side data, and fails to load).
+const RELEASES: [(u32, u32, u32); 4] = [(63, 61, 63), (62, 60, 62), (61, 59, 61), (60, 58, 60)];
 
 pub(crate) type Ptr = *mut c_void;
 
@@ -334,7 +335,7 @@ impl Api {
     }
 
     /// The pixel formats encoder `codec` (`AVCodec *`) takes; `None` when this release can't
-    /// say (FFmpeg 7.0).
+    /// say (FFmpeg 6.1 and 7.0).
     pub(crate) fn pixel_formats(&self, codec: Ptr) -> Option<&'static [c_int]> {
         /// `AV_CODEC_CONFIG_PIX_FORMAT`.
         const PIX_FORMAT: c_int = 0;

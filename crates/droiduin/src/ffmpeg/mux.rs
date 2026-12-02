@@ -294,13 +294,15 @@ impl Muxer {
             }
             layout::set::<c_int>(p, par::CODEC_TYPE, if video { 0 } else { 1 });
             layout::set::<c_int>(p, par::CODEC_ID, id);
-            layout::set::<i64>(p, par::BIT_RATE, f.bitrate.max(0));
+            layout::set::<i64>(p, par::bit_rate(api.major), f.bitrate.max(0));
             if video {
-                layout::set::<c_int>(p, par::WIDTH, f.width);
-                layout::set::<c_int>(p, par::HEIGHT, f.height);
+                layout::set::<c_int>(p, par::width(api.major), f.width);
+                layout::set::<c_int>(p, par::height(api.major), f.height);
             } else {
-                layout::set::<c_int>(p, par::SAMPLE_RATE, f.rate);
-                let l = p.byte_add(par::CH_LAYOUT).cast::<ChannelLayout>();
+                layout::set::<c_int>(p, par::sample_rate(api.major), f.rate);
+                let l = p
+                    .byte_add(par::ch_layout(api.major))
+                    .cast::<ChannelLayout>();
                 (api.av_channel_layout_default)(l, f.channels.max(1));
             }
             if !extra.is_empty() {
@@ -396,8 +398,8 @@ impl Muxer {
                 }
                 if t.video && self.rotation != 0 {
                     let sd = (api.av_packet_side_data_new)(
-                        sp.byte_add(par::CODED_SIDE_DATA).cast(),
-                        sp.byte_add(par::NB_CODED_SIDE_DATA).cast(),
+                        sp.byte_add(par::coded_side_data(api.major)).cast(),
+                        sp.byte_add(par::nb_coded_side_data(api.major)).cast(),
                         DISPLAY_MATRIX,
                         9 * 4,
                         0,
@@ -413,7 +415,10 @@ impl Muxer {
             }
             if let Some((lat, lon)) = self.location {
                 let iso = CString::new(iso6709(lat, lon)).map_err(|e| e.to_string())?;
-                let meta = self.ctx.byte_add(layout::format::METADATA).cast::<Ptr>();
+                let meta = self
+                    .ctx
+                    .byte_add(layout::format::metadata(api.major))
+                    .cast::<Ptr>();
                 (api.av_dict_set)(meta, c"location".as_ptr(), iso.as_ptr(), 0);
             }
             let ret = (api.av_opt_set)(
