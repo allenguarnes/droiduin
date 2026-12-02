@@ -1,0 +1,67 @@
+# Using Droiduin
+
+The command line, Droiduin Hub, where Droiduin keeps things, and its logs. The [README](../README.md#using-droiduin) has the essentials.
+
+## Command line
+
+```sh
+droiduin install SomeApp.apk          # translate the app and add it to your app menu
+droiduin install base.apk split_config.xxhdpi.apk   # an app delivered as split APKs
+droiduin install SomeApp.apkm         # a bundle (.apkm, .apks, .xapk)
+droiduin inspect SomeApp.apk          # what installing would do, installing nothing
+droiduin run com.example.someapp      # or open it from your app menu
+droiduin list                         # installed apps
+droiduin stop com.example.someapp     # end a running app, even one that hangs
+droiduin clear-data com.example.someapp
+droiduin uninstall com.example.someapp   # --keep-data keeps its data
+droiduin accounts                     # accounts apps added; accounts remove <type> <name>
+droiduin microg device-check          # prints on or off; device-check on|off sets it
+droiduin component build arm64-bridge # build the experimental ARM translation component
+droiduin doctor                       # check the installation; --fix repairs what it can
+```
+
+Run `droiduin` on its own to list every command and option.
+
+- **`install`** takes an APK, a base APK and its splits in any order, or a bundle. Flags that override a refusal, for this install only: `--as-unsigned`, `--replace-signers` and `--allow-missing-native` (see [Installing apps](features.md#installing-apps)).
+- **`inspect`** prints one `key value` line each: the package and version, its permissions, its native libraries per ABI and how they would run, a recognized [protection library](features.md#installing-apps), signature problems, and why the install would be refused, if it would.
+- **`run`** takes `--log` to write the app's output to its [log file](#logs) (as the app menu does) and `--verbose` for full logs. With an app already running, it raises its window.
+- **`doctor`** checks your system (Java, Wayland, FFmpeg, PipeWire, libpulse, the sandbox, the keyring), the installation, the Hub's components and your apps, and says what to do about each problem. `--fix` repairs what Droiduin can rebuild by itself (menu entries, stale caches, missing folders); it never deletes app data. `--json` prints the result as JSON.
+
+## Droiduin Hub
+
+Open **Droiduin Hub** from your app menu, or double-click an `.apk`, `.apkm`, `.apks` or `.xapk` file. Its pages:
+
+| Page | What it does |
+|---|---|
+| **Apps** | Installed apps as a list or grid, with sorting and filters; launch, force stop, and see whether each is launching, running or crashed (with the reason and its log). Apps running translated ARM code have an **ARM** badge. Each app's page has its architecture, permissions, network access, links, files it may open, pinned shortcuts, a protection library notice, and under **Advanced** its memory limit (512 MB by default, as Android gives apps that ask for a large heap), the answer new permission requests get, the location apps allowed privately see, and **Full logs**. |
+| **Monitor** | CPU, memory and threads per app and per process with a one-minute graph, and storage with **Clear cache**, for all apps or only running ones (measured only while the page is open). |
+| **Privacy** | What new permission requests get, the location apps allowed privately see, each permission and the apps that use it, the folders apps may share, the sandbox's status, and the default device identity. |
+| **Passwords & passkeys** | The autofill service and Credential Manager providers ([Password managers](features.md#password-managers)). |
+| **Networking** | Connection, VPN app, network access, block rules, DNS, proxies and the activity log ([Networking](features.md#networking)). |
+| **Links** | Which app opens links that several apps accept. |
+| **Appearance** | Android settings such as dark mode and font size. The Hub follows your dark mode and accent color, and tints its window with the accent unless you turn that off here. |
+| **Windows** | Default window sizes and size modes, the title bar and the Back shortcuts ([Windows](features.md#windows-and-title-bar)). |
+| **Speech** | Text-to-speech engine, voice, rate and pitch ([Text-to-speech](features.md#text-to-speech)). |
+| **Google Play services** | Your Google accounts and the Google device check, while microG is installed ([microG](features.md#google-play-services-microg)). |
+| **Developer** | Full logs for all apps, Background caching, and the experimental ARM translation switch. |
+| **Components** | Download, update and remove the WebView engine, Natural voices, microG and the ARM translation component. |
+| **Diagnostics** | What `droiduin doctor` finds, with a **Fix problems** button. |
+
+When you install an app, the Hub first shows what it is, its version, whether it updates an installed app, what its native code runs as (built for PCs, ARM translated, a mix, or none; for a bundle, the parts picked for your PC), its permissions, any signature warning and any protection library. It installs only once you confirm, and says up front when it can't.
+
+## Where Droiduin keeps things
+
+- **Your apps, their data, caches, components and logs:** `~/.droiduin`, created the first time you use Droiduin. A source install also lives there.
+- **Menu entries and icons:** `~/.local/share`.
+- **Droiduin itself**, from a package: `/usr/lib/droiduin` (the tarball: `/usr/local/lib/droiduin`), read-only.
+
+`DROIDUIN_ROOT` and `XDG_DATA_HOME` move the first two, for example to try Droiduin in a separate place.
+
+## Logs
+
+Each app's log is `~/.droiduin/log/<package>.log`; the two runs before the latest are in `.log.1` and `.log.2`. Nothing older than a week is kept, only you can read them, and they are deleted when you uninstall the app or clear its data.
+
+- **By default** the log keeps little, like Android's logcat: the app's warnings and errors, Droiduin's start and exit lines, and, when the app crashes or stops responding, the lines of every level that led up to it.
+- **Full logs** keep every line the app logs, plus Droiduin's own diagnostics (windows, input, frame timings, WebView page loads). Turn them on for one app (its Hub page, **Advanced**) or all apps (**Developer** page), or run `droiduin run --log --verbose <package>`. They turn themselves off after a day.
+- **Native crashes:** `<package>.crash.txt` is the Java VM's report of the app's last native crash (library and function, threads, registers and memory map). A later crash replaces it. The log names it on its `crash report:` line.
+- **Redaction:** passwords and sign-in tokens (authorization headers, cookies, Google and OAuth tokens, fields named like `password` or `token`) and the name part of email addresses are blanked out before anything is written to the log. The crash report isn't filtered. Read both before you share them.
