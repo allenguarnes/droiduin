@@ -89,7 +89,8 @@ import droiduin.view.ViewRoot;
  *       {@code SOURCE_TOUCHSCREEN}; Android pointer ids are the lowest free ones.
  * </ul>
  *
- * <p>Keys are the seat's, not a window's: {@link Keyboard}.
+ * <p>Keys are the seat's, not a window's: {@link Keyboard}. Game controllers' joystick motions
+ * come here for the focused window ({@link #joystick}).
  */
 final class Input {
     private static final int MAX_POINTERS = 10;
@@ -159,6 +160,9 @@ final class Input {
     private int mTouchCount;
     private long mTouchDownTime;
 
+    /** D-pad keys from unhandled joystick motions; made at the first one. */
+    private SyntheticJoystick mJoystick;
+
     Input() {
         for (int i = 0; i < MAX_POINTERS; i++) {
             mProps[i] = new MotionEvent.PointerProperties();
@@ -188,6 +192,37 @@ final class Input {
         mTouchCount = 0;
         mHandler.removeCallbacks(mWheelEnd);
         mWheelRoot = null;
+        if (mJoystick != null) {
+            mJoystick.cancel();
+        }
+    }
+
+    /**
+     * A game controller's joystick motion for the window ({@link Gamepads}), after the
+     * pointer motions queued before it: an unhandled one goes on as D-pad keys, a handled one
+     * releases those (AOSP's synthetic input stage).
+     */
+    void joystick(ViewRoot root, MotionEvent ev) {
+        flushMotion();
+        final boolean handled = root.dispatchGenericMotion(ev);
+        if (mJoystick == null) {
+            if (handled) {
+                return;
+            }
+            mJoystick = new SyntheticJoystick();
+        }
+        if (handled) {
+            mJoystick.cancel();
+        } else {
+            mJoystick.process(root, ev);
+        }
+    }
+
+    /** Releases the D-pad keys joystick motions hold (a game controller went away). */
+    void cancelJoystick() {
+        if (mJoystick != null) {
+            mJoystick.cancel();
+        }
     }
 
     /** Whether a button or a touch is held down on the window. */

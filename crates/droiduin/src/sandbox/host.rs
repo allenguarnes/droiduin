@@ -459,6 +459,24 @@ fn serve(listener: UnixListener, host: Arc<Host>) {
                 let _ = super::answer_fd(&stream, answer);
                 return;
             }
+            // Game controllers, opened here: the app never sees /dev/input
+            // (`crate::gamepad::node` opens nothing but game controllers).
+            let gamepad = match request.as_slice() {
+                [watch] if watch == "gamepad-watch" => Some(crate::gamepad::node::watch()),
+                [open, name] if open == "gamepad" => Some(
+                    crate::gamepad::node::open(name).map(|(fd, caps)| (fd, vec![caps.to_text()])),
+                ),
+                _ => None,
+            };
+            if let Some(answer) = gamepad {
+                if let Err(e) = &answer
+                    && crate::run::verbose()
+                {
+                    eprintln!("I/droiduin: game controller {request:?} not opened: {e}");
+                }
+                let _ = super::answer_fd_values(&stream, answer);
+                return;
+            }
             if let [establish, fields @ ..] = request.as_slice()
                 && establish == "vpn-establish"
             {

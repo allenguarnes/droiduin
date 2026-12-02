@@ -33,6 +33,9 @@ final class Bridge {
     /** The connection is up. */
     private static boolean sConnected;
 
+    /** The surface with keyboard focus, or null: game controllers' input goes there. */
+    private static Surface sFocused;
+
     /** Key repeat from the seat ({@code wl_keyboard.repeat_info}); rate 0 = no repeat. */
     static int sRepeatRate = 25;
     static int sRepeatDelayMs = 600;
@@ -126,6 +129,7 @@ final class Bridge {
     static void disconnect() {
         nDisconnect();
         sWindows = new Surface[0];
+        sFocused = null;
         sConnected = false;
     }
 
@@ -374,6 +378,9 @@ final class Bridge {
     /** Destroys a sub-window surface (and, natively, any still open on top of it). */
     static void destroy(int id) {
         if (window(id) != null) {
+            if (sWindows[id] == sFocused) {
+                sFocused = null;
+            }
             sWindows[id] = null;
             nDestroy(id);
         }
@@ -485,9 +492,23 @@ final class Bridge {
 
     private static void onFocus(int id, boolean focused) {
         Surface w = window(id);
+        if (focused) {
+            sFocused = w;
+        } else if (w == sFocused) {
+            sFocused = null;
+        }
         if (w != null) {
             w.onFocus(focused);
         }
+        if (focused && w != null) {
+            // Game controllers are read once a window can get their input.
+            Gamepads.start();
+        }
+    }
+
+    /** The surface with keyboard focus, or null. */
+    static Surface focused() {
+        return sFocused != null && sFocused.root() != null ? sFocused : null;
     }
 
     /** Window {@code id} got or lost pointer capture ({@link PointerCapture}). */
