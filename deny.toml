@@ -20,4 +20,13 @@ allow = [
 exceptions = [
     # MPL-2.0 (file-level copyleft), unmodified, reached only through GPUI's dirs-sys (hub).
     { crate = "option-ext", allow = ["MPL-2.0"] },
+    # The client code wayland-scanner generates from KDE's blur protocol (blur.xml,
+    # LGPL-2.1-or-later), which GPUI's Wayland backend uses (hub). The crate declares only MIT;
+    # packaging/third-party.sh ships the LGPL text and the source pointer with it.
+    { crate = "wayland-protocols-plasma", allow = ["LGPL-2.1-or-later"] },
 ]
+
+[[licenses.clarify]]
+crate = "wayland-protocols-plasma"
+expression = "MIT AND LGPL-2.1-or-later"
+license-files = []

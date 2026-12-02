@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-// Derived from AOSP core/java/android/window/SizeConfigurationBuckets.java @ android-15.0.0_r36
+// Derived from AOSP frameworks/base/core/java/android/window/SizeConfigurationBuckets.java @ android-15.0.0_r36
 
 package droiduin.app;
 

@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Derived from AOSP core/java/android/content/res/GradientColor.java and
+// Derived from AOSP frameworks/base/core/java/android/content/res/GradientColor.java and
 // core/java/android/content/res/TypedArray.java (getComplexColor) @ android-15.0.0_r36
 
 package android.graphics.drawable;
