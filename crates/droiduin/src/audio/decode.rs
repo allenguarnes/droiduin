@@ -930,7 +930,7 @@ mod tests {
     #[test]
     fn aac_decodes_through_ffmpeg() {
         if ffmpeg::api::api().is_none() {
-            eprintln!("skipped: no FFmpeg (libavcodec.so.61-63) installed");
+            eprintln!("skipped: no FFmpeg (libavcodec.so.60-63) installed");
             return;
         }
         for seekable in [true, false] {

@@ -503,7 +503,15 @@ impl Sandbox {
                 outputs.push(dir.to_owned());
             }
         }
-        ro.extend(["system", "bin", "components/cef"].map(|d| p.join(d)));
+        ro.extend(
+            [
+                "system",
+                "bin",
+                "components/cef",
+                crate::cds::base::CACHE_DIR,
+            ]
+            .map(|d| p.join(d)),
+        );
         if let Ok(exe) = env::current_exe()
             && let Some(dir) = exe.parent()
         {

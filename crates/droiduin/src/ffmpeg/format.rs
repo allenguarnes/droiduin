@@ -225,8 +225,8 @@ impl Demuxer {
                     name,
                     extra,
                     &csd,
-                    layout::get(par, layout::par::PROFILE),
-                    layout::get(par, layout::par::LEVEL),
+                    layout::get(par, layout::par::profile(api.major)),
+                    layout::get(par, layout::par::level(api.major)),
                 );
                 tracks.push(Track {
                     stream: i,
@@ -237,11 +237,11 @@ impl Demuxer {
                     duration_us: (duration != api::NOPTS && duration > 0)
                         .then(|| rescale(duration, time_base))
                         .or_else(|| self.duration_us()),
-                    rate: layout::get(par, layout::par::SAMPLE_RATE),
-                    channels: layout::get(par, layout::par::CH_LAYOUT + 4),
-                    width: layout::get(par, layout::par::WIDTH),
-                    height: layout::get(par, layout::par::HEIGHT),
-                    bitrate: layout::get(par, layout::par::BIT_RATE),
+                    rate: layout::get(par, layout::par::sample_rate(api.major)),
+                    channels: layout::get(par, layout::par::ch_layout(api.major) + 4),
+                    width: layout::get(par, layout::par::width(api.major)),
+                    height: layout::get(par, layout::par::height(api.major)),
+                    bitrate: layout::get(par, layout::par::bit_rate(api.major)),
                     fps_milli: if fps.1 > 0 {
                         i64::from(fps.0) * 1000 / i64::from(fps.1)
                     } else {
@@ -251,10 +251,10 @@ impl Demuxer {
                     level,
                     color: if video {
                         track_meta::color(
-                            layout::get(par, layout::par::COLOR_PRIMARIES),
-                            layout::get(par, layout::par::COLOR_SPACE),
-                            layout::get(par, layout::par::COLOR_RANGE),
-                            layout::get(par, layout::par::COLOR_TRC),
+                            layout::get(par, layout::par::color_primaries(api.major)),
+                            layout::get(par, layout::par::color_space(api.major)),
+                            layout::get(par, layout::par::color_range(api.major)),
+                            layout::get(par, layout::par::color_trc(api.major)),
                         )
                     } else {
                         [0; 3]
@@ -294,7 +294,7 @@ impl Demuxer {
     /// Container duration, if known.
     pub(crate) fn duration_us(&self) -> Option<i64> {
         // SAFETY: an open context.
-        let d: i64 = unsafe { layout::get(self.ctx, layout::format::DURATION) };
+        let d: i64 = unsafe { layout::get(self.ctx, layout::format::duration(self.api.major)) };
         (d != api::NOPTS && d > 0).then_some(d)
     }
 
@@ -303,7 +303,10 @@ impl Demuxer {
         // SAFETY: an open context; streams per `read_tracks`.
         unsafe {
             self.api
-                .dict_get(layout::get(self.ctx, layout::format::METADATA), key)
+                .dict_get(
+                    layout::get(self.ctx, layout::format::metadata(self.api.major)),
+                    key,
+                )
                 .or_else(|| {
                     let n: u32 = layout::get(self.ctx, layout::format::NB_STREAMS);
                     let streams: *const Ptr = layout::get(self.ctx, layout::format::STREAMS);

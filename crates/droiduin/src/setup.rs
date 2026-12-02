@@ -1,4 +1,11 @@
-//! `droiduin setup`: installs Droiduin itself into the prefix. This binary goes to
+//! `droiduin setup`: installs Droiduin itself into the prefix (a source install: `install.sh`
+//! runs it), then sets the prefix up for it ([`set_up_user`]). A release package's binary
+//! (`prefix::system_install`) has its files in the system already: its setup does only the
+//! second part, and every command that uses the prefix runs it first while the prefix's
+//! setup stamp (`data/system/setup`) names another installation, version or framework
+//! ([`ensure_set_up`]): a new user's first command, and the first after a package update.
+//!
+//! A source install's files: this binary goes to
 //! `bin/droiduin`; framework.jar, the shared library jars beside it (`<name>.jar`, see
 //! `Manifest::library_jars`), framework-res.apk, fonts/ and the class list of the shared base
 //! archive go to `system/framework/`, where `run` and `install` look when no `--framework` is
@@ -63,6 +70,19 @@ const BROKER_SERVICE: &str = include_str!("../../system/droiduin-system.service"
 const BOOT_SERVICE: &str = include_str!("../../system/droiduin-boot.service");
 
 pub fn run(args: &[String]) -> Result<()> {
+    let prefix = Prefix::from_env()?;
+    if let Some(root) = prefix::system_install() {
+        if !args.is_empty() {
+            return Err(format!(
+                "this droiduin is installed in {} and runs its own framework: --framework is \
+                 for a source install",
+                root.display()
+            )
+            .into());
+        }
+        let _lock = SetupLock::take(&prefix)?;
+        return set_up_user(&prefix, &Output::Print);
+    }
     let exe = crate::self_exe()?;
     let exe_dir = exe.parent().ok_or("the droiduin binary has no directory")?;
     let source = std::path::absolute(match args {
@@ -81,7 +101,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
 
-    let prefix = Prefix::from_env()?;
+    let _lock = SetupLock::take(&prefix)?;
     let (bin, framework) = (prefix.bin_dir(), prefix.system_framework());
     fs::create_dir_all(&bin)?;
     fs::create_dir_all(&framework)?;
@@ -132,9 +152,6 @@ pub fn run(args: &[String]) -> Result<()> {
     let broker = exe_dir.join("droiduin-system");
     if broker.is_file() {
         installed.push(copy_file(&broker, &bin.join("droiduin-system"))?);
-        if env::var_os("DROIDUIN_ROOT").is_none_or(|r| r.is_empty()) {
-            installed.extend(broker_units(&bin));
-        }
     }
 
     let hub = exe_dir.join("droiduin-hub");
@@ -165,23 +182,57 @@ pub fn run(args: &[String]) -> Result<()> {
     for path in &installed {
         println!("Installed {}", path.display());
     }
-    if let Err(e) = crate::install::migrate_installer_files(&prefix) {
+    set_up_user(&prefix, &Output::Print)
+}
+
+/// Where per-user setup's messages go: printed by `droiduin setup`, or only the warnings, to
+/// stderr, when another command sets up the prefix first ([`ensure_set_up`]).
+enum Output {
+    Print,
+    Quiet,
+}
+
+impl Output {
+    fn note(&self, text: std::fmt::Arguments) {
+        if let Output::Print = self {
+            println!("{text}");
+        }
+    }
+}
+
+/// What a prefix needs set up for the installation in use (see the module docs), the same for
+/// a source install (after its files are copied) and a system installation: the broker's
+/// units, the migrations of what older versions left, the apps' desktop entries, translations
+/// and the shared base archive. Ends by recording the installation in the prefix's setup stamp.
+fn set_up_user(prefix: &Prefix, out: &Output) -> Result<()> {
+    let (bin, framework) = (prefix.bin_dir(), prefix.system_framework());
+    for dir in ["data/app", "data/data", "data/system", "log"] {
+        fs::create_dir_all(prefix.root.join(dir))?;
+    }
+    if bin.join("droiduin-system").is_file()
+        && env::var_os("DROIDUIN_ROOT").is_none_or(|r| r.is_empty())
+    {
+        for path in broker_units(&bin) {
+            out.note(format_args!("Installed {}", path.display()));
+        }
+    }
+    if let Err(e) = crate::install::migrate_installer_files(prefix) {
         eprintln!("droiduin: installers were not moved into packages.list: {e}");
     }
     // Apps' logs: private, kept a while, and what older versions wrote filtered and redacted.
-    if let Err(e) = crate::app_log::tidy(&prefix) {
+    if let Err(e) = crate::app_log::tidy(prefix) {
         eprintln!("droiduin: the apps' logs were not tidied: {e}");
     }
     // Packages installed by versions before per-package uids get theirs now.
     if let Err(e) = packages::update(&prefix.packages_list(), |_| ()) {
         eprintln!("droiduin: packages were not given uids: {e}");
     }
-    crate::preinstalled::ensure(&prefix, &framework, &[]);
+    crate::preinstalled::ensure(prefix, &framework, &[]);
     // Packages installed before component indexes get theirs (the broker reads them), and
     // native libraries extracted before Android's layout move into it.
     for package in packages::read(&prefix.packages_list()).unwrap_or_default() {
         crate::components::ensure(package.apk.as_ref(), &prefix.app_dir(&package.name));
-        crate::install::migrate_native_libs(&prefix, &package.name);
+        crate::install::migrate_native_libs(prefix, &package.name);
     }
     // The installed binary writes them, so they launch it (`entry_text` uses its own path).
     let droiduin = bin.join("droiduin");
@@ -200,7 +251,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Err(e) = crate::ffmpeg::encoder_cache::probe_in_helper(&prefix.root) {
         eprintln!("droiduin: media encoders were not probed: {e}");
     }
-    restart_background(&prefix);
+    restart_background(prefix, out);
     // Other apps load microG's code (Google's dynamite modules) from its install-time
     // translation: redone now for a new translator, before an app waits for it.
     for package in packages::read(&prefix.packages_list()).unwrap_or_default() {
@@ -224,20 +275,108 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Err(e) = base {
         eprintln!("droiduin: the shared base archive is not built: {e}");
     }
-    // Another `droiduin` first on PATH (an old `cargo install`) would shadow this installation.
+    if let Err(e) = write_stamp(prefix) {
+        eprintln!("droiduin: {}: {e}", prefix.setup_stamp().display());
+    }
+    // Another `droiduin` first on PATH (an old `cargo install`, the other of a package and a
+    // source install) would shadow this installation.
     match first_on_path() {
-        Some(f) if f != droiduin => println!(
+        Some(f) if !same_file(&f, &droiduin) => out.note(format_args!(
             "{} comes first on PATH and is not this installation: remove it, or put {} before it.",
             f.display(),
             bin.display()
-        ),
-        None => println!(
+        )),
+        None => out.note(format_args!(
             "Add {} to PATH to run droiduin from a shell.",
             bin.display()
-        ),
+        )),
         _ => {}
     }
     Ok(())
+}
+
+/// Whether `a` and `b` are the same file (through symlinks: `/usr/bin/droiduin`).
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || a.canonicalize()
+            .is_ok_and(|a| b.canonicalize().is_ok_and(|b| a == b))
+}
+
+/// What the prefix's setup stamp records for the installation in use: its directory, this
+/// version, and framework.jar's size and mtime (a rebuilt package of the same version).
+pub(crate) fn stamp(prefix: &Prefix) -> String {
+    let install = prefix::system_install().unwrap_or(&prefix.root);
+    let jar = fs::metadata(prefix.system_framework().join("framework.jar"));
+    let (size, mtime) = jar.map_or((0, 0), |m| {
+        use std::os::unix::fs::MetadataExt as _;
+        (m.size(), m.mtime())
+    });
+    format!(
+        "{}\n{}\n{size} {mtime}\n",
+        install.display(),
+        crate::VERSION
+    )
+}
+
+/// Whether the prefix was last set up for the installation in use.
+pub(crate) fn is_set_up(prefix: &Prefix) -> bool {
+    fs::read_to_string(prefix.setup_stamp()).is_ok_and(|s| s == stamp(prefix))
+}
+
+fn write_stamp(prefix: &Prefix) -> io::Result<()> {
+    let path = prefix.setup_stamp();
+    fs::write(tmp_path(&path), stamp(prefix))?;
+    fs::rename(tmp_path(&path), &path)
+}
+
+/// For a system installation (a release package): sets the prefix up for it unless it was
+/// already, before a command uses the prefix. A new user's prefix is created this way, and
+/// after a package update the prefix moves to the new version, as `droiduin setup` (which
+/// `install.sh` runs) does for a source install. Failures are warnings: the command goes on.
+pub(crate) fn ensure_set_up() {
+    if prefix::system_install().is_none() {
+        return;
+    }
+    let Ok(prefix) = Prefix::from_env() else {
+        return;
+    };
+    if is_set_up(&prefix) {
+        return;
+    }
+    let result = SetupLock::take(&prefix).and_then(|_lock| {
+        // Another process may have done it while this one waited.
+        if is_set_up(&prefix) {
+            return Ok(());
+        }
+        eprintln!(
+            "droiduin: setting up {} for Droiduin {}",
+            prefix.root.display(),
+            crate::VERSION
+        );
+        set_up_user(&prefix, &Output::Quiet)
+    });
+    if let Err(e) = result {
+        eprintln!("droiduin: {} is not set up: {e}", prefix.root.display());
+    }
+}
+
+/// `data/system/setup.lock`, held while a setup runs: one at a time per prefix.
+struct SetupLock {
+    _file: fs::File,
+}
+
+impl SetupLock {
+    fn take(prefix: &Prefix) -> Result<SetupLock> {
+        let path = prefix.setup_stamp().with_extension("lock");
+        fs::create_dir_all(path.parent().ok_or("no data/system")?)?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        file.lock()?;
+        Ok(SetupLock { _file: file })
+    }
 }
 
 /// The `droiduin` a shell runs: the first on `PATH`.
@@ -276,7 +415,7 @@ const APP_STATE: &str = ".droiduin_state.";
 
 /// Moves the prefix's background processes to the version just installed (see the module
 /// doc).
-fn restart_background(prefix: &Prefix) {
+fn restart_background(prefix: &Prefix, out: &Output) {
     let mut in_use = Vec::new();
     for package in packages::read(&prefix.packages_list()).unwrap_or_default() {
         let dir = prefix.data_dir(&package.name);
@@ -289,7 +428,7 @@ fn restart_background(prefix: &Prefix) {
         }
         // It starts again, on this version, when something needs it.
         match crate::stop::end(prefix, &package.name) {
-            Ok(Some(how)) => println!("{} {how}", package.name),
+            Ok(Some(how)) => out.note(format_args!("{} {how}", package.name)),
             Ok(None) => {}
             Err(e) => {
                 eprintln!("droiduin: {e}");
@@ -314,15 +453,17 @@ fn restart_background(prefix: &Prefix) {
             false => crate::broker::send_boot_completed(prefix),
         };
         match restarted {
-            Ok(()) => println!("Restarted droiduin-system (apps connect to the new one)"),
+            Ok(()) => out.note(format_args!(
+                "Restarted droiduin-system (apps connect to the new one)"
+            )),
             Err(e) => eprintln!("droiduin: droiduin-system not restarted: {e}"),
         }
     }
     if !in_use.is_empty() {
-        println!(
+        out.note(format_args!(
             "Still running the previous version: {} (restart them to update)",
             in_use.join(", ")
-        );
+        ));
     }
 }
 
@@ -643,6 +784,26 @@ mod tests {
         assert!(link.symlink_metadata().is_err());
         set_boot_unit(&dir, false).unwrap();
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stamp_follows_the_installation_and_its_framework() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/droiduin-tests/setup-stamp-{}",
+            std::process::id()
+        ));
+        let prefix = Prefix { root: root.clone() };
+        fs::create_dir_all(prefix.system_framework()).unwrap();
+        fs::create_dir_all(prefix.setup_stamp().parent().unwrap()).unwrap();
+        let jar = prefix.system_framework().join("framework.jar");
+        fs::write(&jar, "a").unwrap();
+        assert!(!is_set_up(&prefix));
+        write_stamp(&prefix).unwrap();
+        assert!(is_set_up(&prefix));
+        // A rebuilt framework of the same version (another package release).
+        fs::write(&jar, "ab").unwrap();
+        assert!(!is_set_up(&prefix));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

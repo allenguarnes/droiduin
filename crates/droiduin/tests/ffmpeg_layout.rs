@@ -31,43 +31,11 @@ const FIELDS: &[(&str, &str, usize)] = &[
     ("AVCodecParameters", "codec_id", par::CODEC_ID),
     ("AVCodecParameters", "extradata", par::EXTRADATA),
     ("AVCodecParameters", "extradata_size", par::EXTRADATA_SIZE),
-    ("AVCodecParameters", "coded_side_data", par::CODED_SIDE_DATA),
-    (
-        "AVCodecParameters",
-        "nb_coded_side_data",
-        par::NB_CODED_SIDE_DATA,
-    ),
-    ("AVCodecParameters", "format", par::FORMAT),
-    ("AVCodecParameters", "bit_rate", par::BIT_RATE),
-    ("AVCodecParameters", "profile", par::PROFILE),
-    ("AVCodecParameters", "level", par::LEVEL),
-    ("AVCodecParameters", "width", par::WIDTH),
-    ("AVCodecParameters", "height", par::HEIGHT),
-    ("AVCodecParameters", "framerate", par::FRAMERATE),
-    ("AVCodecParameters", "color_range", par::COLOR_RANGE),
-    ("AVCodecParameters", "color_primaries", par::COLOR_PRIMARIES),
-    ("AVCodecParameters", "color_trc", par::COLOR_TRC),
-    ("AVCodecParameters", "color_space", par::COLOR_SPACE),
-    ("AVCodecParameters", "ch_layout", par::CH_LAYOUT),
-    ("AVCodecParameters", "sample_rate", par::SAMPLE_RATE),
-    ("AVCodecParameters", "frame_size", par::FRAME_SIZE),
-    ("AVCodecContext", "hw_frames_ctx", ctx::HW_FRAMES_CTX),
     ("AVCodecParserContext", "flags", parser::FLAGS),
-    (
-        "AVHWFramesContext",
-        "initial_pool_size",
-        hwframes::INITIAL_POOL_SIZE,
-    ),
-    ("AVHWFramesContext", "format", hwframes::FORMAT),
-    ("AVHWFramesContext", "sw_format", hwframes::SW_FORMAT),
-    ("AVHWFramesContext", "width", hwframes::WIDTH),
-    ("AVHWFramesContext", "height", hwframes::HEIGHT),
     ("AVBufferRef", "data", buffer::DATA),
     ("AVFormatContext", "pb", format::PB),
     ("AVFormatContext", "nb_streams", format::NB_STREAMS),
     ("AVFormatContext", "streams", format::STREAMS),
-    ("AVFormatContext", "duration", format::DURATION),
-    ("AVFormatContext", "metadata", format::METADATA),
     ("AVStream", "codecpar", stream::CODECPAR),
     ("AVStream", "time_base", stream::TIME_BASE),
     ("AVStream", "duration", stream::DURATION),
@@ -82,9 +50,46 @@ const FIELDS: &[(&str, &str, usize)] = &[
     ("AVDictionaryEntry", "value", 8),
 ];
 
-/// Fields whose offset depends on the release (the offset here is unused).
-const PER_MAJOR: &[(&str, &str, usize)] =
-    &[("AVFrame", "pict_type", 0), ("AVFrame", "ch_layout", 0)];
+/// A field's offset for libavcodec `major`.
+type OffsetOf = fn(u32) -> usize;
+
+/// Fields whose offset depends on the release.
+const PER_MAJOR: &[(&str, &str, OffsetOf)] = &[
+    ("AVFrame", "pict_type", frame::pict_type),
+    ("AVFrame", "ch_layout", frame::ch_layout),
+    ("AVCodecParameters", "coded_side_data", par::coded_side_data),
+    (
+        "AVCodecParameters",
+        "nb_coded_side_data",
+        par::nb_coded_side_data,
+    ),
+    ("AVCodecParameters", "format", par::format),
+    ("AVCodecParameters", "bit_rate", par::bit_rate),
+    ("AVCodecParameters", "profile", par::profile),
+    ("AVCodecParameters", "level", par::level),
+    ("AVCodecParameters", "width", par::width),
+    ("AVCodecParameters", "height", par::height),
+    ("AVCodecParameters", "framerate", par::framerate),
+    ("AVCodecParameters", "color_range", par::color_range),
+    ("AVCodecParameters", "color_primaries", par::color_primaries),
+    ("AVCodecParameters", "color_trc", par::color_trc),
+    ("AVCodecParameters", "color_space", par::color_space),
+    ("AVCodecParameters", "ch_layout", par::ch_layout),
+    ("AVCodecParameters", "sample_rate", par::sample_rate),
+    ("AVCodecParameters", "frame_size", par::frame_size),
+    ("AVCodecContext", "hw_frames_ctx", ctx::hw_frames_ctx),
+    (
+        "AVHWFramesContext",
+        "initial_pool_size",
+        hwframes::initial_pool_size,
+    ),
+    ("AVHWFramesContext", "format", hwframes::format),
+    ("AVHWFramesContext", "sw_format", hwframes::sw_format),
+    ("AVHWFramesContext", "width", hwframes::width),
+    ("AVHWFramesContext", "height", hwframes::height),
+    ("AVFormatContext", "duration", format::duration),
+    ("AVFormatContext", "metadata", format::metadata),
+];
 
 #[test]
 fn layout_matches_installed_ffmpeg() {
@@ -100,7 +105,11 @@ fn layout_matches_installed_ffmpeg() {
          int main(void) {\n\
          printf(\"major %d\\n\", LIBAVCODEC_VERSION_MAJOR);\n",
     );
-    for (s, f, _) in FIELDS.iter().chain(PER_MAJOR) {
+    let names = FIELDS
+        .iter()
+        .map(|(s, f, _)| (s, f))
+        .chain(PER_MAJOR.iter().map(|(s, f, _)| (s, f)));
+    for (s, f) in names {
         c.push_str(&format!(
             "printf(\"{s}.{f} %zu\\n\", offsetof({s}, {f}));\n"
         ));
@@ -127,8 +136,8 @@ fn layout_matches_installed_ffmpeg() {
 
     let major = value("major") as u32;
     assert!(
-        (61..=63).contains(&major),
-        "headers are libavcodec {major}; supported are 61-63"
+        (60..=63).contains(&major),
+        "headers are libavcodec {major}; supported are 60-63"
     );
     // The headers describe the library we would load.
     // SAFETY: libavcodec has no unsound initializers; avcodec_version takes no arguments.
@@ -142,11 +151,7 @@ fn layout_matches_installed_ffmpeg() {
     assert_eq!(lib_major, major);
 
     let mut wrong = Vec::new();
-    let per_major = [frame::pict_type(major), frame::ch_layout(major)];
-    let per_major = PER_MAJOR
-        .iter()
-        .zip(per_major)
-        .map(|((s, f, _), o)| (*s, *f, o));
+    let per_major = PER_MAJOR.iter().map(|(s, f, at)| (*s, *f, at(major)));
     for (s, f, ours) in FIELDS.iter().copied().chain(per_major) {
         let theirs = value(&format!("{s}.{f}"));
         if theirs != ours {

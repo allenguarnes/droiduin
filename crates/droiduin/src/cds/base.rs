@@ -4,7 +4,9 @@
 //! all (JDK 25), so without it a first run loads every class from the jars.
 //!
 //! Files, beside framework.jar in the framework directory (the prefix's `system/framework`,
-//! or the one `--framework` names), so every app and prefix on that framework shares one:
+//! or the one `--framework` names), so every app and prefix on that framework shares one;
+//! for a system installation's framework (`prefix::system_install`, read-only and shared by
+//! the computer's users) all but the class list go to the prefix's `cache/aot-base` instead:
 //! - `aot-base.classlist`: the classes, one internal name a line (`framework/build.sh`
 //!   copies it from the source tree, `droiduin setup` installs it; regenerated with
 //!   `tests/bench/aot-base-classes.sh`). Without it there is no base archive.
@@ -50,6 +52,8 @@ const DUMP_FLAGS: &[&str] = &["-Xshare:dump", "-XX:+AOTClassLinking"];
 /// What the base archive of a framework directory depends on: see the module docs.
 pub(crate) struct Base {
     framework: PathBuf,
+    /// Where the archive and its lock, failure mark and log go ([`archive_dir`]).
+    dir: PathBuf,
     java_home: PathBuf,
 }
 
@@ -58,22 +62,29 @@ impl Base {
     pub(crate) fn new(framework: &Path, java_home: &Path) -> Base {
         Base {
             framework: framework.to_owned(),
+            dir: archive_dir(framework),
             java_home: java_home.to_owned(),
         }
     }
 
-    fn file(&self, name: &str) -> PathBuf {
+    /// The framework's own file `name` (framework.jar, the class list).
+    fn input(&self, name: &str) -> PathBuf {
         self.framework.join(name)
+    }
+
+    /// File `name` of the archive's directory.
+    fn file(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
     }
 
     /// `aot-base-<id>.jsa` for the files as they are now; `None` without a class list or when
     /// one cannot be identified.
     pub(super) fn path(&self) -> Option<PathBuf> {
         let mut id = jvm::jdk_id(&self.java_home)?;
-        let jar = self.file("framework.jar");
+        let jar = self.input("framework.jar");
         id.push(0);
         id.extend_from_slice(jar.as_os_str().as_encoded_bytes());
-        for file in [jar, self.file(CLASS_LIST)] {
+        for file in [jar, self.input(CLASS_LIST)] {
             id.push(0);
             jvm::content_id(&file, &mut id).ok()?;
         }
@@ -116,6 +127,7 @@ impl Base {
     /// Builds the archive, unless it is there, another build runs, or the last one failed
     /// for these files.
     fn build(&self) -> Result<()> {
+        fs::create_dir_all(&self.dir)?;
         let lock = super::AotLock::create(&self.file("aot-base.lock"))?;
         if lock.0.try_lock().is_err() {
             return Ok(());
@@ -135,13 +147,13 @@ impl Base {
             .args(DUMP_FLAGS)
             .arg(format!(
                 "-XX:SharedClassListFile={}",
-                self.file(CLASS_LIST).display()
+                self.input(CLASS_LIST).display()
             ))
             .arg(format!("-XX:SharedArchiveFile={}", tmp.display()))
             // The start of every app's class path (`run::class_path`): HotSpot checks it.
             .arg(format!(
                 "-Djava.class.path={}",
-                self.file("framework.jar").display()
+                self.input("framework.jar").display()
             ))
             .args(VM_FLAGS)
             // A class of the list missing from the jars (an older framework) is skipped.
@@ -159,7 +171,7 @@ impl Base {
         }
         fs::rename(&tmp, &path)?;
         let _ = fs::remove_file(self.file("aot-base.failed"));
-        remove_archives(&self.framework, Some(&path));
+        remove_archives(&self.dir, Some(&path));
         eprintln!(
             "I/droiduin: AOT base archive: built {} ({} MB) in {} ms",
             path.display(),
@@ -170,10 +182,25 @@ impl Base {
     }
 }
 
+/// Where the base archive of the framework in `framework` goes: beside it, but for a system
+/// installation's framework, the prefix's `cache/aot-base` (see the module docs).
+fn archive_dir(framework: &Path) -> PathBuf {
+    match prefix::system_install() {
+        Some(root) if framework.starts_with(root) => prefix::Prefix::from_env()
+            .map_or_else(|_| framework.to_owned(), |p| p.root.join(CACHE_DIR)),
+        _ => framework.to_owned(),
+    }
+}
+
+/// The prefix's directory of a system installation's base archive.
+pub(crate) const CACHE_DIR: &str = "cache/aot-base";
+
 /// Starts `droiduin aot-base` detached (its own process group, so a terminal's Ctrl-C to the
-/// app spares it); it logs to `aot-base.log` in `framework`.
+/// app spares it); it logs to `aot-base.log` beside the archive.
 pub(crate) fn build_in_background(java_home: &Path, framework: &Path) -> std::io::Result<()> {
-    let log = File::create(framework.join("aot-base.log"))?;
+    let dir = archive_dir(framework);
+    fs::create_dir_all(&dir)?;
+    let log = File::create(dir.join("aot-base.log"))?;
     Command::new(crate::self_exe()?)
         .arg("aot-base")
         .arg(java_home)
@@ -186,9 +213,9 @@ pub(crate) fn build_in_background(java_home: &Path, framework: &Path) -> std::io
     Ok(())
 }
 
-/// Deletes the base archives in `framework` but `keep`.
-fn remove_archives(framework: &Path, keep: Option<&Path>) {
-    let Ok(entries) = fs::read_dir(framework) else {
+/// Deletes the base archives in `dir` but `keep`.
+fn remove_archives(dir: &Path, keep: Option<&Path>) {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for e in entries.flatten() {

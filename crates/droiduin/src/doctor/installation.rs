@@ -1,6 +1,8 @@
-//! Doctor's checks of what `install.sh` and `droiduin setup` installed: the prefix, free
-//! space, the framework and `bin/droiduin` (required); `bin/` on `PATH`, the hub and its
-//! desktop entry, and the broker's systemd units (install).
+//! Doctor's checks of what `install.sh` and `droiduin setup` installed, or a release package
+//! (`prefix::system_install`): the prefix and its setup for the installation in use, free
+//! space, the framework and `bin/droiduin` (required); `bin/` on `PATH`, a package and a
+//! source install side by side, the hub and its desktop entry, and the broker's systemd units
+//! (install).
 
 use std::{
     fs,
@@ -11,7 +13,18 @@ use std::{
 use super::{Check, Context, Group, Status, size};
 use crate::{VERSION, apk_set, desktop, manifest, setup};
 
-pub(super) const REINSTALL: &str = "Run install.sh again (or `droiduin setup`)";
+/// How to restore what an installation lacks: reinstall the package it came in, or run the
+/// source install again.
+pub(super) fn reinstall() -> &'static str {
+    match prefix::system_install() {
+        Some(_) => "Reinstall the Droiduin package",
+        None => "Run install.sh again (or `droiduin setup`)",
+    }
+}
+
+/// Where release packages install Droiduin (`packaging/`): a distribution package's, and the
+/// tarball's suggested place.
+const SYSTEM_INSTALLS: [&str; 2] = ["/usr/lib/droiduin", "/usr/local/lib/droiduin"];
 
 /// The prefix's directories the runtime expects, which an empty directory restores.
 const DIRS: [&str; 4] = ["data/app", "data/data", "data/system", "log"];
@@ -20,23 +33,39 @@ const DIRS: [&str; 4] = ["data/app", "data/data", "data/system", "log"];
 const LOW_SPACE: u64 = 2 << 30;
 
 pub(super) fn required(ctx: &Context) -> Vec<Check> {
-    vec![prefix(ctx), disk_space(ctx), framework(ctx), binary(ctx)]
+    vec![
+        prefix(ctx),
+        set_up(ctx),
+        disk_space(ctx),
+        framework(ctx),
+        binary(ctx),
+    ]
 }
 
 pub(super) fn install(ctx: &Context) -> Vec<Check> {
-    vec![path(ctx), hub(ctx), broker_units(ctx)]
+    vec![path(ctx), installations(ctx), hub(ctx), broker_units(ctx)]
 }
 
 fn prefix(ctx: &Context) -> Check {
     let root = ctx.prefix.root.clone();
     let new =
         |status, detail: String| Check::new("prefix", Group::Required, "Prefix", status, detail);
+    if !root.is_dir() && prefix::system_install().is_some() {
+        // A package's user before their first command: nothing is missing yet.
+        return new(
+            Status::Info,
+            format!(
+                "{} is made the first time you install or open an app",
+                root.display()
+            ),
+        );
+    }
     if !root.is_dir() {
         return new(
             Status::Error,
             format!("{} does not exist: Droiduin is not set up", root.display()),
         )
-        .hint(REINSTALL);
+        .hint(reinstall());
     }
     if rustix::fs::access(&root, rustix::fs::Access::WRITE_OK).is_err() {
         return new(Status::Error, format!("{} is not writable", root.display()))
@@ -55,6 +84,50 @@ fn prefix(ctx: &Context) -> Check {
             fs::create_dir_all(root.join(dir))?;
         }
         Ok(format!("Created {}", missing.join(", ")))
+    })
+}
+
+/// For a system installation: whether the prefix was set up for it (its setup stamp), which
+/// the first command that uses the prefix does by itself (`setup::ensure_set_up`).
+fn set_up(ctx: &Context) -> Check {
+    let new =
+        |status, detail: String| Check::new("setup", Group::Required, "Setup", status, detail);
+    let Some(root) = prefix::system_install() else {
+        return new(
+            Status::Ok,
+            "source install: install.sh sets the prefix up".into(),
+        );
+    };
+    if setup::is_set_up(&ctx.prefix) {
+        return new(
+            Status::Ok,
+            format!(
+                "{} is set up for {}",
+                ctx.prefix.root.display(),
+                root.display()
+            ),
+        );
+    }
+    new(
+        Status::Warn,
+        format!(
+            "{} is not set up for {} {VERSION} yet: the first app you install or open does it",
+            ctx.prefix.root.display(),
+            root.display()
+        ),
+    )
+    .fix(|| {
+        let out = Command::new(crate::self_exe()?)
+            .arg("setup")
+            .stdin(Stdio::null())
+            .output()?;
+        match out.status.success() {
+            true => Ok("Set up the prefix".to_owned()),
+            false => Err(String::from_utf8_lossy(&out.stderr)
+                .trim()
+                .to_owned()
+                .into()),
+        }
     })
 }
 
@@ -98,7 +171,7 @@ fn framework(ctx: &Context) -> Check {
             Status::Error,
             format!("{} missing in {}", missing.join(", "), dir.display()),
         )
-        .hint(REINSTALL);
+        .hint(reinstall());
     }
     let jars = fs::read_dir(&dir)
         .into_iter()
@@ -114,7 +187,7 @@ fn framework(ctx: &Context) -> Check {
                 dir.display()
             ),
         )
-        .hint(REINSTALL);
+        .hint(reinstall());
     }
     new(
         Status::Ok,
@@ -147,7 +220,7 @@ fn binary(ctx: &Context) -> Check {
                 installed.display()
             ),
         )
-        .hint(REINSTALL);
+        .hint(reinstall());
     }
     let version = installed_version(&installed);
     if version.as_deref() != Some(VERSION) {
@@ -159,7 +232,12 @@ fn binary(ctx: &Context) -> Check {
                 version.as_deref().unwrap_or("of unknown version")
             ),
         )
-        .hint("Run install.sh again, or `droiduin setup` with the droiduin you want installed");
+        .hint(match prefix::system_install() {
+            Some(_) => "Run the droiduin you want, or remove the other installation",
+            None => {
+                "Run install.sh again, or `droiduin setup` with the droiduin you want installed"
+            }
+        });
     }
     let missing: Vec<String> = [
         ("droiduin-system", "apps can't reach each other's services"),
@@ -175,7 +253,7 @@ fn binary(ctx: &Context) -> Check {
             Status::Warn,
             format!("missing in {}: {}", bin.display(), missing.join(", ")),
         )
-        .hint(REINSTALL);
+        .hint(reinstall());
     }
     new(Status::Ok, format!("{VERSION} at {}", installed.display()))
 }
@@ -235,6 +313,83 @@ fn path(ctx: &Context) -> Check {
     }
 }
 
+/// A release package and a source install side by side: `droiduin` on `PATH` runs one, the
+/// other only by its full path; both use the same prefix (apps, data), each with its own
+/// framework.
+fn installations(ctx: &Context) -> Check {
+    let new = |status, detail: String| {
+        Check::new(
+            "installations",
+            Group::Install,
+            "Installations",
+            status,
+            detail,
+        )
+    };
+    let source = ctx.prefix.root.join("bin/droiduin");
+    let source = source.is_file().then_some(source);
+    let mut packages: Vec<PathBuf> = SYSTEM_INSTALLS
+        .iter()
+        .map(PathBuf::from)
+        .chain(prefix::system_install().map(Path::to_owned))
+        .filter(|root| root.join(prefix::PACKAGED).is_file())
+        .collect();
+    packages.sort();
+    packages.dedup();
+    let this = crate::self_exe().unwrap_or_default();
+    let runs = match setup::first_on_path() {
+        Some(first) if setup::same_file(&first, &this) => {
+            format!("`droiduin` runs this one ({})", this.display())
+        }
+        Some(first) => format!(
+            "`droiduin` runs {} ({}), this doctor is {}",
+            first.display(),
+            first
+                .canonicalize()
+                .unwrap_or_else(|_| first.clone())
+                .display(),
+            this.display()
+        ),
+        None => format!("no `droiduin` on PATH; this doctor is {}", this.display()),
+    };
+    let package_text = |root: &PathBuf| {
+        let kind = fs::read_to_string(root.join(prefix::PACKAGED)).unwrap_or_default();
+        format!("{} ({})", root.display(), kind.trim())
+    };
+    match (packages.as_slice(), &source) {
+        ([], None) => new(Status::Ok, "a cargo build: no installation".into()),
+        ([], Some(source)) => new(
+            Status::Ok,
+            format!(
+                "source install in {}",
+                source.parent().unwrap_or(source).display()
+            ),
+        ),
+        ([package], None) => new(Status::Ok, format!("package in {}", package_text(package))),
+        (_, _) => {
+            let mut all: Vec<String> = packages.iter().map(package_text).collect();
+            all.extend(
+                source
+                    .iter()
+                    .map(|s| format!("source install in {}", s.parent().unwrap_or(s).display())),
+            );
+            new(
+                Status::Warn,
+                format!(
+                    "more than one Droiduin is installed: {}; {runs}",
+                    all.join(", ")
+                ),
+            )
+            .hint(format!(
+                "Keep one. To keep the package, delete the source install's {} and {} \
+                 (apps and data stay); to keep the source install, uninstall the package",
+                ctx.prefix.root.join("bin").display(),
+                ctx.prefix.root.join("system").display()
+            ))
+        }
+    }
+}
+
 /// `bin/droiduin-hub` and its desktop entry, as setup writes it.
 fn hub(ctx: &Context) -> Check {
     let new = |status, detail: String| Check::new("hub", Group::Install, "Hub", status, detail);
@@ -244,7 +399,7 @@ fn hub(ctx: &Context) -> Check {
             Status::Warn,
             format!("{} missing: no Droiduin Hub", hub.display()),
         )
-        .hint(REINSTALL);
+        .hint(reinstall());
     }
     let Some(data_home) = &ctx.data_home else {
         return new(
@@ -253,6 +408,38 @@ fn hub(ctx: &Context) -> Check {
         );
     };
     let entry = data_home.join("applications/droiduin-hub.desktop");
+    if let Some(root) = prefix::system_install() {
+        // The package's own entry, in the system's applications.
+        let system = root.join("../../share/applications/droiduin-hub.desktop");
+        if !system.is_file() {
+            return new(
+                Status::Warn,
+                format!(
+                    "{} missing: Droiduin Hub is not in the app menu",
+                    system.display()
+                ),
+            )
+            .hint(reinstall());
+        }
+        // Setup writes a per-user entry for a source install only.
+        if entry.is_file() {
+            return new(
+                Status::Info,
+                format!(
+                    "{} (from a source install) comes before the package's entry in the app menu",
+                    entry.display()
+                ),
+            )
+            .hint(format!(
+                "Delete {} to open the package's Hub from the menu",
+                entry.display()
+            ));
+        }
+        return new(
+            Status::Ok,
+            format!("{} with its desktop entry", hub.display()),
+        );
+    }
     let want = match desktop::launcher(&hub) {
         Ok(exec) => setup::hub_entry(&exec),
         Err(e) => return new(Status::Warn, e.to_string()),

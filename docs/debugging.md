@@ -1,0 +1,108 @@
+# Debugging reference
+
+For developers: how app logs work inside, the environment variables Droiduin reads, and the debug properties apps accept. Setup and workflow are in [CONTRIBUTING.md](../CONTRIBUTING.md); what users see of logs is in [docs/usage.md](usage.md#logs).
+
+## Logs
+
+A plain `droiduin run` writes the app's log to stderr in logcat style (`I/Tag: message`), Java exceptions included.
+
+**Log files.** Apps started from the app menu or the Hub run with `run --log`. The output then goes through a writer process to `~/.droiduin/log/<package>.log` (`app_log.rs`).
+
+- The directory is 0700, the files 0600.
+- Earlier runs are kept as `.log.1` and `.log.2`, none older than 7 days (`prefix::logs`).
+- Uninstall and clear data delete the app's logs. `droiduin setup` filters and redacts logs an older version wrote.
+
+**Redaction** (`redact.rs`). Every line is redacted before it is written: authorization and cookie headers; bearer, Google and JSON web tokens; fields named like `password`, `token`, `SID` or `secret`; and the name part of email addresses.
+
+**What a log file keeps by default:**
+
+- warnings and errors (`W/`, `E/`, `F/`, and unprefixed lines);
+- `I/droiduin:` lines;
+- the first-frame line the Hub waits for.
+
+The other lines go through an in-memory ring of the last 400. The ring is written as crash context when the app crashes, stops responding or ends abnormally.
+
+**Full logs** keep every line and turn on Droiduin's own diagnostic lines: window, cursor and input events, frame and media statistics, timings, and the WebView helper's `I/WebView: view <n>:` lines. Ways to turn them on:
+
+- `run --verbose`, or `DROIDUIN_VERBOSE=1`;
+- the Hub's Full logs switches, which turn themselves off after 24 hours. They are stored as `droiduin.full_logs_until` in the settings store (all apps) and an app's `full_logs_until` in `permissions.toml`; `run` reads both.
+
+With full logs off, Droiduin prints its warnings and errors and one-time notes such as the renderer and startup time. `Log.isLoggable` reports Android's default level, `INFO` (`DEBUG` with full logs on), so libraries' debug output stays out.
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `DROIDUIN_ROOT` | prefix directory (default `~/.droiduin`) |
+| `DROIDUIN_JAVA_HOME` | the Java runtime apps run on, over a package's bundled one (`/usr/lib/droiduin/jre`), `JAVA_HOME` and `java` on `PATH` |
+| `DROIDUIN_VERBOSE=1` | full logs: Droiduin's own diagnostic lines, and every line in `run --log` files (what `run --verbose` sets for the app, the framework and the WebView helper). End-to-end tests that check those lines export it |
+| `DROIDUIN_HOST=none` | ignore the host desktop's settings (theme, fonts, accent), and reach no desktop notifications, media controls or location unless the variables below name a bus |
+| `DROIDUIN_NOTIFICATIONS_BUS`, `DROIDUIN_MPRIS_BUS`, `DROIDUIN_GEOCLUE_BUS` = `<address>` | the bus for notifications, media controls (MPRIS) and location (GeoClue) instead of the desktop's (tests: a private bus with a fake service) |
+| `DROIDUIN_AUDIO=null` | silent audio sink |
+| `DROIDUIN_KEYRING=file` | account secrets in the prefix's 0600 file (`data/system_ce/0/accounts.secrets`, outside every app's view), never the desktop's Secret Service |
+| `DROIDUIN_KEYRING_BUS=<address>` | the bus to look for a Secret Service on instead of the session bus (tests: a private bus with a fake one) |
+| `DROIDUIN_RENDERER=vulkan\|gl\|raster` | force a renderer |
+| `DROIDUIN_TRANSLATE_STRICT=1` | a method or class the translator can't handle fails the translation, instead of throwing `VerifyError` when used (see [Testing](../CONTRIBUTING.md#testing)) |
+| `VK_LOADER_DRIVERS_SELECT`, `__EGL_VENDOR_LIBRARY_FILENAMES` | droiduin and the Hub set them at start to the drivers of the GPUs present (`crates/gpu-driver`), unless you already steer driver choice (any of these, `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_DIRS`, PRIME offload such as `DRI_PRIME` or `__NV_PRIME_RENDER_OFFLOAD`): then they leave the loaders alone |
+| `DROIDUIN_FRAMESTATS=<file>` | write per-frame render timings to a file |
+| `DROIDUIN_CAPTION=always\|off` | force Droiduin's title bar on or off, over the Hub's title bar setting (`tools/wl-inject` starts apps with `off` unless set, so click coordinates don't include the bar) |
+| `DROIDUIN_CAMERA_PERF=1` | print the camera pipeline's per-stage timings and frame rates every 2 s |
+| `DROIDUIN_NO_USERNS=1` | run apps unsandboxed, as on a system without unprivileged user namespaces |
+| `DROIDUIN_PORTAL_BUS=<address>` | the bus of the desktop portals apps use: file chooser, print and OpenURI (tests run fakes, `crates/dbus-lite/examples/fake_file_chooser` and `fake_open_uri_portal`); headless runs show no chooser and open no links without it |
+| `DROIDUIN_ASSETLINKS_URL=<url>` | where App Link checks fetch a site's `assetlinks.json`, a template with `{host}` (tests serve them locally); default `https://{host}/.well-known/assetlinks.json` |
+| `DROIDUIN_SPEECHD_SOCKET=<path>` | the speech-dispatcher socket text-to-speech uses (tests run a fake one, `crates/speech/examples/fake_speechd`). Without it, runs with `DROIDUIN_AUDIO=null` have no speech-dispatcher engine, so tests never speak through your desktop |
+| `DROIDUIN_SPEECH_FAKE_ENGINE=1` | the speech helper also offers a test engine, "Droiduin test voices" (`crates/speech/src/engine/fake.rs`: a 0.25 s tone per word), so tests cover audio returned to apps without a model. The helper inherits it from the app that starts it; it is per prefix, so use a fresh prefix |
+| `DROIDUIN_KOKORO_RELEASE=<file>` | stands in for the Natural voices' pinned downloads, one `name size sha256 url` line per file (`tests/hub/smoke.sh` serves three small files locally), for the Hub's download and the helper's file check alike |
+| `DROIDUIN_MICROG_RELEASE=<file>` | stands in for microG's pinned downloads on the Hub's Components page, one `<package> <size> <sha256> <url>` line per APK (`tests/hub/smoke.sh` serves a test-signed stand-in locally) |
+| `DROIDUIN_MICROG_APKS=<dir>` | where `tests/framework/microg-run.sh` finds microG's pinned APKs (default `target/microg-dl`) |
+| `DROIDUIN_MICROG_CERT_PIN=<sha256>` | replaces microG's pinned signing certificate (64 hex digits) for `droiduin install` and the framework's Google-signature rule, so tests can install test-signed stand-ins of `com.google.android.gms` (`tests/framework/microg.sh`) |
+| `DROIDUIN_TEST_GAMEPADS=<dir>` | `tests/framework/gamepad.sh`: game controllers are read from `event<N>` FIFOs in `<dir>`, each with its capabilities in `event<N>.caps`, instead of `/dev/input` |
+| `DROIDUIN_TEST_KOKORO=1` | `tests/framework/tts.sh` also speaks through Natural voices, when the component is installed in `target/kokoro-prefix` (`cargo run --release -p speech --example kokoro_say` downloads it there) |
+
+Variables for one area are described with it: `DROIDUIN_GATE_JOBS` in [The gate](testing.md#the-gate), the `DROIDUIN_ARM*`/`DROIDUIN_BRIDGE*` ones in [ARM translation](testing.md#arm-translation), and the `DROIDUIN_FIDELITY_*` ones in [Visual fidelity](testing.md#visual-fidelity).
+
+## Debug properties
+
+Pass these to `droiduin run` as `-J-D<property>=1` (or the value shown).
+
+| Property | Effect |
+|---|---|
+| `droiduin.ui_dump` | `<dir>`: when `<dir>/request` appears (holding a name), write the windows' view trees (`<name>.views.txt`, `dumpsys activity top` format) and accessibility nodes (`<name>.a11y.xml`, `uiautomator dump` format), then delete the request. Used by `tests/fidelity` |
+| `droiduin.dump_views` | `1`: log each window's view tree (classes, ids, bounds) after its first layout; `2`: also TextView text and checked states |
+| `droiduin.no_layer_cache` | turn off layer caching: views with a layer record their drawing every frame, and every layer is drawn again. Tells whether a drawing bug (stale or missing content) comes from the cache |
+| `droiduin.dump_frame` | `<dir>` (an absolute path): dump frames there, to see what an app draws (see below) |
+| `droiduin.native_stats` | `<seconds>`: periodically log who holds the app's native memory (see below) |
+| `droiduin.native_stats_trim` | `1`, with `droiduin.native_stats`: after each line, run a garbage collection, then `malloc_trim(0)`, and log what each gave back (dead bitmaps' pixels; freed memory glibc kept resident). It changes the app's memory behavior: use it to tell live memory from garbage and from retained free memory |
+
+### Frame dumps
+
+With `droiduin.dump_frame=<dir>`, these frames go to `<dir>/frame-<n>/`:
+
+- the next frame each window draws 10 s after the app's first frame (`droiduin.dump_frame_delay=<seconds>` changes the delay);
+- the next frame after each time you create a file named `dump-now` in `<dir>`.
+
+Per window, a dump has:
+
+- `list-<id>.skp`: the frame as a Skia picture, with every layer drawn in place and the bitmaps embedded as PNG. Open it in [Skia's debugger](https://debugger.skia.org);
+- `list-<id>.png`: that picture rendered;
+- `list-<id>.txt`: the frame's render nodes with their bounds, alpha, overlapping rendering, clips, elevation, layer and render effect.
+
+A window draws only when something changes, so hover or scroll it after a trigger. Off by default; the dump holds only what the window draws.
+
+### Native memory statistics
+
+With `droiduin.native_stats=<seconds>`, every that many seconds the app logs one `I/droiduin: native memory:` line with:
+
+- resident anonymous, file and shared memory;
+- glibc malloc's arenas and mmapped blocks, split into in use and free but kept (`mallinfo2`);
+- the bytes in use, split into the app's own native code, bitmap pixels, Skia's caches, the JVM's own malloc, and the rest (Droiduin's other natives, drivers, host libraries);
+- the JVM's committed memory;
+- anonymous memory outside malloc;
+- the GPU cache and the WebView frame buffers.
+
+Notes:
+
+- The app's native code is counted by allocator wrappers its libraries bind to when the property is set at startup (about 10 ns per malloc and free; nothing when off).
+- It is an estimate: memory glibc allocates for the app (`asprintf`, `getline`) and the app then frees is subtracted without having been counted.
+- The JVM figures also need `-J-XX:NativeMemoryTracking=summary`. They show `?` in a run that records the app's AOT cache, because JDK 25 crashes reporting them then; that happens after changing `-J-XX:` flags or the framework. Run the app once more with the same flags.
+- Code: `crates/droiduin/src/natives/native_stats.rs`, `droiduin.runtime.NativeStats`.

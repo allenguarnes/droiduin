@@ -1,0 +1,21 @@
+# Skia and the third-party libraries compiled into the prebuilt Skia that skia-bindings 0.157.0
+# (Skia m157, binary-cache key egl-ganesh-gl-jpegd-jpege-pdf-skottie-svg-textlayout-vulkan-
+# wayland-webpd-webpe-x11) links statically into droiduin. The prebuilt is built with
+# use_system_libraries off, so libpng, zlib, libjpeg-turbo, libwebp, expat, HarfBuzz and ICU are
+# Skia's own copies; FreeType and fontconfig come from the system at run time. Checked against
+# the archive members of libskia.a/libskunicode_icu.a. Revisions from Skia's DEPS at
+# chrome/m157. Each license file below is the named file at that revision.
+# file|name|license|source
+skia.txt|Skia (with skcms, Skottie, SkParagraph, SVG)|BSD-3-Clause|https://skia.googlesource.com/skia/+/refs/heads/chrome/m157/LICENSE
+harfbuzz.txt|HarfBuzz|MIT (Old MIT)|https://chromium.googlesource.com/external/github.com/harfbuzz/harfbuzz/+/9cb1fee51069b206effb4736e443b038d230789d/COPYING
+harfbuzz-ms-use.txt|HarfBuzz: Microsoft Universal Shaping Engine data (src/ms-use)|MIT|https://chromium.googlesource.com/external/github.com/harfbuzz/harfbuzz/+/9cb1fee51069b206effb4736e443b038d230789d/src/ms-use/COPYING
+icu.txt|ICU (International Components for Unicode) and its data|Unicode-3.0 and others (see text)|https://chromium.googlesource.com/chromium/deps/icu/+/d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738/LICENSE
+libpng.txt|libpng|libpng-2.0|https://skia.googlesource.com/third_party/libpng/+/d5515b5b8be3901aac04e5bd8bd5c89f287bcd33/LICENSE
+zlib.txt|zlib (Chromium's copy)|Zlib|https://chromium.googlesource.com/chromium/src/third_party/zlib/+/646b7f569718921d7d4b5b8e22572ff6c76f2596/LICENSE
+libjpeg-turbo.txt|libjpeg-turbo|IJG AND BSD-3-Clause AND Zlib|https://chromium.googlesource.com/chromium/deps/libjpeg_turbo/+/e14cbfaa85529d47f9f55b0f104a579c1061f9ad/LICENSE.md
+libjpeg-turbo-ijg.txt|libjpeg-turbo: the Independent JPEG Group's README (IJG license)|IJG|https://chromium.googlesource.com/chromium/deps/libjpeg_turbo/+/e14cbfaa85529d47f9f55b0f104a579c1061f9ad/README.ijg
+libwebp.txt|libwebp|BSD-3-Clause|https://chromium.googlesource.com/webm/libwebp/+/845d5476a866141ba35ac133f856fa62f0b7445f/COPYING
+libwebp-patents.txt|libwebp: additional IP rights grant (patents)|-|https://chromium.googlesource.com/webm/libwebp/+/845d5476a866141ba35ac133f856fa62f0b7445f/PATENTS
+expat.txt|Expat|MIT|https://chromium.googlesource.com/external/github.com/libexpat/libexpat/+/6154446fccefbf3ca644894f598969113b0c7bcd/expat/COPYING
+wuffs.txt|Wuffs (GIF decoding)|Apache-2.0|https://skia.googlesource.com/external/github.com/google/wuffs-mirror-release-c/+/e3f919ccfe3ef542cfc983a82146070258fb57f8/LICENSE
+vma.txt|Vulkan Memory Allocator|MIT|https://chromium.googlesource.com/external/github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator/+/eb744ea7a2b17040121b4bbb4d6f9e8a77e3cae7/LICENSE.txt

@@ -1,0 +1,17 @@
+# Modules of the bundled Java runtime (packaging/build.sh jlinks them), one per line.
+# What the framework uses (packaging/build.sh fails when jdeps finds one missing here):
+java.base
+java.logging
+java.management
+java.xml
+jdk.jfr
+jdk.management
+jdk.unsupported
+# What apps use of Android's Java API (libcore) beyond those: java.beans and java.awt.font
+# (java.desktop), java.sql and javax.sql, java.util.prefs; every locale's formats and every
+# charset, as Android has them.
+java.desktop
+java.prefs
+java.sql
+jdk.charsets
+jdk.localedata

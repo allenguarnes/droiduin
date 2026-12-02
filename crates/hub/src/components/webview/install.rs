@@ -2,7 +2,8 @@
 //!
 //! An install downloads the build's `.tar.bz2` next to the component (never `/tmp`), checks
 //! its size and the index's SHA-1 while it streams in, extracts only the runtime files
-//! (`Release/*` and `Resources/*`, merged into one directory) into a hidden temporary
+//! (`Release/*` and `Resources/*`, merged into one directory) and the distribution's license
+//! files (`LICENSE.txt`, and `CREDITS.html` for Chromium's third-party code) into a hidden temporary
 //! directory, strips `libcef.so`'s debug info when binutils' `strip` is installed (about 1 GB
 //! of the 1.5 GB), runs the check (`droiduin-webview --check <dir>`: libcef loads and supports
 //! our API version), and only then renames it into place and activates it. The previous
@@ -153,7 +154,8 @@ fn download(
     Ok(())
 }
 
-/// Extracts `<top>/Release/*` and `<top>/Resources/*` of the `.tar.bz2` `archive` into `dir`.
+/// Extracts `<top>/Release/*`, `<top>/Resources/*` and the license files of the `.tar.bz2`
+/// `archive` into `dir`.
 fn extract(archive: &Path, dir: &Path) -> io::Result<()> {
     let file = fs::File::open(archive)?;
     let bz = crabz2::Crabz2Reader::new(BufReader::with_capacity(1 << 20, file));
@@ -193,7 +195,9 @@ fn extract(archive: &Path, dir: &Path) -> io::Result<()> {
 }
 
 /// The install-relative path of an archive member under `<top>/Release/` or
-/// `<top>/Resources/`; `None` for anything else or a path that would escape.
+/// `<top>/Resources/`, or of `<top>/LICENSE.txt` or `<top>/CREDITS.html` (CEF's and
+/// Chromium's license notices, kept beside the runtime); `None` for anything else or a path
+/// that would escape.
 fn runtime_path(path: &Path) -> Option<PathBuf> {
     let mut parts = path.components();
     let PathPart::Normal(_) = parts.next()? else {
@@ -201,6 +205,11 @@ fn runtime_path(path: &Path) -> Option<PathBuf> {
     };
     match parts.next()? {
         PathPart::Normal(d) if d == "Release" || d == "Resources" => {}
+        PathPart::Normal(f)
+            if (f == "LICENSE.txt" || f == "CREDITS.html") && parts.next().is_none() =>
+        {
+            return Some(f.into());
+        }
         _ => return None,
     }
     let rest: PathBuf = parts.clone().collect();
@@ -417,7 +426,8 @@ mod tests {
         let new = cef.current_dir().unwrap();
         assert_eq!(cef.current().as_deref(), Some(build.version.as_str()));
         assert_eq!(cef.previous().as_deref(), Some("158.0.3+gold"));
-        // Release/ and Resources/ merged; nothing else extracted.
+        // Release/ and Resources/ merged; nothing else extracted (the fixture has no license
+        // files: archive_paths_stay_in_the_runtime_dirs covers them).
         assert!(new.join("libcef.so").is_file());
         assert!(new.join("icudtl.dat").is_file());
         assert!(new.join("locales/en-US.pak").is_file());
@@ -497,6 +507,10 @@ mod tests {
             Some("locales/a.pak".into())
         );
         assert_eq!(p("top/include/x.h"), None);
+        assert_eq!(p("top/LICENSE.txt"), Some("LICENSE.txt".into()));
+        assert_eq!(p("top/CREDITS.html"), Some("CREDITS.html".into()));
+        assert_eq!(p("top/README.txt"), None);
+        assert_eq!(p("top/x/LICENSE.txt"), None);
         assert_eq!(p("top/Release"), None);
         assert_eq!(p("top/Release/../../x"), None);
         assert_eq!(p("/abs/Release/x"), None);
