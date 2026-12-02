@@ -27,6 +27,8 @@
 //! - [`WindowDefaults`], [`SizeMode`] and [`WindowPresets`]: the size app windows open at,
 //!   how apps' windows may be sized (by default and each app's own), and the user's lists of
 //!   sizes and ratios, kept in [`Permissions`] ([`crate::window`]).
+//! - [`keymap`]: an app's keys bound to points of its window ([`KeyLayout`]), with its key
+//!   mapping switches kept in [`Permissions`].
 //! - [`watch`]: a background thread that reports each new [`Snapshot`] after the store or
 //!   the host changes.
 //! - [`Palette`]: the 65 `system_accent{1,2,3}_*` / `system_neutral{1,2}_*` colors from a
@@ -93,6 +95,7 @@ mod effective;
 pub mod firewall;
 pub mod heap;
 mod host;
+pub mod keymap;
 pub mod netlog;
 mod palette;
 mod permissions;
@@ -107,6 +110,7 @@ pub use device::{Identity, Profile, profiles};
 pub use documents::DocumentGrant;
 pub use effective::{Effective, UI_MODE_NIGHT_NO, UI_MODE_NIGHT_YES};
 pub use host::Host;
+pub use keymap::{KeyLayout, KeyTap};
 pub use palette::{DynamicColors, NAMES as PALETTE_NAMES, Palette, SHADES as PALETTE_SHADES};
 pub use permissions::{
     AccessLog, AppPermissions, Grant, Group, NewRequests, Permissions, Place, access_log_path,

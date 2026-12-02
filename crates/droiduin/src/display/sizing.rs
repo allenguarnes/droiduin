@@ -47,6 +47,9 @@ pub struct Policy {
     /// `mode` is the app's own choice, not the default mode.
     pub own: bool,
     pub defaults: WindowDefaults,
+    /// The app's key mapping is on: the ratio (width : height) its layout was made at, which
+    /// its window keeps whatever `mode` says (`keymap`).
+    pub keys: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,8 +251,12 @@ pub(super) fn fixes_orientation(shape: Option<Shape>) -> bool {
 /// shown). An explicit ratio or size turns with the activity's requested orientation; Auto
 /// locks only an activity that fixes its orientation, limits its aspect ratio or is not
 /// resizeable, to the default preset's shape turned and clamped to what it asks
-/// ([`Lock::Auto`]).
+/// ([`Lock::Auto`]). A key mapping's ratio wins over all of it, as it is: its points were
+/// placed on content of exactly that shape.
 pub(super) fn resolve(policy: Policy, shape: Option<Shape>) -> Lock {
+    if let Some(keys) = policy.keys {
+        return Lock::Ratio(Ratio::of(keys));
+    }
     let o = shape.map_or(Orientation::Any, |s| orientation(s.orientation));
     match policy.mode {
         SizeMode::Resizable => Lock::Free,
@@ -608,6 +615,7 @@ mod tests {
             mode,
             own: true,
             defaults: WindowDefaults::default(),
+            keys: None,
         }
     }
 
@@ -677,7 +685,15 @@ mod tests {
                 size: (1024, 576),
                 ..WindowDefaults::default()
             },
+            keys: None,
         };
+        // A key mapping's ratio wins over the mode and the activity's orientation, unturned.
+        let mapped = Policy {
+            keys: Some((16, 9)),
+            ..policy(SizeMode::Size(450, 800))
+        };
+        assert_eq!(resolve(mapped, Some(shape(PORTRAIT))), ratio(16, 9));
+        assert_eq!(resolve(mapped, None), ratio(16, 9));
         assert_eq!(resolve(wide, Some(fixed)), auto_lock(1024, 576, Any, 0, 0));
         assert_eq!(
             resolve(wide, Some(shape(PORTRAIT))),

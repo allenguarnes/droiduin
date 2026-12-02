@@ -65,6 +65,9 @@
 //!   - `window <mode>`: the app's own window size mode (`settings::SizeMode`, or `default`
 //!     to follow the default mode), from the title bar's size menu;
 //!   - `touch-input <true|false>`: the app's Touch input switch, from the title bar's menu;
+//!   - `key-mapping <true|false>`, `key-hints <true|false>`, `key-layout <layout>`: the app's
+//!     key mapping switches and its bound keys (`settings::keymap`), from the title bar's menu
+//!     and the key mapping editor;
 //!   - `pick <open|tree|save> <multiple|single> <write|read> <title> <name> <initial>
 //!     <mime>...`: the desktop's file chooser (`crate::file_chooser`), opening in `initial`
 //!     (a host path; empty for none) only when the app holds a grant for it, else where
@@ -1070,6 +1073,26 @@ impl Host {
             ["touch-input", on @ ("true" | "false")] => {
                 settings::update_permissions(&permissions, |p| {
                     p.apps.entry(self.package.clone()).or_default().touch_input = on == "true"
+                })
+                .map(drop)
+            }
+            [key @ ("key-mapping" | "key-hints"), on @ ("true" | "false")] => {
+                let on = on == "true";
+                settings::update_permissions(&permissions, |p| {
+                    let app = p.apps.entry(self.package.clone()).or_default();
+                    if key == "key-mapping" {
+                        app.key_mapping = on;
+                    } else {
+                        app.key_hints = on;
+                    }
+                })
+                .map(drop)
+            }
+            ["key-layout", layout] => {
+                let layout = settings::KeyLayout::parse(layout)
+                    .ok_or_else(|| io::Error::other("not a key layout"))?;
+                settings::update_permissions(&permissions, |p| {
+                    p.apps.entry(self.package.clone()).or_default().key_layout = Some(layout)
                 })
                 .map(drop)
             }

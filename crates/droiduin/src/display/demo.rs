@@ -236,6 +236,7 @@ pub fn run(args: &[String]) -> Result<()> {
         super::Policy {
             mode: settings::SizeMode::Resizable,
             own: true,
+            keys: None,
             defaults: settings::WindowDefaults {
                 size: (480, 320),
                 remember: false,

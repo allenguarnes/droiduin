@@ -50,6 +50,9 @@
 //! locale_config = "en,de-DE,fr"
 //! window = "ratio:16:9"
 //! touch_input = "true"
+//! key_mapping = "true"
+//! key_hints = "true"
+//! key_layout = "9:16 A@0.25,0.8 SPACE@0.5,0.9"
 //! max_heap = "2048"
 //! full_logs_until = "1800000000"
 //! open_links = "false"
@@ -102,7 +105,9 @@
 //! `window_size`, `window_mode`, `window_remember`, `title_bar` and the `back_*` switches in
 //! `[default]` are the [`WindowDefaults`], and `[window_sizes]` and `[window_ratios]` the
 //! user's [`WindowPresets`] ([`crate::window`]). `touch_input` makes the primary mouse button
-//! the app's finger (touchscreen taps and swipes), read at each press. `max_heap` is the app's memory limit in MB
+//! the app's finger (touchscreen taps and swipes), read at each press. `key_mapping` makes
+//! the keys of `key_layout` ([`crate::keymap`]) touch their points, and `key_hints` shows
+//! them over the running app. `max_heap` is the app's memory limit in MB
 //! ([`crate::heap`]; none: [`heap::DEFAULT_MB`]), read at launch. `full_logs_until` is when the
 //! app's full logs turn themselves off (Unix seconds; [`crate::full_logs_on`]), read at
 //! launch. `open_links` and `link_hosts` are the app's "Open by default" choices (Android's
@@ -136,6 +141,7 @@ use crate::dns::DnsSettings;
 use crate::documents::DocumentGrant;
 use crate::firewall::{BlockRule, format_rules, parse_rules};
 use crate::heap;
+use crate::keymap::KeyLayout;
 use crate::proxy::ProxySettings;
 use crate::storage::{Folder, Mapping};
 use crate::store::{
@@ -498,6 +504,12 @@ pub struct AppPermissions {
     pub window: Option<SizeMode>,
     /// The primary mouse button is a finger on the touchscreen ("Touch input").
     pub touch_input: bool,
+    /// Its bound keys touch their points ("Key mapping"), while it has a [`KeyLayout`].
+    pub key_mapping: bool,
+    /// The bound keys show over the running app ("Show keys while playing").
+    pub key_hints: bool,
+    /// Its keys bound to points of its window ([`crate::keymap`]).
+    pub key_layout: Option<KeyLayout>,
     /// Its memory limit in MB, one of [`heap::CHOICES_MB`] but the default; `None` has
     /// [`heap::DEFAULT_MB`].
     pub max_heap: Option<u32>,
@@ -615,6 +627,18 @@ impl Permissions {
     /// Whether the primary mouse button is a finger for `package` ("Touch input").
     pub fn touch_input(&self, package: &str) -> bool {
         self.apps.get(package).is_some_and(|a| a.touch_input)
+    }
+
+    /// `package`'s key layout while its key mapping is on: its bound keys touch their points
+    /// and its window keeps the layout's ratio.
+    pub fn key_mapping(&self, package: &str) -> Option<&KeyLayout> {
+        let app = self.apps.get(package).filter(|a| a.key_mapping)?;
+        app.key_layout.as_ref().filter(|l| !l.taps.is_empty())
+    }
+
+    /// Whether `package`'s bound keys show over it while it runs.
+    pub fn key_hints(&self, package: &str) -> bool {
+        self.apps.get(package).is_some_and(|a| a.key_hints)
     }
 
     /// Whether the user consented to `package`'s VPN.
@@ -896,6 +920,12 @@ impl Permissions {
                         app.window = SizeMode::from_key(&value);
                     } else if key == "touch_input" {
                         app.touch_input = value == "true";
+                    } else if key == "key_mapping" {
+                        app.key_mapping = value == "true";
+                    } else if key == "key_hints" {
+                        app.key_hints = value == "true";
+                    } else if key == "key_layout" {
+                        app.key_layout = KeyLayout::parse(&value);
                     } else if key == "max_heap" {
                         app.max_heap = value
                             .parse()
@@ -1060,6 +1090,9 @@ impl Permissions {
                 && app.locale_config.is_none()
                 && app.window.is_none()
                 && !app.touch_input
+                && !app.key_mapping
+                && !app.key_hints
+                && app.key_layout.is_none()
                 && app.max_heap.is_none()
                 && app.full_logs_until.is_none()
                 && !app.links_off
@@ -1107,6 +1140,15 @@ impl Permissions {
             }
             if app.touch_input {
                 out.push_str("touch_input = \"true\"\n");
+            }
+            if app.key_mapping {
+                out.push_str("key_mapping = \"true\"\n");
+            }
+            if app.key_hints {
+                out.push_str("key_hints = \"true\"\n");
+            }
+            if let Some(layout) = &app.key_layout {
+                let _ = writeln!(out, "key_layout = \"{}\"", layout.format());
             }
             if let Some(mb) = app.max_heap {
                 let _ = writeln!(out, "max_heap = \"{mb}\"");
@@ -1551,6 +1593,10 @@ mod tests {
         p.set_full_logs_until("org.x", Some(1_800_000_000));
         p.apps.entry("org.x".into()).or_default().links_off = true;
         p.apps.entry("org.x".into()).or_default().touch_input = true;
+        p.apps.entry("org.x".into()).or_default().key_mapping = true;
+        p.apps.entry("org.x".into()).or_default().key_hints = true;
+        p.apps.entry("org.x".into()).or_default().key_layout =
+            KeyLayout::parse("9:16 A@0.25,0.8 SPACE@0.5,0.9");
         p.apps
             .entry("com.example.maps".into())
             .or_default()
@@ -1584,6 +1630,15 @@ mod tests {
         assert!(p.vpn("org.x") && !p.vpn("com.example.maps"));
         assert!(p.touch_input("org.x") && !p.touch_input("com.example.maps"));
         assert!(text.contains("\ntouch_input = \"true\"\n"), "{text}");
+        assert!(
+            text.contains(
+                "\nkey_mapping = \"true\"\nkey_hints = \"true\"\n\
+                 key_layout = \"9:16 A@0.25,0.8 SPACE@0.5,0.9\"\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(p.key_mapping("org.x").map(|l| l.taps.len()), Some(2));
+        assert!(p.key_hints("org.x") && p.key_mapping("com.example.maps").is_none());
         assert!(p.background_restricted("org.x") && !p.background_restricted("com.example.maps"));
         assert!(text.contains("\nbackground = \"restricted\"\n"), "{text}");
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);

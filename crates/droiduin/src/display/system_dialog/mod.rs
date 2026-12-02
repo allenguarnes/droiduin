@@ -123,6 +123,7 @@ fn show(
         super::Policy {
             mode: settings::SizeMode::Size(size.0, size.1),
             own: true,
+            keys: None,
             defaults: settings::WindowDefaults {
                 size,
                 remember: false,

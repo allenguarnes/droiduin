@@ -40,6 +40,8 @@ import android.view.MotionEvent;
  *       releases them, canceled.
  *   <li>Axes are joystick {@code ACTION_MOVE} events for the focused window; unhandled stick
  *       and hat motions become D-pad keys ({@link SyntheticJoystick}).
+ *   <li>A button the user bound to a point of the window is a finger there instead
+ *       ({@link KeyTaps}).
  *   <li>Windows without focus, and apps without a focused window, get nothing.
  * </ul>
  */
@@ -266,7 +268,9 @@ public final class Gamepads {
     private static void onKey(int id, boolean down, boolean canceled, int keyCode, int scanCode,
             long time) {
         final Pad pad = pad(id);
-        if (pad != null) {
+        // A button bound to a point is a finger there (a release canceled by the controller's
+        // removal lifts it too); the key mapping editor takes them all.
+        if (pad != null && !KeyTaps.key(Bridge.focused(), down, keyCode, time)) {
             Keyboard.button(Bridge.focused(), id, pad.device.getSources() & KEY_SOURCES, down,
                     canceled, keyCode, scanCode, time);
         }
@@ -276,7 +280,7 @@ public final class Gamepads {
     private static void onMotion(int id, long time) {
         final Pad pad = pad(id);
         final Surface w = Bridge.focused();
-        if (pad == null || w == null || w.root() == null) {
+        if (pad == null || w == null || w.root() == null || KeyTaps.editing()) {
             return;
         }
         final MotionEvent.PointerCoords coords = pad.coords[0];

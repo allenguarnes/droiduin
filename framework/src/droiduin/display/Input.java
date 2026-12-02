@@ -86,7 +86,8 @@ import droiduin.view.ViewRoot;
  *       is dispatched as it arrives: games sum the deltas of every event, and few read a
  *       batch's history. A gesture held when capture begins or ends is cancelled.
  *   <li>Touch: multi-pointer DOWN, POINTER_DOWN, MOVE, POINTER_UP, UP and CANCEL from
- *       {@code SOURCE_TOUCHSCREEN}; Android pointer ids are the lowest free ones.
+ *       {@code SOURCE_TOUCHSCREEN}; Android pointer ids are the lowest free ones. Keys bound
+ *       to points of the window are touch points too ({@link KeyTaps}).
  * </ul>
  *
  * <p>Keys are the seat's, not a window's: {@link Keyboard}. Game controllers' joystick motions

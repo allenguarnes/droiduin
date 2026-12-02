@@ -5,7 +5,7 @@
 //! that dispatches events another thread (the GPU WSI) already read and flushes requests, so
 //! nothing is left queued when the Looper sleeps. Events become static upcalls into
 //! `droiduin.display.Bridge` with primitive arguments only, made from inside
-//! `nativePollOnce`; key codes are mapped evdev to Android here ([`android_keycode`]).
+//! `nativePollOnce`; key codes are mapped evdev to Android here (`display::android_keycode`).
 //! Frames arrive as `Box<Picture>` handles from `DisplayList.recordPicture` (`nSubmit`).
 //! Sub-windows (dialogs, popups) are opened, moved and destroyed through `nCreateDialog`,
 //! `nCreatePopup`, `nReposition`, `nPlaceDialog` and `nDestroy`; their events use the same upcalls,
@@ -23,6 +23,9 @@
 //! size menu as `onRestart` (the app restarts at it); `nSetCaptionColor` paints the bar in
 //! the app's status bar color (and re-reads the night mode), and `nBackKeys` says which shortcuts work as Back (the Hub's switches).
 //! `nTouchInput` says whether the app's primary mouse button is a finger (its Touch input switch).
+//! Key mapping (`display::keymap`): `nKeyTap` says whether a key going down is a finger at a
+//! point instead, `onKeyEditing` that the key mapping editor opened or closed over a window,
+//! and `nSyncKeyMapping` has the windows follow the app's key mapping settings after a change.
 //! `nSetPointerCapture` asks for pointer capture, granted or lost through
 //! `onPointerCapture`. `nKeyboardLayouts` reads the keyboard's layouts and the active one (any thread);
 //! `onKeyboardLayout` says they changed.
@@ -50,7 +53,10 @@ use smithay_client_toolkit::seat::keyboard::Modifiers;
 use super::{clipboard, message_queue::event_loop};
 use crate::{
     desktop,
-    display::{Display, Editor, Event, Placement, PointerKind, Policy, Shape, TouchKind},
+    display::{
+        Display, Editor, Event, KeyTap, Placement, PointerKind, Policy, Shape, TouchKind,
+        android_keycode,
+    },
     live_settings,
 };
 
@@ -104,6 +110,7 @@ struct Upcalls {
     app_info: JStaticMethodID,
     fold: JStaticMethodID,
     restart: JStaticMethodID,
+    key_editing: JStaticMethodID,
     main_stack: JStaticMethodID,
 }
 
@@ -146,6 +153,7 @@ impl Upcalls {
             app_info: id("onAppInfo", "(I)V")?,
             fold: id("onFold", "(II)V")?,
             restart: id("onRestart", "(I)V")?,
+            key_editing: id("onKeyEditing", "(IZ)V")?,
             main_stack: id("logMainStack", "()V")?,
             text_input: id(
                 "onTextInput",
@@ -351,6 +359,9 @@ impl Upcalls {
             Event::AppInfo { window } => self.call(env, self.app_info, &[i(window)]),
             Event::Fold { window, posture } => self.call(env, self.fold, &[i(window), i(posture)]),
             Event::Restart { window } => self.call(env, self.restart, &[i(window)]),
+            Event::KeyEditing { window, editing } => {
+                self.call(env, self.key_editing, &[i(window), z(editing)])
+            }
             Event::Outputs => self.call(env, self.outputs, &[]),
             // Dialogs of other processes attach to the task window (`parent_window`).
             Event::Exported { handle, .. } => crate::parent_window::exported(handle),
@@ -388,81 +399,6 @@ fn unicode(utf8: Option<&str>) -> i32 {
     match (chars.next(), chars.next()) {
         (Some(c), None) if !c.is_control() => c as i32,
         _ => -1,
-    }
-}
-
-/// Android `KeyEvent.KEYCODE_*` for a Linux evdev key code (`input-event-codes.h`), 0
-/// (`KEYCODE_UNKNOWN`) when unmapped. Escape is `KEYCODE_ESCAPE`; the framework falls back to
-/// Back when the app does not handle it, as Android's key character map does.
-fn android_keycode(evdev: u32) -> i32 {
-    // Letter rows in evdev order: Q..P (16..25), A..L (30..38), Z..M (44..50).
-    const QWERTY: [i32; 10] = [45, 51, 33, 46, 48, 53, 49, 37, 43, 44];
-    const ASDF: [i32; 9] = [29, 47, 32, 34, 35, 36, 38, 39, 40];
-    const ZXCV: [i32; 7] = [54, 52, 31, 50, 30, 42, 41];
-    match evdev {
-        1 => 111,                   // ESC -> ESCAPE
-        2..=10 => evdev as i32 + 6, // 1..9 -> KEYCODE_1..9 (8..16)
-        11 => 7,                    // 0
-        12 => 69,                   // MINUS
-        13 => 70,                   // EQUAL -> EQUALS
-        14 => 67,                   // BACKSPACE -> DEL
-        15 => 61,                   // TAB
-        16..=25 => QWERTY[evdev as usize - 16],
-        26 => 71,  // LEFTBRACE
-        27 => 72,  // RIGHTBRACE
-        28 => 66,  // ENTER
-        29 => 113, // LEFTCTRL
-        30..=38 => ASDF[evdev as usize - 30],
-        39 => 74, // SEMICOLON
-        40 => 75, // APOSTROPHE
-        41 => 68, // GRAVE
-        42 => 59, // LEFTSHIFT
-        43 => 73, // BACKSLASH
-        44..=50 => ZXCV[evdev as usize - 44],
-        51 => 55,                     // COMMA
-        52 => 56,                     // DOT -> PERIOD
-        53 => 76,                     // SLASH
-        54 => 60,                     // RIGHTSHIFT
-        55 => 155,                    // KPASTERISK -> NUMPAD_MULTIPLY
-        56 => 57,                     // LEFTALT
-        57 => 62,                     // SPACE
-        58 => 115,                    // CAPSLOCK
-        59..=68 => evdev as i32 + 72, // F1..F10 -> 131..140
-        69 => 143,                    // NUMLOCK
-        70 => 116,                    // SCROLLLOCK
-        71..=73 => evdev as i32 + 80, // KP7..KP9 -> NUMPAD_7..9 (151..153)
-        74 => 156,                    // KPMINUS -> NUMPAD_SUBTRACT
-        75..=77 => evdev as i32 + 73, // KP4..KP6 -> 148..150
-        78 => 157,                    // KPPLUS -> NUMPAD_ADD
-        79..=81 => evdev as i32 + 66, // KP1..KP3 -> 145..147
-        82 => 144,                    // KP0
-        83 => 158,                    // KPDOT
-        87 => 141,                    // F11
-        88 => 142,                    // F12
-        96 => 160,                    // KPENTER
-        97 => 114,                    // RIGHTCTRL
-        98 => 154,                    // KPSLASH -> NUMPAD_DIVIDE
-        99 => 120,                    // SYSRQ
-        100 => 58,                    // RIGHTALT
-        102 => 122,                   // HOME -> MOVE_HOME
-        103 => 19,                    // UP -> DPAD_UP
-        104 => 92,                    // PAGEUP
-        105 => 21,                    // LEFT
-        106 => 22,                    // RIGHT
-        107 => 123,                   // END -> MOVE_END
-        108 => 20,                    // DOWN
-        109 => 93,                    // PAGEDOWN
-        110 => 124,                   // INSERT
-        111 => 112,                   // DELETE -> FORWARD_DEL
-        113 => 164,                   // MUTE -> VOLUME_MUTE
-        114 => 25,                    // VOLUMEDOWN
-        115 => 24,                    // VOLUMEUP
-        117 => 161,                   // KPEQUAL -> NUMPAD_EQUALS
-        119 => 121,                   // PAUSE -> BREAK
-        125 => 117,                   // LEFTMETA
-        126 => 118,                   // RIGHTMETA
-        127 => 82,                    // COMPOSE -> MENU
-        _ => 0,
     }
 }
 
@@ -602,6 +538,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native("nBackKeys", "()I", back_keys as *mut c_void),
             native("nTouchInput", "()Z", touch_input as *mut c_void),
+            native("nKeyTap", "(II[F)I", key_tap as *mut c_void),
+            native("nSyncKeyMapping", "()V", sync_key_mapping as *mut c_void),
             native(
                 "nKeyboardLayouts",
                 "()[Ljava/lang/String;",
@@ -768,6 +706,12 @@ extern "system" fn create_window(
         mode: s.permissions.window(&package),
         own: s.permissions.own_window(&package).is_some(),
         defaults: s.permissions.window_defaults,
+        // A dialog's window is the dialog's size.
+        keys: s
+            .permissions
+            .key_mapping(&package)
+            .filter(|_| dialog == 0)
+            .map(|l| l.ratio),
     })
     .unwrap_or_default();
     let remembered = (width_dp > 0 && height_dp > 0).then_some((width_dp as u32, height_dp as u32));
@@ -1202,6 +1146,34 @@ extern "system" fn touch_input(_: JNIEnv, _: JClass) -> jboolean {
         .into()
 }
 
+/// `nKeyTap(window, keyCode, at)`: what key or game controller button `keyCode` going down
+/// for window `window` is (`Display::key_tap`): -2 a key for the app, -1 the key mapping
+/// editor's, else the toplevel it touches, at the content px written to `at`.
+extern "system" fn key_tap(
+    env: JNIEnv,
+    _: JClass,
+    window: jint,
+    key: jint,
+    at: jni::objects::JFloatArray,
+) -> jint {
+    match with_display(|d| Ok(d.key_tap(window as u32, key))) {
+        Some(KeyTap::Tap { window, x, y }) => match env.set_float_array_region(&at, 0, &[x, y]) {
+            Ok(()) => window as jint,
+            Err(_) => -2,
+        },
+        Some(KeyTap::Taken) => -1,
+        Some(KeyTap::Key) | None => -2,
+    }
+}
+
+/// The app's key mapping settings changed outside the display: its windows follow them.
+extern "system" fn sync_key_mapping(_: JNIEnv, _: JClass) {
+    with_display(|d| {
+        d.sync_key_mapping();
+        Ok(())
+    });
+}
+
 /// The keyboard's layouts (`display::keyboard_layouts`): the active one's index, then five
 /// strings per layout (name, description, ISO 639 language, ISO 3166 country, `ascii` when
 /// it types ASCII letters, else empty); null on a JNI failure. Any thread.
@@ -1339,27 +1311,6 @@ extern "system" fn submit(_: JNIEnv, _: JClass, window: jint, picture: jlong) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn keycodes() {
-        // Letters (A, M, Q, Z), digits, navigation and function keys.
-        assert_eq!(android_keycode(30), 29);
-        assert_eq!(android_keycode(50), 41);
-        assert_eq!(android_keycode(16), 45);
-        assert_eq!(android_keycode(44), 54);
-        assert_eq!(android_keycode(2), 8);
-        assert_eq!(android_keycode(10), 16);
-        assert_eq!(android_keycode(11), 7);
-        assert_eq!(android_keycode(1), 111); // Escape -> KEYCODE_ESCAPE (Back is a framework fallback)
-        assert_eq!(android_keycode(28), 66);
-        assert_eq!(android_keycode(103), 19);
-        assert_eq!(android_keycode(59), 131);
-        assert_eq!(android_keycode(88), 142);
-        assert_eq!(android_keycode(71), 151);
-        assert_eq!(android_keycode(75), 148);
-        assert_eq!(android_keycode(79), 145);
-        assert_eq!(android_keycode(500), 0);
-    }
 
     #[test]
     fn unicode_is_one_printable_char() {

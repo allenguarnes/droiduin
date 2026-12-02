@@ -9,7 +9,8 @@ import android.view.KeyEvent;
 /**
  * The seat's keyboard and the game controllers' buttons ({@link Gamepads}), made into
  * {@link KeyEvent}s as Android's keyboard input mapper and input dispatcher make them. Main
- * thread only.
+ * thread only. Keys and buttons the user bound to points of the window never come here
+ * ({@link KeyTaps}).
  *
  * <ul>
  *   <li>Each held key keeps the time it went down (AOSP {@code KeyboardInputMapper}'s key

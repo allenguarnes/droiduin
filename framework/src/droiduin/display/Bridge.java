@@ -375,6 +375,20 @@ final class Bridge {
         return nTouchInput();
     }
 
+    /**
+     * What key {@code keyCode} going down for window {@code window} is ({@link KeyTaps}): -2 a
+     * key for the app, -1 the key mapping editor's, else the toplevel it touches, at the px
+     * written to {@code at}.
+     */
+    static int keyTap(int window, int keyCode, float[] at) {
+        return nKeyTap(window, keyCode, at);
+    }
+
+    /** A touch point made here ({@link KeyTaps}), as one the compositor delivered. */
+    static void touch(int id, int kind, int pointer, float x, float y, long time) {
+        onTouch(id, kind, pointer, x, y, time);
+    }
+
     /** Destroys a sub-window surface (and, natively, any still open on top of it). */
     static void destroy(int id) {
         if (window(id) != null) {
@@ -496,6 +510,10 @@ final class Bridge {
             sFocused = w;
         } else if (w == sFocused) {
             sFocused = null;
+        }
+        if (!focused) {
+            // Before the window forgets its touches: the keys' releases go with the focus.
+            KeyTaps.cancel();
         }
         if (w != null) {
             w.onFocus(focused);
@@ -651,6 +669,29 @@ final class Bridge {
         }
     }
 
+    /**
+     * The key mapping editor opened over window {@code id}, or closed: while it is open the
+     * app gets no input, and what it held is cancelled.
+     */
+    private static void onKeyEditing(int id, boolean editing) {
+        KeyTaps.setEditing(editing);
+        if (editing) {
+            KeyTaps.cancel();
+            final Surface w = window(id);
+            if (w != null && w.root() != null) {
+                w.input().cancel(w.root());
+            }
+        }
+    }
+
+    /**
+     * The app's key mapping settings changed outside this process (the Hub); from the
+     * settings watcher's thread. The display follows them on the main thread.
+     */
+    private static void onKeyMappingChanged() {
+        new android.os.Handler(Looper.getMainLooper()).post(Bridge::nSyncKeyMapping);
+    }
+
     /** Linux mouse buttons: side and back are Back, extra and forward are Forward. */
     private static final int BTN_SIDE = 0x113;
     private static final int BTN_EXTRA = 0x114;
@@ -747,7 +788,7 @@ final class Bridge {
     private static void onKey(int id, boolean pressed, int keyCode, int scanCode, int metaState,
             int unicode, long time) {
         Surface w = window(id);
-        if (w != null) {
+        if (w != null && !KeyTaps.key(w, pressed, keyCode, time)) {
             Keyboard.key(w, pressed, keyCode, scanCode, metaState, unicode, true, time);
         }
     }
@@ -885,6 +926,10 @@ final class Bridge {
     private static native int nBackKeys();
 
     private static native boolean nTouchInput();
+
+    private static native int nKeyTap(int window, int keyCode, float[] at);
+
+    private static native void nSyncKeyMapping();
 
     private static native void nSetTextInput(int window, int inputType, int imeOptions,
             String text, int selStart, int selEnd, int x, int y, int width, int height);

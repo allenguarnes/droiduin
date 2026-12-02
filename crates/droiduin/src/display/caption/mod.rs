@@ -759,8 +759,10 @@ impl Display {
                 super::Pending::Menu => self.toggle_menu(id),
                 super::Pending::CloseMenu => self.close_menu(id),
                 super::Pending::Action(action) => self.menu_action(id, action),
+                super::Pending::KeysDone => self.finish_key_editing(id),
             }
         }
+        self.flush_keys();
         let mut ids = std::mem::take(&mut self.state.moved);
         for id in std::mem::take(&mut self.state.redecorate) {
             self.renderer.set_look(id, self.state.look(id));
