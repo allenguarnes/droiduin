@@ -24,7 +24,10 @@
 //! them, by the app or in the hub, reaches the framework like a settings change, as
 //! `SystemSettings.onChanged` with no keys, which applies it as a configuration change. So
 //! does the HTTP proxy (`settings::proxy`); a change of it calls
-//! `android.net.ConnectivityManager.onProxyChanged()`.
+//! `android.net.ConnectivityManager.onProxyChanged()`. A change of the app's key mapping
+//! (`settings::keymap`: its switch, its layout, whether its keys show) made outside the
+//! process (the Hub) calls `droiduin.display.Bridge.onKeyMappingChanged()`, which has the
+//! display follow it on the main thread.
 //!
 //! In the sandbox the store and the permissions are read-only; the app's writes go through
 //! the host process (`crate::sandbox::request`), which checks them.
@@ -45,6 +48,7 @@ use settings::{
 const SYSTEM_SETTINGS: &str = "droiduin/settings/SystemSettings";
 const PERMISSIONS: &str = "droiduin/app/Permissions";
 const CONNECTIVITY: &str = "android/net/ConnectivityManager";
+const BRIDGE: &str = "droiduin/display/Bridge";
 
 /// `None` until [`start`]'s thread finished, and in processes that never call it.
 static CURRENT: RwLock<Option<Snapshot>> = RwLock::new(None);
@@ -283,6 +287,51 @@ pub(crate) fn set_touch_input(on: bool) -> io::Result<()> {
     })
 }
 
+/// Stores the app's Key mapping switch (the title bar's menu), as the Hub's app page does.
+pub(crate) fn set_key_mapping(on: bool) -> io::Result<()> {
+    let package = package().ok_or_else(|| io::Error::other("no package"))?;
+    edit_permissions(&["key-mapping", if on { "true" } else { "false" }], |p| {
+        p.apps.entry(package.to_owned()).or_default().key_mapping = on
+    })
+}
+
+/// Stores whether the app's bound keys show over it while it runs (the title bar's menu).
+pub(crate) fn set_key_hints(on: bool) -> io::Result<()> {
+    let package = package().ok_or_else(|| io::Error::other("no package"))?;
+    edit_permissions(&["key-hints", if on { "true" } else { "false" }], |p| {
+        p.apps.entry(package.to_owned()).or_default().key_hints = on
+    })
+}
+
+/// Stores the app's bound keys (the key mapping editor).
+pub(crate) fn set_key_layout(layout: settings::KeyLayout) -> io::Result<()> {
+    let package = package().ok_or_else(|| io::Error::other("no package"))?;
+    edit_permissions(&["key-layout", &layout.format()], |p| {
+        p.apps.entry(package.to_owned()).or_default().key_layout = Some(layout)
+    })
+}
+
+/// The app's bound keys as they are stored, its Key mapping on or off.
+pub(crate) fn key_layout() -> Option<settings::KeyLayout> {
+    let package = package()?;
+    with(|s| s.permissions.apps.get(package)?.key_layout.clone()).flatten()
+}
+
+/// The app's key mapping as the display follows it: its layout while the mapping is on, and
+/// whether its keys show over it.
+pub(crate) fn key_mapping() -> (Option<settings::KeyLayout>, bool) {
+    package()
+        .and_then(|p| {
+            with(|s| {
+                (
+                    s.permissions.key_mapping(p).cloned(),
+                    s.permissions.key_hints(p),
+                )
+            })
+        })
+        .unwrap_or((None, false))
+}
+
 /// Records a real access to `group` for the hub's recent access list.
 pub(crate) fn record_access(group: Group) -> io::Result<()> {
     let package = package().ok_or_else(|| io::Error::other("no package"))?;
@@ -323,7 +372,7 @@ fn revoked(package: &str, prev: &Permissions, next: &Permissions) -> Vec<Group> 
 
 /// Watcher-thread callback: swap in `next`, then tell the framework.
 fn on_change(next: &Snapshot) {
-    let (settings, revoked, identity, proxy) = {
+    let (settings, revoked, identity, proxy, keys) = {
         let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
         // `next` was read before this lock: a `put` or permission edit that committed since
         // (it writes the file, then updates CURRENT under this lock) would be undone. Read the
@@ -354,8 +403,12 @@ fn on_change(next: &Snapshot) {
                 }),
                 package().is_some_and(|p| prev.permissions.device(p) != next.permissions.device(p)),
                 http_proxy_changed(&prev.permissions, &next.permissions),
+                package().is_some_and(|p| {
+                    let keys = |s: &Permissions| (s.key_mapping(p).cloned(), s.key_hints(p));
+                    keys(&prev.permissions) != keys(&next.permissions)
+                }),
             ),
-            None => (Some(Vec::new()), Vec::new(), false, false),
+            None => (Some(Vec::new()), Vec::new(), false, false, false),
         };
         *current = Some(next.clone());
         out
@@ -370,6 +423,9 @@ fn on_change(next: &Snapshot) {
     }
     if proxy && let Err(e) = call_static(vm, CONNECTIVITY, "onProxyChanged") {
         eprintln!("W/droiduin: proxy change not delivered: {e}");
+    }
+    if keys && let Err(e) = call_static(vm, BRIDGE, "onKeyMappingChanged") {
+        eprintln!("W/droiduin: key mapping change not delivered: {e}");
     }
     // A revoked group or a new identity: either stops the app.
     let stop = match revoked.first() {

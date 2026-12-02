@@ -169,8 +169,9 @@ want off '^I/droiduin: window 0: title bar Close$'
 
 # 3. The window: content below the bar, the size menu, window buttons, App info, swipe.
 # The menu opens below its button: Automatic at y=58, rows 32 apart; with the default lists,
-# 16:9 at y=447, Foldable preview at y=488, Mouse at y=557, Touch at y=589, Rotate at y=630,
-# App info at y=662.
+# 16:9 at y=447, Foldable preview at y=488, Mouse at y=557, Touch at y=589, Key mapping at
+# y=621, Show keys while playing at y=653, Edit key mapping at y=685, Rotate at y=726,
+# App info at y=758.
 cat > "$root/hub.sh" << 'EOF'
 #!/bin/sh
 echo "$@" > "$(dirname "$0")/hub.args"
@@ -199,7 +200,7 @@ expect-pixel 10 100 #$app 8
 click 300 20
 wait-log "size menu open"
 wait 200
-click 200 630
+click 200 726
 wait-log "^D/Size: 420x747 dp"
 click 362 20
 wait-log "title bar Maximize"
@@ -209,7 +210,7 @@ wait 300
 click 300 20
 wait-log "size menu open"
 wait 200
-click 200 662
+click 200 758
 wait-log "^I/HostIntents: Opening hub page app:com.example.interactive"
 wait 500
 hswipe 210 450 -60

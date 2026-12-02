@@ -79,6 +79,8 @@ mod hang;
 mod idle;
 mod input;
 mod keyboard_layout;
+mod keycode;
+mod keymap;
 mod letterbox;
 mod metrics;
 mod output;
@@ -149,6 +151,8 @@ use wayland_client::{
 pub use clipboard::{Selection, SelectionState};
 pub use event::{Event, PointerKind, TouchKind, WindowId};
 pub use keyboard_layout::layouts as keyboard_layouts;
+pub use keycode::android_keycode;
+pub use keymap::KeyTap;
 pub use metrics::WindowSize;
 use metrics::{SCALE_DENOM, dp_to_logical, initial_scale_120, user_factor};
 use render::{Renderer, Target};
@@ -231,6 +235,8 @@ struct State {
     /// The open size menu, and when the last one closed.
     menu: Option<caption::menu::Menu>,
     menu_closed: Option<std::time::Instant>,
+    /// Key mapping: its editor and overlays (`keymap`).
+    keys: keymap::KeyMapping,
     /// The single black pixel opaque windows' backdrops show, when the compositor makes one
     /// (`backdrop`).
     black: Option<wl_buffer::WlBuffer>,
@@ -254,6 +260,8 @@ enum Pending {
     /// Close the size menu, this popup.
     CloseMenu,
     Action(caption::menu::Action),
+    /// The key mapping editor of the toplevel finished ([`Display::finish_key_editing`]).
+    KeysDone,
 }
 
 struct Win {
@@ -317,6 +325,8 @@ struct Win {
     applied_geometry: Option<[u32; 4]>,
     /// A toplevel's black backdrop, shown while it is opaque.
     backdrop: Option<backdrop::Backdrop>,
+    /// The key mapping overlay is drawn over its content (`keymap`).
+    key_cover: bool,
     /// An overlay window (`overlay`): a toplevel sized by the framework.
     overlay: bool,
     /// An overlay the user is resizing from its edge (`overlay`).
@@ -421,6 +431,7 @@ impl Display {
             pending: Vec::new(),
             menu: None,
             menu_closed: None,
+            keys: keymap::KeyMapping::default(),
             black: backdrop::black_pixel(&globals, &qh),
             hang: None,
             toplevels: Arc::new(toplevel::Toplevels::new(&conn, wake.clone())),
@@ -536,6 +547,8 @@ impl Display {
         if let (Some(h), Some(w)) = (&self.state.hang, self.state.win(id)) {
             h.add(id, w.shell.wl_surface(), title, app_id);
         }
+        // Its key mapping hints, if they are on.
+        self.state.keys_stale(id);
         if crate::run::verbose() {
             eprintln!(
                 "I/droiduin: window {id}: toplevel app_id={app_id} title=\"{title}\" size={}x{} \
@@ -745,7 +758,7 @@ impl Display {
             return None;
         };
         let mut lock = sizing::resolve(fold::policy(w.policy, w.fold), w.shape);
-        if w.rotated && !sizing::fixes_orientation(w.shape) {
+        if w.rotated && !sizing::fixes_orientation(w.shape) && w.policy.keys.is_none() {
             lock = lock.turned();
         }
         if lock == w.lock && swap.is_none() {
@@ -866,6 +879,7 @@ impl Display {
             decor: None,
             applied_geometry: None,
             backdrop: None,
+            key_cover: false,
             overlay: false,
             overlay_resize: None,
             links: foreign::Links::default(),
@@ -1227,6 +1241,9 @@ impl State {
             self.apply_opaque_region(id);
         }
         self.place_prompt(id);
+        if self.win(id).is_some_and(|w| w.key_cover) {
+            self.keys_stale(id);
+        }
     }
 
     /// Tells the "not responding" prompt (`hang`) where toplevel `id`'s window geometry is.

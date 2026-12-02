@@ -35,6 +35,7 @@ Most scripts are in `tests/framework/` and run in the gate; the opt-in ones are 
 | Script | Checks | Notes |
 |---|---|---|
 | `gamepad.sh` | game controllers: what apps see of a pad, its buttons and axes, the D-pad and A fallbacks for focus and clicks, hotplug | fake controllers fed through `DROIDUIN_TEST_GAMEPADS` (never uinput) to `tests/apks/gamepad` |
+| `keytap.sh` | key mapping: bound keys and a controller button as fingers (multi-touch, no key repeat), the editor in the app's window, hints, the window locked to the layout's ratio, live changes from the menu and the settings file | keys from wl-inject and a fake controller to `tests/apks/keytap`, which logs every touch and key |
 | `gamepad-tester.sh` | the Gamepad Tester with a fake controller | `tests/apks/gamepad-tester`: devices, a live drawing of the pad, an event log and a navigation test of the framework's fallbacks. It uses only public APIs, so the same APK on a phone shows what a phone gets |
 | `documents.sh` | the document picker | |
 | `media.sh` | the media store | |

@@ -16,7 +16,9 @@
 //! that start there are dropped. Input on Droiduin's title bar and resize band, and on an
 //! overlay's resize edges (`overlay`), goes to `caption` instead (a press there keeps the
 //! pointer until released), and on the size menu
-//! to `caption::menu`, as do keys while the menu has the keyboard. With detailed logs on, a
+//! to `caption::menu`, as do keys while the menu has the keyboard. While the key mapping
+//! editor is open on a window (`keymap`), its content's pointer and touch input and its keys
+//! go to the editor. With detailed logs on, a
 //! press or release that reaches no app this way (chrome, letterbox, a SurfaceView's
 //! subsurface, the not-responding prompt) is logged as `touch: ...`.
 //!
@@ -107,6 +109,10 @@ impl State {
             }
             return;
         }
+        // The key mapping editor's keys (`keymap`), and the releases of keys it took.
+        if self.editor_key(pressed, e.raw_code) {
+            return;
+        }
         if let Some(window) = self.key_focus {
             self.events.push_back(Event::Key {
                 window,
@@ -144,6 +150,10 @@ impl State {
     }
 
     fn push_pointer(&mut self, window: WindowId, x: f32, y: f32, kind: PointerKind, time_ms: u64) {
+        // Under the key mapping editor the app gets no input.
+        if self.editing_keys(window) {
+            return;
+        }
         self.events.push_back(Event::Pointer {
             window,
             x,
@@ -210,6 +220,10 @@ impl State {
         }
         if kind == TouchKind::Up {
             self.touches.swap_remove(i);
+        }
+        if self.editing_keys(window) {
+            self.editor_touch(window, kind, (x, y));
+            return;
         }
         self.events.push_back(Event::Touch {
             window,
@@ -348,6 +362,10 @@ impl PointerHandler for State {
                     stop: horizontal.stop || vertical.stop,
                 },
             };
+            if self.editing_keys(window) {
+                self.editor_pointer(window, e);
+                continue;
+            }
             self.push_pointer(window, x, y, kind, time);
         }
     }

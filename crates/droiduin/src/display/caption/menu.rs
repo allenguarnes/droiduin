@@ -1,7 +1,8 @@
 //! The title bar's size menu: the app's size modes (Automatic, Resizable, the default mode,
 //! the user's sizes shown in the menu, the current size, their ratios), the Foldable preview
 //! (`fold`; with its Half-opened posture while on), the Input section (Mouse or Touch: the
-//! app's Touch input switch), Rotate and App info.
+//! app's Touch input switch; Key mapping, its hints and its editor: `keymap`), Rotate and
+//! App info.
 //!
 //! It is an `xdg_popup` of the toplevel with a grab, below the bar's size button, drawn by the
 //! render thread like the bar (`paint`) and handled here: never seen by the framework. A
@@ -56,6 +57,12 @@ pub(in crate::display) enum Action {
     HalfOpened,
     /// The primary mouse button is a finger (Touch) or the mouse (Mouse).
     TouchInput(bool),
+    /// Turns the app's Key mapping on or off (`keymap`).
+    KeyMapping(bool),
+    /// Shows the app's bound keys over it while it runs, or stops.
+    KeyHints(bool),
+    /// Opens the key mapping editor over the window.
+    EditKeys,
     Rotate,
     AppInfo,
 }
@@ -113,6 +120,17 @@ pub(super) struct Choices<'a> {
     pub fold: Option<Posture>,
     /// The app's Touch input switch.
     pub touch: bool,
+    /// The app's key mapping.
+    pub keys: Keys,
+}
+
+/// An app's key mapping as the menu shows it: its switch, whether it has bound keys (without
+/// any the switch does nothing), and whether they show while playing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct Keys {
+    pub on: bool,
+    pub bound: bool,
+    pub hints: bool,
 }
 
 /// The menu's items for `c`. Only the app's own mode is checked: "Use default" when it
@@ -225,6 +243,25 @@ pub(super) fn items(c: &Choices) -> Vec<Item> {
             Action::TouchInput(touch),
         ));
     }
+    items.push(Item::Action {
+        label: "Key mapping".into(),
+        detail: String::new(),
+        checked: c.keys.on && c.keys.bound,
+        enabled: c.keys.bound,
+        action: Action::KeyMapping(!c.keys.on),
+    });
+    items.push(action(
+        "Show keys while playing".into(),
+        String::new(),
+        c.keys.hints,
+        Action::KeyHints(!c.keys.hints),
+    ));
+    items.push(action(
+        "Edit key mapping…".into(),
+        String::new(),
+        false,
+        Action::EditKeys,
+    ));
     items.push(Item::Separator);
     items.push(Item::Action {
         label: "Rotate".into(),
@@ -458,6 +495,19 @@ impl Display {
         let touch = crate::live_settings::package()
             .and_then(|p| crate::live_settings::with(|s| s.permissions.touch_input(p)))
             .unwrap_or(false);
+        let keys = crate::live_settings::package()
+            .and_then(|p| {
+                crate::live_settings::with(|s| {
+                    let app = s.permissions.apps.get(p)?;
+                    Some(Keys {
+                        on: app.key_mapping,
+                        bound: app.key_layout.as_ref().is_some_and(|l| !l.taps.is_empty()),
+                        hints: app.key_hints,
+                    })
+                })
+            })
+            .flatten()
+            .unwrap_or_default();
         let Some(Look::Caption(c)) = self.state.look(id) else {
             return;
         };
@@ -473,6 +523,7 @@ impl Display {
                 presets: &presets,
                 fold,
                 touch,
+                keys,
             })),
             hover: None,
             pressed: false,
@@ -547,6 +598,19 @@ impl Display {
                     eprintln!("E/droiduin: storing the touch input switch: {e}");
                 }
             }
+            Action::KeyMapping(on) => {
+                if let Err(e) = crate::live_settings::set_key_mapping(on) {
+                    eprintln!("E/droiduin: storing the key mapping switch: {e}");
+                }
+                self.sync_key_mapping();
+            }
+            Action::KeyHints(on) => {
+                if let Err(e) = crate::live_settings::set_key_hints(on) {
+                    eprintln!("E/droiduin: storing the key hints switch: {e}");
+                }
+                self.sync_key_mapping();
+            }
+            Action::EditKeys => self.edit_keys(id),
             Action::Rotate => self.rotate(id),
             Action::AppInfo => self.state.events.push_back(Event::AppInfo { window: id }),
         }
@@ -569,6 +633,7 @@ mod tests {
             presets,
             fold: None,
             touch: false,
+            keys: Keys::default(),
         }
     }
 
@@ -624,6 +689,9 @@ mod tests {
                 "[Input]",
                 "Mouse",
                 "Touch",
+                "Key mapping",
+                "Show keys while playing",
+                "Edit key mapping…",
                 "-",
                 "Rotate",
                 "App info",
@@ -645,7 +713,7 @@ mod tests {
                 .into_iter()
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
-            (labels[at..labels.len() - 7].to_vec(), checked)
+            (labels[at..labels.len() - 10].to_vec(), checked)
         };
         assert_eq!(on(None).0, ["Foldable preview"]);
         let (flat, checked) = on(Some(Posture::Flat));
@@ -721,6 +789,25 @@ mod tests {
             ..choices(SizeMode::Auto, &p)
         });
         assert_eq!(checked(&touch), ["Automatic", "Touch"]);
+        let keys = |on, bound, hints| {
+            checked(&items(&Choices {
+                keys: Keys { on, bound, hints },
+                ..choices(SizeMode::Auto, &p)
+            }))
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(true, true, false),
+            ["Automatic", "Mouse", "Key mapping"]
+        );
+        // On without bound keys does nothing, and shows as off.
+        assert_eq!(keys(true, false, false), ["Automatic", "Mouse"]);
+        assert_eq!(
+            keys(false, true, true),
+            ["Automatic", "Mouse", "Show keys while playing"]
+        );
         assert_eq!(label(SizeMode::Size(720, 960), false, &p), "Tablet");
         assert_eq!(label(SizeMode::Auto, false, &p), "Auto");
         assert_eq!(label(SizeMode::Ratio(3, 4), false, &p), "3:4");
@@ -750,7 +837,20 @@ mod tests {
             ..menu
         };
         let up = m.step(-1).unwrap();
-        assert_eq!(m.action(up), Some(Action::TouchInput(true)));
+        assert_eq!(m.action(up), Some(Action::EditKeys));
+        // Key mapping takes no hover until the app has bound keys.
+        let up = Menu {
+            hover: Some(up),
+            ..m
+        };
+        let hints = up.step(-1).unwrap();
+        assert_eq!(up.action(hints), Some(Action::KeyHints(true)));
+        let m = Menu {
+            hover: Some(hints),
+            ..up
+        };
+        let touch = m.step(-1).unwrap();
+        assert_eq!(m.action(touch), Some(Action::TouchInput(true)));
         // Separators and headings take no hover.
         assert_eq!(
             m.item_at((20.0, (INSETS[1] as f32 + PAD + 3.0 * ITEM + 2.0) as f64)),

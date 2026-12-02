@@ -14,7 +14,9 @@
 //! (Droiduin's title bar and shadow, or its size menu: a [`Look`], set with
 //! [`Renderer::set_look`]) is rasterized once per change into images of the surface's parts
 //! around the content, which every frame blits. When only the bars or the chrome change,
-//! [`Renderer::redraw`] shows the last frame again.
+//! [`Renderer::redraw`] shows the last frame again. A window's cover
+//! ([`Renderer::set_cover`]: the key mapping overlay) is a picture drawn over its content on
+//! top of every frame.
 //!
 //! Until a window's first frame, a redraw shows its starting window instead
 //! ([`Renderer::set_starting`]): a fill color with a picture centered on the content, recorded
@@ -202,6 +204,9 @@ struct Slot {
     damage: Vec<[i32; 4]>,
     /// Frames start from opaque black instead of transparent.
     opaque: bool,
+    /// A new cover, for the render thread to take: a picture in the content's px drawn over
+    /// every frame (none: no cover).
+    cover: Option<Option<Sendable<Picture>>>,
     /// A new starting window, for the render thread to take: color (ARGB) and picture.
     starting: Option<(u32, Option<Sendable<Picture>>)>,
     /// Hidden for good ([`Renderer::hide`]): no frames.
@@ -305,6 +310,7 @@ impl Renderer {
             look_gen: 0,
             damage: Vec::with_capacity(8),
             opaque: false,
+            cover: None,
             starting: None,
             hidden: false,
         });
@@ -350,6 +356,14 @@ impl Renderer {
             slot.look = look;
             slot.look_gen += 1;
         }
+    }
+
+    /// Sets what is drawn over the window's content, in its px, on top of every frame (the
+    /// key mapping overlay); it shows with the next frame or [`Self::redraw`].
+    pub(super) fn set_cover(&self, window: WindowId, cover: Option<Picture>) {
+        // Recorded for this alone: nothing else holds a reference.
+        let cover = cover.and_then(|p| p.wrap_send().ok());
+        self.shared.lock().windows[window as usize].cover = Some(cover);
     }
 
     /// Draws the window's last frame again at `size` with `layout` (the letterbox moved or
@@ -449,6 +463,8 @@ struct Win {
     last: Option<Picture>,
     layout: Option<Layout>,
     chrome: Chrome,
+    /// Drawn over the content of every frame ([`Renderer::set_cover`]).
+    cover: Option<Picture>,
     /// The starting window (color, centered picture) until the first frame.
     starting: Option<(u32, Option<Picture>)>,
     /// Unmapped ([`Renderer::hide`]).
@@ -524,6 +540,7 @@ impl Ctx {
                             last: None,
                             layout: None,
                             chrome: Chrome::default(),
+                            cover: None,
                             starting: None,
                             hidden: false,
                         });
@@ -605,6 +622,10 @@ impl Ctx {
                         std::mem::swap(&mut damage, &mut slot.damage);
                         slot.redraw = false;
                         let win = &mut wins[i];
+                        if let Some(cover) = slot.cover.take() {
+                            win.cover = cover.map(Sendable::into_inner);
+                            damage.clear();
+                        }
                         if let Some((argb, picture)) = slot.starting.take() {
                             win.starting = Some((argb, picture.map(Sendable::into_inner)));
                         }
@@ -875,22 +896,31 @@ impl Ctx {
         win.chrome.parts(size, layout);
         // Moved out for the frame (`apply` borrows the window), and back after.
         let chrome = std::mem::take(&mut win.chrome.parts);
+        let cover = win.cover.clone();
         let drawn = self.present_frame(
-            backend, win, id, picture, size, clear, &chrome, damage, phases,
+            backend,
+            win,
+            id,
+            (picture, cover.as_ref()),
+            size,
+            clear,
+            &chrome,
+            damage,
+            phases,
         );
         win.chrome.parts = chrome;
         drawn
     }
 
-    /// The rest of [`Self::draw`]: the backend's canvas, the frame at its place with
-    /// `chrome` over it, and the present.
+    /// The rest of [`Self::draw`]: the backend's canvas, the frame (and its cover, if any) at
+    /// its place with `chrome` over it, and the present.
     #[allow(clippy::too_many_arguments)]
     fn present_frame(
         &self,
         backend: &mut dyn Backend,
         win: &mut Win,
         id: usize,
-        picture: &Picture,
+        (picture, cover): (&Picture, Option<&Picture>),
         size: WindowSize,
         clear: Color,
         chrome: &[((i32, i32), skia_safe::Image)],
@@ -921,6 +951,9 @@ impl Ctx {
                     match layout {
                         None => {
                             canvas.draw_picture(picture, None, None);
+                            if let Some(cover) = cover {
+                                canvas.draw_picture(cover, None, None);
+                            }
                         }
                         Some(l) => {
                             if l.decorated
@@ -944,6 +977,9 @@ impl Ctx {
                             canvas.clear(clear);
                             canvas.translate((x as f32, y as f32));
                             canvas.draw_picture(picture, None, None);
+                            if let Some(cover) = cover {
+                                canvas.draw_picture(cover, None, None);
+                            }
                             canvas.restore();
                             for ((x, y), image) in chrome {
                                 canvas.draw_image(image, (*x as f32, *y as f32), None);

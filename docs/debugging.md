@@ -56,7 +56,7 @@ With full logs off, Droiduin prints its warnings and errors and one-time notes s
 | `DROIDUIN_MICROG_RELEASE=<file>` | stands in for microG's pinned downloads on the Hub's Components page, one `<package> <size> <sha256> <url>` line per APK (`tests/hub/smoke.sh` serves a test-signed stand-in locally) |
 | `DROIDUIN_MICROG_APKS=<dir>` | where `tests/framework/microg-run.sh` finds microG's pinned APKs (default `target/microg-dl`) |
 | `DROIDUIN_MICROG_CERT_PIN=<sha256>` | replaces microG's pinned signing certificate (64 hex digits) for `droiduin install` and the framework's Google-signature rule, so tests can install test-signed stand-ins of `com.google.android.gms` (`tests/framework/microg.sh`) |
-| `DROIDUIN_TEST_GAMEPADS=<dir>` | `tests/framework/gamepad.sh`: game controllers are read from `event<N>` FIFOs in `<dir>`, each with its capabilities in `event<N>.caps`, instead of `/dev/input` |
+| `DROIDUIN_TEST_GAMEPADS=<dir>` | `tests/framework/gamepad.sh` and `keytap.sh`: game controllers are read from `event<N>` FIFOs in `<dir>`, each with its capabilities in `event<N>.caps`, instead of `/dev/input` |
 | `DROIDUIN_TEST_KOKORO=1` | `tests/framework/tts.sh` also speaks through Natural voices, when the component is installed in `target/kokoro-prefix` (`cargo run --release -p speech --example kokoro_say` downloads it there) |
 
 Variables for one area are described with it: `DROIDUIN_GATE_JOBS` in [The gate](testing.md#the-gate), the `DROIDUIN_ARM*`/`DROIDUIN_BRIDGE*` ones in [ARM translation](testing.md#arm-translation), and the `DROIDUIN_FIDELITY_*` ones in [Visual fidelity](testing.md#visual-fidelity).

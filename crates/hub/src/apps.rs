@@ -2,7 +2,7 @@
 //! filter, an order and a list or grid view (`app_list`), and each app's own page: its permission answers, special access (Install other apps,
 //! Full access, see `sandbox`), its language (`language`), the web links it opens
 //! (`open_by_default`), its links, kept files and folders, and its data, then a collapsed
-//! Advanced section (Touch input, its memory limit, `settings::heap`). Actions run the `droiduin` CLI
+//! Advanced section (Touch input, Key mapping, its memory limit, `settings::heap`). Actions run the `droiduin` CLI
 //! (launch, uninstall, install, verify-links, clear-data); their progress shows in an output
 //! card. The list reloads when `packages.list` changes.
 //!
@@ -1416,6 +1416,7 @@ impl AppsPage {
                 .child(
                     Card::new()
                         .child(self.touch_input(&p.name, cx))
+                        .child(self.key_mapping(&p.name, cx))
                         .child(self.memory_limit(&p.name, cx))
                         .child(self.full_logs(&p.name, cx)),
                 ),
@@ -1444,6 +1445,48 @@ impl AppsPage {
             .description(
                 "Mouse clicks act as finger taps and swipes. For games made for touchscreens.",
             )
+            .control(switch)
+    }
+
+    /// The Key mapping row of `package`: whether its bound keys touch their points. The keys
+    /// are bound in the app's own window (its title bar's menu).
+    fn key_mapping(&self, package: &str, cx: &mut Context<Self>) -> Row {
+        const LABEL: &str = "Key mapping";
+        let (on, keys) = {
+            let prefs = self.prefs.read(cx);
+            let app = prefs.permissions().apps.get(package);
+            (
+                app.is_some_and(|a| a.key_mapping),
+                app.and_then(|a| a.key_layout.as_ref())
+                    .map_or(0, |l| l.taps.len()),
+            )
+        };
+        let (prefs, owned) = (self.prefs.clone(), package.to_owned());
+        let switch = Switch::new(SharedString::from(format!("key-mapping-{package}")))
+            .checked(on)
+            .accessibility_label(LABEL)
+            .on_click(move |on: &bool, _: &mut Window, cx: &mut App| {
+                let on = *on;
+                eprintln!("hub: {owned} key mapping = {on}");
+                prefs.update(cx, |p, cx| {
+                    p.edit_permissions(cx, |ps| {
+                        ps.apps.entry(owned.clone()).or_default().key_mapping = on
+                    })
+                });
+            });
+        let bound = match keys {
+            0 => "No keys bound yet: open the app and choose Edit key mapping… in its title \
+                  bar's menu."
+                .to_owned(),
+            1 => "1 key bound.".to_owned(),
+            n => format!("{n} keys bound."),
+        };
+        Row::new(LABEL)
+            .description(format!(
+                "Keyboard keys and controller buttons tap points of the app's window, which \
+                 keeps the shape the keys were placed at. For games made for touchscreens. \
+                 {bound}"
+            ))
             .control(switch)
     }
 
