@@ -21,6 +21,7 @@ pub(crate) mod documents;
 mod egl;
 mod encoder;
 mod file_observer;
+mod gamepad;
 mod geoclue;
 mod gl;
 pub(crate) mod graphics;
@@ -123,6 +124,7 @@ fn bind(env: &mut JNIEnv, name: &str) -> jni::errors::Result<bool> {
         "android.graphics.SurfaceTexture" => egl::register_surface_texture(env)?,
         "android.media.NativeEncoder" => encoder::register(env)?,
         "android.os.FileObserver$ObserverThread" => file_observer::register(env)?,
+        "droiduin.display.Gamepads" => gamepad::register(env)?,
         "droiduin.location.HostLocation" => geoclue::register(env)?,
         "android.opengl.GLUtils" => gl::register_glutils(env)?,
         "droiduin.media.Mpris" => mpris::register(env)?,

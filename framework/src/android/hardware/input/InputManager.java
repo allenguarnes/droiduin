@@ -1,9 +1,11 @@
 package android.hardware.input;
 
 /**
- * The {@code input} service: the input devices are the fixed ones of
- * {@link android.view.InputDevice} (the Wayland seat, id 0, and the virtual keyboard, -1).
- * They never change while the app runs, so device listeners are kept but never called.
+ * The {@code input} service: the input devices of {@link android.view.InputDevice} (the
+ * Wayland seat, id 0, the virtual keyboard, -1, and the game controllers,
+ * {@link droiduin.display.Gamepads}). Device listeners hear of game controllers plugged in or
+ * out, on their handler's thread (without one, the registering thread's Looper, as AOSP's
+ * {@code InputManagerGlobal}; the main one if it has none).
  */
 public final class InputManager {
     public static final String ACTION_QUERY_KEYBOARD_LAYOUTS = "android.hardware.input.action.QUERY_KEYBOARD_LAYOUTS";
@@ -11,7 +13,11 @@ public final class InputManager {
 
     private static final InputManager INSTANCE = new InputManager();
 
-    private final java.util.concurrent.CopyOnWriteArrayList<InputDeviceListener> mListeners =
+    /** A listener and the Handler that calls it. */
+    private record Delegate(InputDeviceListener listener, android.os.Handler handler) {
+    }
+
+    private final java.util.concurrent.CopyOnWriteArrayList<Delegate> mListeners =
             new java.util.concurrent.CopyOnWriteArrayList<>();
 
     InputManager() {
@@ -46,13 +52,51 @@ public final class InputManager {
         if (p0 == null) {
             throw new IllegalArgumentException("listener must not be null");
         }
-        mListeners.addIfAbsent(p0);
+        droiduin.display.Gamepads.start();
+        android.os.Looper looper = p1 != null ? p1.getLooper() : android.os.Looper.myLooper();
+        if (looper == null) {
+            looper = android.os.Looper.getMainLooper();
+        }
+        synchronized (mListeners) {
+            for (Delegate d : mListeners) {
+                if (d.listener == p0) {
+                    return;
+                }
+            }
+            mListeners.add(new Delegate(p0, new android.os.Handler(looper)));
+        }
     }
     public void unregisterInputDeviceListener(android.hardware.input.InputManager.InputDeviceListener p0) {
         if (p0 == null) {
             throw new IllegalArgumentException("listener must not be null");
         }
-        mListeners.remove(p0);
+        synchronized (mListeners) {
+            mListeners.removeIf(d -> d.listener == p0);
+        }
+    }
+
+    /** A game controller, device {@code id}, was plugged in. */
+    @droiduin.Internal
+    public void deviceAdded(int id) {
+        for (Delegate d : mListeners) {
+            d.handler.post(() -> {
+                if (mListeners.contains(d)) {
+                    d.listener.onInputDeviceAdded(id);
+                }
+            });
+        }
+    }
+
+    /** Game controller {@code id} was unplugged. */
+    @droiduin.Internal
+    public void deviceRemoved(int id) {
+        for (Delegate d : mListeners) {
+            d.handler.post(() -> {
+                if (mListeners.contains(d)) {
+                    d.listener.onInputDeviceRemoved(id);
+                }
+            });
+        }
     }
     public android.view.VerifiedInputEvent verifyInputEvent(android.view.InputEvent p0) {
         throw new droiduin.NotImplemented("android.hardware.input.InputManager#verifyInputEvent(android.view.InputEvent)");

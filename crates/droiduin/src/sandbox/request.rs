@@ -57,6 +57,11 @@ fn request_reply(
 
 /// [`request`], for one that answers `ok` with an fd (`SCM_RIGHTS`): the fd.
 pub(crate) fn request_fd(request: &[&str]) -> io::Result<OwnedFd> {
+    request_fd_values(request).map(|(fd, _)| fd)
+}
+
+/// [`request_fd`], for one that answers values too (`ok`, then each after a NUL).
+pub(crate) fn request_fd_values(request: &[&str]) -> io::Result<(OwnedFd, Vec<String>)> {
     use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
     let socket = host_socket().ok_or_else(|| io::Error::other("not sandboxed"))?;
     let mut stream = UnixStream::connect(socket)?;
@@ -89,8 +94,14 @@ pub(crate) fn request_fd(request: &[&str]) -> io::Result<OwnedFd> {
         }
         reply.extend_from_slice(&buf[..got.bytes]);
     }
-    match (reply.as_slice(), fd) {
-        (b"ok", Some(fd)) => Ok(fd),
+    let mut parts = reply.split(|&b| b == 0);
+    match (parts.next(), fd) {
+        (Some(b"ok"), Some(fd)) => Ok((
+            fd,
+            parts
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect(),
+        )),
         _ => Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             String::from_utf8_lossy(&reply).into_owned(),
@@ -100,21 +111,35 @@ pub(crate) fn request_fd(request: &[&str]) -> io::Result<OwnedFd> {
 
 /// Answers a [`request_fd`]: `ok` with `fd`, or the error.
 pub(super) fn answer_fd(stream: &UnixStream, answer: io::Result<OwnedFd>) -> io::Result<()> {
+    answer_fd_values(stream, answer.map(|fd| (fd, Vec::new())))
+}
+
+/// Answers a [`request_fd_values`]: `ok` and the values with the fd, or the error.
+pub(super) fn answer_fd_values(
+    stream: &UnixStream,
+    answer: io::Result<(OwnedFd, Vec<String>)>,
+) -> io::Result<()> {
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
     use std::os::fd::AsFd as _;
     match answer {
-        Ok(fd) => {
+        Ok((fd, values)) => {
             let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
             let mut control = SendAncillaryBuffer::new(&mut space);
             let fds = [fd.as_fd()];
             control.push(SendAncillaryMessage::ScmRights(&fds));
-            sendmsg(
+            let mut reply = b"ok".to_vec();
+            for v in values {
+                reply.push(0);
+                reply.extend_from_slice(v.as_bytes());
+            }
+            // The fd goes with the first bytes; the rest follow on the stream.
+            let sent = sendmsg(
                 stream,
-                &[io::IoSlice::new(b"ok")],
+                &[io::IoSlice::new(&reply)],
                 &mut control,
                 SendFlags::NOSIGNAL,
             )?;
-            Ok(())
+            (&*stream).write_all(&reply[sent..])
         }
         Err(e) => (&*stream).write_all(e.to_string().as_bytes()),
     }

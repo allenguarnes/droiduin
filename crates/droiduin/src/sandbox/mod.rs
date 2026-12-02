@@ -100,8 +100,10 @@ use std::{
 
 pub(crate) use host::run as host_main;
 use prefix::Prefix;
-use request::{answer_fd, receive, send};
-pub(crate) use request::{host_socket, request, request_fd, request_values, request_within};
+use request::{answer_fd, answer_fd_values, receive, send};
+pub(crate) use request::{
+    host_socket, request, request_fd, request_fd_values, request_values, request_within,
+};
 use settings::{Folder, Grant, Group, Permissions, UserDirs};
 
 use crate::{
