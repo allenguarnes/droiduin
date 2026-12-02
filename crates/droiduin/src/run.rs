@@ -862,7 +862,7 @@ pub(crate) fn class_path(framework: &Path, libraries: &[PathBuf]) -> OsString {
 /// For an idle app's wakeups (context switches a second, release build, idle window). Each
 /// of these service threads otherwise wakes on a timer for the life of the process, whatever
 /// the app does; together they kept an idle app at 4.1-4.4 wakeups a second (calc, NewPipe and
-/// LibreSudoku, shown or hidden; VEGA), 0.6-0.7 with these and [`crate::heap_trim`]. What
+/// LibreSudoku, shown or hidden; Ryzen AI 9 HX 370 laptop), 0.6-0.7 with these and [`crate::heap_trim`]. What
 /// remains has no flag: the compiler threads' 5 s wait for work and HotSpot's arena chunk
 /// pool cleaner (every 5 s), 0.2 a second each:
 /// - `-XX:AsyncDeflationInterval=60000` (diagnostic): the monitor deflation thread checks
