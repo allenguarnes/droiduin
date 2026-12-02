@@ -72,21 +72,26 @@ fn wayland() -> Check {
     }
 }
 
-/// The JDK `run` uses: `$JAVA_HOME`, else `java` on `PATH` (`jvm::find_libjvm`).
+/// The Java runtime `run` uses (`jvm::java_home`).
 fn java() -> Check {
     let new = |status, detail: String| Check::new("java", Group::Required, "Java", status, detail);
-    let hint = format!(
-        "Install JDK {} or newer and set JAVA_HOME to it (or put its java on PATH)",
-        jvm::MIN_JDK
-    );
-    let home = match jvm::find_java_home() {
-        Ok(home) => home,
+    let hint = match prefix::system_install() {
+        // The bundled runtime is part of the package: a reinstall restores it.
+        Some(_) => format!(
+            "Reinstall the Droiduin package, or set {} to a JDK {} (or newer) home",
+            jvm::JAVA_HOME_ENV,
+            jvm::MIN_JDK
+        ),
+        None => format!(
+            "Install JDK {} or newer and set JAVA_HOME to it (or put its java on PATH)",
+            jvm::MIN_JDK
+        ),
+    };
+    let (home, source) = match jvm::java_home() {
+        Ok(found) => found,
         Err(e) => return new(Status::Error, e.to_string()).hint(hint),
     };
-    let source = match env::var_os("JAVA_HOME") {
-        Some(_) => "JAVA_HOME",
-        None => "java on PATH",
-    };
+    let source = source.describe();
     if let Err(e) = jvm::find_libjvm() {
         return new(Status::Error, format!("{e} ({source})")).hint(hint);
     }
@@ -96,7 +101,7 @@ fn java() -> Check {
     let version = jvm::release_version(&home).unwrap_or_else(|| "of unknown version".into());
     new(
         Status::Ok,
-        format!("JDK {version} at {} ({source})", home.display()),
+        format!("Java {version} at {} ({source})", home.display()),
     )
 }
 
@@ -108,8 +113,7 @@ fn ffmpeg() -> Check {
             Group::Optional,
             title,
             Status::Ok,
-            // libavcodec 61 is FFmpeg 7, each major release since one more.
-            format!("FFmpeg {} (libavcodec {major})", major - 54),
+            format!("FFmpeg {} (libavcodec {major})", ffmpeg_release(major)),
         ),
         Err(e) => Check::new(
             "ffmpeg",
@@ -121,7 +125,16 @@ fn ffmpeg() -> Check {
                  decoders"
             ),
         )
-        .hint("Install FFmpeg 7, 8 or 9 (libavcodec 61, 62 or 63) from your distribution"),
+        .hint("Install FFmpeg 6.1 or newer (libavcodec 60, 61, 62 or 63) from your distribution"),
+    }
+}
+
+/// The FFmpeg release of libavcodec `major`: 60 is FFmpeg 6.1 (6.0 isn't supported), 61 is
+/// FFmpeg 7, each major release since one more.
+fn ffmpeg_release(major: u32) -> String {
+    match major {
+        60 => "6.1".to_owned(),
+        _ => (major - 54).to_string(),
     }
 }
 
