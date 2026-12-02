@@ -1,0 +1,161 @@
+# Testing reference
+
+Details behind [Testing in CONTRIBUTING.md](../CONTRIBUTING.md#testing): how the gate runs, what each end-to-end test covers, ARM translation, and the visual-fidelity harness.
+
+## The gate
+
+`sh tests/gate.sh [--corpus] [-j N]` runs lints, all tests and the framework build.
+
+- **One build.** The gate builds everything once. End-to-end scripts build with `sh tests/build.sh <cargo args>`, which does nothing during a gate run, never with `cargo build` directly. A `binaries` step fails the gate if a binary changed mid-run.
+- **Parallel scripts.** The end-to-end scripts run several at a time: by default a quarter of the CPU threads, fewer when memory is short (about 1 GiB per script, keeping 2 GiB free), at most 8. `-j N` or `DROIDUIN_GATE_JOBS` overrides that. A step also waits to start while less than 3 GiB is available.
+- **Isolation.** Each script gets its own `XDG_DATA_HOME` and `XDG_RUNTIME_DIR`. The gate sets `DROIDUIN_KEYRING=file` for every step.
+- **Test APKs** are built once per run.
+- **Logs** and per-step times are in `target/gate/`.
+- **New end-to-end scripts** write their files under their own `target/framework-tests/<script>/` and treat shared build outputs (`target/framework`, `target/debug`) as read-only.
+
+## End-to-end tests by area
+
+Most scripts are in `tests/framework/` and run in the gate; the opt-in ones are listed after them. Apps run sandboxed here too: a path an app reads or writes outside the prefix must be named on the command line (`-J-D…` options are bound read-write) or live outside your home.
+
+### Sandbox and networking
+
+| Script | Checks | Notes |
+|---|---|---|
+| `sandbox.sh` | the sandbox itself | |
+| `pipewire-access.sh` | the restricted PipeWire connections | a private PipeWire and WirePlumber; skipped without `pipewire`, `wireplumber`, `pw-cli` and `pw-metadata` |
+| `netescape.sh` | the network limits | test servers on host loopback must register as an app's through `tests/framework/app-server.sh` |
+| `netrules.sh` | the Networking page's settings applied to a running app: IP block rules over TCP and unconnected UDP, the network access switch | `tests/apks/netrules` |
+| `vpn.sh` | VPN apps | `tests/apks/vpn`: a VPN that answers its own packets, and clients that probe their network. Skipped without `/dev/net/tun` or unprivileged user namespaces |
+| `dns.sh` | the DNS resolver: custom servers, blocked domains, Private DNS automatic and strict | `tests/apks/dns`, a probe that looks names up, against `tests/framework/dns-server.py`: plain and DNS-over-TLS test servers on loopback, with a per-run test CA trusted through `SSL_CERT_FILE`. Skipped without `openssl` |
+| `netlog.sh` | the network activity log: nothing recorded while off; connections named from lookups; rule-blocked connections and blocked lookups recorded; deleted when turned off | the netrules probe looking up a name of a test DNS server |
+| `proxy.sh` | the proxies | `tests/apks/proxy`, a probe of Android's proxy APIs, `HttpURLConnection` and raw sockets, against `tests/framework/proxy-server.py` (a SOCKS5 server and an HTTP proxy on loopback that play the destinations). With `/dev/net/tun`, also a VPN app's own connection and a covered app's tunnel |
+
+### Apps, packages and system services
+
+| Script | Checks | Notes |
+|---|---|---|
+| `documents.sh` | the document picker | |
+| `media.sh` | the media store | |
+| `packages.sh` | package archives, split APKs and bundles, PackageInstaller sessions, package visibility, uninstall confirmation | |
+| `microg.sh` | microG's reserved package names and Google-signature rule | a stand-in GmsCore (`tests/apks/gms`) |
+| `accounts.sh` | the account manager in `droiduin-system` (`crates/system/src/broker/am/accounts/`: store, keyring, authenticator calls between apps) and `droiduin accounts` | an authenticator app and a client (`tests/apks/accounts-auth`, `tests/apks/accounts-client`) |
+| `autofill.sh` | Android's autofill: choosing the service through Droiduin's dialog, filling, the provider's unlock activity, saving | a fixture password manager and login form (`tests/apks/autofill-provider`, `tests/apks/autofill-login`). The session host and pickers are in `framework/src/droiduin/autofill/` |
+| `credentials.sh` | Credential Manager: enabling the provider through Droiduin's dialog, passwords and passkeys picked in Droiduin's selector, the caller's verified signing certificate, the provider's unlock, creating a passkey, cancelling, clearing, a disabled provider | a fixture provider and app (`tests/apks/credential-provider`, `tests/apks/credential-client`). Provider host and request: `framework/src/droiduin/credentials/`; selector: `crates/droiduin/src/credential_selector.rs` |
+| `ipc.sh` | Binder calls between two apps through `droiduin-system`; cross-app services, broadcasts, providers, URI grants, PendingIntents and activity results | `tests/apks/ipc-a`, `tests/apks/ipc-b`, and `tests/apks/ipc-c`, a component-only app the broker starts in the background |
+| `explore.sh` | the [UI explorer](../CONTRIBUTING.md#finding-gaps-across-many-apps) itself | |
+
+### Opt-in tests
+
+These don't run in the gate, or skip there unless you supply what they need.
+
+- **`tests/framework/microg-run.sh`** runs real microG. It skips without microG's pinned APKs in `target/microg-dl` or `DROIDUIN_MICROG_APKS`; `--fetch` downloads them. It checks:
+  - microG's Self-Check;
+  - a client of Google's binder protocol (`tests/apks/gmsclient`);
+  - Play licensing through microG's Companion (`tests/apks/lvlclient`);
+  - sign-in through microG's authenticator (`tests/apks/signin`);
+  - the Google device check switch (`droiduin microg device-check`: microG's settings, and its check-in attempt once on).
+
+  Google's endpoints are played by `tests/framework/google-fake.py`, a local stand-in for Google's auth and licensing endpoints. Google's host names point at it inside the test only, with a per-run test CA. There is no other network: everything after the download runs in a new network namespace with only a loopback and a dummy link (a default route that drops everything, so apps see a network), with the host resolver's sockets hidden. The script checks this before starting anything. Run real microG only that way: it checks in with Google on its own.
+- **`tests/compat/mihon.sh`** runs Mihon against a local extension store.
+- **`tests/compat/reddit.sh`** checks that Reddit reaches its welcome screen. `REDDIT_APKS` names a folder with Reddit's `base.apk` and splits.
+- **`tests/compat/arm64-apps.sh`** runs pinned ARM-only F-Droid apps through a built [ARM translation](#arm-translation) component.
+- **The Hub's tests** run it in a headless cage: `tests/hub/smoke.sh`, `launch.sh`, `stop.sh`, `pages.sh`, `monitor.sh`, `open-by-default.sh`, `install-prompt.sh`.
+- **`tests/fidelity/run.sh`**: see [Visual fidelity](#visual-fidelity).
+
+## ARM translation
+
+ARM translation is experimental and off by default. The Hub's Developer page turns it on (`droiduin.arm_translation` in `settings.toml`). `DROIDUIN_ARM64_BRIDGE` overrides the setting (`0` for off). User-facing build steps and requirements are in [docs/building.md](building.md#arm-translation).
+
+**Building the component by hand.** `sh bridge/build.sh && sh bridge/package.sh` builds it under `target/bridge/`, in about 2 minutes. Besides the programs `install.sh --with-arm-translation` needs, it fetches the AOSP NDK API headers and Vulkan's `vk.xml`, pinned by content hash. The pinned Go toolchain (from go.dev) is used by `bridge/tools/vulkan.sh` to generate the Vulkan proxy.
+
+**Sources.** Digitalis' source and its guest prebuilts come from Digitalis first, then from the mirrors on the fork `allenguarnes/platform_frameworks_libs_binary_translation` (the same commit; a byte-identical release asset), whichever gives the pinned content (`bridge/tools/fetch.sh`).
+
+- `sh bridge/tests/fetch.sh` tests the fallback offline.
+- `DROIDUIN_BRIDGE_TEST_UPSTREAM` replaces Digitalis' address to try it for real.
+
+**The user's build path.** `droiduin component build arm64-bridge` (`crates/droiduin/src/arm64_bridge/build.rs`) is what the Hub's **Build ARM translation** and `./install.sh --with-arm-translation` run. It checks for the programs it needs, builds from the prefix's copy of `bridge/` (`setup` installs it to `system/bridge/`) in `<prefix>/cache/arm64-bridge-build/`, and installs the archive through `prefix::arm64_bridge`, the same path as the Hub's **Install from file…**. `DROIDUIN_ARM_BUILD_STANDIN` runs a script in place of the build (for tests).
+
+**Tests.**
+
+- `tests/framework/arm64-bridge.sh` runs an arm64-only test app (`tests/apks/arm64`) through the built component, and an app with code for both ABIs (`tests/apks/hybrid`: x86_64 libraries natively, the arm64-only one translated). Without the component built it only checks the bridge's scripts, which is what the gate does.
+- `bridge/tests/ndktest/` runs plain arm64 NDK programs under the bridge's own runner (needs `bwrap`).
+- `bridge/tests/insn/` builds Berberis' arm64 instruction suites as static musl programs and runs them in every translation mode against `qemu-aarch64-static` (needs it installed).
+
+Which libraries an install takes is decided in `crates/droiduin/src/native_libs.rs` (`plan`).
+
+## Visual fidelity
+
+Apps should look exactly as on an Android phone of the same size and density. `tests/fidelity/run.sh` runs apps on a reference Android 15 emulator and on Droiduin at the same size and density, and compares what they show. It is opt-in, not part of the gate.
+
+```sh
+sh tests/fidelity/emulator.sh start 540x960@192      # optional: run.sh starts each case's emulator itself
+sh tests/fidelity/run.sh widgets                     # one app (a tests/apks name, <group>/<package>, user/<package> or an .apk)
+sh tests/fidelity/run.sh --case 540x960@192 calc     # one size case
+sh tests/fidelity/run.sh --side droiduin widgets     # after a framework change: Droiduin's side only, reusing the reference
+sh tests/fidelity/run.sh --renderer vulkan widgets   # Droiduin on a GPU renderer (vulkan or gl) instead of raster
+sh tests/fidelity/run.sh all                         # the corpus (about an hour)
+sh tests/fidelity/emulator.sh stop 540x960@192
+```
+
+### The reference emulator
+
+- **Its own SDK.** `emulator.sh` installs its own Android SDK and AVDs under `target/fidelity/`, and never touches `~/Android/Sdk` or other AVDs. The SDK has the emulator, platform-tools and the Android 15 AOSP `default` x86_64 image, so the reference has stock AOSP framework values and no Google or Pixel overlays. It takes about 2 GB, with `sdkmanager` from `~/Android/Sdk/cmdline-tools` or `PATH`. It needs KVM.
+- **Offline.** The emulator runs headless (`-no-window`, SwiftShader), in airplane mode. Droiduin's side runs offline too, in a network namespace of its own.
+- **One AVD per size case.** The cases are 540x960 at 192 dpi and 720x1280 at 320 dpi. Each has its own AVD whose display has that size and density: zygote preloads the framework's drawables at the device density, and preloaded drawables used on a display of another density round differently (button insets and padding came out a pixel or two off). `run.sh` runs one case at a time, starting that case's emulator and stopping it afterwards.
+- **First boot.** The first boot of each AVD sets it up (no animations, font scale 1, light mode, no lock screen, the same Material You seed as Droiduin's test prefix) and saves a snapshot that later boots load read-only.
+- **Overlay display.** Apps run on an overlay display of the case's size and density, which has no status or navigation bar: the app's window is the whole display, as a Droiduin window is. The r36 overlay below also carries Droiduin's device overlay (`framework/res/overlay/`), so apps that read the bar heights by name get zero on both sides.
+- **Clean state.** Every run starts the app with no data on both sides: `pm clear` on the emulator and `droiduin clear-data`, plus empty shared storage (both keep what apps wrote there).
+- **Special access.** The emulator gives each app the special access Droiduin gives every app that asks (all-files access, exact alarms, full-screen notifications, overlays, system settings, no battery optimization), so it doesn't open those prompts where Droiduin doesn't.
+- **Capture.** Screenshots come from `screencap -d` with the overlay display's SurfaceFlinger id, the view tree from `dumpsys activity top`, and the accessibility nodes (Compose included) from `uiautomator dump`.
+- **Signing.** Test APKs are signed for the emulator with a key under `target/fidelity/`.
+
+### The r36 overlay
+
+Every API 35 emulator image's framework resources are AOSP `android-15.0.0_r1`; Droiduin's are `android-15.0.0_r36`, as on current phones. In between, these changed:
+
+- the DeviceDefault themes moved to Material 3 surface colors (`colorSurface`, `colorBackground`, accents, text colors, the `materialColor*` attributes and the `system_*` color defaults);
+- the tooltip style;
+- a few layouts (time picker text input, `list_menu_item_icon`, `list_content_simple`).
+
+So that the reference shows what a current phone shows, `emulator.sh` installs a runtime resource overlay with r36's values on the emulator, enabled under the Material You palette and kept in the snapshot.
+
+`tests/fidelity/overlay/build.sh` generates it. `gen.py` diffs AOSP `core/res` at both tags and takes r36's definition of every changed resource except strings, in all its configurations, linked against the emulator's own `framework-res.apk`. It is signed with AOSP's public platform test key, which the test-keys image trusts.
+
+An overlay can only override what the image has:
+
+- r36's new resources aren't added (r1's code doesn't read them);
+- resources that r36's values refer to and r1 lacks become the overlay's own;
+- a file that needs code r1 doesn't have stays r1's (for example, a view class no r1 layout uses, such as r36's notification close button).
+
+`target/fidelity/overlay/report.txt` lists what it carries and what it can't. When the overlay's sources change, the next `emulator.sh start` rebuilds it and re-saves that case's snapshot.
+
+### Droiduin's side
+
+- **Where it runs.** The app runs in `tools/wl-inject`'s headless cage at the same size, with `DROIDUIN_DENSITY_FACTOR` set to dpi/160, in a test prefix under `target/fidelity/`. The prefix has a private D-Bus and runtime dir, microG when the input has it, and the WebView component linked from `target/cef-cache` or `DROIDUIN_FIDELITY_CEF` when there is one (Android's apps get a working WebView).
+- **Dumps.** The app gets `-Ddroiduin.ui_dump=<dir>`: it writes the same two dumps on request (`droiduin.explore.UiDump`), and wl-inject's `run` step asks for them.
+- **Renderer.** By default cage renders with pixman, which takes no dmabufs, so Droiduin presents with its raster renderer. `--renderer vulkan` or `--renderer gl` runs cage on its GLES renderer instead, which takes dmabufs, and sets `DROIDUIN_RENDERER`, so Droiduin presents with that GPU renderer. The run fails if it fell back to another one. Those reports go to `target/fidelity/report-<renderer>/`; with `--side droiduin`, the Android snapshots come from `target/fidelity/report/`.
+- **Not cage's Vulkan renderer:** it blends translucent surfaces in linear light, so the shadows around popups and dialogs would look lighter than SurfaceFlinger shows them.
+
+### Steps
+
+By default each app is captured once, 3 s after launch. `tests/fidelity/steps/<app>.steps` can launch another activity, and tap, swipe, type and capture more. `tap-id` and `tap-text` find the view in a fresh dump on each side, so they work at every size. `run.sh --help` lists the steps. `widgets` (`tests/apks/widgets`) is a kitchen sink of the standard widgets, one page per step file.
+
+### Reports
+
+Reports go to `target/fidelity/report/`. Per app and case:
+
+- the screenshots side by side, with a difference image;
+- every view whose bounds differ by more than 1 px (matched by class, id and position in the tree);
+- views and accessibility nodes only one side has;
+- SSIM and the share of differing pixels (after a small blur, so text anti-aliasing doesn't count).
+
+`index.html` lists every snapshot with its score. `gaps.tsv` aggregates, by view class, the differences no child, earlier sibling or parent explains (the views that measured differently), most widespread first.
+
+### Real apps
+
+Real apps come from `target/fidelity-input/`, or the directory `DROIDUIN_FIDELITY_INPUT` names:
+
+- `<group>/<package>_<version>.apk` for any group, e.g. `compat/`, or APKs downloaded from F-Droid's official repo into `fdroid/`;
+- `user/<package>/base.apk` and its splits.
+
+Copies of your own apps there stay in the test prefixes. Never sign in to them.
