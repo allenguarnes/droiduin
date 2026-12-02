@@ -20,7 +20,8 @@
 # a thirteenth checks what Enter does in single- and multi-line text fields, a fourteenth
 # touches and hovers a scaled, rotated view, and a fifteenth clicks through a video surface
 # placed on top of its window, before and after it goes fullscreen, and a sixteenth checks
-# that with the app's Touch input switch on the primary button is a finger.
+# that with the app's Touch input switch on the primary button is a finger, and a seventeenth
+# that touch motions are batched per frame with every pointer in each MOVE.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -741,4 +742,33 @@ if grep '^D/Events: ' "$tlog" | grep -qv '^D/Events: touch action=[0-2] source=0
     grep '^D/Events: ' "$tlog" >&2
     exit 1
 fi
-echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes; keys across windows; Enter in text fields; touch and hover on a scaled, rotated view; clicks through a video surface on top; the primary button as a finger with Touch input on)"
+# Touch batching: cage has no virtual touchscreen, so the app feeds the display bridge's touch
+# upcall (MultiTouch). Each Wayland touch frame (motions sharing a time) is one sample with
+# every pointer, as Android's touch input mapper sends one MOVE per sync; the samples of one
+# app frame are one MOVE with history, and a lift dispatches the waiting batch first.
+mlog=$root/multitouch.log
+cat > "$root/multitouch-steps" <<'EOF'
+wait-log "^D/Touch: done$" 30000
+wait-exit 30000
+EOF
+target/debug/wl-inject --log "$mlog" --script "$root/multitouch-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dinteractive.multitouch=1 \
+    tests/apks/interactive/build/interactive.apk || {
+    echo "FAIL: multitouch phase failed; app log:" >&2
+    grep -v '\[INFO\]' "$mlog" >&2 || true
+    exit 1
+}
+got=$(grep '^D/Touch: ' "$mlog" | sed 's/^D\/Touch: //')
+want='action=0 count=1 history=0 now 0,0
+action=5 count=2 history=0 now 0,0 200,0
+action=2 count=2 history=1 was 10,2 190,-2 now 20,4 180,-4
+action=6 count=2 history=0 now 20,4 180,-4
+action=2 count=1 history=2 was 30,4 was 40,4 now 50,4
+action=1 count=1 history=0 now 50,4
+done'
+[ "$got" = "$want" ] || {
+    printf 'FAIL: multitouch: got\n%s\nwant\n%s\n' "$got" "$want" >&2
+    exit 1
+}
+echo "ok: input (6 clicks, the first as the first input, typing, BackSpace, $repeats repeats, Escape exit; clipboard both ways; links; back callbacks; selectable text; idle inhibit; drag and Shift+wheel scrolling; pull release after a wheel; input method edits; keyboard layouts as subtypes; keys across windows; Enter in text fields; touch and hover on a scaled, rotated view; clicks through a video surface on top; the primary button as a finger with Touch input on; touch motions batched per frame)"
