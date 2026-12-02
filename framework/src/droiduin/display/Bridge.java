@@ -708,6 +708,15 @@ final class Bridge {
         new android.os.Handler(Looper.getMainLooper()).post(Bridge::nSyncKeyMapping);
     }
 
+    /**
+     * The Hub asked for the app's key mapping editor (its button, for a window without
+     * Droiduin's title bar and its menu); from the settings watcher's thread. The display
+     * opens it over the app's window on the main thread.
+     */
+    private static void onKeyEditRequested() {
+        new android.os.Handler(Looper.getMainLooper()).post(Bridge::nEditKeyMapping);
+    }
+
     /** Linux mouse buttons: side and back are Back, extra and forward are Forward. */
     private static final int BTN_SIDE = 0x113;
     private static final int BTN_EXTRA = 0x114;
@@ -951,6 +960,8 @@ final class Bridge {
             float hx, float hy);
 
     private static native void nSyncKeyMapping();
+
+    private static native void nEditKeyMapping();
 
     private static native void nSetTextInput(int window, int inputType, int imeOptions,
             String text, int selStart, int selEnd, int x, int y, int width, int height);

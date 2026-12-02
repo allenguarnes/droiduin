@@ -15,10 +15,11 @@ package droiduin.display;
  * then. The window losing the keyboard takes the keys' releases with it, so the fingers they
  * hold are cancelled.
  *
- * <p>A key bound to a direction of the layout's joystick, or as mouse-look's toggle, is the
- * display's own: it makes the joystick's finger and mouse-look's itself, as touch points on
- * the same path, and only hears here when such a key comes up ({@link Bridge#keyUp}). When
- * the window loses the keyboard it lifts them itself.
+ * <p>A key bound to a direction of the layout's joystick, as mouse-look's toggle, or to a
+ * gesture (a swipe, a direction of the pinch, a macro) is the display's own: it makes the
+ * joystick's finger, mouse-look's and the gestures' itself, as touch points on the same
+ * path, and only hears here when such a key comes up ({@link Bridge#keyUp}). When the window
+ * loses the keyboard it lifts them itself.
  *
  * <p>While the key mapping editor is open over a window ({@link #setEditing}) the app gets no
  * input: keyboard keys never come here (the display keeps them), and game controller buttons

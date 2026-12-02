@@ -13,6 +13,9 @@
 //! - A [`MouseLook`]: an anchor a finger drags from as the mouse moves, while the toggle key
 //!   has turned it on, never farther than its reach (a fraction of the shorter side).
 //!
+//! - Gestures (`gesture`): [`Swipe`]s, a [`Pinch`] and [`Macro`]s, fingers that move by
+//!   themselves once their trigger is pressed.
+//!
 //! A trigger does one thing. While the app's key mapping is on, its window is locked to the
 //! layout's ratio, so the fractions stay where the user put them.
 //!
@@ -21,19 +24,28 @@
 //! the number for a code without a name here). The joystick is
 //! `STICK:up,left,down,right[,PAD_LEFT|PAD_RIGHT|PAD_HAT]@x,y,radius` (`-` for a direction
 //! without a key; the keys may be left out when a controller stick drives it), and
-//! mouse-look is `LOOK:toggle,sensitivity@x,y,reach`:
+//! mouse-look is `LOOK:toggle,sensitivity@x,y,reach`; the gestures are `SWIPE:`, `PINCH:`
+//! and `MACRO:` (`gesture`):
 //!
 //! ```toml
 //! key_layout = "9:16 A@0.25,0.8 SPACE@0.5,0.9 BUTTON_A@0.8,0.75"
 //! key_layout = "16:9 STICK:W,A,S,D,PAD_LEFT@0.15,0.75,0.12 LOOK:GRAVE,1@0.7,0.5,0.25 MOUSE_LEFT@0.9,0.8"
+//! key_layout = "16:9 SWIPE:SPACE@0.5,0.7,0.5,0.3,150 PINCH:EQUALS,MINUS,CTRL_WHEEL@0.5,0.5,0.3 MACRO:F@tap(0.2,0.8,50);wait(120);tap(0.8,0.8,50)"
 //! ```
 //!
 //! Elements that don't parse are dropped, so a layout written by a later version still
-//! loads here with what this one knows.
-//!
-//! Spec: AOSP `KeyEvent` (`KEYCODE_*`).
+//! loads here with what this one knows (a version before the gestures drops them).
+
+pub mod gesture;
+mod names;
 
 use std::fmt::Write as _;
+
+pub use gesture::{Macro, Pinch, Swipe};
+pub use names::{
+    MOUSE_BACK, MOUSE_FORWARD, MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, key_label, mouse_trigger,
+};
+use names::{code, name};
 
 /// One key bound to one point.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,26 +56,6 @@ pub struct KeyTap {
     /// The point, fractions of the content area's width and height.
     pub x: f32,
     pub y: f32,
-}
-
-/// The mouse buttons as triggers: codes above every Android key code.
-pub const MOUSE_LEFT: i32 = 0x1_0000;
-pub const MOUSE_RIGHT: i32 = MOUSE_LEFT + 1;
-pub const MOUSE_MIDDLE: i32 = MOUSE_LEFT + 2;
-pub const MOUSE_BACK: i32 = MOUSE_LEFT + 3;
-pub const MOUSE_FORWARD: i32 = MOUSE_LEFT + 4;
-
-/// The trigger of mouse button `button` (a Linux evdev code, `BTN_LEFT` = 0x110).
-pub fn mouse_trigger(button: u32) -> Option<i32> {
-    match button {
-        0x110 => Some(MOUSE_LEFT),
-        0x111 => Some(MOUSE_RIGHT),
-        0x112 => Some(MOUSE_MIDDLE),
-        // BTN_SIDE and BTN_BACK; BTN_EXTRA and BTN_FORWARD.
-        0x113 | 0x116 => Some(MOUSE_BACK),
-        0x114 | 0x115 => Some(MOUSE_FORWARD),
-        _ => None,
-    }
 }
 
 /// A game controller's stick that drives the joystick.
@@ -208,6 +200,12 @@ pub enum Trigger {
     Stick(usize),
     /// Turns mouse-look on or off.
     Look,
+    /// Swipes a finger.
+    Swipe(Swipe),
+    /// Spreads the pinch's fingers or closes them ([`gesture::ZOOM_IN`]...).
+    Pinch(usize),
+    /// Plays this one of the layout's macros.
+    Macro(usize),
 }
 
 /// An app's bound keys, and the content area's shape (width : height) they were placed at.
@@ -217,6 +215,9 @@ pub struct KeyLayout {
     pub taps: Vec<KeyTap>,
     pub stick: Option<Joystick>,
     pub look: Option<MouseLook>,
+    pub swipes: Vec<Swipe>,
+    pub pinch: Option<Pinch>,
+    pub macros: Vec<Macro>,
 }
 
 /// The finite numbers of a comma-separated list, when it has exactly `N`.
@@ -281,6 +282,9 @@ impl KeyLayout {
             taps: Vec::new(),
             stick: None,
             look: None,
+            swipes: Vec::new(),
+            pinch: None,
+            macros: Vec::new(),
         }
     }
 
@@ -305,6 +309,18 @@ impl KeyLayout {
             } else if let Some(keys) = what.strip_prefix("LOOK:") {
                 if let Some(look) = parse_look(keys, at) {
                     layout.set_look(look);
+                }
+            } else if let Some(key) = what.strip_prefix("SWIPE:") {
+                if let Some(swipe) = Swipe::parse(key, at) {
+                    layout.add_swipe(swipe);
+                }
+            } else if let Some(keys) = what.strip_prefix("PINCH:") {
+                if let Some(pinch) = Pinch::parse(keys, at) {
+                    layout.set_pinch(pinch);
+                }
+            } else if let Some(key) = what.strip_prefix("MACRO:") {
+                if let Some(m) = Macro::parse(key, at) {
+                    layout.add_macro(m);
                 }
             } else if let (Some(key), Some([x, y])) = (code(what), numbers(at)) {
                 layout.bind(key, x, y);
@@ -356,6 +372,15 @@ impl KeyLayout {
                 fraction(l.reach)
             );
         }
+        for s in &self.swipes {
+            s.format(&mut out);
+        }
+        if let Some(p) = &self.pinch {
+            p.format(&mut out);
+        }
+        for m in &self.macros {
+            m.format(&mut out);
+        }
         out
     }
 
@@ -364,9 +389,14 @@ impl KeyLayout {
         self.count() == 0
     }
 
-    /// How many controls it has: its taps, the joystick and mouse-look.
+    /// How many controls it has: its taps, the joystick, mouse-look and the gestures.
     pub fn count(&self) -> usize {
-        self.taps.len() + usize::from(self.stick.is_some()) + usize::from(self.look.is_some())
+        self.taps.len()
+            + usize::from(self.stick.is_some())
+            + usize::from(self.look.is_some())
+            + self.swipes.len()
+            + usize::from(self.pinch.is_some())
+            + self.macros.len()
     }
 
     /// Binds `key` to the point (`x`, `y`), clamped into the content area; a key already
@@ -404,13 +434,44 @@ impl KeyLayout {
         self.look = Some(look.fit());
     }
 
-    /// Takes `key` from whatever it does: its tap goes, a joystick direction or mouse-look's
-    /// toggle is left without a key.
+    /// Adds `swipe`, fitted into its ranges; its trigger leaves whatever else it did.
+    pub fn add_swipe(&mut self, swipe: Swipe) {
+        self.unbind(swipe.key);
+        self.swipes.push(swipe.fit());
+    }
+
+    /// Makes `pinch` the layout's pinch, fitted into its ranges; its keys leave whatever
+    /// else they did.
+    pub fn set_pinch(&mut self, pinch: Pinch) {
+        self.pinch = None;
+        for key in pinch.keys {
+            self.unbind(key);
+        }
+        self.pinch = Some(pinch.fit());
+    }
+
+    /// Adds macro `m`; its trigger leaves whatever else it did.
+    pub fn add_macro(&mut self, m: Macro) {
+        self.unbind(m.key);
+        self.macros.push(m);
+    }
+
+    /// Takes `key` from whatever it does: its tap, swipe or macro goes; a joystick
+    /// direction, mouse-look's toggle or a direction of the pinch is left without a key.
     pub fn unbind(&mut self, key: i32) {
         if key == 0 {
             return;
         }
         self.taps.retain(|t| t.key != key);
+        self.swipes.retain(|s| s.key != key);
+        self.macros.retain(|m| m.key != key);
+        if let Some(p) = &mut self.pinch {
+            for k in &mut p.keys {
+                if *k == key {
+                    *k = 0;
+                }
+            }
+        }
         if let Some(s) = &mut self.stick {
             for k in &mut s.keys {
                 if *k == key {
@@ -437,7 +498,22 @@ impl KeyLayout {
         {
             return Some(Trigger::Stick(dir));
         }
-        (self.look?.toggle == key).then_some(Trigger::Look)
+        if self.look.is_some_and(|l| l.toggle == key) {
+            return Some(Trigger::Look);
+        }
+        if let Some(s) = self.swipes.iter().find(|s| s.key == key) {
+            return Some(Trigger::Swipe(*s));
+        }
+        if let Some(dir) = self
+            .pinch
+            .and_then(|p| p.keys.iter().position(|k| *k == key))
+        {
+            return Some(Trigger::Pinch(dir));
+        }
+        self.macros
+            .iter()
+            .position(|m| m.key == key)
+            .map(Trigger::Macro)
     }
 }
 
@@ -446,240 +522,6 @@ fn fraction(v: f32) -> String {
     let s = format!("{v:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     s.to_owned()
-}
-
-/// Triggers by name: Android key codes by their `KEYCODE_*` name, then the mouse buttons;
-/// runs of consecutive codes from their first.
-const RUNS: &[(i32, &[&str])] = &[
-    (4, &["BACK"]),
-    (
-        7,
-        &[
-            "0",
-            "1",
-            "2",
-            "3",
-            "4",
-            "5",
-            "6",
-            "7",
-            "8",
-            "9",
-            "STAR",
-            "POUND",
-            "DPAD_UP",
-            "DPAD_DOWN",
-            "DPAD_LEFT",
-            "DPAD_RIGHT",
-            "DPAD_CENTER",
-        ],
-    ),
-    (
-        29,
-        &[
-            "A",
-            "B",
-            "C",
-            "D",
-            "E",
-            "F",
-            "G",
-            "H",
-            "I",
-            "J",
-            "K",
-            "L",
-            "M",
-            "N",
-            "O",
-            "P",
-            "Q",
-            "R",
-            "S",
-            "T",
-            "U",
-            "V",
-            "W",
-            "X",
-            "Y",
-            "Z",
-            "COMMA",
-            "PERIOD",
-            "ALT_LEFT",
-            "ALT_RIGHT",
-            "SHIFT_LEFT",
-            "SHIFT_RIGHT",
-            "TAB",
-            "SPACE",
-        ],
-    ),
-    (
-        66,
-        &[
-            "ENTER",
-            "DEL",
-            "GRAVE",
-            "MINUS",
-            "EQUALS",
-            "LEFT_BRACKET",
-            "RIGHT_BRACKET",
-            "BACKSLASH",
-            "SEMICOLON",
-            "APOSTROPHE",
-            "SLASH",
-        ],
-    ),
-    (82, &["MENU"]),
-    (92, &["PAGE_UP", "PAGE_DOWN"]),
-    (
-        96,
-        &[
-            "BUTTON_A",
-            "BUTTON_B",
-            "BUTTON_C",
-            "BUTTON_X",
-            "BUTTON_Y",
-            "BUTTON_Z",
-            "BUTTON_L1",
-            "BUTTON_R1",
-            "BUTTON_L2",
-            "BUTTON_R2",
-            "BUTTON_THUMBL",
-            "BUTTON_THUMBR",
-            "BUTTON_START",
-            "BUTTON_SELECT",
-            "BUTTON_MODE",
-            "ESCAPE",
-            "FORWARD_DEL",
-            "CTRL_LEFT",
-            "CTRL_RIGHT",
-            "CAPS_LOCK",
-            "SCROLL_LOCK",
-            "META_LEFT",
-            "META_RIGHT",
-        ],
-    ),
-    (122, &["MOVE_HOME", "MOVE_END", "INSERT"]),
-    (
-        131,
-        &[
-            "F1",
-            "F2",
-            "F3",
-            "F4",
-            "F5",
-            "F6",
-            "F7",
-            "F8",
-            "F9",
-            "F10",
-            "F11",
-            "F12",
-            "NUM_LOCK",
-            "NUMPAD_0",
-            "NUMPAD_1",
-            "NUMPAD_2",
-            "NUMPAD_3",
-            "NUMPAD_4",
-            "NUMPAD_5",
-            "NUMPAD_6",
-            "NUMPAD_7",
-            "NUMPAD_8",
-            "NUMPAD_9",
-            "NUMPAD_DIVIDE",
-            "NUMPAD_MULTIPLY",
-            "NUMPAD_SUBTRACT",
-            "NUMPAD_ADD",
-            "NUMPAD_DOT",
-            "NUMPAD_COMMA",
-            "NUMPAD_ENTER",
-            "NUMPAD_EQUALS",
-        ],
-    ),
-    (
-        188,
-        &[
-            "BUTTON_1",
-            "BUTTON_2",
-            "BUTTON_3",
-            "BUTTON_4",
-            "BUTTON_5",
-            "BUTTON_6",
-            "BUTTON_7",
-            "BUTTON_8",
-            "BUTTON_9",
-            "BUTTON_10",
-            "BUTTON_11",
-            "BUTTON_12",
-            "BUTTON_13",
-            "BUTTON_14",
-            "BUTTON_15",
-            "BUTTON_16",
-        ],
-    ),
-    (
-        MOUSE_LEFT,
-        &[
-            "MOUSE_LEFT",
-            "MOUSE_RIGHT",
-            "MOUSE_MIDDLE",
-            "MOUSE_BACK",
-            "MOUSE_FORWARD",
-        ],
-    ),
-];
-
-/// `key`'s `KEYCODE_*` name without the prefix, when it has one here.
-fn name(key: i32) -> Option<&'static str> {
-    RUNS.iter().find_map(|&(first, names)| {
-        let i = usize::try_from(key.checked_sub(first)?).ok()?;
-        names.get(i).copied()
-    })
-}
-
-/// The key code a layout names `text`: a name, or `#` and a positive number.
-fn code(text: &str) -> Option<i32> {
-    for &(first, names) in RUNS {
-        if let Some(i) = names.iter().position(|n| *n == text) {
-            return Some(first + i as i32);
-        }
-    }
-    text.strip_prefix('#')?.parse().ok().filter(|k| *k > 0)
-}
-
-/// What a marker shows for `key`: "A", "Space", "Up", "Pad A", "Shift Left", "LMB", "Mouse Back";
-/// "Key 300" for a code without a name.
-pub fn key_label(key: i32) -> String {
-    let Some(name) = name(key) else {
-        return format!("Key {key}");
-    };
-    // A marker has room for a short word a line: the mouse buttons by their usual initials.
-    match key {
-        MOUSE_LEFT => return "LMB".into(),
-        MOUSE_RIGHT => return "RMB".into(),
-        MOUSE_MIDDLE => return "MMB".into(),
-        _ => {}
-    }
-    let (prefix, rest) = if let Some(rest) = name.strip_prefix("BUTTON_") {
-        ("Pad ", rest)
-    } else if let Some(rest) = name.strip_prefix("DPAD_") {
-        ("", rest)
-    } else {
-        ("", name)
-    };
-    // Words in title case; a letter, a digit or a short code (F1, L1) stays as it is.
-    let words: Vec<String> = rest
-        .split('_')
-        .map(|w| {
-            let short = w.len() <= 2 && w.chars().any(|c| c.is_ascii_digit());
-            if w.len() == 1 || short {
-                w.to_owned()
-            } else {
-                w[..1].to_owned() + &w[1..].to_ascii_lowercase()
-            }
-        })
-        .collect();
-    format!("{prefix}{}", words.join(" "))
 }
 
 #[cfg(test)]
@@ -783,21 +625,6 @@ mod tests {
     }
 
     #[test]
-    fn mouse_buttons_are_triggers() {
-        assert_eq!(mouse_trigger(0x110), Some(MOUSE_LEFT));
-        assert_eq!(mouse_trigger(0x111), Some(MOUSE_RIGHT));
-        assert_eq!(mouse_trigger(0x112), Some(MOUSE_MIDDLE));
-        assert_eq!(mouse_trigger(0x116), Some(MOUSE_BACK));
-        assert_eq!(mouse_trigger(0x115), Some(MOUSE_FORWARD));
-        assert_eq!(mouse_trigger(0x120), None);
-        assert_eq!(name(MOUSE_MIDDLE), Some("MOUSE_MIDDLE"));
-        assert_eq!(code("MOUSE_FORWARD"), Some(MOUSE_FORWARD));
-        assert_eq!(key_label(MOUSE_LEFT), "LMB");
-        assert_eq!(key_label(MOUSE_MIDDLE), "MMB");
-        assert_eq!(key_label(MOUSE_FORWARD), "Mouse Forward");
-    }
-
-    #[test]
     fn a_broken_layout_keeps_what_parses() {
         // No ratio: no layout.
         assert_eq!(KeyLayout::parse(""), None);
@@ -814,55 +641,5 @@ mod tests {
         assert_eq!(layout.format(), "9:16 A@0.3,0.3 B@0.2,0.2");
         layout.bind(30, 0.75, 0.5);
         assert_eq!(layout.format(), "9:16 A@0.3,0.3 B@0.75,0.5");
-    }
-
-    #[test]
-    fn names_follow_keyevent() {
-        // Spot checks against KeyEvent.KEYCODE_* across every run.
-        for (key, n) in [
-            (4, "BACK"),
-            (7, "0"),
-            (23, "DPAD_CENTER"),
-            (29, "A"),
-            (54, "Z"),
-            (62, "SPACE"),
-            (66, "ENTER"),
-            (76, "SLASH"),
-            (82, "MENU"),
-            (93, "PAGE_DOWN"),
-            (96, "BUTTON_A"),
-            (110, "BUTTON_MODE"),
-            (111, "ESCAPE"),
-            (118, "META_RIGHT"),
-            (124, "INSERT"),
-            (131, "F1"),
-            (142, "F12"),
-            (144, "NUMPAD_0"),
-            (161, "NUMPAD_EQUALS"),
-            (188, "BUTTON_1"),
-            (203, "BUTTON_16"),
-        ] {
-            assert_eq!(name(key), Some(n));
-            assert_eq!(code(n), Some(key));
-        }
-        assert_eq!(name(63), None);
-        assert_eq!(code("#63"), Some(63));
-        assert_eq!(code("63"), None);
-        assert_eq!(code("#-4"), None);
-    }
-
-    #[test]
-    fn labels_are_short() {
-        assert_eq!(key_label(29), "A");
-        assert_eq!(key_label(8), "1");
-        assert_eq!(key_label(62), "Space");
-        assert_eq!(key_label(19), "Up");
-        assert_eq!(key_label(59), "Shift Left");
-        assert_eq!(key_label(131), "F1");
-        assert_eq!(key_label(96), "Pad A");
-        assert_eq!(key_label(102), "Pad L1");
-        assert_eq!(key_label(108), "Pad Start");
-        assert_eq!(key_label(145), "Numpad 1");
-        assert_eq!(key_label(300), "Key 300");
     }
 }

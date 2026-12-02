@@ -8,12 +8,17 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * Logs what a touch-only game would see (tests/framework/keytap.sh, keystick.sh): every
- * touch event with its pointers, every key event, a game controller's sticks, and its view's
- * size. The Q key finishes it.
+ * Logs what a touch-only game would see (tests/framework/keytap.sh, keystick.sh,
+ * keygesture.sh): every touch event with its pointers, every key event, a game controller's
+ * sticks, the mouse wheel, and its view's size. With the system property
+ * {@code keytap.timing} each touch line ends with the event's time, in ms since the first
+ * touch event. The Q key finishes it.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "KeyTap";
+    private static final boolean TIMING = System.getProperty("keytap.timing") != null;
+    /** The time of the first touch event; -1 before it. */
+    private long mFirst = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -35,6 +40,12 @@ public class MainActivity extends Activity {
                     sb.append(" [id=").append(ev.getPointerId(i))
                             .append(" tool=").append(ev.getToolType(i))
                             .append(String.format(" %.0f,%.0f]", ev.getX(i), ev.getY(i)));
+                }
+                if (TIMING) {
+                    if (mFirst < 0) {
+                        mFirst = ev.getEventTime();
+                    }
+                    sb.append(" t=").append(ev.getEventTime() - mFirst);
                 }
                 Log.d(TAG, sb.toString());
                 return true;
@@ -81,6 +92,8 @@ public class MainActivity extends Activity {
                     ev.getAxisValue(MotionEvent.AXIS_X), ev.getAxisValue(MotionEvent.AXIS_Y),
                     ev.getAxisValue(MotionEvent.AXIS_Z), ev.getAxisValue(MotionEvent.AXIS_HAT_X),
                     ev.getAxisValue(MotionEvent.AXIS_HAT_Y)));
+        } else if (ev.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            Log.d(TAG, String.format("scroll %.0f", ev.getAxisValue(MotionEvent.AXIS_VSCROLL)));
         }
         return true;
     }

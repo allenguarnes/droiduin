@@ -27,7 +27,9 @@
 //! `android.net.ConnectivityManager.onProxyChanged()`. A change of the app's key mapping
 //! (`settings::keymap`: its switch, its layout, whether its keys show) made outside the
 //! process (the Hub) calls `droiduin.display.Bridge.onKeyMappingChanged()`, which has the
-//! display follow it on the main thread.
+//! display follow it on the main thread. The Hub asking for the app's key mapping editor
+//! (`key_edit`, for a window without Droiduin's title bar) calls
+//! `Bridge.onKeyEditRequested()`, which opens it on the main thread.
 //!
 //! In the sandbox the store and the permissions are read-only; the app's writes go through
 //! the host process (`crate::sandbox::request`), which checks them.
@@ -378,7 +380,7 @@ fn revoked(package: &str, prev: &Permissions, next: &Permissions) -> Vec<Group> 
 
 /// Watcher-thread callback: swap in `next`, then tell the framework.
 fn on_change(next: &Snapshot) {
-    let (settings, revoked, identity, proxy, keys) = {
+    let (settings, revoked, identity, proxy, keys, edit) = {
         let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
         // `next` was read before this lock: a `put` or permission edit that committed since
         // (it writes the file, then updates CURRENT under this lock) would be undone. Read the
@@ -413,8 +415,12 @@ fn on_change(next: &Snapshot) {
                     let keys = |s: &Permissions| (s.key_mapping(p).cloned(), s.key_hints(p));
                     keys(&prev.permissions) != keys(&next.permissions)
                 }),
+                package().is_some_and(|p| {
+                    let asked = next.permissions.key_edit(p);
+                    asked != 0 && asked != prev.permissions.key_edit(p)
+                }),
             ),
-            None => (Some(Vec::new()), Vec::new(), false, false, false),
+            None => (Some(Vec::new()), Vec::new(), false, false, false, false),
         };
         *current = Some(next.clone());
         out
@@ -432,6 +438,9 @@ fn on_change(next: &Snapshot) {
     }
     if keys && let Err(e) = call_static(vm, BRIDGE, "onKeyMappingChanged") {
         eprintln!("W/droiduin: key mapping change not delivered: {e}");
+    }
+    if edit && let Err(e) = call_static(vm, BRIDGE, "onKeyEditRequested") {
+        eprintln!("W/droiduin: key mapping editor request not delivered: {e}");
     }
     // A revoked group or a new identity: either stops the app.
     let stop = match revoked.first() {

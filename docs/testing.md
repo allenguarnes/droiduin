@@ -36,7 +36,8 @@ Most scripts are in `tests/framework/` and run in the gate; the opt-in ones are 
 |---|---|---|
 | `gamepad.sh` | game controllers: what apps see of a pad, its buttons and axes, the D-pad and A fallbacks for focus and clicks, hotplug | fake controllers fed through `DROIDUIN_TEST_GAMEPADS` (never uinput) to `tests/apks/gamepad` |
 | `keytap.sh` | key mapping: bound keys and a controller button as fingers (multi-touch, no key repeat), the editor in the app's window (taps), hints, the window locked to the layout's ratio, live changes from the menu and the settings file | keys from wl-inject and a fake controller to `tests/apks/keytap`, which logs every touch and key |
-| `keystick.sh` | key mapping's joystick and mouse-look: the joystick's finger by keys (eight directions, a tap beside it) and by a controller's stick (at rest for the app), the D-pad hat as keys, the editor's joystick, mouse-look and mouse-button binding, Rotate off under the lock; in a headless KWin (skipped without `kwin_wayland`), mouse-look's pointer lock, drag from the anchor, starting over out of reach and after a pause, button and key taps beside it, and its three ends | keys from wl-inject and a fake controller to `tests/apks/keytap`; relative mouse motion from `kwin-input` |
+| `keystick.sh` | key mapping's joystick and mouse-look: the joystick's finger by keys (eight directions, a tap beside it) and by a controller's stick (at rest for the app), the D-pad hat as keys, the editor's joystick, mouse-look and mouse-button binding, Rotate off under the lock; in a headless KWin (skipped without `kwin_wayland`), mouse-look's pointer lock, drag from the anchor, starting over out of reach and after a pause, button and key taps beside it, a mouse button's macro, the release of a button held when it started, and its three ends | keys from wl-inject and a fake controller to `tests/apks/keytap`; relative mouse motion from `kwin-input` |
+| `keygesture.sh` | key mapping's gestures: a swipe from A to B in its time (once per press, beside a held tap), the pinch's two symmetric fingers by its keys and by Ctrl+wheel (the plain wheel still the app's), a macro's steps in order with its waits (once per press, a press meanwhile ignored), the editor's swipe, pinch and macro recording (with Undo), and hints for every kind of control (pixel checks) | keys, wheel and pointer from wl-inject to `tests/apks/keytap`, which logs every touch with its time |
 | `gamepad-tester.sh` | the Gamepad Tester with a fake controller | `tests/apks/gamepad-tester`: devices, a live drawing of the pad, an event log and a navigation test of the framework's fallbacks. It uses only public APIs, so the same APK on a phone shows what a phone gets |
 | `documents.sh` | the document picker | |
 | `media.sh` | the media store | |
@@ -63,7 +64,7 @@ These don't run in the gate, or skip there unless you supply what they need.
 - **`tests/compat/mihon.sh`** runs Mihon against a local extension store.
 - **`tests/compat/reddit.sh`** checks that Reddit reaches its welcome screen. `REDDIT_APKS` names a folder with Reddit's `base.apk` and splits.
 - **`tests/compat/arm64-apps.sh`** runs pinned ARM-only F-Droid apps through a built [ARM translation](#arm-translation) component.
-- **The Hub's tests** run it in a headless cage: `tests/hub/smoke.sh`, `launch.sh`, `stop.sh`, `pages.sh`, `monitor.sh`, `open-by-default.sh`, `install-prompt.sh`.
+- **The Hub's tests** run it in a headless cage: `tests/hub/smoke.sh`, `launch.sh`, `stop.sh`, `pages.sh`, `monitor.sh`, `open-by-default.sh`, `install-prompt.sh`, `keyedit.sh` (the app page's Edit key mapping button starts the app and opens its editor).
 - **`tests/fidelity/run.sh`**: see [Visual fidelity](#visual-fidelity).
 
 ## ARM translation
