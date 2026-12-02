@@ -8,8 +8,9 @@ import android.view.MotionEvent;
 import android.view.View;
 
 /**
- * Logs what a touch-only game would see (tests/framework/keytap.sh): every touch event with
- * its pointers, every key event, and its view's size. The Q key finishes it.
+ * Logs what a touch-only game would see (tests/framework/keytap.sh, keystick.sh): every
+ * touch event with its pointers, every key event, a game controller's sticks, and its view's
+ * size. The Q key finishes it.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "KeyTap";
@@ -76,7 +77,10 @@ public class MainActivity extends Activity {
     public boolean onGenericMotionEvent(MotionEvent ev) {
         if ((ev.getSource() & android.view.InputDevice.SOURCE_JOYSTICK)
                 == android.view.InputDevice.SOURCE_JOYSTICK) {
-            Log.d(TAG, "joystick");
+            Log.d(TAG, String.format("joystick X=%.2f Y=%.2f Z=%.2f HAT=%.0f,%.0f",
+                    ev.getAxisValue(MotionEvent.AXIS_X), ev.getAxisValue(MotionEvent.AXIS_Y),
+                    ev.getAxisValue(MotionEvent.AXIS_Z), ev.getAxisValue(MotionEvent.AXIS_HAT_X),
+                    ev.getAxisValue(MotionEvent.AXIS_HAT_Y)));
         }
         return true;
     }

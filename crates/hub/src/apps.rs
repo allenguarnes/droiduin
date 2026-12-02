@@ -1448,8 +1448,9 @@ impl AppsPage {
             .control(switch)
     }
 
-    /// The Key mapping row of `package`: whether its bound keys touch their points. The keys
-    /// are bound in the app's own window (its title bar's menu).
+    /// The Key mapping row of `package`: whether its bound keys touch their points, with how
+    /// many controls its layout has (taps, the joystick, mouse-look). The keys are bound in
+    /// the app's own window (its title bar's menu).
     fn key_mapping(&self, package: &str, cx: &mut Context<Self>) -> Row {
         const LABEL: &str = "Key mapping";
         let (on, keys) = {
@@ -1458,7 +1459,7 @@ impl AppsPage {
             (
                 app.is_some_and(|a| a.key_mapping),
                 app.and_then(|a| a.key_layout.as_ref())
-                    .map_or(0, |l| l.taps.len()),
+                    .map_or(0, settings::KeyLayout::count),
             )
         };
         let (prefs, owned) = (self.prefs.clone(), package.to_owned());
@@ -1478,14 +1479,15 @@ impl AppsPage {
             0 => "No keys bound yet: open the app and choose Edit key mapping… in its title \
                   bar's menu."
                 .to_owned(),
-            1 => "1 key bound.".to_owned(),
-            n => format!("{n} keys bound."),
+            1 => "1 control bound.".to_owned(),
+            n => format!("{n} controls bound."),
         };
         Row::new(LABEL)
             .description(format!(
-                "Keyboard keys and controller buttons tap points of the app's window, which \
-                 keeps the shape the keys were placed at. For games made for touchscreens. \
-                 {bound}"
+                "Keyboard keys and controller buttons tap points of the app's window, keys or \
+                 a controller stick move an on-screen joystick, and the mouse looks around. \
+                 The window keeps the shape the keys were placed at. For games made for \
+                 touchscreens. {bound}"
             ))
             .control(switch)
     }

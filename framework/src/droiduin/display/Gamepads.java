@@ -41,7 +41,9 @@ import android.view.MotionEvent;
  *   <li>Axes are joystick {@code ACTION_MOVE} events for the focused window; unhandled stick
  *       and hat motions become D-pad keys ({@link SyntheticJoystick}).
  *   <li>A button the user bound to a point of the window is a finger there instead
- *       ({@link KeyTaps}).
+ *       ({@link KeyTaps}), as is a direction of the D-pad hat, which is bound as the D-pad
+ *       key it stands for. A stick (or the hat) that drives the key mapping's joystick moves
+ *       its finger ({@link Bridge#padSticks}); the app sees it at rest.
  *   <li>Windows without focus, and apps without a focused window, get nothing.
  * </ul>
  */
@@ -61,14 +63,67 @@ public final class Gamepads {
         final float[] values;
         final MotionEvent.PointerProperties[] properties = {new MotionEvent.PointerProperties()};
         final MotionEvent.PointerCoords[] coords = {new MotionEvent.PointerCoords()};
+        /**
+         * Where in {@link #values} the left stick's x and y, the right stick's and the
+         * D-pad hat's are; -1: the controller has no such axis.
+         */
+        final int[] sticks = new int[6];
+        /** Each one's flat: the range around its center that is still at rest. */
+        final float[] flats = new float[6];
+        /** The hat's directions that are pushed ({@link #HAT_KEYS}' bits). */
+        int hatDown;
+        /** Those the key mapping took as keys: their releases are its too. */
+        int hatTaken;
 
-        Pad(InputDevice device, int[] axes) {
+        /** {@code ranges}: five values an axis, the third its flat. */
+        Pad(InputDevice device, int[] axes, float[] ranges) {
             this.device = device;
             this.axes = axes;
             this.values = new float[axes.length];
             properties[0].toolType = MotionEvent.TOOL_TYPE_UNKNOWN;
+            // The right stick is Z and RZ, as Android's layouts for the common controllers
+            // name it; RX and RY on the others.
+            final boolean z = index(MotionEvent.AXIS_Z) >= 0 && index(MotionEvent.AXIS_RZ) >= 0;
+            final int[] ids = {MotionEvent.AXIS_X, MotionEvent.AXIS_Y,
+                    z ? MotionEvent.AXIS_Z : MotionEvent.AXIS_RX,
+                    z ? MotionEvent.AXIS_RZ : MotionEvent.AXIS_RY,
+                    MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y};
+            for (int i = 0; i < ids.length; i++) {
+                sticks[i] = index(ids[i]);
+                flats[i] = sticks[i] >= 0 ? ranges[sticks[i] * 5 + 2] : 0f;
+            }
+        }
+
+        private int index(int axis) {
+            for (int i = 0; i < axes.length; i++) {
+                if (axes[i] == axis) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        /**
+         * The value of stick axis {@code i} of {@link #sticks} for the key mapping: 0
+         * without the axis, and inside its flat (apps apply the flat themselves; the key
+         * mapping's joystick lifts its finger at rest).
+         */
+        float stick(int i) {
+            if (sticks[i] < 0) {
+                return 0f;
+            }
+            final float v = values[sticks[i]];
+            return Math.abs(v) <= flats[i] ? 0f : v;
         }
     }
+
+    /** {@link Bridge#padSticks}' bit for the hat. */
+    private static final int HAT = 4;
+    /** The D-pad keys the hat's directions stand for: left, right, up, down. */
+    private static final int[] HAT_KEYS = {KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN};
+    /** How far the hat is pushed to count as a direction (a hat is -1, 0 or 1). */
+    private static final float HAT_PUSHED = 0.5f;
 
     private static final Object sLock = new Object();
     private static boolean sStarted;
@@ -181,7 +236,7 @@ public final class Gamepads {
             device = InputDevice.gamepad(id, name, descriptor(vendor, product, uniq, name),
                     vendor, product, number, sources, bus == 0x03 || bus == 0x05, axes, ranges,
                     keyCodes);
-            pad = new Pad(device, axes);
+            pad = new Pad(device, axes, ranges);
             final Pad[] pads = java.util.Arrays.copyOf(sPads, sPads.length + 1);
             pads[pads.length - 1] = pad;
             sPads = pads;
@@ -259,6 +314,9 @@ public final class Gamepads {
         }
         final Surface w = Bridge.focused();
         if (w != null) {
+            // What it held of the key mapping goes with it.
+            java.util.Arrays.fill(gone.values, 0f);
+            mapped(gone, w, android.os.SystemClock.uptimeMillis());
             Bridge.keySurface(w).input().cancelJoystick();
         }
         InputManager.get().deviceRemoved(id);
@@ -280,12 +338,22 @@ public final class Gamepads {
     private static void onMotion(int id, long time) {
         final Pad pad = pad(id);
         final Surface w = Bridge.focused();
-        if (pad == null || w == null || w.root() == null || KeyTaps.editing()) {
+        if (pad == null || w == null || w.root() == null) {
+            return;
+        }
+        final int taken = mapped(pad, w, time);
+        if (KeyTaps.editing()) {
             return;
         }
         final MotionEvent.PointerCoords coords = pad.coords[0];
         for (int i = 0; i < pad.axes.length; i++) {
             coords.setAxisValue(pad.axes[i], pad.values[i]);
+        }
+        // The app sees the key mapping's sticks at rest.
+        for (int i = 0; i < pad.sticks.length; i++) {
+            if ((taken & 1 << i / 2) != 0 && pad.sticks[i] >= 0) {
+                coords.setAxisValue(pad.axes[pad.sticks[i]], 0f);
+            }
         }
         final MotionEvent ev = MotionEvent.obtain(time, time, MotionEvent.ACTION_MOVE, 1,
                 pad.properties, pad.coords, 0, 0, 0, 0, id, 0, InputDevice.SOURCE_JOYSTICK, 0);
@@ -294,6 +362,40 @@ public final class Gamepads {
             t.input().joystick(t.root(), ev);
         }
         ev.recycle();
+    }
+
+    /**
+     * Gives the key mapping {@code pad}'s sticks as they are now, and its hat's directions
+     * as D-pad keys going down and up. Returns which sticks are not the app's
+     * ({@link Bridge#padSticks}' bits): the hat too while one of its directions is a finger.
+     */
+    private static int mapped(Pad pad, Surface w, long time) {
+        int taken = Bridge.padSticks(w.id(), pad.stick(0), pad.stick(1), pad.stick(2),
+                pad.stick(3), pad.stick(4), pad.stick(5));
+        int pushed = 0;
+        if ((taken & HAT) == 0) {
+            final float x = pad.stick(4);
+            final float y = pad.stick(5);
+            pushed = (x < -HAT_PUSHED ? 1 : 0) | (x > HAT_PUSHED ? 2 : 0)
+                    | (y < -HAT_PUSHED ? 4 : 0) | (y > HAT_PUSHED ? 8 : 0);
+        }
+        final int changed = pushed ^ pad.hatDown;
+        pad.hatDown = pushed;
+        for (int i = 0; i < HAT_KEYS.length && changed != 0; i++) {
+            final int bit = 1 << i;
+            if ((changed & bit) == 0) {
+                continue;
+            }
+            if ((pushed & bit) != 0) {
+                if (KeyTaps.key(w, true, HAT_KEYS[i], time)) {
+                    pad.hatTaken |= bit;
+                }
+            } else if ((pad.hatTaken & bit) != 0) {
+                pad.hatTaken &= ~bit;
+                KeyTaps.key(w, false, HAT_KEYS[i], time);
+            }
+        }
+        return pad.hatTaken != 0 ? taken | HAT : taken;
     }
 
     private static native void nStart();

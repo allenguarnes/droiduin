@@ -54,7 +54,7 @@ use super::{
 const MAX_AGE_MS: u32 = 10_000;
 
 /// `CLOCK_MONOTONIC` in ms: Java's `SystemClock.uptimeMillis` (HotSpot's `System.nanoTime`).
-fn monotonic_ms() -> u64 {
+pub(super) fn monotonic_ms() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -89,9 +89,7 @@ impl State {
 
     fn key(&mut self, conn: &Connection, pressed: bool, e: KeyEvent) {
         // The capture release shortcut (`capture`), down and up, is not the app's.
-        if pressed
-            && self.capture.captured().is_some()
-            && capture::is_release_key(e.raw_code, &self.modifiers)
+        if pressed && self.capture.locked() && capture::is_release_key(e.raw_code, &self.modifiers)
         {
             self.capture.swallow_esc = true;
             self.release_capture(conn, None);
@@ -299,6 +297,19 @@ impl PointerHandler for State {
             // A captured pointer (`capture`) is locked on the window: its motion comes as
             // relative motion, and buttons and scroll go to the window wherever it rests.
             let captured = self.capture.captured() == Some(window);
+            // Mouse-look's lock (`keymap`): the buttons are its, and nothing is the app's.
+            if self.capture.looking() == Some(window) {
+                match e.kind {
+                    PointerEventKind::Press { button, time, .. } => {
+                        self.look_button(button, true, uptime_ms(time));
+                    }
+                    PointerEventKind::Release { button, time, .. } => {
+                        self.look_button(button, false, uptime_ms(time));
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             if captured
                 && matches!(
                     e.kind,
@@ -482,8 +493,10 @@ impl KeyboardHandler for State {
         _: u32,
     ) {
         if let Some(window) = self.key_focus.take() {
-            // Capture is the focused window's (`capture`).
+            // Capture is the focused window's (`capture`), as are the key mapping's
+            // fingers (`keymap`): they lift before the window hears it lost the keyboard.
             self.release_capture(conn, Some(window));
+            self.drop_key_fingers(conn);
             self.events.push_back(Event::Focus {
                 window,
                 focused: false,

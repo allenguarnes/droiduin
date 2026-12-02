@@ -539,7 +539,7 @@ impl Display {
             });
             if let Some(forced) = caption {
                 let mut decor = caption::Decor::new(title, forced);
-                decor.set_label(caption::menu::bar_label(policy.mode, false));
+                decor.set_label(caption::size_label(&policy, false, false));
                 decor.fixed = dialog;
                 w.decor = Some(decor);
             }
@@ -580,11 +580,7 @@ impl Display {
         w.shape = Some(shape);
         if sizing::fixes_orientation(Some(shape)) && w.rotated {
             w.rotated = false;
-            let mode = w.policy.mode;
-            if let Some(d) = w.decor.as_mut().filter(|_| w.fold.is_none()) {
-                d.set_label(caption::menu::bar_label(mode, false));
-            }
-            self.state.redecorate(id);
+            self.state.relabel(id);
         }
         let why = format!("{shape:?}");
         self.relock(id, notify, None, &why)
@@ -697,10 +693,7 @@ impl Display {
         w.policy.mode = mode;
         w.policy.own = own.is_some();
         w.rotated = false;
-        if let Some(d) = &mut w.decor {
-            d.set_label(caption::menu::bar_label(mode, false));
-        }
-        self.state.redecorate(id);
+        self.state.relabel(id);
         if crate::run::verbose() {
             eprintln!(
                 "I/droiduin: window {id}: size mode {}{}",
@@ -729,11 +722,7 @@ impl Display {
             self.relock(id, true, Some(swap), "rotate");
         } else {
             w.rotated = !w.rotated;
-            let (mode, rotated) = (w.policy.mode, w.rotated);
-            if let Some(d) = w.decor.as_mut().filter(|_| w.fold.is_none()) {
-                d.set_label(caption::menu::bar_label(mode, rotated));
-            }
-            self.state.redecorate(id);
+            self.state.relabel(id);
             self.relock(id, true, None, "rotate");
         }
         self.flush_chrome();
@@ -1272,10 +1261,12 @@ impl State {
     }
 
     /// Whether the size menu's Rotate can turn toplevel `id`: the shown activity doesn't fix
-    /// its orientation, and the window has a lock to turn or floats.
+    /// its orientation, no key mapping locks it to its layout's ratio, and the window has a
+    /// lock to turn or floats.
     fn can_rotate(&self, id: WindowId) -> bool {
         self.win(id).is_some_and(|w| {
             !sizing::fixes_orientation(w.shape)
+                && w.policy.keys.is_none()
                 && (w.lock != sizing::Lock::Free || !w.proposal.is_some_and(|p| p.forced))
         })
     }

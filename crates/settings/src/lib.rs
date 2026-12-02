@@ -110,7 +110,7 @@ pub use device::{Identity, Profile, profiles};
 pub use documents::DocumentGrant;
 pub use effective::{Effective, UI_MODE_NIGHT_NO, UI_MODE_NIGHT_YES};
 pub use host::Host;
-pub use keymap::{KeyLayout, KeyTap};
+pub use keymap::{Joystick, KeyLayout, KeyTap, MouseLook, PadStick};
 pub use palette::{DynamicColors, NAMES as PALETTE_NAMES, Palette, SHADES as PALETTE_SHADES};
 pub use permissions::{
     AccessLog, AppPermissions, Grant, Group, NewRequests, Permissions, Place, access_log_path,
