@@ -498,4 +498,6 @@ Droiduin stands on the work of many people and projects. Their licenses and the 
 
 Droiduin is licensed under the [Apache License 2.0](LICENSE). It includes code derived from the Android Open Source Project and other permissively licensed projects; see [NOTICE](NOTICE).
 
+The Droiduin logo's mascot is modified from the Android robot. The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the [Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/).
+
 Android, Google Play, YouTube and Google Maps are trademarks of Google LLC. Droiduin is not affiliated with or endorsed by Google. Other names of products, apps and companies mentioned here are trademarks of their respective owners; they are named only to describe compatibility, and their owners do not endorse Droiduin.

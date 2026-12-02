@@ -602,6 +602,12 @@ Contacts Storage, derived from AOSP @ android-15.0.0_r36 (Apache-2.0):
                                          external/sqlite android/{PhoneNumberUtils,OldPhoneNumberUtils}.cpp,
                                          android/sqlite3_android.cpp
 
+The Droiduin logo's mascot (assets/logo-mascot*.svg, assets/full-logo-*, assets/icon.svg)
+is modified from the Android robot. The Android robot is reproduced or modified from
+work created and shared by Google and used according to terms described in the
+Creative Commons 3.0 Attribution License
+(https://creativecommons.org/licenses/by/3.0/).
+
 Droiduin's release packages (packaging/) also include:
 - a Java runtime, a jlink image of Eclipse Temurin (https://adoptium.net), licensed
   under the GNU General Public License, version 2, with the Classpath Exception. Its
