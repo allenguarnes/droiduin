@@ -1,3 +1,4 @@
+// Derived from AOSP frameworks/base/core/java/android/widget/MenuItemHoverListener.java @ android-15.0.0_r36
 package android.widget;
 
 import android.view.MenuItem;
@@ -10,7 +11,6 @@ import com.android.internal.view.menu.MenuBuilder;
  *
  * @hide
  */
-// Derived from AOSP frameworks/base/core/java/android/widget/MenuItemHoverListener.java @ android-15.0.0_r36
 
 public interface MenuItemHoverListener {
     /**

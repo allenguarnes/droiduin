@@ -1,0 +1,31 @@
+# License files for crates whose published package has none, taken from the crate's upstream
+# repository (default branch, fetched 2026-12-02). A crate in the release graph with no license
+# file and no line here gets its declared license's standard text and the authors from its
+# Cargo.toml, and third-party.sh names it on stderr.
+# crate|directory here|source
+accesskit|accesskit|https://github.com/AccessKit/accesskit
+accesskit_atspi_common|accesskit|https://github.com/AccessKit/accesskit
+accesskit_consumer|accesskit|https://github.com/AccessKit/accesskit
+accesskit_unix|accesskit|https://github.com/AccessKit/accesskit
+alloc-stdlib|rust-alloc-no-stdlib|https://github.com/dropbox/rust-alloc-no-stdlib
+harfrust|harfrust|https://github.com/harfbuzz/harfrust
+jni-sys-macros|jni-sys|https://github.com/jni-rs/jni-sys
+lyon|lyon|https://github.com/nical/lyon
+lyon_algorithms|lyon|https://github.com/nical/lyon
+lyon_geom|lyon|https://github.com/nical/lyon
+lyon_path|lyon|https://github.com/nical/lyon
+lyon_tessellation|lyon|https://github.com/nical/lyon
+pathfinder_geometry|pathfinder|https://github.com/servo/pathfinder
+pathfinder_simd|pathfinder|https://github.com/servo/pathfinder
+profiling|profiling|https://github.com/aclysma/profiling
+profiling-procmacros|profiling|https://github.com/aclysma/profiling
+rust-i18n-macro|rust-i18n|https://github.com/longbridge/rust-i18n
+rust-i18n-support|rust-i18n|https://github.com/longbridge/rust-i18n
+seahash|seahash|https://gitlab.redox-os.org/redox-os/seahash
+skia-bindings|rust-skia|https://github.com/rust-skia/rust-skia
+skia-safe|rust-skia|https://github.com/rust-skia/rust-skia
+skia-svg-macros|rust-skia|https://github.com/rust-skia/rust-skia
+spirv|rspirv|https://github.com/gfx-rs/rspirv
+svg_fmt|rust_debug|https://github.com/nical/rust_debug
+taffy|taffy|https://github.com/DioxusLabs/taffy
+zune-inflate|zune-image|https://github.com/etemesi254/zune-image

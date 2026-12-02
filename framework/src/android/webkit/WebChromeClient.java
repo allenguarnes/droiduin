@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Derived from AOSP core/java/android/webkit/WebChromeClient.java @ android-15.0.0_r36
+// Derived from AOSP frameworks/base/core/java/android/webkit/WebChromeClient.java @ android-15.0.0_r36
 
 package android.webkit;
 
