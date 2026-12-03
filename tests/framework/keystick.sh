@@ -16,14 +16,23 @@
 #    the dead zone), and the app sees that stick at rest while the other stick still moves
 #    for it. A direction of
 #    the D-pad hat bound as its D-pad key is a finger; an unbound one stays the app's.
-# 2. editor: the Joystick button adds the joystick, a drag moves it, a drag of its ring
-#    sizes it, four keys bind its directions and a pushed stick drives it; the Mouse look
-#    button adds mouse-look, a key is its toggle and + raises its sensitivity; a click on
-#    the selected marker binds the mouse button. Escape saves it all, the size menu's
-#    Rotate does nothing while the layout locks the window, and the saved joystick works.
+# 2. twin: two joysticks are two fingers, each by its own keys, down together; a joystick
+#    with its controller stick's y axis inverted goes down for a push up.
+# 3. padlook: the controller stick the look has drags the look's finger from the anchor
+#    while it is pushed, at the look's speed (a full push: the content's shorter side a
+#    second, times the sensitivity) and the other way along an inverted axis, starts over
+#    at the anchor out of reach, and lifts the finger at rest; the app sees that stick at
+#    rest.
+# 4. editor: the Joystick button adds the joystick, a drag moves it, a drag of its ring
+#    sizes it, four keys bind its directions and a pushed stick drives it; the Look
+#    button adds the look, a key is its toggle and + raises its sensitivity; a click on
+#    the selected marker binds the mouse button; the Joystick button again adds a second
+#    joystick, and the options under it give it the free controller stick and invert its
+#    y axis. Escape saves it all, the size menu's Rotate does nothing while the layout
+#    locks the window, and both saved joysticks work.
 # In a headless KWin (cage has no pointer constraints; skipped without kwin_wayland), driven
 # by tools/wl-inject's kwin-input:
-# 3. look: the toggle key locks the pointer; relative motion drags a finger from the anchor
+# 5. look: the toggle key locks the pointer; relative motion drags a finger from the anchor
 #    (by the sensitivity); a motion out of reach lifts it and puts it down on the anchor
 #    again, as does the first motion after a pause; a bound mouse button and a bound key are
 #    further pointers meanwhile, a button bound to a macro plays it, and an unbound button
@@ -141,7 +150,7 @@ with open("$dev/event0", "wb") as f:
     f.write(struct.pack("qqHHi", 0, 0, 0, 0, 0))
 PAD
 pad="run python3 -I $root/pad.py"
-ABS_X=0 ABS_Y=1 ABS_RX=3 ABS_HAT0X=0x10 ABS_HAT0Y=0x11
+ABS_X=0 ABS_Y=1 ABS_RX=3 ABS_RY=4 ABS_HAT0X=0x10 ABS_HAT0Y=0x11
 
 t='source=0x1002 buttons=0'
 
@@ -224,11 +233,97 @@ grep '^D/KeyTap: touch \(DOWN\|MOVE\|UP\) index=0 .*id=0 tool=1 [0-9,]*\] t=' "$
         { down = "" }
         END { if (n != 3) { print "FAIL: stick: " n " first MOVEs timed, wanted 3" > "/dev/stderr"; bad = 1 }; exit bad }'
 
-# 2. The editor, from the Input menu (its button at (322,20); Edit key mapping… at
+# 2. Two joysticks, 84 px in radius: at (105,645) on W, A, S, D and the left stick with its
+# y axis inverted, and at (315,645) on I, J, K, L.
+cat > "$root/twin.steps" << STEPS
+wait-log "^D/KeyTap: size 420x860$" 30000
+wait-log "^I/droiduin: game controller 1: "
+wait 300
+keydown w
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 105,561. t=[0-9]+$"
+keydown i
+wait-log "^D/KeyTap: touch MOVE index=[01] $t .id=0 tool=1 105,561. .id=1 tool=1 315,561. t=[0-9]+$"
+keyup w
+wait-log "^D/KeyTap: touch POINTER_UP index=0 "
+keyup i
+wait-log "^D/KeyTap: touch UP index=0 $t .id=1 tool=1 315,561. t=[0-9]+$"
+$pad $ABS_Y -32768
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 105,729. t=[0-9]+$"
+$pad $ABS_Y 0
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 105,729. t=[0-9]+$"
+wait 300
+key q
+wait-exit 30000
+STEPS
+prefix twin "$app\nkey_mapping = \"true\"\nkey_layout = \"21:43 STICK:W,A,S,D,PAD_LEFT,INVERT_Y@0.25,0.75,0.2 STICK:I,J,K,L@0.75,0.75,0.2\"\n"
+run twin
+same twin "touch DOWN index=0 $t [id=0 tool=1 105,645]
+touch MOVE index=0 $t [id=0 tool=1 105,561]
+touch POINTER_DOWN index=1 $t [id=0 tool=1 105,561] [id=1 tool=1 315,645]
+touch MOVE index=0 $t [id=0 tool=1 105,561] [id=1 tool=1 315,561]
+touch POINTER_UP index=0 $t [id=0 tool=1 105,561] [id=1 tool=1 315,561]
+touch UP index=0 $t [id=1 tool=1 315,561]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch DOWN index=0 $t [id=0 tool=1 105,645]
+touch MOVE index=0 $t [id=0 tool=1 105,729]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch UP index=0 $t [id=0 tool=1 105,729]
+key down KEYCODE_Q repeat=0
+key up KEYCODE_Q"
+
+# 3. The look by the right stick: anchored at (210,430) with 105 px of reach, twice as fast
+# (840 px a second for a full push), its x direction inverted.
+cat > "$root/padlook.steps" << STEPS
+wait-log "^D/KeyTap: size 420x860$" 30000
+wait-log "^I/droiduin: game controller 1: "
+wait 300
+$pad $ABS_RX 32767
+wait 700
+$pad $ABS_RX 0
+wait-log "^D/KeyTap: joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0$"
+wait 300
+$pad $ABS_X 32767
+wait-log "^D/KeyTap: joystick X=1.00 Y=0.00 Z=0.00 HAT=0,0$"
+$pad $ABS_X 0
+wait 300
+key q
+wait-exit 30000
+STEPS
+prefix padlook "$app\nkey_mapping = \"true\"\nkey_layout = \"21:43 LOOK:-,2,PAD_RIGHT,INVERT_X@0.5,0.5,0.25\"\n"
+run padlook
+# The app never saw the right stick move (Z), and the left one stayed its own.
+if grep '^D/KeyTap: joystick ' "$root/padlook.log" | grep -qv ' Z=0\.00 '; then
+    echo "FAIL: padlook: the app saw the look's stick:" >&2
+    got padlook >&2
+    exit 1
+fi
+# Strokes of one finger from the anchor: each a DOWN there, MOVEs leftward along y=430 no
+# farther than the reach, and an UP; their travel together is the stick's speed.
+grep '^D/KeyTap: touch ' "$root/padlook.log" |
+    sed -e 's/^.*touch \([A-Z_]*\) index=\([0-9]*\) .*\[id=0 tool=1 \([0-9]*\),\([0-9]*\)\] t=\([0-9]*\)$/\1 \2 \3 \4 \5/' |
+    awk 'function bad(why) { print "FAIL: padlook: " why ": " $0 > "/dev/stderr"; failed = 1 }
+        NF != 5 || $2 != 0 { bad("not the one finger"); next }
+        $1 == "DOWN" { if (down || $3 != 210 || $4 != 430) bad("a DOWN off the anchor")
+            down = 1; x = 210; if (!strokes++) first = $5; next }
+        $1 == "MOVE" { if (!down || $4 != 430 || $3 >= x || $3 < 105) bad("a MOVE off its path")
+            x = $3; next }
+        $1 == "UP" { if (!down || $3 != x || $4 != 430) bad("an UP off its finger")
+            down = 0; travel += 210 - x; last = $5; next }
+        { bad("an unexpected touch") }
+        END { if (down) { print "FAIL: padlook: the finger never lifted" > "/dev/stderr"; failed = 1 }
+            ms = last - first; speed = ms > 0 ? travel * 1000 / ms : 0
+            if (strokes < 3 || speed < 250 || speed > 900) {
+                print "FAIL: padlook: " strokes " strokes, " travel " px in " ms " ms (wanted 3 or more, at about 840 px a second)" > "/dev/stderr"
+                failed = 1 }
+            exit failed }' || { got padlook >&2; exit 1; }
+
+# 4. The editor, from the Input menu (its button at (322,20); Edit key mapping… at
 # (200,251)); Rotate is in the size menu (its button at (280,20)) at (200,529). Content y is
 # the output's less the 40 px bar: the toolbar's Joystick button is at (63,82) and Look at
 # (119,82); the new joystick is at (105,685) with a ring 50 px out, and mouse-look's anchor
-# at (294,427) with its + at (324,467).
+# at (294,427) with its + at (324,467). The second joystick takes the place the first
+# left, at (105,685), on W, A, S and D; of the options under it its controller stick is at
+# (42,748) and Invert Y at (169,748).
 cat > "$root/editor.steps" << STEPS
 wait-log "^D/KeyTap: size 420x860$" 30000
 wait-log "^I/droiduin: game controller 1: "
@@ -255,10 +350,13 @@ click 294 427
 click 324 467
 click 105 250
 click 105 250
+click 63 82
+click 42 748
+click 169 748
 wait 300
 screenshot $root/editor.png
 key Escape
-wait-log "key mapping saved: 21:43 MOUSE_LEFT@0.25,0.2442 STICK:DPAD_UP,DPAD_LEFT,DPAD_DOWN,DPAD_RIGHT,PAD_RIGHT@0.5,0.5,0.25 LOOK:L,1.1@0.7,0.45,0.25$"
+wait-log "key mapping saved: 21:43 MOUSE_LEFT@0.25,0.2442 STICK:DPAD_UP,DPAD_LEFT,DPAD_DOWN,DPAD_RIGHT,PAD_RIGHT@0.5,0.5,0.25 STICK:W,A,S,D,PAD_LEFT,INVERT_Y@0.25,0.75,0.12 LOOK:L,1.1@0.7,0.45,0.25$"
 wait-log "^I/droiduin: window 0: lock Ratio.Ratio . w: 21, h: 43 .. .key mapping.$"
 wait 300
 click 280 20
@@ -273,12 +371,16 @@ $pad $ABS_RX 32767
 wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 315,430. t=[0-9]+$"
 $pad $ABS_RX 0
 wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 315,430. t=[0-9]+$"
+$pad $ABS_Y 32767
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 105,595. t=[0-9]+$"
+$pad $ABS_Y 0
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 105,595. t=[0-9]+$"
 key q
 wait-exit 30000
 STEPS
 prefix editor ''
 run editor
-# Nothing of the editing reached the app: only the saved joystick's finger, then Q.
+# Nothing of the editing reached the app: only the saved joysticks' fingers, then Q.
 same editor "touch DOWN index=0 $t [id=0 tool=1 210,430]
 touch MOVE index=0 $t [id=0 tool=1 210,325]
 touch UP index=0 $t [id=0 tool=1 210,325]
@@ -287,10 +389,15 @@ touch DOWN index=0 $t [id=0 tool=1 210,430]
 touch MOVE index=0 $t [id=0 tool=1 315,430]
 joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
 touch UP index=0 $t [id=0 tool=1 315,430]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch DOWN index=0 $t [id=0 tool=1 105,645]
+touch MOVE index=0 $t [id=0 tool=1 105,595]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch UP index=0 $t [id=0 tool=1 105,595]
 key down KEYCODE_Q repeat=0
 key up KEYCODE_Q"
 stored editor 'key_mapping = "true"'
-stored editor 'key_layout = "21:43 MOUSE_LEFT@0.25,0.2442 STICK:DPAD_UP,DPAD_LEFT,DPAD_DOWN,DPAD_RIGHT,PAD_RIGHT@0.5,0.5,0.25 LOOK:L,1.1@0.7,0.45,0.25"'
+stored editor 'key_layout = "21:43 MOUSE_LEFT@0.25,0.2442 STICK:DPAD_UP,DPAD_LEFT,DPAD_DOWN,DPAD_RIGHT,PAD_RIGHT@0.5,0.5,0.25 STICK:W,A,S,D,PAD_LEFT,INVERT_Y@0.25,0.75,0.12 LOOK:L,1.1@0.7,0.45,0.25"'
 if grep -q 'size menu Rotate\|(rotate)' "$root/editor.log"; then
     echo "FAIL: editor: Rotate turned a window its key mapping locks:" >&2
     grep '^I/droiduin: window' "$root/editor.log" >&2
@@ -298,9 +405,9 @@ if grep -q 'size menu Rotate\|(rotate)' "$root/editor.log"; then
 fi
 exec 3>&-
 
-# 3. Mouse-look, in a headless KWin.
+# 5. Mouse-look, in a headless KWin.
 if ! command -v kwin_wayland > /dev/null || ! command -v qdbus6 > /dev/null; then
-    echo "ok: keystick (the joystick by keys and by a controller's stick, the hat as keys, the editor's joystick and mouse-look; mouse-look itself skipped: no kwin_wayland or qdbus6)"
+    echo "ok: keystick (the joystick by keys and by a controller's stick, the hat as keys, two joysticks at once, an inverted stick, the look by a controller's stick, the editor's joysticks, their options and mouse-look; mouse-look itself skipped: no kwin_wayland or qdbus6)"
     exit 0
 fi
 # KWin's virtual output takes shm buffers.
@@ -474,4 +581,4 @@ touch UP index=0 $t [id=0 tool=1 $c,$((c - 10))]
 key down KEYCODE_Q repeat=0
 key up KEYCODE_Q"
 
-echo "ok: keystick (the joystick by keys, eight directions and a tap beside it, and by a controller's stick, at rest for the app; the hat as keys; the editor adds, moves, sizes and binds the joystick and mouse-look and a mouse button, Rotate off under the lock; mouse-look locks the pointer, drags from the anchor, starts over out of reach and after a pause, taps bound buttons and keys, plays a button's macro, leaves a held button's release to the app, and ends by its key, Ctrl+Shift+Esc and focus loss)"
+echo "ok: keystick (the joystick by keys, eight directions and a tap beside it, and by a controller's stick, at rest for the app; the hat as keys; two joysticks are two fingers, and an inverted stick pushes the other way; the look's controller stick drags its finger at its speed, starts over out of reach and lifts at rest; the editor adds, moves, sizes and binds the joystick and mouse-look and a mouse button, adds a second joystick and sets its controller stick and inverted axis, Rotate off under the lock; mouse-look locks the pointer, drags from the anchor, starts over out of reach and after a pause, taps bound buttons and keys, plays a button's macro, leaves a held button's release to the app, and ends by its key, Ctrl+Shift+Esc and focus loss)"

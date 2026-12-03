@@ -2,6 +2,8 @@
 
 use super::{geometry::button_rect, *};
 
+const KEYCODE_I: i32 = 37;
+
 const SIZE: (f32, f32) = (400.0, 800.0);
 const A: i32 = 29;
 const B: i32 = 30;
@@ -159,7 +161,7 @@ fn the_joystick_is_added_moved_sized_and_bound() {
     assert_eq!(button(&mut e, Control::AddStick), Outcome::Changed);
     // W is taken: up has no key yet, and is the direction the next key binds.
     assert_eq!(text(&e), "1:2 W@0.5,0.1 STICK:-,A,S,D@0.25,0.75,0.12");
-    assert_eq!(e.stick().unwrap().1, Some(UP));
+    assert_eq!(e.sticks().next().unwrap().1, Some(UP));
     // Its center is at (100,600), its ring 48 from it. Dragging the center moves it.
     e.press((100.0, 600.0), SIZE);
     e.motion((200.0, 400.0), SIZE);
@@ -175,11 +177,11 @@ fn the_joystick_is_added_moved_sized_and_bound() {
         assert_eq!(e.key(key), Outcome::Changed);
     }
     assert_eq!(text(&e), "1:2 STICK:W,-,B,A@0.5,0.5,0.25");
-    assert_eq!(e.stick().unwrap().1, None);
+    assert_eq!(e.sticks().next().unwrap().1, None);
     assert_eq!(e.key(B), Outcome::Nothing);
     // A controller's stick drives it while it is selected, and only then.
     assert_eq!(e.pad(PadStick::Left), None);
-    assert_eq!(button(&mut e, Control::AddStick), Outcome::Changed);
+    click(&mut e, (200.0, 400.0));
     assert_eq!(e.pad(PadStick::Hat), Some(Outcome::Changed));
     assert_eq!(e.pad(PadStick::Hat), Some(Outcome::Nothing));
     assert_eq!(text(&e), "1:2 STICK:W,-,B,A,PAD_HAT@0.5,0.5,0.25");
@@ -188,29 +190,74 @@ fn the_joystick_is_added_moved_sized_and_bound() {
     e.key(KEYCODE_ESCAPE);
     click(&mut e, (200.0, 400.0));
     assert_eq!(e.key(KEYCODE_DEL), Outcome::Changed);
-    assert_eq!(e.stick(), None);
+    assert_eq!(e.sticks().count(), 0);
     assert_eq!(e.pad(PadStick::Left), None);
+}
+
+#[test]
+fn joysticks_are_added_until_the_layout_is_full() {
+    let mut e = Editor::new(None);
+    for _ in 0..4 {
+        button(&mut e, Control::AddStick);
+    }
+    // Three, each at a place and on keys of its own; the fourth click added none.
+    assert_eq!(
+        text(&e),
+        "1:2 STICK:W,A,S,D@0.25,0.75,0.12 \
+         STICK:DPAD_UP,DPAD_LEFT,DPAD_DOWN,DPAD_RIGHT@0.75,0.75,0.12 \
+         STICK:I,J,K,L@0.5,0.75,0.12"
+    );
+    assert!(e.sticks_full());
+    // The last added is the one selected: W is its up now, and no longer the first's.
+    let next: Vec<_> = e.sticks().map(|(_, next)| next).collect();
+    assert_eq!(next, [None, None, Some(UP)]);
+    e.key(W);
+    assert_eq!(
+        e.sticks().map(|(s, _)| s.keys[UP]).collect::<Vec<_>>(),
+        [0, 19, W]
+    );
+    // Each is selected by its own center and removed by itself: the second, at (300,600).
+    click(&mut e, (300.0, 600.0));
+    assert_eq!(e.key(KEYCODE_DEL), Outcome::Changed);
+    assert_eq!(
+        text(&e),
+        "1:2 STICK:-,A,S,D@0.25,0.75,0.12 STICK:W,J,K,L@0.5,0.75,0.12"
+    );
+    // The next takes the place that is free again, and that place's keys.
+    button(&mut e, Control::AddStick);
+    let (last, next) = e.sticks().last().unwrap();
+    assert_eq!(((last.x, last.y), next), ((0.75, 0.75), Some(UP)));
+    assert_eq!(last.keys, [19, 21, 20, 22]);
+    // Keys something has are not taken from it: a joystick on I, J, K and L came first.
+    let mut e = editor("1:2 STICK:I,J,K,L@0.5,0.2,0.1 I@0.1,0.1");
+    assert_eq!(e.sticks().next().unwrap().0.keys[UP], 0);
+    button(&mut e, Control::AddStick);
+    button(&mut e, Control::AddStick);
+    button(&mut e, Control::AddStick);
+    assert_eq!(e.sticks().count(), 3);
+    assert_eq!(e.sticks().last().unwrap().0.keys, [19, 21, 20, 22]);
+    assert_eq!(e.markers().next().unwrap().0.key, KEYCODE_I);
 }
 
 #[test]
 fn mouse_look_is_added_bound_and_tuned() {
     let mut e = Editor::new(None);
     assert_eq!(button(&mut e, Control::AddLook), Outcome::Changed);
-    assert_eq!(text(&e), "1:2 LOOK:GRAVE,1@0.7,0.45,0.25");
+    assert_eq!(text(&e), "1:2 LOOK:GRAVE,1,PAD_RIGHT@0.7,0.45,0.25");
     assert_eq!(e.look().map(|(_, selected)| selected), Some(true));
     // Its anchor is at (280,360). The + and − under it, while it is selected.
     let faster = (280.0 + SPEED_AT.0, 360.0 + SPEED_AT.1);
     let slower = (280.0 - SPEED_AT.0, 360.0 + SPEED_AT.1);
     click(&mut e, faster);
     click(&mut e, faster);
-    assert_eq!(text(&e), "1:2 LOOK:GRAVE,1.2@0.7,0.45,0.25");
+    assert_eq!(text(&e), "1:2 LOOK:GRAVE,1.2,PAD_RIGHT@0.7,0.45,0.25");
     for _ in 0..20 {
         click(&mut e, slower);
     }
-    assert_eq!(text(&e), "1:2 LOOK:GRAVE,0.1@0.7,0.45,0.25");
+    assert_eq!(text(&e), "1:2 LOOK:GRAVE,0.1,PAD_RIGHT@0.7,0.45,0.25");
     // The next key is its toggle, and ends its turn: the − is empty space again.
     assert_eq!(e.key(A), Outcome::Changed);
-    assert_eq!(text(&e), "1:2 LOOK:A,0.1@0.7,0.45,0.25");
+    assert_eq!(text(&e), "1:2 LOOK:A,0.1,PAD_RIGHT@0.7,0.45,0.25");
     click(&mut e, slower);
     assert_eq!(e.markers().count(), 1);
     e.key(KEYCODE_DEL);
@@ -218,33 +265,75 @@ fn mouse_look_is_added_bound_and_tuned() {
     e.press((280.0, 460.0), SIZE);
     e.motion((280.0, 560.0), SIZE);
     e.release((280.0, 560.0), SIZE, true);
-    assert_eq!(text(&e), "1:2 LOOK:A,0.1@0.7,0.45,0.5");
+    assert_eq!(text(&e), "1:2 LOOK:A,0.1,PAD_RIGHT@0.7,0.45,0.5");
     // A marker taking its toggle leaves it without one.
     click(&mut e, (40.0, 80.0));
     e.key(A);
-    assert_eq!(text(&e), "1:2 A@0.1,0.1 LOOK:-,0.1@0.7,0.45,0.5");
+    assert_eq!(text(&e), "1:2 A@0.1,0.1 LOOK:-,0.1,PAD_RIGHT@0.7,0.45,0.5");
     // Selected from its center, and removed by its badge.
     click(&mut e, (280.0, 360.0));
     click(&mut e, (280.0 + REMOVE_AT.0, 360.0 + REMOVE_AT.1));
     assert_eq!(text(&e), "1:2 A@0.1,0.1");
 }
 
+/// The centers of the options under `item`: its controller stick, Invert X and Invert Y.
+fn options(e: &Editor, item: Item) -> [(f32, f32); 3] {
+    option_cells(e.options_row(item, SIZE).unwrap()).map(|[x, y, w, h]| (x + w / 2.0, y + h / 2.0))
+}
+
 #[test]
-fn the_badge_takes_the_controller_stick_off_the_joystick() {
-    let mut e = editor("1:2 STICK:W,A,S,D,PAD_LEFT@0.5,0.5,0.25");
-    let badge = (200.0 + UNPAD_AT.0, 400.0 + UNPAD_AT.1);
-    // Not selected: the badge is not there (the click is on the joystick, and selects it).
-    click(&mut e, badge);
-    assert_eq!(text(&e), "1:2 STICK:W,A,S,D,PAD_LEFT@0.5,0.5,0.25");
-    assert_eq!(click(&mut e, badge), Outcome::Changed);
-    assert_eq!(text(&e), "1:2 STICK:W,A,S,D@0.5,0.5,0.25");
-    // Still selected: another stick can drive it, and without one there is no badge.
-    assert_eq!(e.stick().unwrap().1, Some(UP));
-    e.press(badge, SIZE);
-    assert_eq!(e.pressed, None);
-    e.release(badge, SIZE, true);
-    assert_eq!(e.pad(PadStick::Right), Some(Outcome::Changed));
-    assert_eq!(text(&e), "1:2 STICK:W,A,S,D,PAD_RIGHT@0.5,0.5,0.25");
+fn the_options_pick_the_controller_stick_and_invert() {
+    // The joystick at (200,200), the look's anchor at (200,600).
+    let mut e = editor("1:2 STICK:W,A,S,D,PAD_LEFT@0.5,0.25,0.25 LOOK:GRAVE,1@0.5,0.75,0.25");
+    let stick = |e: &Editor| e.sticks().next().unwrap().0;
+    let [source, invert_x, invert_y] = options(&e, Item::Stick(0));
+    // Not selected: the options are not there (the click is on empty space: a marker).
+    click(&mut e, invert_y);
+    assert_eq!((stick(&e).invert, e.markers().count()), ((false, false), 1));
+    e.key(KEYCODE_DEL);
+    click(&mut e, (200.0, 200.0));
+    assert_eq!(click(&mut e, invert_y), Outcome::Changed);
+    click(&mut e, invert_x);
+    assert_eq!(stick(&e).invert, (true, true));
+    click(&mut e, invert_x);
+    assert_eq!(
+        text(&e),
+        "1:2 STICK:W,A,S,D,PAD_LEFT,INVERT_Y@0.5,0.25,0.25 LOOK:GRAVE,1@0.5,0.75,0.25"
+    );
+    // Its controller stick: the next one, then none, then from the first again.
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        click(&mut e, source);
+        seen.push(stick(&e).pad);
+    }
+    let (left, right, hat) = (PadStick::Left, PadStick::Right, PadStick::Hat);
+    assert_eq!(seen, [Some(right), Some(hat), None, Some(left)]);
+    // The look's own options: a click skips the stick the joystick has.
+    click(&mut e, (200.0, 600.0));
+    let [source, _, invert_y] = options(&e, Item::Look);
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        click(&mut e, source);
+        seen.push(e.look().unwrap().0.pad);
+    }
+    assert_eq!(seen, [Some(right), Some(hat), None, Some(right)]);
+    click(&mut e, invert_y);
+    assert_eq!(
+        text(&e),
+        "1:2 STICK:W,A,S,D,PAD_LEFT,INVERT_Y@0.5,0.25,0.25 \
+         LOOK:GRAVE,1,PAD_RIGHT,INVERT_Y@0.5,0.75,0.25"
+    );
+    // A stick pushed for the look turns it, and drives the joystick no more.
+    assert_eq!(e.pad(left), Some(Outcome::Changed));
+    assert_eq!(e.pad(left), Some(Outcome::Nothing));
+    assert_eq!(
+        text(&e),
+        "1:2 STICK:W,A,S,D,INVERT_Y@0.5,0.25,0.25 LOOK:GRAVE,1,PAD_LEFT,INVERT_Y@0.5,0.75,0.25"
+    );
+    // A new look starts on the right stick only while nothing has it.
+    let mut e = editor("1:2 STICK:PAD_RIGHT@0.5,0.25,0.25");
+    button(&mut e, Control::AddLook);
+    assert_eq!(e.look().unwrap().0.pad, None);
 }
 
 #[test]

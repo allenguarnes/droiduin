@@ -47,7 +47,7 @@ impl Editor {
         let recording = self.recording.as_ref().map(|(i, _)| &self.macros[*i]);
         let active = match self.selected {
             _ if self.arming => Some(Control::AddSwipe),
-            Some(Item::Stick) => Some(Control::AddStick),
+            Some(Item::Stick(_)) => Some(Control::AddStick),
             Some(Item::Look) => Some(Control::AddLook),
             Some(Item::Swipe(_)) => Some(Control::AddSwipe),
             Some(Item::Pinch) => Some(Control::AddPinch),
@@ -61,6 +61,8 @@ impl Editor {
                 Shade::Pressed
             } else if active == Some(control) {
                 Shade::Active
+            } else if control == Control::AddStick && self.sticks_full() {
+                Shade::Disabled
             } else if self.hover == Some(control) && self.pressed.is_none() {
                 Shade::Hover
             } else {
@@ -99,18 +101,21 @@ impl Editor {
                 "Press a key or a controller button",
                 "Click it again to bind that mouse button",
             ),
-            Some(Item::Stick) => (
+            Some(Item::Stick(_)) => (
                 match self.next {
                     0 => "Press the key for up, or push a controller stick",
                     1 => "Press the key for left",
                     2 => "Press the key for down",
                     _ => "Press the key for right",
                 },
-                RING,
+                "Drag it to move, its ring to resize. The buttons under it pick the \
+                 controller stick that drives it and invert that stick.",
             ),
             Some(Item::Look) => (
-                "Press the key that turns mouse look on and off",
-                "− and + set how fast it turns",
+                "Look turns the camera: with mouse look on, moving the mouse drags a finger \
+                 from here",
+                "Press the key that turns mouse look on and off, or push the controller \
+                 stick that turns the camera. − and + set how fast it turns.",
             ),
             Some(Item::Swipe(_)) => ("Press the key that swipes", "− and + set how long it takes"),
             Some(Item::Pinch) => (
@@ -411,7 +416,13 @@ fn icon(canvas: &Canvas, control: Control, (cx, cy): (f32, f32), color: u32) {
             let square = Rect::from_xywh(cx - 5.0, cy - 5.0, 10.0, 10.0);
             canvas.draw_round_rect(square, 2.0, 2.0, &dot);
         }
-        Control::Remove | Control::Less | Control::More | Control::Unpad | Control::Wheel => {}
+        Control::Remove
+        | Control::Less
+        | Control::More
+        | Control::Source
+        | Control::InvertX
+        | Control::InvertY
+        | Control::Wheel => {}
     }
 }
 
@@ -467,6 +478,13 @@ mod tests {
         click(&mut e, on(Control::AddSwipe));
         assert_eq!(shade(&e, Control::AddSwipe), Some(Shade::Active));
         assert_eq!(shade(&e, Control::AddStick), Some(Shade::Idle));
+        // The Joystick button adds joysticks until the layout is full of them.
+        click(&mut e, on(Control::AddStick));
+        click(&mut e, on(Control::AddStick));
+        assert_eq!(shade(&e, Control::AddStick), Some(Shade::Active));
+        // Full, and none of them selected: nothing for it to do.
+        click(&mut e, on(Control::AddLook));
+        assert_eq!(shade(&e, Control::AddStick), Some(Shade::Disabled));
     }
 
     #[test]
@@ -501,6 +519,11 @@ mod tests {
         assert_eq!(help(&e), "Press the key for up, or push a controller stick");
         e.key(29);
         assert_eq!(help(&e), "Press the key for left");
+        // What Look is for, and that its key is mouse look's toggle.
+        click(&mut e, on(Control::AddLook));
+        let (main, detail) = e.help();
+        assert!(main.starts_with("Look turns the camera"));
+        assert!(detail.starts_with("Press the key that turns mouse look on and off"));
         click(&mut e, on(Control::AddPinch));
         assert_eq!(help(&e), "Press the key that zooms in");
         e.key(30);

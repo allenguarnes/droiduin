@@ -13,8 +13,8 @@
 //! - **Clock.** While a finger plays, a thread wakes the main thread every [`TICK`] (the
 //!   display's wake eventfd, as its reader does), which moves the fingers on
 //!   ([`State::play_gestures`]): a touch point each tick, as a screen reports a moving
-//!   finger each frame. It also takes the joystick's held first move (`stick`). No thread
-//!   runs otherwise.
+//!   finger each frame. It also takes a joystick's held first move (`stick`) and the
+//!   look's finger while a controller stick turns it (`padlook`). No thread runs otherwise.
 //! - **End.** The window losing the keyboard, the editor opening or the mapping going off
 //!   lifts every finger where it is and ends every play (`State::drop_key_fingers`).
 //!
@@ -51,7 +51,7 @@ const PLAY_ID: i32 = LOOK_ID - 0x100_0000;
 const TICK: Duration = Duration::from_millis(8);
 /// The main thread wakes for other things too: the fingers move no sooner than this after
 /// they last did (ms), as no screen reports a finger twice in a frame.
-const MIN_GAP_MS: u64 = 4;
+pub(super) const MIN_GAP_MS: u64 = 4;
 
 /// A finger playing a swipe or a macro.
 struct Playing {
@@ -128,8 +128,8 @@ impl Gestures {
         }
     }
 
-    /// Runs the clock, for the joystick's finger's held first move (`stick`): it stops once
-    /// nothing plays or waits.
+    /// Runs the clock, for a joystick's finger's held first move (`stick`) or a controller
+    /// stick turning the look (`padlook`): it stops once nothing plays, waits or turns.
     pub(super) fn tick(&mut self) {
         self.ticker.start();
     }
@@ -235,7 +235,7 @@ impl State {
                     self.pinch_fingers(|p, now, mut emit| p.press(key, dir, now, &area, &mut emit));
                 }
             }
-            Trigger::Tap(..) | Trigger::Stick(_) | Trigger::Look => return false,
+            Trigger::Tap(..) | Trigger::Stick(..) | Trigger::Look => return false,
         }
         true
     }
@@ -299,14 +299,11 @@ impl State {
         taken
     }
 
-    /// Moves the playing fingers to where they are now, and the joystick's finger whose first
-    /// move waits, and stops the clock when none is left. The main thread calls it whenever
-    /// it wakes.
+    /// Moves the playing fingers to where they are now, the joysticks' fingers whose first
+    /// move waits and the look's finger a controller stick turns, and stops the clock when
+    /// none is left. The main thread calls it whenever it wakes.
     pub(in crate::display) fn play_gestures(&mut self) {
-        if self.keys.stick.waits() {
-            self.move_stick(self.keys.stick_window);
-        }
-        let waits = self.keys.stick.waits();
+        let waits = self.move_waiting_sticks() | self.turn_pad_look();
         let g = &mut self.keys.gestures;
         if g.plays.is_empty() && !g.pinch.is_down() {
             if !waits {
@@ -335,7 +332,7 @@ impl State {
             None => p.lift(&mut emit),
         });
         let g = &mut self.keys.gestures;
-        if g.plays.is_empty() && !g.pinch.is_down() && !self.keys.stick.waits() {
+        if g.plays.is_empty() && !g.pinch.is_down() && !waits {
             g.ticker.stop();
         }
     }

@@ -87,6 +87,10 @@ impl LookFinger {
         steps
     }
 
+    pub(super) fn is_down(&self) -> bool {
+        self.at.is_some()
+    }
+
     /// Lifts the finger where it is.
     pub(super) fn lift(&mut self) -> Steps {
         let mut steps = Steps::default();

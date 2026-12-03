@@ -1484,7 +1484,7 @@ impl AppsPage {
     }
 
     /// The Key mapping row of `package`: whether its bound keys touch their points, with how
-    /// many controls its layout has (taps, the joystick, mouse-look, gestures). The keys
+    /// many controls its layout has (taps, joysticks, the look, gestures). The keys
     /// are bound in the app's own window: from its title bar's menu, or from the Edit
     /// button here, which starts the app if need be and opens the editor over it (the way
     /// in for a window with the desktop's title bar).

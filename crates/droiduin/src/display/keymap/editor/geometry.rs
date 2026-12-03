@@ -21,10 +21,14 @@ pub(in crate::display::keymap) const REMOVE_AT: (f32, f32) = (17.0, -17.0);
 /// radius, and the center of the + from the control's (the − mirrors it).
 pub(in crate::display::keymap) const SPEED: f32 = 10.0;
 pub(in crate::display::keymap) const SPEED_AT: (f32, f32) = (30.0, 40.0);
-/// The badge that takes the controller's stick off the selected joystick: its radius, and
-/// its center from the joystick's.
-pub(in crate::display::keymap) const UNPAD: f32 = 7.0;
-pub(in crate::display::keymap) const UNPAD_AT: (f32, f32) = (0.0, 20.0);
+/// The row of options under the selected joystick or look: its height, the widths of its
+/// cells (the controller stick, Invert X, Invert Y), and the padding around and between
+/// them.
+const OPTIONS: f32 = 26.0;
+const OPTION_CELLS: [f32; 3] = [62.0, 60.0, 60.0];
+const OPTION_PAD: f32 = 3.0;
+/// How far under the look's anchor its options are: below its − and +.
+pub(in crate::display::keymap) const LOOK_OPTIONS_AT: f32 = 70.0;
 /// The selected pinch's wheel button: its size, and its center from the pinch's.
 pub(in crate::display::keymap) const WHEEL: (f32, f32) = (96.0, 22.0);
 pub(in crate::display::keymap) const WHEEL_AT: (f32, f32) = (0.0, 68.0);
@@ -100,6 +104,41 @@ impl Sizes {
     }
 }
 
+/// A joystick of `radius`: the radius of its cap at rest, how far from its center its
+/// keys' tags are (apart enough to read on a small ring), and how far under it its options
+/// (below the tag of its down key).
+pub(in crate::display::keymap) fn stick_parts(radius: f32) -> (f32, f32, f32) {
+    let cap = (radius * 0.36).clamp(12.0, 30.0);
+    let tags = (radius * 0.7).max(cap + 13.0);
+    (cap, tags, tags + 28.0)
+}
+
+/// The rect of the options' row `below` the control at `center`, kept inside a content
+/// area of `size`.
+pub(in crate::display::keymap) fn options_rect(
+    center: (f32, f32),
+    below: f32,
+    size: (f32, f32),
+) -> [f32; 4] {
+    let w = OPTION_CELLS.iter().sum::<f32>() + 4.0 * OPTION_PAD;
+    let x = (center.0 - w / 2.0).min(size.0 - w - 2.0).max(2.0);
+    let y = (center.1 + below - OPTIONS / 2.0)
+        .min(size.1 - OPTIONS - 2.0)
+        .max(2.0);
+    [x.round(), y.round(), w, OPTIONS]
+}
+
+/// The cells of the options' `row`, left to right: the controller stick, Invert X and
+/// Invert Y.
+pub(in crate::display::keymap) fn option_cells([x, y, _, h]: [f32; 4]) -> [[f32; 4]; 3] {
+    let mut left = x + OPTION_PAD;
+    OPTION_CELLS.map(|w| {
+        let cell = [left, y + OPTION_PAD, w, h - 2.0 * OPTION_PAD];
+        left += w + OPTION_PAD;
+        cell
+    })
+}
+
 /// The toolbar's rect (x, y, width, height) in a content area `width` wide, while a macro
 /// is `recording` or not.
 pub(in crate::display::keymap) fn toolbar_rect(recording: bool, width: f32) -> [f32; 4] {
@@ -173,7 +212,7 @@ impl Editor {
     pub(super) fn center(&self, item: Item, size: (f32, f32)) -> Option<(f32, f32)> {
         let (x, y) = match item {
             Item::Tap(i) => (self.taps[i].x, self.taps[i].y),
-            Item::Stick => self.stick.map(|s| (s.x, s.y))?,
+            Item::Stick(i) => (self.sticks[i].x, self.sticks[i].y),
             Item::Look => self.look.map(|l| (l.x, l.y))?,
             Item::Swipe(i) => self.swipes[i].from,
             Item::Pinch => self.pinch.map(|p| (p.x, p.y))?,
@@ -185,7 +224,7 @@ impl Editor {
     /// The radius of the joystick's ring, of mouse-look's reach or of the pinch.
     pub(super) fn radius(&self, item: Item, size: (f32, f32)) -> Option<f32> {
         match item {
-            Item::Stick => self.stick.map(|s| s.place(size).1),
+            Item::Stick(i) => Some(self.sticks[i].place(size).1),
             Item::Look => self.look.map(|l| l.place(size).1),
             Item::Pinch => self.pinch.map(|p| p.place(size).1),
             Item::Tap(_) | Item::Swipe(_) | Item::Macro(_) => None,
@@ -203,24 +242,34 @@ impl Editor {
             let ring = self.center(item, size).zip(self.radius(item, size));
             ring.is_some_and(|(c, r)| (far(at, c) - r).abs() <= RING)
         };
-        const RINGED: [Item; 3] = [Item::Stick, Item::Look, Item::Pinch];
-        let centers = (0..self.taps.len())
+        let ringed = || {
+            let sticks = (0..self.sticks.len()).rev().map(Item::Stick);
+            sticks.chain([Item::Look, Item::Pinch])
+        };
+        let mut centers = (0..self.taps.len())
             .rev()
             .map(Item::Tap)
             .chain((0..self.swipes.len()).rev().map(Item::Swipe))
             .chain((0..self.macros.len()).rev().map(Item::Macro))
-            .chain(RINGED);
-        if let Some(item) = centers.into_iter().find(|i| on(*i)) {
+            .chain(ringed());
+        if let Some(item) = centers.find(|i| on(*i)) {
             return Some((item, Part::Center));
         }
         let end = |s: &Swipe| far(at, (s.to.0 * size.0, s.to.1 * size.1)) <= END + 4.0;
         if let Some(i) = self.swipes.iter().rposition(end) {
             return Some((Item::Swipe(i), Part::End));
         }
-        RINGED
-            .into_iter()
-            .find(|i| on_ring(*i))
-            .map(|i| (i, Part::Ring))
+        ringed().find(|i| on_ring(*i)).map(|i| (i, Part::Ring))
+    }
+
+    /// The rect of the options' row under `item`, a joystick or the look.
+    pub(super) fn options_row(&self, item: Item, size: (f32, f32)) -> Option<[f32; 4]> {
+        let below = match item {
+            Item::Stick(_) => stick_parts(self.radius(item, size)?).2,
+            Item::Look => LOOK_OPTIONS_AT,
+            _ => return None,
+        };
+        Some(options_rect(self.center(item, size)?, below, size))
     }
 
     /// Whether `at` is on the toolbar: its buttons, or the panel around them.
@@ -244,6 +293,11 @@ impl Editor {
         if on(REMOVE_AT, REMOVE) {
             return Some(Control::Remove);
         }
+        let option = || {
+            let cells = option_cells(self.options_row(selected, size)?);
+            let i = cells.iter().position(|cell| within(at, *cell))?;
+            Some([Control::Source, Control::InvertX, Control::InvertY][i])
+        };
         match selected {
             Item::Look | Item::Swipe(_) => {
                 if on(SPEED_AT, SPEED) {
@@ -251,13 +305,10 @@ impl Editor {
                 } else if on((-SPEED_AT.0, SPEED_AT.1), SPEED) {
                     Some(Control::Less)
                 } else {
-                    None
+                    option()
                 }
             }
-            Item::Stick => {
-                let pad = self.stick.is_some_and(|s| s.pad.is_some());
-                (pad && on(UNPAD_AT, UNPAD)).then_some(Control::Unpad)
-            }
+            Item::Stick(_) => option(),
             Item::Pinch => {
                 let rect = [
                     cx + WHEEL_AT.0 - WHEEL.0 / 2.0,
@@ -318,6 +369,29 @@ mod tests {
             assert!(dx > x && dx < rects[rects.len() - 1][0]);
             assert!(top > y && bottom < y + h);
         }
+    }
+
+    #[test]
+    fn the_options_row_stays_inside_the_content() {
+        let size = (420.0, 860.0);
+        // Under its control, centered on it.
+        let [x, y, w, h] = options_rect((210.0, 400.0), 70.0, size);
+        assert_eq!((x + w / 2.0, y + h / 2.0), (210.0, 470.0));
+        // Its three cells left to right inside it, without overlap.
+        let mut right = x;
+        for [cx, cy, cw, ch] in option_cells([x, y, w, h]) {
+            assert!(cx > right && cy > y && cy + ch < y + h);
+            right = cx + cw;
+        }
+        assert!(right < x + w);
+        // At a corner of the content it moves in.
+        let [x, y, w, h] = options_rect((10.0, 850.0), 70.0, size);
+        assert_eq!((x, y + h), (2.0, 858.0));
+        let [x, ..] = options_rect((415.0, 100.0), 70.0, size);
+        assert_eq!(x + w, 418.0);
+        // A larger joystick has its keys, and its options, farther out.
+        assert!(stick_parts(200.0).2 > stick_parts(50.0).2);
+        assert_eq!(stick_parts(50.0), (18.0, 35.0, 63.0));
     }
 
     #[test]

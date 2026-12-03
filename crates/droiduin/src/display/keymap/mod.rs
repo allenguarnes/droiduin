@@ -7,16 +7,20 @@
 //!   framework holds and lifts the finger (`droiduin.display.KeyTaps`), on the touch path
 //!   real touches take. The point is in the app's toplevel whatever sub-window has the
 //!   keyboard, as a finger on a phone's screen.
-//! - **Joystick.** A key bound to a direction of the layout's joystick, or a game
-//!   controller's stick that drives it ([`Display::pad_sticks`]), drags one finger around the
-//!   joystick's center (`stick`). The finger is made here, as touch events on the path real
-//!   touches take; the framework only says when the key comes up ([`Display::key_up`]).
-//!   Its first move waits for the clock (`gestures`), so the app sees it go down alone.
+//! - **Joysticks.** A key bound to a direction of one of the layout's joysticks, or a game
+//!   controller's stick that drives it ([`Display::pad_sticks`]), drags that joystick's
+//!   finger around its center (`stick`): each joystick has a finger of its own. The finger
+//!   is made here, as touch events on the path real touches take; the framework only says
+//!   when the key comes up ([`Display::key_up`]). Its first move waits for the clock
+//!   (`gestures`), so the app sees it go down alone.
 //! - **Mouse-look.** The layout's toggle key locks the pointer on the window (`capture`) and
 //!   the mouse's relative motion drags a finger from the layout's anchor (`looking`,
 //!   `mouselook`), until the key, Ctrl+Shift+Esc, the window losing the keyboard or the
 //!   editor ends it. While it is on, mouse buttons are triggers too, and nothing else of
 //!   the mouse reaches the app.
+//! - **Stick look.** The controller stick the layout gives the look drags the same finger
+//!   from the same anchor by the clock while it is pushed, faster the farther (`padlook`):
+//!   no toggle, and the pointer stays free.
 //! - **Gestures.** A trigger bound to a swipe or a macro starts a finger that plays it by
 //!   the clock, and the pinch's keys or the mouse wheel move its two fingers (`gestures`).
 //! - **Ratio lock.** While the mapping is on and the app has a layout, its toplevels are
@@ -41,6 +45,7 @@ mod gestures;
 mod looking;
 mod mouselook;
 mod overlay;
+mod padlook;
 mod paint;
 mod pinch;
 mod play;
@@ -49,7 +54,7 @@ mod stick;
 use std::{os::fd::OwnedFd, sync::Arc};
 
 use settings::{
-    KeyLayout, PadStick,
+    Joystick, KeyLayout, PadStick,
     keymap::{Trigger, mouse_trigger},
 };
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind};
@@ -63,9 +68,9 @@ use editor::{Editor, Outcome};
 
 const BTN_LEFT: u32 = 0x110;
 
-/// The touch point ids of the joystick's finger and of mouse-look's: negative, which no
-/// Wayland touch point is, and far below a key's (`-1 - keyCode`, in the framework and
-/// here).
+/// The touch point ids of the joysticks' fingers ([`STICK_ID`] and the ids above it, one a
+/// joystick) and of the look's: negative, which no Wayland touch point is, and far below a
+/// key's (`-1 - keyCode`, in the framework and here).
 const STICK_ID: i32 = -0x4000_0000;
 const LOOK_ID: i32 = STICK_ID - 1;
 
@@ -98,11 +103,18 @@ pub(super) struct KeyMapping {
     taken: Vec<u32>,
     /// Windows whose overlay is to be recorded again ([`Display::flush_keys`]).
     stale: Vec<WindowId>,
-    /// The joystick's finger, and the toplevel it touches while it is down.
-    stick: stick::StickFinger,
-    stick_window: WindowId,
+    /// The joysticks' fingers, as the layout's joysticks are numbered.
+    sticks: [Stick; Joystick::MAX],
     look: Option<looking::Looking>,
+    pad_look: padlook::PadLook,
     gestures: gestures::Gestures,
+}
+
+/// One joystick's finger, and the toplevel it touches while it is down.
+#[derive(Default)]
+struct Stick {
+    finger: stick::StickFinger,
+    window: WindowId,
 }
 
 impl KeyMapping {
@@ -112,9 +124,9 @@ impl KeyMapping {
             editor: None,
             taken: Vec::new(),
             stale: Vec::new(),
-            stick: stick::StickFinger::default(),
-            stick_window: 0,
+            sticks: Default::default(),
             look: None,
+            pad_look: padlook::PadLook::default(),
             gestures: gestures::Gestures::new(wake),
         }
     }
@@ -183,36 +195,52 @@ impl State {
         }
     }
 
-    /// Takes the joystick's finger where its keys and the controller's stick put it now, on
-    /// toplevel `window` unless it is down already. Without a joystick (the mapping went
-    /// off) it lifts.
-    fn move_stick(&mut self, window: WindowId) {
-        if !self.keys.stick.is_down() {
-            self.keys.stick_window = window;
+    /// Takes the finger of joystick `i` where its keys and the controller's stick put it
+    /// now, on toplevel `window` unless it is down already. Without that joystick (the
+    /// mapping went off, or the layout lost it) it lifts.
+    fn move_stick(&mut self, i: usize, window: WindowId) {
+        let s = &mut self.keys.sticks[i];
+        if !s.finger.is_down() {
+            s.window = window;
         }
-        let window = self.keys.stick_window;
-        let stick = crate::live_settings::key_mapping_with(|l| l.stick).flatten();
+        let window = s.window;
+        let stick = crate::live_settings::key_mapping_with(|l| l.sticks.get(i).copied());
         let now = monotonic_ms();
-        let steps = match stick {
-            Some(s) => {
-                let (center, radius) = s.place(self.key_px(window));
-                self.keys.stick.sync(center, radius, now)
+        let steps = match stick.flatten() {
+            Some(j) => {
+                let (center, radius) = j.place(self.key_px(window));
+                self.keys.sticks[i].finger.sync(center, radius, now)
             }
-            None => self.keys.stick.lift(),
+            None => self.keys.sticks[i].finger.lift(),
         };
-        self.finger(window, STICK_ID, steps, now);
-        if self.keys.stick.waits() {
+        self.finger(window, STICK_ID + i as i32, steps, now);
+        if self.keys.sticks[i].finger.waits() {
             // Its held first move goes by the gestures' clock.
             self.keys.gestures.tick();
         }
     }
 
+    /// Moves the joysticks' fingers whose first move waits, and says whether one still
+    /// does.
+    fn move_waiting_sticks(&mut self) -> bool {
+        for i in 0..Joystick::MAX {
+            if self.keys.sticks[i].finger.waits() {
+                self.move_stick(i, self.keys.sticks[i].window);
+            }
+        }
+        self.keys.sticks.iter().any(|s| s.finger.waits())
+    }
+
     /// The key mapping's own fingers end: the window lost the keyboard (the keys' releases
-    /// won't come), the editor opened, or the mapping went off. The joystick's finger and
-    /// the gestures' lift, and mouse-look gives the pointer back.
+    /// won't come), the editor opened, or the mapping went off. The joysticks' fingers,
+    /// the look's and the gestures' lift, and mouse-look gives the pointer back.
     pub(super) fn drop_key_fingers(&mut self, conn: &Connection) {
-        let steps = self.keys.stick.drop_keys();
-        self.finger(self.keys.stick_window, STICK_ID, steps, monotonic_ms());
+        let now = monotonic_ms();
+        for i in 0..Joystick::MAX {
+            let steps = self.keys.sticks[i].finger.drop_keys();
+            self.finger(self.keys.sticks[i].window, STICK_ID + i as i32, steps, now);
+        }
+        self.drop_pad_look();
         self.drop_gestures();
         self.drop_look(conn);
     }
@@ -335,9 +363,9 @@ impl Display {
                     y: y * px.1,
                 }
             }
-            Some((Some(Trigger::Stick(dir)), _)) => {
-                s.keys.stick.press(dir, key);
-                s.move_stick(root);
+            Some((Some(Trigger::Stick(i, dir)), _)) => {
+                s.keys.sticks[i].finger.press(dir, key);
+                s.move_stick(i, root);
                 KeyTap::Held
             }
             Some((Some(Trigger::Look), Some(look))) => {
@@ -352,8 +380,10 @@ impl Display {
     /// Key `key`, which [`Self::key_tap`] held, went up.
     pub fn key_up(&mut self, key: i32) {
         let s = &mut self.state;
-        if s.keys.stick.release(key) {
-            s.move_stick(s.keys.stick_window);
+        for i in 0..Joystick::MAX {
+            if s.keys.sticks[i].finger.release(key) {
+                s.move_stick(i, s.keys.sticks[i].window);
+            }
         }
         s.gesture_key_up(key);
     }
@@ -361,9 +391,9 @@ impl Display {
     /// A game controller's sticks moved while window `window` has the keyboard: `at` is the
     /// left stick's x and y, the right stick's and the D-pad hat's, each -1..1 and 0 at
     /// rest. Returns which of them are not the app's (bit 0 the left stick, 1 the right, 2
-    /// the hat): the one that drives the layout's joystick, and in the editor both sticks,
-    /// and the hat when it was picked for the joystick (its directions are keys to bind
-    /// otherwise).
+    /// the hat): those that drive the layout's joysticks or its look, and in the editor
+    /// both sticks, and the hat when it was picked for a joystick or the look (its
+    /// directions are keys to bind otherwise).
     pub fn pad_sticks(&mut self, window: WindowId, at: [f32; 6]) -> u8 {
         let of = |pad: PadStick| match pad {
             PadStick::Left => (at[0], at[1]),
@@ -374,7 +404,7 @@ impl Display {
         let s = &mut self.state;
         if let Some((id, editor)) = &mut s.keys.editor {
             let id = *id;
-            let pushed = [PadStick::Left, PadStick::Right, PadStick::Hat]
+            let pushed = PadStick::ALL
                 .into_iter()
                 .find(|p| of(*p).0.abs().max(of(*p).1.abs()) > PICK);
             let sticks = bit(PadStick::Left) | bit(PadStick::Right);
@@ -386,13 +416,29 @@ impl Display {
             return sticks | bit(PadStick::Hat);
         }
         let root = s.root_of(window);
-        let pad = crate::live_settings::key_mapping_with(|l| l.stick.and_then(|j| j.pad))
-            .flatten()
-            .filter(|_| s.takes_keys(root));
-        if s.keys.stick.set_pad(pad.map_or((0.0, 0.0), of)) {
-            s.move_stick(root);
+        // Each joystick's push (none: at rest), and the look's stick.
+        let mut pushes = [None; Joystick::MAX];
+        let mut look = None;
+        if s.takes_keys(root) {
+            crate::live_settings::key_mapping_with(|l| {
+                for (push, j) in pushes.iter_mut().zip(&l.sticks) {
+                    *push = j.pad.map(|pad| (pad, j.pushed(of(pad))));
+                }
+                look = l.look.and_then(|l| l.pad);
+            });
         }
-        pad.map_or(0, bit)
+        let mut taken = 0;
+        for (i, push) in pushes.into_iter().enumerate() {
+            taken |= push.map_or(0, |(pad, _)| bit(pad));
+            if s.keys.sticks[i]
+                .finger
+                .set_pad(push.map_or((0.0, 0.0), |(_, at)| at))
+            {
+                s.move_stick(i, root);
+            }
+        }
+        s.pad_look(root, look.map_or((0.0, 0.0), of));
+        taken | look.map_or(0, bit)
     }
 
     /// Follows the app's key mapping settings as they are now: locks its toplevels to its
@@ -500,10 +546,13 @@ impl Display {
             });
         }
         self.state.keys.stale.retain(|w| *w != id);
-        if self.state.keys.stick_window == id {
-            // Nothing is left to lift it from.
-            self.state.keys.stick.drop_keys();
+        for s in &mut self.state.keys.sticks {
+            if s.window == id {
+                // Nothing is left to lift it from.
+                s.finger.drop_keys();
+            }
         }
+        self.state.keys.pad_look.forget(id);
         self.state.keys.gestures.forget(id);
     }
 }
