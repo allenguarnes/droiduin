@@ -217,7 +217,10 @@ mod tests {
     const S: i32 = 47;
     const D: i32 = 32;
 
-    fn list(steps: Steps) -> Vec<(TouchKind, (f32, f32))> {
+    /// Touch steps as kinds and points.
+    type Touches = Vec<(TouchKind, (f32, f32))>;
+
+    fn list(steps: Steps) -> Touches {
         steps.iter().collect()
     }
 
@@ -240,7 +243,7 @@ mod tests {
 
     /// Runs the clock from `now`: syncs then, and every 8 ms while the finger waits or
     /// glides. Returns every step and the time it settled.
-    fn run(f: &mut StickFinger, mut now: u64) -> (Vec<(TouchKind, (f32, f32))>, u64) {
+    fn run(f: &mut StickFinger, mut now: u64) -> (Touches, u64) {
         let mut all = list(f.sync(C, R, now));
         for _ in 0..100 {
             if !f.waits() {
