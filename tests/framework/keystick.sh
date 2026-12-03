@@ -29,7 +29,8 @@
 #    button adds the look, a key is its toggle and + raises its sensitivity; a click on
 #    the selected marker binds the mouse button; the Joystick button again adds a second
 #    joystick, and the options under it give it the free controller stick and invert its
-#    y axis. Escape saves it all, the size menu's Rotate does nothing while the layout
+#    y axis. The editor shows the input live meanwhile: a held direction key and a pushed
+#    controller stick move the joystick's knob. Escape saves it all, the size menu's Rotate does nothing while the layout
 #    locks the window, and both saved joysticks work.
 # In a headless KWin (cage has no pointer constraints; skipped without kwin_wayland), driven
 # by tools/wl-inject's kwin-input:
@@ -41,6 +42,9 @@
 #    there; the toggle key lifts the
 #    finger and frees the mouse, which clicks as a mouse again; Ctrl+Shift+Esc ends it too
 #    (never reaching the app), and so does the window losing the keyboard.
+# 6. trylook: in the editor with nothing selected, the look's key locks the pointer to try
+#    mouse look out; the mouse's motion and its bound button reach the app with nothing;
+#    the key again, or the editor's end, frees the pointer; nothing is bound by it.
 # The layout format, the finger's geometry, the re-centering rules and the editor are
 # unit-tested (crates/settings keymap, crates/droiduin display/keymap).
 #
@@ -354,7 +358,10 @@ grep '^D/KeyTap: touch ' "$root/padlook.log" |
 # (119,82); the new joystick is at (105,685) with a ring 50 px out, and mouse-look's anchor
 # at (294,427) with its + at (324,467). The second joystick takes the place the first
 # left, at (105,685), on W, A, S and D; of the options under it its controller stick is at
-# (42,748) and Invert Y at (169,748).
+# (42,748) and Invert Y at (169,748). The editor shows the input live: with the first
+# joystick at (210,470), 105 px in radius, its Up key held puts its orange knob up, over
+# (210,420), and its controller stick pushed right puts it right, over (283,492); at rest
+# both are the ring's dark fill.
 cat > "$root/editor.steps" << STEPS
 wait-log "^D/KeyTap: size 420x860$" 30000
 wait-log "^I/droiduin: game controller 1: "
@@ -372,9 +379,20 @@ key Up
 key Left
 key Down
 key Right
+keydown Up
+wait 300
+expect-pixel 210 420 #f5a63b 8
+keyup Up
+wait 300
+expect-pixel 210 420 #131e28 8
 click 210 470
 $pad $ABS_RX 32767
+wait 300
+screenshot $root/editor-pushed.png
+expect-pixel 283 492 #f5a63b 8
 $pad $ABS_RX 0
+wait 300
+expect-pixel 283 492 #131e28 8
 click 119 82
 key l
 click 294 427
@@ -475,7 +493,7 @@ for _ in $(seq 100); do [ -S "$rt/wl" ] && break; sleep 0.1; done
 log=$root/look.log
 fail() {
     echo "FAIL: look: $1; the app saw:" >&2
-    got look >&2
+    grep '^D/KeyTap: ' "$log" >&2
     grep '^I/droiduin: window\|^E/' "$log" | tail -20 >&2
     exit 1
 }
@@ -612,4 +630,46 @@ touch UP index=0 $t [id=0 tool=1 $c,$((c - 10))]
 key down KEYCODE_Q repeat=0
 key up KEYCODE_Q"
 
-echo "ok: keystick (the joystick by keys, eight directions and a tap beside it, and by a controller's stick, at rest for the app; the hat as keys; two joysticks are two fingers, and an inverted stick pushes the other way; the look's controller stick drags its finger at its speed, starts over out of reach and lifts at rest; the editor adds, moves, sizes and binds the joystick and mouse-look and a mouse button, adds a second joystick and sets its controller stick and inverted axis, Rotate off under the lock; mouse-look locks the pointer, drags from the anchor, starts over out of reach and after a pause, taps bound buttons and keys, plays a button's macro, leaves a held button's release to the app, and ends by its key, Ctrl+Shift+Esc and focus loss)"
+# 6. Mouse look tried out over the editor, with Droiduin's title bar for its Input menu
+# (the button 98 px from the window's right edge; Edit key mapping… 60 px left of it, at
+# y 251). KWin's script puts the window at (100,100).
+log=$root/trylook.log
+prefix trylook "$app\nkey_mapping = \"true\"\nkey_layout = \"1:1 MOUSE_LEFT@0.25,0.75 E@0.75,0.75 LOOK:GRAVE,2@0.5,0.5,0.25\"\n"
+XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY=wl DBUS_SESSION_BUS_ADDRESS="$bus" \
+    DROIDUIN_CAPTION=always DROIDUIN_ROOT="$root/trylook/prefix" timeout 300 \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 "$apk" \
+    > "$log" 2>&1 &
+apid=$!
+wait_for "$log" '^D/KeyTap: size '
+w=$(sed -n 's/^D\/KeyTap: size \([0-9]*\)x.*/\1/p' "$log" | tail -1)
+kwin place 'w.frameGeometry = {x: 100, y: 100, width: w.width, height: w.height};'
+sleep 1
+send "abs $((100 + w - 98)) 120" "wait 200" "button $BTN_LEFT 1" "button $BTN_LEFT 0"
+wait_for "$log" 'input menu open'
+sleep 0.5
+send "abs $((100 + w - 158)) 351" "wait 200" "button $BTN_LEFT 1" "button $BTN_LEFT 0"
+wait_for "$log" 'key mapping editor open$'
+send "abs $((100 + w / 2)) $((140 + w / 4))" "wait 300"
+# The look's key with nothing selected: the pointer locks, and the mouse and its bound
+# button are the editor's to show.
+key $KEY_GRAVE
+wait_for "$log" '^I/droiduin: window 0: mouse look on$'
+send "rel 10 -5" "wait 100" "button $BTN_LEFT 1" "wait 100" "button $BTN_LEFT 0" "wait 300"
+key $KEY_GRAVE
+wait_for "$log" '^I/droiduin: window 0: mouse look off$'
+# On again, and the editor's end ends it.
+key $KEY_GRAVE
+wait_count '^I/droiduin: window 0: mouse look on$' 2
+key $KEY_ESC
+wait_for "$log" 'key mapping saved: 1:1 MOUSE_LEFT@0.25,0.75 E@0.75,0.75 LOOK:GRAVE,2@0.5,0.5,0.25$'
+wait_count '^I/droiduin: window 0: mouse look off$' 2
+send "wait 300"
+key $KEY_Q
+wait_for "$log" '^D/KeyTap: done$'
+for _ in $(seq 100); do kill -0 "$apid" 2> /dev/null || break; sleep 0.1; done
+gaps trylook "$log"
+# Nothing of it reached the app, and nothing was bound.
+same trylook "key down KEYCODE_Q repeat=0
+key up KEYCODE_Q"
+
+echo "ok: keystick (the joystick by keys, eight directions and a tap beside it, and by a controller's stick, at rest for the app; the hat as keys; two joysticks are two fingers, and an inverted stick pushes the other way; the look's controller stick drags its finger at its speed, starts over out of reach and lifts at rest; the editor adds, moves, sizes and binds the joystick and mouse-look and a mouse button, adds a second joystick and sets its controller stick and inverted axis, Rotate off under the lock; mouse-look locks the pointer, drags from the anchor, starts over out of reach and after a pause, taps bound buttons and keys, plays a button's macro, leaves a held button's release to the app, and ends by its key, Ctrl+Shift+Esc and focus loss; tried out over the editor it locks the pointer and reaches the app with nothing)"

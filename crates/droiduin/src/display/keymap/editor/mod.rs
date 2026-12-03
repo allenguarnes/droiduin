@@ -38,6 +38,9 @@
 //!   are not kept, nor is a pinch nothing drives.
 //! - The toolbar's buttons light up under the pointer, and a click on the toolbar between
 //!   them does nothing.
+//! - What the user's input does shows on the controls as it happens (`live`): held keys
+//!   and buttons light what they are bound to, a joystick's knob follows its keys and its
+//!   controller stick, and the look its stick or, tried out, the mouse.
 //!
 //! A trigger does one thing: bound again, it leaves what it did (its marker goes; a swipe
 //! or a macro stays, without a trigger). Escape, Delete and Backspace are the editor's
@@ -45,6 +48,7 @@
 
 mod chrome;
 mod geometry;
+mod live;
 mod record;
 #[cfg(test)]
 mod tests;
@@ -161,6 +165,8 @@ pub(super) struct Editor {
     recording: Option<(usize, Recorder)>,
     /// The time of the pointer event being handled (`clock`).
     now_ms: u64,
+    /// What the user's input does right now.
+    live: live::Live,
 }
 
 /// Where each new joystick goes (fractions of the content) and the keys it starts on: W, A,
@@ -203,6 +209,7 @@ impl Editor {
             placing: None,
             recording: None,
             now_ms: 0,
+            live: live::Live::default(),
         }
     }
 
@@ -648,7 +655,7 @@ impl Editor {
     }
 
     /// Whether controller stick `pad` drives a joystick or the look.
-    fn drives(&self, pad: PadStick) -> bool {
+    pub(super) fn drives(&self, pad: PadStick) -> bool {
         let look = self.look.and_then(|l| l.pad);
         (self.sticks.iter().map(|s| s.pad).chain([look])).any(|p| p == Some(pad))
     }

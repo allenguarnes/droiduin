@@ -5,15 +5,21 @@
 //! tags above and under it, and a macro as a rounded square on its first step (its steps
 //! numbered along their path while it is selected or recorded). They are faint while the
 //! app runs ("Show keys while playing"); in the editor they are solid over a dimmed
-//! window, the selected one in blue with a glow, handles on its ring where it resizes, its
-//! remove badge and its own buttons (a joystick's and the look's row of options: the
-//! controller stick that drives it and its inverted axes, lit while they are on), under the editor's toolbar and help (`editor::chrome`;
-//! `editor::geometry` has the numbers). The main thread records a [`Look`] into a picture
-//! in the content's px; the render thread draws it over each frame (`render`).
+//! window, the selected one outlined in Droiduin's orange with a glow, handles on its ring
+//! where it resizes, its remove badge and its own buttons (a joystick's and the look's row
+//! of options: the controller stick that drives it and its inverted axes, lit while they
+//! are on), under the editor's toolbar and help (`editor::chrome`; `editor::geometry` has
+//! the numbers). The main thread records a [`Look`] into a picture in the content's px; the
+//! render thread draws it over each frame (`render`).
 //!
 //! Everything over the game is a translucent dark fill with a light outline and label
 //! inside a thin dark edge, which reads on any game, light or dark. Text goes through the
 //! caption's shared font setup (`caption::paint`).
+//!
+//! The orange says two things, told apart by outline and fill. An orange outline is the
+//! editor's: the selected control, the direction the next key binds. An orange fill with
+//! ink text is the user's input as it happens (`editor::live`): the chip or tag of a held
+//! key, a joystick's knob where it is pushed, the dot where the look is turned.
 
 use skia_safe::{
     Canvas, Color, Paint, PaintCap, PaintStyle, PathBuilder, PathEffect, Picture, PictureRecorder,
@@ -23,7 +29,7 @@ use skia_safe::{
 };
 
 use super::{
-    super::caption::paint::{BLUE as SELECTED, DANGER, fill, styled, with_alpha},
+    super::caption::paint::{BRAND, DANGER, INK, fill, styled, with_alpha},
     editor::{
         self, END, LOOK_OPTIONS_AT, MARKER, REMOVE, REMOVE_AT, SPEED, SPEED_AT, WHEEL, WHEEL_AT,
         option_cells, options_rect, stick_parts,
@@ -39,6 +45,8 @@ const LABEL_SIZES: [f32; 3] = [14.0, 12.0, 10.0];
 const TAG_SIZE: f32 = 11.5;
 /// What a control says of itself: a controller stick's name, a step's number.
 const SMALL_SIZE: f32 = 10.0;
+/// The radius of the dot that shows where the look is turned.
+const TURN: f32 = 6.0;
 
 /// One marker: its center in the content (logical), and what it shows.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +55,8 @@ pub(super) struct Marker {
     /// The key's name; empty until a key is bound.
     pub label: String,
     pub selected: bool,
+    /// Its key is held.
+    pub lit: bool,
 }
 
 /// A joystick: its center and radius (logical), and what it shows.
@@ -63,6 +73,10 @@ pub(super) struct Stick {
     pub selected: bool,
     /// The direction the next key binds, in the editor.
     pub next: Option<usize>,
+    /// The directions whose keys are held.
+    pub held: [bool; 4],
+    /// Where it is pushed now, in radii from its center.
+    pub push: Option<(f32, f32)>,
 }
 
 /// The look: its anchor and reach (logical), and what it shows.
@@ -78,6 +92,12 @@ pub(super) struct Anchor {
     /// Whether its x and y directions are inverted.
     pub invert: (bool, bool),
     pub selected: bool,
+    /// Its toggle key is held.
+    pub lit: bool,
+    /// Mouse look is on over the editor.
+    pub looking: bool,
+    /// Where it is turned now, inside a unit circle.
+    pub turn: Option<(f32, f32)>,
 }
 
 /// A swipe: its ends (logical), and what it shows.
@@ -89,6 +109,8 @@ pub(super) struct Swipe {
     pub label: String,
     pub ms: u32,
     pub selected: bool,
+    /// Its trigger is held.
+    pub lit: bool,
 }
 
 /// The pinch: its center and radius (logical), and what it shows.
@@ -103,6 +125,8 @@ pub(super) struct Pinch {
     pub selected: bool,
     /// The direction the next key binds, in the editor.
     pub next: Option<usize>,
+    /// The directions (in, out) whose keys are held.
+    pub held: [bool; 2],
 }
 
 /// A step of a macro with a finger: a tap's point, or a swipe's ends (logical).
@@ -122,6 +146,8 @@ pub(super) struct Macro {
     pub open: bool,
     /// Selected: its remove badge shows.
     pub removable: bool,
+    /// Its trigger is held.
+    pub lit: bool,
 }
 
 /// What is drawn over a window's content, logical units.
@@ -270,13 +296,13 @@ fn or_ask(text: &str) -> &str {
     if text.is_empty() { "?" } else { text }
 }
 
-/// A circle's outline that reads on any game: light (blue and heavier when `selected`,
+/// A circle's outline that reads on any game: light (orange and heavier when `selected`,
 /// with a glow) inside a thin dark edge.
 fn ring(canvas: &Canvas, at: (f32, f32), radius: f32, selected: bool, ink: Ink) {
     canvas.draw_circle(at, radius + 0.5, &stroke(dark(ink.halo), 1.0));
     if selected {
-        canvas.draw_circle(at, radius + 2.0, &stroke(with_alpha(SELECTED, 0x52), 4.0));
-        canvas.draw_circle(at, radius - 1.0, &stroke(SELECTED, 2.0));
+        canvas.draw_circle(at, radius + 2.0, &stroke(with_alpha(BRAND, 0x52), 4.0));
+        canvas.draw_circle(at, radius - 1.0, &stroke(BRAND, 2.0));
     } else {
         canvas.draw_circle(at, radius - 0.75, &stroke(light(ink.line), 1.5));
     }
@@ -289,37 +315,91 @@ fn handles(canvas: &Canvas, at: (f32, f32), radius: f32) {
     for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
         let c = (at.0 + sx * d, at.1 + sy * d);
         canvas.draw_circle(c, 5.0, &fill(LIGHT));
-        canvas.draw_circle(c, 4.25, &stroke(SELECTED, 1.5));
+        canvas.draw_circle(c, 4.25, &stroke(BRAND, 1.5));
     }
 }
 
-/// A chip: a translucent dark disc with an outline, of a marker's size.
-fn chip(canvas: &Canvas, at: (f32, f32), radius: f32, selected: bool, ink: Ink) {
+/// How a chip or a tag shows what is done with it.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Plain,
+    /// The editor's: selected, or the one the next key binds. An orange outline.
+    Picked,
+    /// Its key is held. An orange fill.
+    Lit,
+}
+
+impl Shown {
+    /// `lit` before `picked`: what the user does shows over what the editor waits for.
+    fn of(picked: bool, lit: bool) -> Shown {
+        match (lit, picked) {
+            (true, _) => Shown::Lit,
+            (false, true) => Shown::Picked,
+            (false, false) => Shown::Plain,
+        }
+    }
+}
+
+/// The glow around something lit: its input is live.
+fn glow(canvas: &Canvas, at: (f32, f32), radius: f32) {
+    canvas.draw_circle(at, radius + 3.0, &stroke(with_alpha(BRAND, 0x59), 5.0));
+}
+
+/// A chip: a translucent dark disc with an outline, of a marker's size; lit, an orange
+/// disc in a glow.
+fn chip(canvas: &Canvas, at: (f32, f32), radius: f32, shown: Shown, ink: Ink) {
+    if shown == Shown::Lit {
+        glow(canvas, at, radius);
+        canvas.draw_circle(at, radius, &fill(BRAND));
+        canvas.draw_circle(at, radius + 0.5, &stroke(dark(ink.halo), 1.0));
+        return;
+    }
     canvas.draw_circle(at, radius, &fill(with_alpha(DISC, ink.fill)));
-    ring(canvas, at, radius, selected, ink);
+    ring(canvas, at, radius, shown == Shown::Picked, ink);
+}
+
+/// The color of text on a chip or a tag shown so.
+fn text_on(shown: Shown, ink: Ink) -> u32 {
+    match shown {
+        Shown::Plain => light(ink.text),
+        Shown::Picked => BRAND,
+        Shown::Lit => INK,
+    }
 }
 
 /// A chip with a key's name: a marker, a swipe's start.
-fn key_chip(canvas: &Canvas, at: (f32, f32), name: &str, selected: bool, ink: Ink) {
-    chip(canvas, at, MARKER, selected, ink);
-    key_name(canvas, name, at, 2.0 * MARKER - 9.0, light(ink.text));
+fn key_chip(canvas: &Canvas, at: (f32, f32), name: &str, shown: Shown, ink: Ink) {
+    chip(canvas, at, MARKER, shown, ink);
+    let color = if shown == Shown::Lit {
+        INK
+    } else {
+        light(ink.text)
+    };
+    key_name(canvas, name, at, 2.0 * MARKER - 9.0, color);
 }
 
-/// A small tag with a key's name, centered on `at`: one of a control's several keys. Blue
-/// when it is the one the `next` key binds.
-fn tag(canvas: &Canvas, name: &str, at: (f32, f32), next: bool, ink: Ink) {
-    let p = one_line(name, TAG_SIZE, light(if next { 0xff } else { ink.text }));
+/// A small tag with a key's name, centered on `at`: one of a control's several keys.
+/// Outlined in orange when it is the one the next key binds, filled while its key is held.
+fn tag(canvas: &Canvas, name: &str, at: (f32, f32), shown: Shown, ink: Ink) {
+    let p = one_line(name, TAG_SIZE, text_on(shown, ink));
     let (w, h) = ((p.max_intrinsic_width() + 12.0).max(22.0), 20.0);
     let rect = Rect::from_xywh(at.0 - w / 2.0, at.1 - h / 2.0, w, h);
-    let color = if next {
-        SELECTED
-    } else {
-        with_alpha(DISC, ink.fill)
-    };
-    canvas.draw_round_rect(rect, 6.0, 6.0, &fill(color));
-    if !next {
-        let edge = rect.with_inset((0.5, 0.5));
-        canvas.draw_round_rect(edge, 5.5, 5.5, &stroke(light(ink.line / 3), 1.0));
+    let edge = rect.with_inset((0.5, 0.5));
+    match shown {
+        Shown::Plain => {
+            canvas.draw_round_rect(rect, 6.0, 6.0, &fill(with_alpha(DISC, ink.fill)));
+            canvas.draw_round_rect(edge, 5.5, 5.5, &stroke(light(ink.line / 3), 1.0));
+        }
+        Shown::Picked => {
+            canvas.draw_round_rect(rect, 6.0, 6.0, &fill(with_alpha(DISC, 0xf2)));
+            canvas.draw_round_rect(edge, 5.5, 5.5, &stroke(BRAND, 1.5));
+        }
+        Shown::Lit => {
+            // A dark edge: it may lie on the joystick's knob, which is orange too.
+            let around = rect.with_outset((1.0, 1.0));
+            canvas.draw_round_rect(around, 7.0, 7.0, &fill(dark(0xb3)));
+            canvas.draw_round_rect(rect, 6.0, 6.0, &fill(BRAND));
+        }
     }
     p.paint(
         canvas,
@@ -402,7 +482,11 @@ fn options(canvas: &Canvas, row: [f32; 4], pad: &str, invert: (bool, bool)) {
         ("Invert Y", invert.1),
     ];
     for ((label, on), [cx, cy, cw, ch]) in cells.into_iter().zip(option_cells(row)) {
-        let color = if on { SELECTED } else { light(0x29) };
+        let (color, ink) = if on {
+            (BRAND, INK)
+        } else {
+            (light(0x29), LIGHT)
+        };
         let cell = Rect::from_xywh(cx, cy, cw, ch);
         canvas.draw_round_rect(cell, ch / 2.0, ch / 2.0, &fill(color));
         text(
@@ -410,13 +494,14 @@ fn options(canvas: &Canvas, row: [f32; 4], pad: &str, invert: (bool, bool)) {
             label,
             (cx + cw / 2.0, cy + ch / 2.0),
             SMALL_SIZE,
-            LIGHT,
+            ink,
         );
     }
 }
 
 fn marker(canvas: &Canvas, m: &Marker, ink: Ink) {
-    key_chip(canvas, m.at, or_ask(&m.label), m.selected, ink);
+    let shown = Shown::of(m.selected, m.lit);
+    key_chip(canvas, m.at, or_ask(&m.label), shown, ink);
     if m.selected {
         remove_badge(canvas, m.at);
     }
@@ -425,12 +510,30 @@ fn marker(canvas: &Canvas, m: &Marker, ink: Ink) {
 fn stick(canvas: &Canvas, s: &Stick, ink: Ink, editing: bool, size: (f32, f32)) {
     canvas.draw_circle(s.at, s.radius, &fill(with_alpha(DISC, ink.fill / 2)));
     ring(canvas, s.at, s.radius, s.selected, ink);
-    // The stick's cap at rest, with the controller stick that drives it.
+    // The stick's cap, with the controller stick that drives it: at rest on the center,
+    // and pushed, an orange knob as far toward the ring as the push is strong (the
+    // finger goes to the ring; the knob stays inside it).
     let (cap, out, below) = stick_parts(s.radius);
-    canvas.draw_circle(s.at, cap, &fill(light(ink.line / 6)));
-    canvas.draw_circle(s.at, cap - 0.5, &stroke(light(ink.line / 2), 1.0));
-    if !s.pad.is_empty() {
-        text(canvas, s.pad, s.at, SMALL_SIZE, light(ink.text));
+    match s.push {
+        Some((x, y)) => {
+            canvas.draw_circle(s.at, cap - 0.5, &stroke(light(ink.line / 3), 1.0));
+            let travel = s.radius - cap - 2.0;
+            let knob = (s.at.0 + x * travel, s.at.1 + y * travel);
+            canvas.draw_line(s.at, knob, &stroke(with_alpha(BRAND, 0x80), 3.0));
+            glow(canvas, knob, cap);
+            canvas.draw_circle(knob, cap, &fill(BRAND));
+            canvas.draw_circle(knob, cap + 0.5, &stroke(dark(ink.halo), 1.0));
+            if !s.pad.is_empty() {
+                text(canvas, s.pad, knob, SMALL_SIZE, INK);
+            }
+        }
+        None => {
+            canvas.draw_circle(s.at, cap, &fill(light(ink.line / 6)));
+            canvas.draw_circle(s.at, cap - 0.5, &stroke(light(ink.line / 2), 1.0));
+            if !s.pad.is_empty() {
+                text(canvas, s.pad, s.at, SMALL_SIZE, light(ink.text));
+            }
+        }
     }
     // The keys around it.
     let places = [(0.0, -out), (-out, 0.0), (0.0, out), (out, 0.0)];
@@ -440,8 +543,8 @@ fn stick(canvas: &Canvas, s: &Stick, ink: Ink, editing: bool, size: (f32, f32)) 
             "" => continue,
             key => key,
         };
-        let next = s.next == Some(i);
-        tag(canvas, name, (s.at.0 + dx, s.at.1 + dy), next, ink);
+        let shown = Shown::of(s.next == Some(i), s.held[i]);
+        tag(canvas, name, (s.at.0 + dx, s.at.1 + dy), shown, ink);
     }
     if s.selected {
         handles(canvas, s.at, s.radius);
@@ -451,9 +554,10 @@ fn stick(canvas: &Canvas, s: &Stick, ink: Ink, editing: bool, size: (f32, f32)) 
 }
 
 fn anchor(canvas: &Canvas, a: &Anchor, ink: Ink, editing: bool, size: (f32, f32)) {
-    // The reach: dashed, as nothing is there to touch.
-    let color = if a.selected {
-        SELECTED
+    // The reach: dashed, as nothing is there to touch. Orange while it is selected, and
+    // while mouse look is tried out.
+    let color = if a.selected || a.looking {
+        BRAND
     } else {
         light(ink.line)
     };
@@ -474,18 +578,40 @@ fn anchor(canvas: &Canvas, a: &Anchor, ink: Ink, editing: bool, size: (f32, f32)
     let ticks = ticks.detach();
     canvas.draw_path(&ticks, &stroke(dark(ink.halo), 4.0));
     canvas.draw_path(&ticks, &stroke(color, 2.0));
-    chip(canvas, a.at, MARKER, a.selected, ink);
+    let shown = Shown::of(a.selected, a.lit);
+    chip(canvas, a.at, MARKER, shown, ink);
     let room = 2.0 * MARKER - 9.0;
+    let (label, faint) = if a.lit {
+        (INK, INK)
+    } else {
+        (light(ink.text), light(ink.text * 3 / 4))
+    };
     // Its toggle key; without one, the controller stick that turns it.
     let by = if a.key.is_empty() { a.pad } else { &a.key };
     match by {
-        "" if !editing => text(canvas, "Look", a.at, SMALL_SIZE, light(ink.text)),
+        "" if !editing => text(canvas, "Look", a.at, SMALL_SIZE, label),
         by => {
             let caption = (a.at.0, a.at.1 - 9.0);
-            text(canvas, "LOOK", caption, 8.0, light(ink.text * 3 / 4));
+            text(canvas, "LOOK", caption, 8.0, faint);
             let size = if a.key.is_empty() { SMALL_SIZE } else { 14.0 };
             let name = (a.at.0, a.at.1 + 5.0);
-            key_name_from(canvas, or_ask(by), name, room, light(ink.text), size);
+            key_name_from(canvas, or_ask(by), name, room, label, size);
+        }
+    }
+    // Where it is turned: a dot from the chip's edge toward the reach, as far as the push
+    // is strong.
+    if let Some((x, y)) = a.turn {
+        let strength = x.hypot(y);
+        if strength > 0.0 {
+            let (ux, uy) = (x / strength, y / strength);
+            let near = MARKER + 9.0;
+            let far = near + strength.min(1.0) * (a.reach - near - TURN).max(0.0);
+            let from = (a.at.0 + ux * MARKER, a.at.1 + uy * MARKER);
+            let dot = (a.at.0 + ux * far, a.at.1 + uy * far);
+            canvas.draw_line(from, dot, &stroke(with_alpha(BRAND, 0x80), 3.0));
+            glow(canvas, dot, TURN);
+            canvas.draw_circle(dot, TURN, &fill(BRAND));
+            canvas.draw_circle(dot, TURN + 0.5, &stroke(dark(ink.halo), 1.0));
         }
     }
     if a.selected {
@@ -497,7 +623,7 @@ fn anchor(canvas: &Canvas, a: &Anchor, ink: Ink, editing: bool, size: (f32, f32)
     } else if editing && !a.key.is_empty() && !a.pad.is_empty() {
         // The stick that turns it too, under the chip with its key.
         let under = (a.at.0, a.at.1 + MARKER + 14.0);
-        tag(canvas, a.pad, under, false, ink);
+        tag(canvas, a.pad, under, Shown::Plain, ink);
     }
 }
 
@@ -518,10 +644,10 @@ pub(super) fn arrow(canvas: &Canvas, from: (f32, f32), to: (f32, f32), barb: f32
     canvas.draw_path(&path.detach(), paint);
 }
 
-/// A finger's path from `from` to `to`: a light arrow (blue when `selected`) on a dark
-/// edge.
+/// A finger's path from `from` to `to`: a light arrow (orange when `selected`, or while
+/// its trigger is held) on a dark edge.
 fn path(canvas: &Canvas, from: (f32, f32), to: (f32, f32), selected: bool, ink: Ink) {
-    let color = if selected { SELECTED } else { light(ink.line) };
+    let color = if selected { BRAND } else { light(ink.line) };
     arrow(canvas, from, to, 7.0, &stroke(dark(ink.halo), 5.0));
     arrow(canvas, from, to, 7.0, &stroke(color, 2.5));
 }
@@ -533,11 +659,12 @@ fn swipe(canvas: &Canvas, s: &Swipe, ink: Ink) {
     if far > END + 2.0 {
         let short = (far - END - 1.0) / far;
         let tip = (s.from.0 + dx * short, s.from.1 + dy * short);
-        path(canvas, s.from, tip, s.selected, ink);
+        path(canvas, s.from, tip, s.selected || s.lit, ink);
     }
     canvas.draw_circle(s.to, END, &fill(with_alpha(DISC, ink.fill / 2)));
-    ring(canvas, s.to, END, s.selected, ink);
-    key_chip(canvas, s.from, or_ask(&s.label), s.selected, ink);
+    ring(canvas, s.to, END, s.selected || s.lit, ink);
+    let shown = Shown::of(s.selected, s.lit);
+    key_chip(canvas, s.from, or_ask(&s.label), shown, ink);
     if s.selected {
         remove_badge(canvas, s.from);
         less_more(canvas, s.from, &format!("{} ms", s.ms));
@@ -547,13 +674,15 @@ fn swipe(canvas: &Canvas, s: &Swipe, ink: Ink) {
 fn pinch(canvas: &Canvas, p: &Pinch, ink: Ink, editing: bool) {
     ring(canvas, p.at, p.radius, p.selected, ink);
     // Where the two fingers start and how far they part, either side.
+    let live = p.held.contains(&true);
     for side in [-1.0, 1.0] {
         let (near, far) = (p.radius * NEAR * side, (p.radius - 6.0) * side);
         let start = (p.at.0 + near, p.at.1);
-        path(canvas, start, (p.at.0 + far, p.at.1), false, ink);
-        canvas.draw_circle(start, 4.0, &fill(light(ink.line)));
+        path(canvas, start, (p.at.0 + far, p.at.1), live, ink);
+        let color = if live { BRAND } else { light(ink.line) };
+        canvas.draw_circle(start, 4.0, &fill(color));
     }
-    chip(canvas, p.at, MARKER, p.selected, ink);
+    chip(canvas, p.at, MARKER, Shown::of(p.selected, false), ink);
     // Two fingers apart, as the toolbar's icon.
     let glyph = stroke(light(ink.text), 2.0);
     for d in [-1.0, 1.0] {
@@ -575,7 +704,8 @@ fn pinch(canvas: &Canvas, p: &Pinch, ink: Ink, editing: bool) {
             key => key,
         };
         let name = format!("{sign} {key}");
-        tag(canvas, &name, (p.at.0, p.at.1 + dy), p.next == Some(i), ink);
+        let shown = Shown::of(p.next == Some(i), p.held[i]);
+        tag(canvas, &name, (p.at.0, p.at.1 + dy), shown, ink);
     }
     if p.selected {
         handles(canvas, p.at, p.radius);
@@ -613,7 +743,7 @@ fn macro_(canvas: &Canvas, m: &Macro, ink: Ink) {
                 last = to;
             }
             if i > 0 {
-                chip(canvas, from, END, false, ink);
+                chip(canvas, from, END, Shown::Plain, ink);
                 let n = (i + 1).to_string();
                 text(canvas, &n, from, SMALL_SIZE, light(ink.text));
             }
@@ -627,7 +757,6 @@ fn macro_(canvas: &Canvas, m: &Macro, ink: Ink) {
         2.0 * MARKER,
     );
     let corner = 10.0;
-    canvas.draw_round_rect(rect, corner, corner, &fill(with_alpha(DISC, ink.fill)));
     let rounded = |grow: f32, paint: &Paint| {
         canvas.draw_round_rect(
             rect.with_outset((grow, grow)),
@@ -636,20 +765,22 @@ fn macro_(canvas: &Canvas, m: &Macro, ink: Ink) {
             paint,
         );
     };
-    rounded(0.5, &stroke(dark(ink.halo), 1.0));
-    if m.open {
-        rounded(2.0, &stroke(with_alpha(SELECTED, 0x52), 4.0));
-        rounded(-1.0, &stroke(SELECTED, 2.0));
+    if m.lit {
+        rounded(3.0, &stroke(with_alpha(BRAND, 0x59), 5.0));
+        rounded(0.0, &fill(BRAND));
+        rounded(0.5, &stroke(dark(ink.halo), 1.0));
     } else {
-        rounded(-0.75, &stroke(light(ink.line), 1.5));
+        rounded(0.0, &fill(with_alpha(DISC, ink.fill)));
+        rounded(0.5, &stroke(dark(ink.halo), 1.0));
+        if m.open {
+            rounded(2.0, &stroke(with_alpha(BRAND, 0x52), 4.0));
+            rounded(-1.0, &stroke(BRAND, 2.0));
+        } else {
+            rounded(-0.75, &stroke(light(ink.line), 1.5));
+        }
     }
-    key_name(
-        canvas,
-        or_ask(&m.label),
-        first,
-        2.0 * MARKER - 8.0,
-        light(ink.text),
-    );
+    let color = if m.lit { INK } else { light(ink.text) };
+    key_name(canvas, or_ask(&m.label), first, 2.0 * MARKER - 8.0, color);
     if m.removable {
         remove_badge(canvas, first);
     }

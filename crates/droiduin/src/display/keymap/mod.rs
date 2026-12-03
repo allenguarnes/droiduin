@@ -34,7 +34,10 @@
 //!   and gets no input meanwhile. The window's pointer, touches and keys go to the editor
 //!   (the title bar keeps working), and the framework is told ([`Event::KeyEditing`]) so it
 //!   cancels held gestures and keeps game controllers from the app. Finishing stores the
-//!   layout with the content's ratio as it is then and turns the mapping on.
+//!   layout with the content's ratio as it is then and turns the mapping on. Meanwhile it
+//!   shows what the user's input does on its controls (`editor::live`): it hears the keys
+//!   and buttons go up too, where the controller's sticks are, and, when the look's toggle
+//!   key is pressed with nothing selected, the mouse under mouse-look's own lock.
 //! - **Hints.** With "Show keys while playing" the bound keys, the joystick, mouse-look's
 //!   anchor and the gestures are drawn faintly over the running app.
 //!
@@ -142,8 +145,9 @@ pub enum KeyTap {
     Taken,
     /// A finger at this point (content px) of this toplevel.
     Tap { window: WindowId, x: f32, y: f32 },
-    /// The key mapping's (a joystick direction, mouse-look's toggle): nothing for the app,
-    /// and its release is to come back ([`Display::key_up`]).
+    /// The key mapping's (a joystick direction, mouse-look's toggle, a key the editor
+    /// shows as held): nothing for the app, and its release is to come back
+    /// ([`Display::key_up`]).
     Held,
 }
 
@@ -244,6 +248,37 @@ impl State {
         self.drop_pad_look();
         self.drop_gestures();
         self.drop_look(conn);
+        // The editor shows nothing as held any more.
+        if let Some((id, editor)) = &mut self.keys.editor {
+            let (id, outcome) = (*id, editor.let_go());
+            self.editor_did(id, outcome);
+        }
+    }
+
+    /// A key, a controller button or (under mouse-look's lock) a mouse button, as trigger
+    /// `key`, went down or up for the open editor: it binds what is selected, and shows as
+    /// held until it goes up.
+    fn editor_hold(&mut self, key: i32, down: bool) -> Outcome {
+        let Some((id, editor)) = &mut self.keys.editor else {
+            return Outcome::Nothing;
+        };
+        let (id, outcome) = (*id, editor.hold(key, down, monotonic_ms()));
+        if editor.waits() {
+            self.keys.gestures.tick();
+        }
+        self.editor_did(id, outcome);
+        outcome
+    }
+
+    /// The clock for the open editor: what it showed for a while goes. True while
+    /// something still waits for it.
+    pub(super) fn tick_editor(&mut self) -> bool {
+        let Some((id, editor)) = &mut self.keys.editor else {
+            return false;
+        };
+        let (id, outcome, waits) = (*id, editor.tick(monotonic_ms()), editor.waits());
+        self.editor_did(id, outcome);
+        waits
     }
 
     /// Takes what an input did to the editor of window `id`.
@@ -311,19 +346,20 @@ impl State {
     /// is the release of a key the editor took.
     pub(super) fn editor_key(&mut self, pressed: bool, code: u32) -> bool {
         if !pressed {
-            let taken = self.keys.taken.iter().position(|&c| c == code);
-            return taken.map(|i| self.keys.taken.swap_remove(i)).is_some();
+            let Some(i) = self.keys.taken.iter().position(|&c| c == code) else {
+                return false;
+            };
+            self.keys.taken.swap_remove(i);
+            self.editor_hold(android_keycode(code), false);
+            return true;
         }
-        let Some(id) = self.key_focus.filter(|&w| self.editing_keys(w)) else {
+        if !self.key_focus.is_some_and(|w| self.editing_keys(w)) {
             return false;
-        };
+        }
         if !self.keys.taken.contains(&code) {
             self.keys.taken.push(code);
         }
-        if let Some((_, editor)) = &mut self.keys.editor {
-            let outcome = editor.key(android_keycode(code));
-            self.editor_did(id, outcome);
-        }
+        self.editor_hold(android_keycode(code), true);
         true
     }
 
@@ -343,12 +379,15 @@ impl Display {
     /// of a gesture, as the key is bound; else a key.
     pub fn key_tap(&mut self, window: WindowId, key: i32) -> KeyTap {
         let s = &mut self.state;
-        if let Some((id, editor)) = &mut s.keys.editor {
-            let id = *id;
-            let outcome = editor.key(key);
-            s.editor_did(id, outcome);
+        if s.keys.editor.is_some() {
+            let outcome = s.editor_hold(key, true);
             self.flush_chrome();
-            return KeyTap::Taken;
+            // Its release comes back for what it lights, unless it ended the editing.
+            return if outcome == Outcome::Done {
+                KeyTap::Taken
+            } else {
+                KeyTap::Held
+            };
         }
         let root = s.root_of(window);
         if !s.takes_keys(root) {
@@ -370,7 +409,7 @@ impl Display {
                 KeyTap::Held
             }
             Some((Some(Trigger::Look), Some(look))) => {
-                self.toggle_look(root, look);
+                self.toggle_look(root, look, false);
                 KeyTap::Held
             }
             Some((Some(trigger), _)) if s.gesture(root, key, trigger) => KeyTap::Held,
@@ -380,6 +419,9 @@ impl Display {
 
     /// Key `key`, which [`Self::key_tap`] held, went up.
     pub fn key_up(&mut self, key: i32) {
+        if self.state.editor_hold(key, false) == Outcome::Changed {
+            self.flush_chrome();
+        }
         let s = &mut self.state;
         for i in 0..Joystick::MAX {
             if s.keys.sticks[i].finger.release(key) {
@@ -393,8 +435,8 @@ impl Display {
     /// left stick's x and y, the right stick's and the D-pad hat's, each -1..1 and 0 at
     /// rest. Returns which of them are not the app's (bit 0 the left stick, 1 the right, 2
     /// the hat): those that drive the layout's joysticks or its look, and in the editor
-    /// both sticks, and the hat when it was picked for a joystick or the look (its
-    /// directions are keys to bind otherwise).
+    /// both sticks, and the hat when it was picked for a joystick or the look or drives
+    /// one already (its directions are keys to bind otherwise).
     pub fn pad_sticks(&mut self, window: WindowId, at: [f32; 6]) -> u8 {
         let of = |pad: PadStick| match pad {
             PadStick::Left => (at[0], at[1]),
@@ -408,13 +450,21 @@ impl Display {
             let pushed = PadStick::ALL
                 .into_iter()
                 .find(|p| of(*p).0.abs().max(of(*p).1.abs()) > PICK);
-            let sticks = bit(PadStick::Left) | bit(PadStick::Right);
-            let Some(outcome) = pushed.and_then(|p| editor.pad(p)) else {
-                return sticks;
-            };
-            s.editor_did(id, outcome);
-            self.flush_chrome();
-            return sticks | bit(PadStick::Hat);
+            let picked = pushed.and_then(|p| editor.pad(p));
+            // Where they are shows on what they drive.
+            let moved = editor.pads(PadStick::ALL.map(of), PICK, monotonic_ms());
+            let mut taken = bit(PadStick::Left) | bit(PadStick::Right);
+            if picked.is_some() || editor.drives(PadStick::Hat) {
+                taken |= bit(PadStick::Hat);
+            }
+            if editor.waits() {
+                s.keys.gestures.tick();
+            }
+            if picked == Some(Outcome::Changed) || moved == Outcome::Changed {
+                s.editor_did(id, Outcome::Changed);
+                self.flush_chrome();
+            }
+            return taken;
         }
         let root = s.root_of(window);
         // Each joystick's push (none: at rest), and the look's stick.
@@ -506,7 +556,12 @@ impl Display {
     /// The editor of toplevel `id` finished: stores its keys with the content's ratio now,
     /// turns the app's Key mapping on when it has keys, and locks the window to the ratio.
     pub(super) fn finish_key_editing(&mut self, id: WindowId) {
-        let Some((_, editor)) = self.state.keys.editor.take_if(|(w, _)| *w == id) else {
+        if !self.state.editing_keys(id) {
+            return;
+        }
+        // Mouse look tried out over the editor ends with it.
+        self.state.drop_look(&self.conn);
+        let Some((_, editor)) = self.state.keys.editor.take() else {
             return;
         };
         self.state.events.push_back(Event::KeyEditing {

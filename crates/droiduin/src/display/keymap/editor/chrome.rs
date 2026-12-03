@@ -2,7 +2,9 @@
 //! and, under it, a line of help for what the user is doing now. What they show comes from
 //! the editor's state ([`Editor::chrome`]); `draw` paints it in the title bar's look
 //! (`caption::paint`): a floating panel in the popover color, icons as strokes, hover and
-//! pressed states as a translucent overlay of the text color, blue for the tool in use.
+//! pressed states as a translucent overlay of the text color, Droiduin's orange for the
+//! tool in use and for Done. The help also names an input nothing is bound to, and says
+//! how mouse look tried out over the editor ends (`live`).
 
 use settings::keymap::Macro;
 use skia_safe::{Canvas, PathBuilder, Rect, font_style::Weight, textlayout::TextAlign};
@@ -12,7 +14,7 @@ use super::{
     geometry::{MARGIN, Sizes, button_rect, divider, status_rect, toolbar_rect},
 };
 use crate::display::{
-    caption::paint::{BLUE, DANGER, Theme, fill, panel, styled, with_alpha},
+    caption::paint::{BRAND, DANGER, INK, Theme, brand_on, fill, panel, styled, with_alpha},
     keymap::paint::{arrow, stroke},
 };
 
@@ -37,8 +39,10 @@ pub(in crate::display::keymap) struct Chrome {
     /// A recording's progress: its steps and time so far.
     recording: Option<(usize, u32)>,
     /// The line of help, and a second line of detail (empty: none).
-    help: &'static str,
+    help: String,
     detail: &'static str,
+    /// The name the help starts with, set off from it: an input nothing is bound to.
+    named: Option<String>,
 }
 
 impl Editor {
@@ -69,7 +73,7 @@ impl Editor {
                 Shade::Idle
             }
         };
-        let (help, detail) = self.help();
+        let (help, detail, named) = self.said();
         Chrome {
             theme,
             buttons: self
@@ -80,7 +84,44 @@ impl Editor {
             recording: recording.map(|m| (m.steps.len(), m.ms())),
             help,
             detail,
+            named,
         }
+    }
+
+    /// What the help says now: its line, its detail, and the name it starts with. What the
+    /// user's input does comes before what to do next.
+    fn said(&self) -> (String, &'static str, Option<String>) {
+        if self.looking() {
+            let key = self.look.map_or(0, |l| l.toggle);
+            let off = format!(
+                "Mouse look is on. {} turns it off",
+                settings::keymap::key_label(key)
+            );
+            return (
+                off,
+                "Move the mouse and press its buttons to try them",
+                None,
+            );
+        }
+        // Once a control is picked, what to do with it is what matters.
+        let idle = self.selected.is_none() && !self.arming && self.recording.is_none();
+        if let Some(name) = self.stray().filter(|_| idle) {
+            return if self.stray_is_stick() {
+                (
+                    "drives nothing".to_owned(),
+                    "Select a joystick or Look, then push it",
+                    Some(name),
+                )
+            } else {
+                (
+                    "is not bound".to_owned(),
+                    "Click the game where it should tap, then press it",
+                    Some(name),
+                )
+            };
+        }
+        let (help, detail) = self.help();
+        (help.to_owned(), detail, None)
     }
 
     /// What to do now, and a second line of what else can be done.
@@ -158,7 +199,7 @@ pub(in crate::display::keymap) fn draw(canvas: &Canvas, width: f32, chrome: &Chr
         let rect = button_rect(*control, width);
         let label = (!sizes.compact).then_some(*label);
         match control {
-            Control::Done | Control::Stop => main_button(canvas, rect, *control, label, *shade, t),
+            Control::Done | Control::Stop => main_button(canvas, rect, *control, label, *shade),
             _ => tile(canvas, rect, *control, label, *shade, t),
         }
     }
@@ -181,13 +222,13 @@ fn tile(
     t: &Theme,
 ) {
     let rect = Rect::from_xywh(x + 1.0, y, w - 2.0, h);
-    // Blue that reads on the popover: lighter on the dark one.
-    let blue = if t.dark { 0xff_60_a5_fa } else { 0xff_25_63_eb };
+    // The orange that reads on the popover: the deep one on the light popover.
+    let orange = brand_on(t.popover);
     let (bg, ink, text) = match shade {
         Shade::Idle => (0, t.popover_fg, t.popover_muted),
         Shade::Hover => (with_alpha(t.popover_fg, 0x14), t.popover_fg, t.popover_fg),
         Shade::Pressed => (with_alpha(t.popover_fg, 0x29), t.popover_fg, t.popover_fg),
-        Shade::Active => (with_alpha(BLUE, 0x2e), blue, blue),
+        Shade::Active => (with_alpha(BRAND, 0x2e), orange, orange),
         Shade::Disabled => {
             let faint = with_alpha(t.popover_muted, 0x80);
             (0, faint, faint)
@@ -213,12 +254,11 @@ fn main_button(
     control: Control,
     label: Option<&str>,
     shade: Shade,
-    t: &Theme,
 ) {
-    // Done is the Hub's primary button (the text color, inverted); Stop is the danger red.
+    // Done is Droiduin's orange, with ink on it; Stop is the danger red.
     let (base, ink) = match control {
         Control::Stop => (DANGER, 0xff_ff_ff_ff),
-        _ => (t.popover_fg, t.popover),
+        _ => (BRAND, INK),
     };
     let alpha = match shade {
         Shade::Hover => 0xd9,
@@ -297,16 +337,37 @@ fn help(canvas: &Canvas, width: f32, top: f32, chrome: &Chrome, scale: f32) {
     if room < 80.0 {
         return;
     }
-    let line = |text: &str, size: f32, weight: Weight, color: u32| {
+    // An input's name stands before the line as a key cap.
+    let named = chrome.named.as_deref().map(|name| {
+        let p = styled(
+            &[(name, Weight::SEMI_BOLD)],
+            LABEL,
+            INK,
+            f32::MAX,
+            1,
+            TextAlign::Left,
+        );
+        let w = p.max_intrinsic_width().ceil() + 12.0;
+        (p, w.max(22.0))
+    });
+    let cap_w = named.as_ref().map_or(0.0, |(_, w)| w + 6.0);
+    let line = |text: &str, size: f32, weight: Weight, color: u32, room: f32| {
         let mut p = styled(&[(text, weight)], size, color, room, 2, TextAlign::Center);
         // As wide as its longest line, so the pill hugs it.
         let w = p.longest_line().ceil().min(room);
         p.layout(w + 1.0);
         (p, w + 1.0)
     };
-    let (main, main_w) = line(chrome.help, HELP, Weight::MEDIUM, t.popover_fg);
+    let (main, main_w) = line(
+        &chrome.help,
+        HELP,
+        Weight::MEDIUM,
+        t.popover_fg,
+        room - cap_w,
+    );
+    let main_w = main_w + cap_w;
     let detail = (!chrome.detail.is_empty())
-        .then(|| line(chrome.detail, DETAIL, Weight::NORMAL, t.popover_muted));
+        .then(|| line(chrome.detail, DETAIL, Weight::NORMAL, t.popover_muted, room));
     let text_w = detail.as_ref().map_or(main_w, |(_, w)| main_w.max(*w));
     let text_h = main.height() + detail.as_ref().map_or(0.0, |(p, _)| p.height() + 1.0);
     let (w, h) = (text_w + 24.0, text_h + 12.0);
@@ -319,7 +380,14 @@ fn help(canvas: &Canvas, width: f32, top: f32, chrome: &Chrome, scale: f32) {
         scale,
     );
     let cx = width / 2.0;
-    main.paint(canvas, ((cx - main_w / 2.0).round(), top + 6.0));
+    let left = (cx - main_w / 2.0).round();
+    if let Some((name, w)) = named {
+        let cap = Rect::from_xywh(left, top + 5.0, w, main.height() + 2.0);
+        canvas.draw_round_rect(cap, 5.0, 5.0, &fill(BRAND));
+        let nx = left + ((w - name.max_intrinsic_width()) / 2.0).round();
+        name.paint(canvas, (nx, cap.center_y() - name.height() / 2.0));
+    }
+    main.paint(canvas, (left + cap_w, top + 6.0));
     if let Some((p, w)) = detail {
         p.paint(canvas, ((cx - w / 2.0).round(), top + 7.0 + main.height()));
     }
@@ -503,6 +571,35 @@ mod tests {
         e.release((100.0, 400.0), SIZE, true);
         assert_eq!(chrome(&e).recording, Some((1, 80)));
         assert_eq!(shade(&e, Control::Undo), Some(Shade::Idle));
+    }
+
+    #[test]
+    fn the_help_names_an_input_nothing_is_bound_to() {
+        let layout = KeyLayout::parse("1:2 LOOK:GRAVE,1@0.5,0.5,0.25").unwrap();
+        let mut e = Editor::new(Some(&layout));
+        e.hold(52, true, 0);
+        let c = chrome(&e);
+        assert_eq!(
+            (c.named.as_deref(), c.help.as_str()),
+            (Some("X"), "is not bound")
+        );
+        // A stick that drives nothing, too.
+        e.hold(52, false, 0);
+        e.pads([(1.0, 0.0), (0.0, 0.0), (0.0, 0.0)], 0.5, 0);
+        let c = chrome(&e);
+        assert_eq!(
+            (c.named.as_deref(), c.help.as_str()),
+            (Some("L stick"), "drives nothing")
+        );
+        // With a control picked, the help says what to do with it.
+        click(&mut e, (100.0, 700.0));
+        let c = chrome(&e);
+        assert_eq!(c.named, None);
+        assert_eq!(c.help, "Press a key or a controller button");
+        // Mouse look tried out says how it ends.
+        let mut e = Editor::new(Some(&layout));
+        e.set_looking(true);
+        assert!(chrome(&e).help.starts_with("Mouse look is on."));
     }
 
     #[test]

@@ -14,7 +14,8 @@
 //!   display's wake eventfd, as its reader does), which moves the fingers on
 //!   ([`State::play_gestures`]): a touch point each tick, as a screen reports a moving
 //!   finger each frame. It also takes a joystick's held first move and glide (`stick`) and the
-//!   look's finger while a controller stick turns it (`padlook`). No thread runs otherwise.
+//!   look's finger while a controller stick turns it (`padlook`), and what the open editor
+//!   shows only for a while (`editor::live`). No thread runs otherwise.
 //! - **End.** The window losing the keyboard, the editor opening or the mapping going off
 //!   lifts every finger where it is and ends every play (`State::drop_key_fingers`).
 //!
@@ -300,10 +301,10 @@ impl State {
     }
 
     /// Moves the playing fingers to where they are now, the joysticks' fingers whose first
-    /// move waits and the look's finger a controller stick turns, and stops the clock when
-    /// none is left. The main thread calls it whenever it wakes.
+    /// move waits and the look's finger a controller stick turns, lets the open editor drop
+    /// what it showed for a while, and stops the clock when none is left. The main thread calls it whenever it wakes.
     pub(in crate::display) fn play_gestures(&mut self) {
-        let waits = self.move_waiting_sticks() | self.turn_pad_look();
+        let waits = self.move_waiting_sticks() | self.turn_pad_look() | self.tick_editor();
         let g = &mut self.keys.gestures;
         if g.plays.is_empty() && !g.pinch.is_down() {
             if !waits {

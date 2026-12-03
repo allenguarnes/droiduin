@@ -11,7 +11,8 @@
 #    0 and 1); a held key makes one finger however long it repeats; a bound game controller
 #    button is a finger too; no bound key ever reaches onKeyDown, an unbound one does, and
 #    the mouse still clicks as a mouse.
-# 2. editor: "Edit key mapping…" in the title bar's Input menu opens the editor over the app,
+# 2. editor: "Edit key mapping…" in the title bar's Input menu opens the editor over the app
+#    (a held key lights its marker there, and nothing of it reaches the app),
 #    which gets no input meanwhile: clicks add markers, keys bind them, a drag moves one,
 #    Delete removes the selected one, and Escape saves the layout with the content's ratio and
 #    turns Key mapping on (stored in permissions.toml; the window is locked to the ratio). The
@@ -164,7 +165,10 @@ grep -q '^I/droiduin: window 0: size mode .*, lock Ratio(Ratio { w: 21, h: 43 })
 
 # 2. The editor, from the Input menu (its button at (322,20); Edit key mapping… at (200,251),
 # Show keys while playing at (200,219)). Content y is the output's less the 40 px bar; the
-# pixel checked in the editor is on its toolbar's Done button.
+# pixels checked in the editor are on its toolbar's Done button (Droiduin's orange) and on
+# the markers of A at (210,240) and S at (315,640), 15 px above their centers: orange while
+# their key is held, the marker's dark disc after. A held with its own marker selected
+# binds it again, which changes nothing.
 cat > "$root/editor.steps" << STEPS
 wait-log "^D/KeyTap: size 420x860$" 30000
 wait 300
@@ -184,9 +188,21 @@ key d
 click 210 800
 key Delete
 drag 105 470 210 240
+keydown a
+wait 300
+expect-pixel 210 225 #f5a63b 8
+keyup a
+wait 300
+expect-pixel 210 225 #16191b 8
+keydown s
 wait 300
 screenshot $root/editor.png
-expect-pixel 330 80 #0a0a0a 8
+expect-pixel 315 625 #f5a63b 8
+expect-pixel 210 225 #16191b 8
+expect-pixel 330 80 #f5a63b 8
+keyup s
+wait 300
+expect-pixel 315 625 #16191b 8
 key Escape
 wait-log "key mapping saved: 21:43 A@0.5,0.2326 S@0.75,0.6977$"
 wait-log "^I/droiduin: window 0: lock Ratio.Ratio . w: 21, h: 43 .. .key mapping.$"

@@ -49,8 +49,30 @@ pub(in crate::display) struct Theme {
 
 /// gpui-component's danger red (red-500), Close's hover.
 pub(in crate::display) const DANGER: u32 = 0xff_ef_44_44;
-/// gpui-component's blue-500: what is on or selected.
-pub(in crate::display) const BLUE: u32 = 0xff_3b_82_f6;
+/// Droiduin's orange (the logo's): what is on, selected or responding. Text on it is
+/// [`INK`] (8.6:1); white fails on it.
+pub(in crate::display) const BRAND: u32 = 0xff_f5_a6_3b;
+/// The orange for text, icons and marks on a light surface, where [`BRAND`] is too pale:
+/// 5.9:1 on white, 5.2:1 on the pale orange a light popover's tinted button has.
+pub(in crate::display) const BRAND_DEEP: u32 = 0xff_9a_52_08;
+/// The logo's ink: text and icons on a [`BRAND`] fill.
+pub(in crate::display) const INK: u32 = 0xff_1a_1a_1a;
+
+/// WCAG contrast of two opaque ARGB colors, 1..21.
+fn contrast(a: u32, b: u32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The orange that reads better on `surface` (opaque ARGB): [`BRAND`] on a dark one,
+/// [`BRAND_DEEP`] on a light one. A mark in it has 3:1 on the neutral bars and popovers.
+pub(in crate::display) fn brand_on(surface: u32) -> u32 {
+    if contrast(BRAND, surface) >= contrast(BRAND_DEEP, surface) {
+        BRAND
+    } else {
+        BRAND_DEEP
+    }
+}
 
 impl Theme {
     /// The chrome for night mode `dark`, the bar in the app's `color` (opaque ARGB) when it
@@ -430,8 +452,8 @@ fn caption(canvas: &Canvas, c: &CaptionLook, pen: &Pen) {
         }
         chevron(canvas, (chevron_x, c.bar / 2.0), fg, pen);
     }
-    // Input menu: a pill with a keyboard, lit (a stronger pill and a blue dot) while the
-    // app's key mapping is on.
+    // Input menu: a pill with a keyboard, lit (a stronger pill and a dot in Droiduin's
+    // orange) while the app's key mapping is on.
     let (ix0, ix1) = l.input;
     if ix1 > ix0 {
         let pill = Rect::from_xywh(ix0, (c.bar - 28.0) / 2.0, ix1 - ix0, 28.0);
@@ -446,7 +468,7 @@ fn caption(canvas: &Canvas, c: &CaptionLook, pen: &Pen) {
         if c.keys_on {
             let dot = (pill.right - 5.5, pill.top + 5.5);
             canvas.draw_circle(dot, 4.5, &fill(t.bar));
-            canvas.draw_circle(dot, 3.0, &fill(BLUE));
+            canvas.draw_circle(dot, 3.0, &fill(brand_on(t.bar)));
         }
     }
     // Window buttons.
@@ -798,6 +820,27 @@ mod tests {
         let t = Theme::new(false, Some(0x00_00_00_00));
         assert!(!t.app_color);
         assert_eq!(t.bar, 0xff_f8_f8_f8);
+    }
+
+    #[test]
+    fn the_brand_orange_reads_on_what_it_is_drawn_on() {
+        // Text on an orange fill is ink (WCAG AA: 4.5).
+        assert!(contrast(INK, BRAND) >= 4.5);
+        // Orange text and icons: the orange itself on the dark popover, on its tinted
+        // button and on the overlay's dark chips; the deep one on the light popover and
+        // its tinted button.
+        let (dark, light) = (Theme::new(true, None), Theme::new(false, None));
+        assert!(contrast(BRAND, dark.popover) >= 4.5);
+        assert!(contrast(BRAND, 0xff_3f_31_1d) >= 4.5);
+        assert!(contrast(BRAND_DEEP, light.popover) >= 4.5);
+        assert!(contrast(BRAND_DEEP, 0xff_fd_ef_dc) >= 4.5);
+        // The Input button's dot is a mark: 3:1 on the neutral bars, and on an app's dark or
+        // light color.
+        assert_eq!(brand_on(dark.bar), BRAND);
+        assert_eq!(brand_on(light.bar), BRAND_DEEP);
+        for bar in [dark.bar, light.bar, 0xff_1a_23_7e, 0xff_ff_eb_3b] {
+            assert!(contrast(brand_on(bar), bar) >= 3.0, "{bar:08x}");
+        }
     }
 
     #[test]
