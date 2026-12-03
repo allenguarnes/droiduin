@@ -26,7 +26,11 @@
 //! [`EXITING`] says that a process ends itself (`Process.killProcess(myPid())`, the app's
 //! own `System.exit`), with its pid: Android shows no crash for that, so its exit counts as
 //! status 0 for the app's, though the process's line still logs its own status. Kills by
-//! anything else (a stop, the Force quit, the OOM killer) keep theirs.
+//! anything else (a stop, the Force quit, the OOM killer) keep theirs. Its one-byte body is 1
+//! when the main process ends itself while restarting at a size the user chose (Unity's
+//! player ends its process as its Activity is destroyed): the supervisor then starts it again
+//! ([`Start::Again`]), as Android restarts the process for that change. The notice may be read
+//! after the process was reaped, so the pid each slot ran last is kept for it.
 //!
 //! [`SHOWN`] says that a process showed a window (its activity task was shown; a headless run
 //! counts as shown), with its pid. A process started for another app's component (a
@@ -143,6 +147,9 @@ pub(crate) enum Start {
     Envelope,
     /// An isolated service's process ([`isolated`] says which).
     Isolated,
+    /// The main process again, after it ended itself restarting at a new size ([`EXITING`]):
+    /// a launch with no intent.
+    Again,
 }
 
 /// An isolated process: the uid droiduin-system gave it and its name.
@@ -270,10 +277,12 @@ pub(crate) fn shown() -> io::Result<()> {
     send_on(&channel()?.control, &msg, 0)
 }
 
-/// Tells the supervisor that this process is ending itself (see [`EXITING`]).
-pub(crate) fn exiting() -> io::Result<()> {
+/// Tells the supervisor that this process is ending itself, to be started again when
+/// `again` (see [`EXITING`]).
+pub(crate) fn exiting(again: bool) -> io::Result<()> {
     let mut msg = EXITING.to_le_bytes().to_vec();
     msg.extend_from_slice(&(std::process::id() as i32).to_le_bytes());
+    msg.push(again as u8);
     send_on(&channel()?.control, &msg, 0)
 }
 
@@ -401,7 +410,7 @@ enum Request<'a> {
     Signal { pid: i32, sig: i32 },
     Stop { now: bool },
     Closing { pid: i32, pending: bool },
-    Exiting { pid: i32 },
+    Exiting { pid: i32, again: bool },
     Shown { pid: i32 },
     Isolated(Isolated),
 }
@@ -430,8 +439,9 @@ fn parse(msg: &[u8], count: usize) -> Result<Request<'_>, &'static str> {
     }
     if header == EXITING {
         return match *body {
-            [a, b, c, d] => Ok(Request::Exiting {
+            [a, b, c, d, again @ (0 | 1)] => Ok(Request::Exiting {
                 pid: i32::from_le_bytes([a, b, c, d]),
+                again: again == 1,
             }),
             _ => Err("bad exiting request"),
         };
@@ -494,6 +504,8 @@ struct Child {
     recording: bool,
     /// It said it ends itself (see [`EXITING`]).
     exiting: bool,
+    /// It said it ends itself to start again (see [`EXITING`]).
+    again: bool,
     /// It started for another app's component, and showed no window since (see [`SHOWN`]).
     unseen: bool,
 }
@@ -512,6 +524,10 @@ struct Supervisor<'a> {
     children: Vec<Option<Child>>,
     /// Which processes ran or run, by index.
     started: Vec<bool>,
+    /// The pid each slot's last process had, once it ended (see [`EXITING`]).
+    ended: Vec<libc::pid_t>,
+    /// The main process ended itself to start again (see [`EXITING`]).
+    again: bool,
     /// The exit status of the app process that ended last.
     status: i32,
     /// The first process starts for another app's component (`run --background`).
@@ -543,6 +559,8 @@ pub(crate) fn supervise(
         shared,
         children: names.iter().map(|_| None).collect(),
         started: vec![false; names.len()],
+        ended: vec![0; names.len()],
+        again: false,
         status: 0,
         background,
     };
@@ -602,6 +620,17 @@ impl Supervisor<'_> {
         if let Some(role) = self.drain() {
             return Some(role);
         }
+        if self.again && self.children[0].is_none() {
+            self.again = false;
+            if let Some(l) = self.listener
+                && let Err(e) = l.set_ending(false)
+            {
+                eprintln!("W/droiduin: the app shows as stopped while it runs: {e}");
+            }
+            if let Some(role) = self.start(0, Start::Again, None) {
+                return Some(role);
+            }
+        }
         let now = Instant::now();
         let silent = self.children.iter().enumerate().find_map(|(i, c)| {
             let c = c.as_ref()?;
@@ -651,6 +680,8 @@ impl Supervisor<'_> {
         let child = self.children[i].take();
         TARGETS[i].store(0, Ordering::Relaxed);
         let exiting = child.as_ref().is_some_and(|c| c.exiting);
+        self.again |= i == 0 && child.as_ref().is_some_and(|c| c.again);
+        self.ended[i] = pid;
         let unseen = child.as_ref().is_some_and(|c| c.unseen);
         // Killed, its VM wrote no training data, or part of it.
         if child.is_some_and(|c| c.recording)
@@ -707,9 +738,14 @@ impl Supervisor<'_> {
                         c.closing = pending.then(|| Instant::now() + CLOSING_SILENCE);
                     }
                 }
-                Ok(Request::Exiting { pid }) => {
+                Ok(Request::Exiting { pid, again }) => {
                     if let Some(c) = self.children.iter_mut().flatten().find(|c| c.pid == pid) {
                         c.exiting = true;
+                        c.again = again;
+                    } else if again && self.ended[0] == pid && self.children[0].is_none() {
+                        // Reaped before its notice was read.
+                        self.again = true;
+                        self.status = 0;
                     }
                 }
                 Ok(Request::Shown { pid }) => {
@@ -958,6 +994,7 @@ impl Supervisor<'_> {
             Start::Launch => false,
             Start::Envelope => envelope == Some(ATTACH_ENVELOPE),
             Start::Isolated => true,
+            Start::Again => false,
         };
         self.started[index] = true;
         self.children[index] = Some(Child {
@@ -968,6 +1005,7 @@ impl Supervisor<'_> {
             closing: None,
             recording,
             exiting: false,
+            again: false,
             unseen,
         });
         eprintln!("I/droiduin: process {name} started (pid {pid})");
@@ -1298,9 +1336,26 @@ mod tests {
 
     #[test]
     fn checks_exiting_requests() {
+        let mut body = 7i32.to_le_bytes().to_vec();
+        body.push(0);
+        assert_eq!(
+            parse(&request(EXITING, &body), 1),
+            Ok(Request::Exiting {
+                pid: 7,
+                again: false
+            })
+        );
+        body[4] = 1;
+        assert_eq!(
+            parse(&request(EXITING, &body), 1),
+            Ok(Request::Exiting {
+                pid: 7,
+                again: true
+            })
+        );
         assert_eq!(
             parse(&request(EXITING, &7i32.to_le_bytes()), 1),
-            Ok(Request::Exiting { pid: 7 })
+            Err("bad exiting request")
         );
         assert_eq!(
             parse(&request(EXITING, &[7]), 1),

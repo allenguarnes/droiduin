@@ -718,19 +718,25 @@ public final class Launcher {
         if (restart) {
             Log.i(TAG, "Restarting " + mComponent.flattenToShortString()
                     + " at the window's new size");
-            state = mAccess.performStopForRestart(old);
-            mAccess.performTeardown(old);
-            retained = null;
+            Processes.restarting(true);
         } else {
             Log.i(TAG, "Relaunching " + mComponent.flattenToShortString()
                     + " for config changes 0x" + Integer.toHexString(changes));
-            state = mAccess.performStopForRelaunch(old, changes);
-            retained = mAccess.performDestroyForRelaunch(old);
         }
         try {
+            if (restart) {
+                state = mAccess.performStopForRestart(old);
+                mAccess.performTeardown(old);
+                retained = null;
+            } else {
+                state = mAccess.performStopForRelaunch(old, changes);
+                retained = mAccess.performDestroyForRelaunch(old);
+            }
             launch(state, retained);
         } catch (ReflectiveOperationException e) {
             throw new RuntimeException("Cannot relaunch " + mActivityClass, e);
+        } finally {
+            Processes.restarting(false);
         }
     }
 
