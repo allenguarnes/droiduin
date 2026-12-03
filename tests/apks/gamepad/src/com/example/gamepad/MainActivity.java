@@ -3,6 +3,7 @@ package com.example.gamepad;
 import android.app.Activity;
 import android.hardware.input.InputManager;
 import android.os.Bundle;
+import android.os.VibrationEffect;
 import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -13,9 +14,10 @@ import android.widget.LinearLayout;
 /**
  * Logs what game controllers give an app (tests/framework/gamepad.sh): the devices listed at
  * start and plugged in or out later, every key event with its device, source, repeat count
- * and flags, and joystick motions. It handles BUTTON_Y and BUTTON_START (which finishes) and
- * leaves the rest to the framework: unhandled buttons fall back (BUTTON_A clicks the focused
- * Button as DPAD_CENTER) and unhandled stick and hat motions become D-pad keys.
+ * and flags, and joystick motions. It handles BUTTON_START (which finishes) and the rumble
+ * buttons (a one-shot on BUTTON_THUMBL, a repeating waveform on BUTTON_THUMBR, BUTTON_Y
+ * cancels) and leaves the rest to the framework: unhandled buttons fall back (BUTTON_A clicks
+ * the focused Button as DPAD_CENTER) and unhandled stick and hat motions become D-pad keys.
  */
 public class MainActivity extends Activity implements InputManager.InputDeviceListener {
     private static final String TAG = "Gamepad";
@@ -58,7 +60,9 @@ public class MainActivity extends Activity implements InputManager.InputDeviceLi
                     "[%.3f,%.3f flat=%.4f fuzz=%.5f] ", r.getMin(), r.getMax(), r.getFlat(),
                     r.getFuzz()));
         }
-        return sb.toString().trim();
+        return sb.toString().trim() + " vibrators="
+                + java.util.Arrays.toString(d.getVibratorManager().getVibratorIds())
+                + " amplitude=" + d.getVibrator().hasAmplitudeControl();
     }
 
     @Override
@@ -92,7 +96,26 @@ public class MainActivity extends Activity implements InputManager.InputDeviceLi
             finish();
             return true;
         }
-        return keyCode == KeyEvent.KEYCODE_BUTTON_Y || super.onKeyDown(keyCode, e);
+        InputDevice d = e.getDevice();
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BUTTON_THUMBL:
+                Log.d(TAG, "vibrate one-shot");
+                d.getVibratorManager().getDefaultVibrator().vibrate(
+                        VibrationEffect.createOneShot(400, VibrationEffect.DEFAULT_AMPLITUDE));
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_THUMBR:
+                // Off at once, on 100 ms at 51, off 50, on 300 at full; again from the second.
+                Log.d(TAG, "vibrate waveform");
+                d.getVibrator().vibrate(VibrationEffect.createWaveform(
+                        new long[] {0, 100, 50, 300}, new int[] {0, 51, 0, 255}, 1));
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_Y:
+                Log.d(TAG, "vibrate cancel");
+                d.getVibrator().cancel();
+                return true;
+            default:
+                return super.onKeyDown(keyCode, e);
+        }
     }
 
     @Override

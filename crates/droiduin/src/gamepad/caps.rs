@@ -1,4 +1,5 @@
-//! What an evdev node can report (its keys, absolute axes and identity), and the one test of
+//! What an evdev node can report (its keys, absolute axes, force feedback and identity), and
+//! the one test of
 //! whether Droiduin may read it at all: [`Caps::is_game_controller`].
 //!
 //! Caps come from sysfs (`/sys/class/input/eventN/device`, read without opening the node),
@@ -12,6 +13,10 @@ const KEY_CNT: usize = 0x300;
 pub(crate) const ABS_CNT: usize = 0x40;
 /// `ABS_MT_SLOT`: from here on, multi-touch axes (a touch screen or touchpad).
 const ABS_MT_SLOT: usize = 0x2f;
+/// `FF_CNT`.
+pub(crate) const FF_CNT: usize = 0x80;
+/// `FF_RUMBLE`: the force feedback effect Android plays (AOSP EventHub's vibrator class).
+const FF_RUMBLE: usize = 0x50;
 
 /// `input_absinfo`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -38,6 +43,8 @@ pub(crate) struct Caps {
     pub(crate) abs: [Option<AbsInfo>; ABS_CNT],
     /// `EV_REL` codes, one bit each.
     pub(crate) rel: u64,
+    /// `EV_FF` effects and features, one bit each.
+    pub(crate) ff: u128,
 }
 
 impl Default for Caps {
@@ -52,6 +59,7 @@ impl Default for Caps {
             keys: [0; KEY_CNT / 64],
             abs: [None; ABS_CNT],
             rel: 0,
+            ff: 0,
         }
     }
 }
@@ -101,14 +109,25 @@ impl Caps {
         }
     }
 
+    /// Whether the node can rumble (AOSP EventHub's `InputDeviceClass::VIBRATOR`).
+    pub(crate) fn has_rumble(&self) -> bool {
+        self.ff & (1 << FF_RUMBLE) != 0
+    }
+
+    pub(crate) fn set_ff(&mut self, code: usize) {
+        if code < FF_CNT {
+            self.ff |= 1 << code;
+        }
+    }
+
     pub(crate) fn set_key(&mut self, code: usize) {
         if code < KEY_CNT {
             self.keys[code / 64] |= 1 << (code % 64);
         }
     }
 
-    /// The text form: one `field value` line each (`abs` once per axis, `key`/`rel` codes in
-    /// hex). Names lose control characters, so each field stays on its line.
+    /// The text form: one `field value` line each (`abs` once per axis, `key`/`rel`/`ff`
+    /// codes in hex). Names lose control characters, so each field stays on its line.
     pub(crate) fn to_text(&self) -> String {
         use std::fmt::Write as _;
         let clean = |s: &str| s.replace(|c: char| c.is_control(), " ");
@@ -126,6 +145,10 @@ impl Caps {
         }
         t.push_str("\nrel");
         for code in (0..64).filter(|c| self.rel & (1 << c) != 0) {
+            let _ = write!(t, " {code:x}");
+        }
+        t.push_str("\nff");
+        for code in (0..FF_CNT).filter(|c| self.ff & (1 << c) != 0) {
             let _ = write!(t, " {code:x}");
         }
         for (code, a) in self.abs.iter().enumerate() {
@@ -160,6 +183,7 @@ impl Caps {
                 "rel" => {
                     words.for_each(|w| caps.rel |= 1u64.checked_shl(hex(w).into()).unwrap_or(0))
                 }
+                "ff" => words.for_each(|w| caps.set_ff(hex(w).into())),
                 "abs" => {
                     let code: usize = words.next().map_or(ABS_CNT, |w| hex(w).into());
                     let mut next = || words.next().and_then(|w| w.parse().ok()).unwrap_or(0);
@@ -200,6 +224,13 @@ mod tests {
         assert!(caps.has_key(0x130) && !caps.has_key(0x132));
         assert_eq!(caps.abs[0x10].map(|a| a.min), Some(-1));
         assert_eq!(Caps::parse(&caps.to_text()), caps);
+        assert!(!caps.has_rumble());
+        // FF_RUMBLE, FF_PERIODIC, FF_GAIN, as xpad reports them.
+        let caps = Caps::parse(&format!("{XBOX}ff 50 51 60\n"));
+        assert!(caps.has_rumble() && caps.is_game_controller());
+        assert_eq!(caps.ff.count_ones(), 3);
+        assert_eq!(Caps::parse(&caps.to_text()), caps);
+        assert!(!Caps::parse(&format!("{XBOX}ff 51 60\n")).has_rumble());
     }
 
     #[test]
@@ -230,5 +261,11 @@ mod tests {
         Caps::sysfs_bits("1000000000000 0 0 0 2", |c| caps.set_key(c));
         assert!(caps.has_key(1) && caps.has_key(0x130));
         assert_eq!(caps.keys.iter().map(|w| w.count_ones()).sum::<u32>(), 2);
+        // capabilities/ff of an xpad pad: FF_RUMBLE, FF_PERIODIC, FF_SQUARE, FF_TRIANGLE,
+        // FF_SINE (word 1, bits 16, 17, 24, 25, 26) and FF_GAIN (word 1, bit 32).
+        let mut caps = Caps::default();
+        Caps::sysfs_bits("107030000 0", |c| caps.set_ff(c));
+        assert!(caps.has_rumble());
+        assert_eq!(caps.ff.count_ones(), 6);
     }
 }

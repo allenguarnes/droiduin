@@ -14,6 +14,11 @@
 # - a DualSense plugged in later is announced to the listener with its own layout (its west
 #   button is BUTTON_X) and controller number 2; a held button repeats;
 # - unplugging the Xbox pad with L1 held releases it, canceled, then announces the removal;
+# - rumble: the Xbox pad (FF_RUMBLE) has vibrators 0 and 1 with amplitude control, the
+#   DualSense (no force feedback here) none; a one-shot plays at the default amplitude for its
+#   duration then stops, a waveform steps through its on and off steps and repeats until its
+#   vibrator cancels it, and unplugging a rumbling pad stops it (the test hook logs the
+#   device requests instead of making them);
 # - START (handled by the app) finishes it, and the app and cage exit 0.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -48,6 +53,7 @@ abs 4 -32768 32767 16 128 0
 abs 5 0 255 0 0 0
 abs 10 -1 1 0 0 0
 abs 11 -1 1 0 0 0
+ff 50 51 58 59 5a 60
 EOF
 cat > "$dev/event5.caps" <<'EOF'
 name Keyboard with a joystick
@@ -73,10 +79,10 @@ with open(sys.argv[1], "wb") as f:
 }
 EV_SYN=0 EV_KEY=1 EV_ABS=3
 
-# await <regex>: waits up to 30 s for a log line.
+# await <regex> [count]: waits up to 30 s for a log line (or count of them).
 await() {
     n=0
-    until grep -q "$1" "$log" 2> /dev/null; do
+    until c=$(grep -c "$1" "$log" 2> /dev/null); [ "${c:-0}" -ge "${2:-1}" ]; do
         n=$((n + 1))
         if [ "$n" -gt 300 ] || ! kill -0 "$pid" 2> /dev/null; then
             echo "FAIL: no log line matches $1; app log:" >&2
@@ -102,6 +108,7 @@ await "^I/Window: First frame on screen"
 await "^D/Gamepad: listed$"
 x='flat=0.1250 fuzz=0.00049'
 await "^D/Gamepad: device 1 name=Microsoft X-Box 360 pad sources=0x1000511 vendor=0x45e product=0x28e number=1 external=true keyboard=1 descriptor=40 hasKeys=\[true, false, false\] ranges=AXIS_X\[-1.000,1.000 $x\] AXIS_Y\[-1.000,1.000 $x\] AXIS_LTRIGGER\[0.000,1.000 flat=0.0000 fuzz=0.00000\] AXIS_BRAKE\[0.000,1.000 flat=0.0000 fuzz=0.00000\] AXIS_Z\[-1.000,1.000 $x\] AXIS_RZ"
+await "^D/Gamepad: device 1 .* vibrators=\[0, 1\] amplitude=true$"
 
 # BUTTON_A twice: the first fallback DPAD_CENTER leaves touch mode, the second clicks.
 for _ in 1 2; do
@@ -139,6 +146,7 @@ mkfifo "$dev/pad1"
 exec 4<> "$dev/pad1"
 mv "$dev/pad1" "$dev/event1"
 await "^D/Gamepad: added 2 name=DualSense Wireless Controller sources=0x1000511 vendor=0x54c product=0xce6 number=2 "
+await "^D/Gamepad: added 2 .* vibrators=\[\] amplitude=false$"
 ev event1 $EV_KEY 0x134 1 $EV_SYN 0 0
 ev event1 $EV_KEY 0x134 0 $EV_SYN 0 0
 await "^D/Gamepad: key down KEYCODE_BUTTON_X device=2 source=0x501 repeat=0 flags=0x0$"
@@ -148,6 +156,35 @@ await "^D/Gamepad: key down KEYCODE_BUTTON_L1 device=2 source=0x501 repeat=1 fla
 ev event1 $EV_KEY 0x136 0 $EV_SYN 0 0
 await "^D/Gamepad: key up KEYCODE_BUTTON_L1 device=2 "
 
+# Rumble. A one-shot at the default amplitude (192 << 8) for 400 ms, then stopped and removed.
+r='^I/droiduin: game controller 1 rumble'
+ev event0 $EV_KEY 0x13d 1 $EV_SYN 0 0 $EV_KEY 0x13d 0 $EV_SYN 0 0
+await "^D/Gamepad: vibrate one-shot$"
+await "$r play strong=49152 weak=49152 ms=400$"
+await "$r stop$"
+await "$r remove$"
+# A waveform: 100 ms at 51 (51 << 8), off 50 ms, 300 ms at 255; again from the 100 ms step,
+# until Y cancels it.
+ev event0 $EV_KEY 0x13e 1 $EV_SYN 0 0 $EV_KEY 0x13e 0 $EV_SYN 0 0
+await "^D/Gamepad: vibrate waveform$"
+await "$r play strong=13056 weak=13056 ms=100$"
+await "$r play strong=65280 weak=65280 ms=300$"
+await "$r play strong=13056 weak=13056 ms=100$" 2
+ev event0 $EV_KEY 0x134 1 $EV_SYN 0 0 $EV_KEY 0x134 0 $EV_SYN 0 0
+await "^D/Gamepad: vibrate cancel$"
+await "$r remove$" 2
+plays=$(grep -c "$r play" "$log")
+sleep 0.5
+if [ "$(grep -c "$r play" "$log")" -ne "$plays" ]; then
+    echo "FAIL: the waveform played on after its cancel; app log:" >&2
+    grep -v '\[INFO\]' "$log" >&2
+    exit 1
+fi
+# The waveform again, unplugged below while it plays: stopped and removed.
+ev event0 $EV_KEY 0x13e 1 $EV_SYN 0 0 $EV_KEY 0x13e 0 $EV_SYN 0 0
+await "^D/Gamepad: vibrate waveform$" 2
+await "$r play strong=13056 weak=13056 ms=100$" 3
+
 # Unplugging the Xbox pad with L1 held.
 ev event0 $EV_KEY 0x136 1 $EV_SYN 0 0
 await "^D/Gamepad: key down KEYCODE_BUTTON_L1 device=1 source=0x501 repeat=0 flags=0x0$"
@@ -155,6 +192,7 @@ exec 3>&-
 rm "$dev/event0"
 await "^D/Gamepad: key up KEYCODE_BUTTON_L1 device=1 source=0x501 repeat=0 flags=0x20$"
 await "^D/Gamepad: removed 1 true$"
+await "$r remove$" 3
 
 ev event1 $EV_KEY 0x13b 1 $EV_SYN 0 0
 status=0

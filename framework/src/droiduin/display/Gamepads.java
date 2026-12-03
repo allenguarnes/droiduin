@@ -13,14 +13,17 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Derived from AOSP frameworks/native/services/inputflinger/reader/EventHub.cpp and
-// frameworks/base/data/keyboards/Generic.kcm @ android-15.0.0_r36
+// Derived from AOSP frameworks/native/services/inputflinger/reader/EventHub.cpp,
+// frameworks/base/data/keyboards/Generic.kcm and
+// frameworks/base/services/core/java/com/android/server/input/InputManagerService.java
+// (VibrationInfo) @ android-15.0.0_r36
 
 package droiduin.display;
 
 import android.hardware.input.InputManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.VibrationEffect;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -45,6 +48,9 @@ import android.view.MotionEvent;
  *       key it stands for. A stick (or the hat) that drives the key mapping's joystick moves
  *       its finger ({@link Bridge#padSticks}); the app sees it at rest.
  *   <li>Windows without focus, and apps without a focused window, get nothing.
+ *   <li>A controller that rumbles has vibrators ({@code InputDeviceVibrator}): their
+ *       one-shots and waveforms become steps of an amplitude ({@link #vibrate}, as AOSP's
+ *       input manager makes them), which the natives play on its motors.
  * </ul>
  */
 public final class Gamepads {
@@ -58,6 +64,8 @@ public final class Gamepads {
     /** One open controller. */
     private static final class Pad {
         final InputDevice device;
+        /** Whether it rumbles. */
+        final boolean vibrator;
         final int[] axes;
         /** The axis values of the last motion, filled by the natives. */
         final float[] values;
@@ -76,8 +84,9 @@ public final class Gamepads {
         int hatTaken;
 
         /** {@code ranges}: five values an axis, the third its flat. */
-        Pad(InputDevice device, int[] axes, float[] ranges) {
+        Pad(InputDevice device, boolean vibrator, int[] axes, float[] ranges) {
             this.device = device;
+            this.vibrator = vibrator;
             this.axes = axes;
             this.values = new float[axes.length];
             properties[0].toolType = MotionEvent.TOOL_TYPE_UNKNOWN;
@@ -132,6 +141,11 @@ public final class Gamepads {
     private static volatile Pad[] sPads = new Pad[0];
     /** Bit n: controller number n + 1 is taken. */
     private static int sNumbers;
+    /** The last vibrator token given out. */
+    private static final java.util.concurrent.atomic.AtomicInteger sTokens =
+            new java.util.concurrent.atomic.AtomicInteger();
+    /** AOSP InputManagerService's amplitude for {@link VibrationEffect#DEFAULT_AMPLITUDE}. */
+    private static final int DEFAULT_VIBRATION_MAGNITUDE = 192;
 
     private Gamepads() {}
 
@@ -184,6 +198,52 @@ public final class Gamepads {
         return null;
     }
 
+    /** A new token for a vibrator: its vibrations are its own to cancel. */
+    public static int vibratorToken() {
+        return sTokens.incrementAndGet();
+    }
+
+    /** Controller {@code id}'s vibrator ids: its strong and weak motor if it rumbles. */
+    public static int[] vibratorIds(int id) {
+        final Pad pad = pad(id);
+        return pad != null && pad.vibrator ? new int[] {0, 1} : new int[0];
+    }
+
+    /**
+     * Plays {@code effect} on controller {@code id}'s motors for vibrator {@code token}, as
+     * AOSP InputManagerService's {@code vibrate} (its {@code VibrationInfo}): a one-shot or
+     * waveform becomes its steps' durations and amplitudes (0..255); any other effect is not
+     * supported, and stops what plays.
+     */
+    public static void vibrate(int id, VibrationEffect effect, int token) {
+        long[] pattern = new long[0];
+        int[] amplitudes = new int[0];
+        int repeat = -1;
+        if (effect instanceof VibrationEffect.Composed composed) {
+            final int count = composed.getStepCount();
+            pattern = new long[count];
+            amplitudes = new int[count];
+            repeat = composed.getRepeatIndex();
+            for (int i = 0; i < count; i++) {
+                final float amplitude = composed.getAmplitude(i);
+                amplitudes[i] = Float.compare(amplitude, VibrationEffect.DEFAULT_AMPLITUDE) == 0
+                        ? DEFAULT_VIBRATION_MAGNITUDE : (int) (amplitude * 255);
+                pattern[i] = composed.getDuration(i);
+            }
+        } else {
+            android.util.Log.w("InputManagerService",
+                    "Input devices don't support effect " + effect);
+            android.util.Log.w("InputManagerService",
+                    "Only oneshot and step waveforms are supported on input devices");
+        }
+        nVibrate(id, pattern, amplitudes, repeat, token);
+    }
+
+    /** Stops controller {@code id}'s vibration if vibrator {@code token} started it. */
+    public static void cancelVibrate(int id, int token) {
+        nCancelVibrate(id, token);
+    }
+
     /**
      * The key {@code Generic.kcm} makes an unhandled game controller button into (its
      * {@code fallback}), or 0. {@code BUTTON_MODE}'s {@code HOME} is the system's own, which no
@@ -216,7 +276,8 @@ public final class Gamepads {
 
     /** A controller was opened: its device; returns the array its axis values go into. */
     private static float[] onAdded(int id, String name, String uniq, int bus, int vendor,
-            int product, int sources, int[] axes, float[] ranges, int[] keyCodes) {
+            int product, int sources, boolean vibrator, int[] axes, float[] ranges,
+            int[] keyCodes) {
         final InputDevice device;
         final Pad pad;
         final boolean announce;
@@ -234,9 +295,9 @@ public final class Gamepads {
             }
             // BUS_USB, BUS_BLUETOOTH: external (AOSP isExternalDeviceLocked).
             device = InputDevice.gamepad(id, name, descriptor(vendor, product, uniq, name),
-                    vendor, product, number, sources, bus == 0x03 || bus == 0x05, axes, ranges,
-                    keyCodes);
-            pad = new Pad(device, axes, ranges);
+                    vendor, product, number, sources, bus == 0x03 || bus == 0x05, vibrator, axes,
+                    ranges, keyCodes);
+            pad = new Pad(device, vibrator, axes, ranges);
             final Pad[] pads = java.util.Arrays.copyOf(sPads, sPads.length + 1);
             pads[pads.length - 1] = pad;
             sPads = pads;
@@ -401,4 +462,9 @@ public final class Gamepads {
     private static native void nStart();
 
     private static native void nAttach(android.os.MessageQueue queue);
+
+    private static native void nVibrate(int id, long[] pattern, int[] amplitudes, int repeat,
+            int token);
+
+    private static native void nCancelVibrate(int id, int token);
 }
