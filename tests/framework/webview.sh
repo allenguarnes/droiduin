@@ -27,7 +27,9 @@
 #    on. A checks run with two WebViews: bridge isolation, the page's cursor, a WebSocket,
 #    and the features built on DevTools methods (see there). A second run pretends user
 #    namespaces are missing: the server's page and a WebSocket to it are refused.
-#    The first page is local (a data: URL); the link's navigation is cancelled.
+#    The first page is local (a data: URL); the link's navigation is cancelled. Its profile
+#    starts with a dead helper's Chromium singleton files (lock, socket, cookie), which must
+#    not keep the page from loading.
 #    Then a WebView of MATCH_PARENT x WRAP_CONTENT in a ScrollView loads the server's page
 #    through a redirect: onPageFinished fires for it, the view's height follows the page's
 #    content height as it loads and grows, and a WebView destroyed before its browser exists
@@ -520,6 +522,14 @@ wait-log "^D/WebTest: finished http://127.0.0.1:[0-9]*/page progress=100$" 10000
 key Escape
 wait-exit 15000
 EOF
+# A dead helper's Chromium singleton files, as an earlier sandbox leaves them: the lock names
+# another host and a pid that exists (1, in every PID namespace), the socket a /tmp that is
+# gone. The page must load anyway, with no "profile in use" (or its zenity dialog).
+profile=$prefix/data/data/com.example.webview/app_webview
+mkdir -p "$profile"
+ln -s elsewhere-1 "$profile/SingletonLock"
+ln -s /tmp/org.chromium.Chromium.gone/SingletonSocket "$profile/SingletonSocket"
+ln -s 1234 "$profile/SingletonCookie"
 DROIDUIN_AUDIO=null target/debug/wl-inject --renderer "${WEBVIEW_TEST_RENDERER:-pixman}" \
     --log "$log" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
@@ -529,6 +539,10 @@ inject=$!
 watch_renderers $inject "$root/renderers"
 wait $inject || fail "wl-inject failed" "$log"
 check "$log" "page finished" '^D/WebTest: finished data progress=100$'
+check "$log" "stale singleton removed" '^webview: removed a stale SingletonLock from the profile$'
+if grep -q -e 'profile appears to be in use' -e zenity "$log"; then
+    fail "Chromium refused the profile over stale singleton files" "$log"
+fi
 check "$log" "print adapter" '^D/WebTest: print magic=true pages=1 box=0 0 59[0-9.]* 84[0-9.]*$'
 check "$log" "console" '^D/WebTest: console script ran$'
 check "$log" "sandbox" "^webview: renderers run in Chromium's namespace sandbox$"

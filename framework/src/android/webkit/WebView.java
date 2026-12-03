@@ -550,6 +550,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     @Deprecated public void setCertificate(android.net.http.SslCertificate p0) {
     }
     public static void setDataDirectorySuffix(String p0) {
+        WebViewHost.setSuffix(p0);
     }
     public void setDownloadListener(android.webkit.DownloadListener p0) {
         mDownloadListener = p0;
