@@ -1152,8 +1152,9 @@ extern "system" fn touch_input(_: JNIEnv, _: JClass) -> jboolean {
 }
 
 /// `nKeyTap(window, keyCode, at)`: what key or game controller button `keyCode` going down
-/// for window `window` is (`Display::key_tap`): -3 the key mapping's own, whose release is
-/// to come through `nKeyUp`, -2 a key for the app, -1 the key mapping editor's, else the
+/// for window `window` is (`Display::key_tap`): -3 the key mapping's own (also a key the
+/// editor shows held), whose release is to come through `nKeyUp`, -2 a key for the app, -1
+/// the key mapping editor's otherwise, else the
 /// toplevel it touches, at the content px written to `at`.
 extern "system" fn key_tap(
     env: JNIEnv,
