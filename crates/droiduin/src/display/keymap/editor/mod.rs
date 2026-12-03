@@ -6,13 +6,19 @@
 //! - A click on empty space adds a marker and selects it; the next key (or game controller
 //!   button) binds it. A click on the selected marker binds the mouse button clicked instead
 //!   (mouse buttons are triggers while mouse-look is on).
-//! - The Joystick button adds the joystick (W, A, S and D, where they are free) and selects
-//!   it. While it is selected, keys bind its directions in turn (up, left, down, right),
-//!   pushing a game controller's stick or D-pad makes that stick drive it, and the badge
-//!   under that stick's name takes it off again.
-//! - The Mouse look button adds mouse-look's anchor (toggled by the backquote key, when it
-//!   is free) and selects it. While it is selected, a key becomes its toggle, and the − and
-//!   + under it change its sensitivity.
+//! - The Joystick button adds a joystick and selects it, until the layout has all it holds:
+//!   the first on W, A, S and D, the second on the arrow keys, the third on I, J, K and L
+//!   (where they are free), each at a place of its own. While one is selected, keys bind its
+//!   directions in turn (up, left, down, right), and pushing a game controller's stick or
+//!   D-pad makes that stick drive it.
+//! - The Look button adds the look's anchor (mouse-look toggled by the backquote key and
+//!   turned by a controller's right stick, where they are free) and selects it. While it
+//!   is selected, a key becomes its toggle, pushing a controller's stick makes that stick
+//!   turn it, and the − and + under it change its sensitivity.
+//! - Under a selected joystick or look is a row of its options: the controller stick that
+//!   drives it (a click goes on to the next stick nothing else has, then to none), and
+//!   Invert X and Invert Y. A controller stick drives one thing: pushed for another, it
+//!   leaves the first.
 //! - The Swipe button arms a swipe: the next drag draws it, from where the finger goes
 //!   down to where it lifts (a click gives a short swipe upward). While a swipe is
 //!   selected, a key becomes its trigger, the − and + under it change how long it takes,
@@ -53,7 +59,8 @@ use settings::{
 
 pub(super) use chrome::{Chrome, draw as draw_chrome};
 pub(super) use geometry::{
-    END, MARKER, REMOVE, REMOVE_AT, SPEED, SPEED_AT, UNPAD, UNPAD_AT, WHEEL, WHEEL_AT,
+    END, LOOK_OPTIONS_AT, MARKER, REMOVE, REMOVE_AT, SPEED, SPEED_AT, WHEEL, WHEEL_AT,
+    option_cells, options_rect, stick_parts,
 };
 use geometry::{Part, far, fractions};
 use record::Recorder;
@@ -74,7 +81,7 @@ const KEYCODE_FORWARD_DEL: i32 = 112;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Item {
     Tap(usize),
-    Stick,
+    Stick(usize),
     Look,
     Swipe(usize),
     Pinch,
@@ -98,8 +105,11 @@ pub(super) enum Control {
     /// The − and + under mouse-look and a swipe.
     Less,
     More,
-    /// Takes the controller's stick off the joystick.
-    Unpad,
+    /// The options under a joystick or the look: the controller stick that drives it, and
+    /// its axes inverted.
+    Source,
+    InvertX,
+    InvertY,
     /// What the mouse wheel does to the pinch.
     Wheel,
 }
@@ -127,7 +137,7 @@ enum Drag {
 pub(super) struct Editor {
     /// The markers; key 0 until bound.
     taps: Vec<KeyTap>,
-    stick: Option<Joystick>,
+    sticks: Vec<Joystick>,
     look: Option<MouseLook>,
     swipes: Vec<Swipe>,
     pinch: Option<Pinch>,
@@ -153,6 +163,14 @@ pub(super) struct Editor {
     now_ms: u64,
 }
 
+/// Where each new joystick goes (fractions of the content) and the keys it starts on: W, A,
+/// S and D on the left, the arrow keys on the right, I, J, K and L between them.
+const NEW_STICKS: [((f32, f32), [i32; 4]); Joystick::MAX] = [
+    ((0.25, 0.75), [51, 29, 47, 32]),
+    ((0.75, 0.75), [19, 21, 20, 22]),
+    ((0.5, 0.75), [37, 38, 39, 40]),
+];
+
 /// Moves every point of `m` by `by`, each staying inside the content.
 fn shift(m: &mut Macro, by: (f32, f32)) {
     let moved = |(x, y): (f32, f32)| ((x + by.0).clamp(0.0, 1.0), (y + by.1).clamp(0.0, 1.0));
@@ -170,7 +188,7 @@ impl Editor {
     pub(super) fn new(layout: Option<&KeyLayout>) -> Editor {
         Editor {
             taps: layout.map_or_else(Vec::new, |l| l.taps.clone()),
-            stick: layout.and_then(|l| l.stick),
+            sticks: layout.map_or_else(Vec::new, |l| l.sticks.clone()),
             look: layout.and_then(|l| l.look),
             swipes: layout.map_or_else(Vec::new, |l| l.swipes.clone()),
             pinch: layout.and_then(|l| l.pinch),
@@ -201,10 +219,17 @@ impl Editor {
             .map(|(i, t)| (*t, self.selected == Some(Item::Tap(i))))
     }
 
-    /// The joystick, and while it is selected the direction the next key binds.
-    pub(super) fn stick(&self) -> Option<(Joystick, Option<usize>)> {
-        let next = (self.selected == Some(Item::Stick)).then_some(self.next);
-        self.stick.map(|s| (s, next))
+    /// The joysticks, and for the selected one the direction the next key binds.
+    pub(super) fn sticks(&self) -> impl Iterator<Item = (Joystick, Option<usize>)> + '_ {
+        self.sticks.iter().enumerate().map(|(i, s)| {
+            let next = (self.selected == Some(Item::Stick(i))).then_some(self.next);
+            (*s, next)
+        })
+    }
+
+    /// Whether the layout has every joystick it holds.
+    pub(super) fn sticks_full(&self) -> bool {
+        self.sticks.len() == Joystick::MAX
     }
 
     /// Mouse-look, and whether it is selected.
@@ -257,7 +282,7 @@ impl Editor {
     pub(super) fn layout(&self, ratio: (u32, u32)) -> KeyLayout {
         let mut layout = KeyLayout::new(ratio);
         layout.taps.extend(self.taps.iter().filter(|t| t.key != 0));
-        layout.stick = self.stick;
+        layout.sticks.clone_from(&self.sticks);
         layout.look = self.look;
         layout
             .swipes
@@ -382,11 +407,7 @@ impl Editor {
                 let (x, y) = to;
                 match item {
                     Item::Tap(i) => (self.taps[i].x, self.taps[i].y) = to,
-                    Item::Stick => {
-                        if let Some(s) = &mut self.stick {
-                            (s.x, s.y) = to;
-                        }
-                    }
+                    Item::Stick(i) => (self.sticks[i].x, self.sticks[i].y) = to,
                     Item::Look => {
                         if let Some(l) = &mut self.look {
                             (l.x, l.y) = to;
@@ -412,10 +433,8 @@ impl Editor {
                 };
                 let r = far(at, center) / size.0.min(size.1);
                 match item {
-                    Item::Stick => {
-                        if let Some(s) = &mut self.stick {
-                            s.radius = r.clamp(Joystick::RADIUS.0, Joystick::RADIUS.1);
-                        }
+                    Item::Stick(i) => {
+                        self.sticks[i].radius = r.clamp(Joystick::RADIUS.0, Joystick::RADIUS.1);
                     }
                     Item::Look => {
                         if let Some(l) = &mut self.look {
@@ -463,20 +482,13 @@ impl Editor {
             Control::Remove => {
                 self.remove_selected();
             }
-            Control::AddStick => {
-                if self.stick.is_none() {
-                    let mut stick = Joystick::new(0.25, 0.75);
-                    for key in &mut stick.keys {
-                        *key = self.unless_bound(*key);
-                    }
-                    self.stick = Some(stick);
-                }
-                self.select(Item::Stick);
-            }
+            Control::AddStick => self.add_stick(),
             Control::AddLook => {
                 if self.look.is_none() {
                     let mut look = MouseLook::new(0.7, 0.45);
                     look.toggle = self.unless_bound(look.toggle);
+                    // A controller's right stick turns the camera, as in its own games.
+                    look.pad = Some(PadStick::Right).filter(|p| !self.drives(*p));
                     self.look = Some(look);
                 }
                 self.select(Item::Look);
@@ -499,9 +511,23 @@ impl Editor {
             }
             Control::Stop => self.stop_recording(),
             Control::Undo => self.undo_step(),
-            Control::Unpad => {
-                if let Some(s) = &mut self.stick {
-                    s.pad = None;
+            Control::Source => {
+                if let Some(item) = self.selected {
+                    // The next stick nothing else has, then none.
+                    let from = self.source(item).map_or(0, |p| p as usize + 1);
+                    let next = PadStick::ALL[from..].iter().find(|p| !self.drives(**p));
+                    self.set_source(item, next.copied());
+                }
+            }
+            Control::InvertX | Control::InvertY => {
+                let invert = match self.selected {
+                    Some(Item::Stick(i)) => Some(&mut self.sticks[i].invert),
+                    Some(Item::Look) => self.look.as_mut().map(|l| &mut l.invert),
+                    _ => None,
+                };
+                if let Some((x, y)) = invert {
+                    let axis = if pressed == Control::InvertX { x } else { y };
+                    *axis = !*axis;
                 }
             }
             Control::Wheel => {
@@ -595,16 +621,68 @@ impl Editor {
         }
     }
 
-    /// A game controller's stick or D-pad was pushed: it drives the joystick while the
-    /// joystick is selected. `None`: the push is not the editor's.
-    pub(super) fn pad(&mut self, pad: PadStick) -> Option<Outcome> {
-        let stick = self.stick.as_mut()?;
-        if self.selected != Some(Item::Stick) {
-            return None;
+    /// Adds a joystick, at the first of the new joysticks' places that is free and on that
+    /// place's keys, and selects it; nothing when the layout is full of them.
+    fn add_stick(&mut self) {
+        if self.sticks_full() {
+            return;
         }
-        Some(if stick.pad.replace(pad) == Some(pad) {
+        let free = |at: (f32, f32)| self.sticks.iter().all(|s| far((s.x, s.y), at) > 0.05);
+        let ((x, y), keys) = NEW_STICKS
+            .into_iter()
+            .find(|(at, _)| free(*at))
+            .unwrap_or(NEW_STICKS[0]);
+        let mut stick = Joystick::new(x, y);
+        stick.keys = keys.map(|key| self.unless_bound(key));
+        self.sticks.push(stick);
+        self.select(Item::Stick(self.sticks.len() - 1));
+    }
+
+    /// The controller stick that drives `item`.
+    fn source(&self, item: Item) -> Option<PadStick> {
+        match item {
+            Item::Stick(i) => self.sticks[i].pad,
+            Item::Look => self.look.and_then(|l| l.pad),
+            _ => None,
+        }
+    }
+
+    /// Whether controller stick `pad` drives a joystick or the look.
+    fn drives(&self, pad: PadStick) -> bool {
+        let look = self.look.and_then(|l| l.pad);
+        (self.sticks.iter().map(|s| s.pad).chain([look])).any(|p| p == Some(pad))
+    }
+
+    /// Controller stick `pad` (or none) drives `item`, a joystick or the look, and nothing
+    /// else any more.
+    fn set_source(&mut self, item: Item, pad: Option<PadStick>) {
+        let sticks = self.sticks.iter_mut().map(|s| &mut s.pad);
+        for p in sticks.chain(self.look.iter_mut().map(|l| &mut l.pad)) {
+            if pad.is_some() && *p == pad {
+                *p = None;
+            }
+        }
+        match item {
+            Item::Stick(i) => self.sticks[i].pad = pad,
+            Item::Look => {
+                if let Some(l) = &mut self.look {
+                    l.pad = pad;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A game controller's stick or D-pad was pushed: it drives the joystick or the look
+    /// that is selected. `None`: the push is not the editor's.
+    pub(super) fn pad(&mut self, pad: PadStick) -> Option<Outcome> {
+        let item = self
+            .selected
+            .filter(|i| matches!(i, Item::Stick(_) | Item::Look))?;
+        Some(if self.source(item) == Some(pad) {
             Outcome::Nothing
         } else {
+            self.set_source(item, Some(pad));
             Outcome::Changed
         })
     }
@@ -612,7 +690,7 @@ impl Editor {
     /// `key`, or no key when something is bound to it already.
     fn unless_bound(&self, key: i32) -> i32 {
         let bound = self.taps.iter().any(|t| t.key == key)
-            || self.stick.is_some_and(|s| s.keys.contains(&key))
+            || self.sticks.iter().any(|s| s.keys.contains(&key))
             || self.look.is_some_and(|l| l.toggle == key)
             || self.swipes.iter().any(|s| s.key == key)
             || self.pinch.is_some_and(|p| p.keys.contains(&key))
@@ -633,7 +711,7 @@ impl Editor {
                 i += 1;
             }
         }
-        let stick = self.stick.iter_mut().flat_map(|s| &mut s.keys);
+        let stick = self.sticks.iter_mut().flat_map(|s| &mut s.keys);
         let pinch = self.pinch.iter_mut().flat_map(|p| &mut p.keys);
         let look = self.look.iter_mut().map(|l| &mut l.toggle);
         let swipes = self.swipes.iter_mut().map(|s| &mut s.key);
@@ -679,11 +757,9 @@ impl Editor {
                 }
                 self.selected = None;
             }
-            Some(Item::Stick) => {
+            Some(Item::Stick(i)) => {
                 self.free(code, None);
-                if let Some(s) = &mut self.stick {
-                    s.keys[self.next] = code;
-                }
+                self.sticks[i].keys[self.next] = code;
                 self.turn(4);
             }
             Some(Item::Pinch) => {
@@ -730,7 +806,9 @@ impl Editor {
             Some(Item::Tap(i)) => {
                 self.taps.remove(i);
             }
-            Some(Item::Stick) => self.stick = None,
+            Some(Item::Stick(i)) => {
+                self.sticks.remove(i);
+            }
             Some(Item::Look) => self.look = None,
             Some(Item::Swipe(i)) => {
                 self.swipes.remove(i);

@@ -1,7 +1,7 @@
 //! Triggers by name: Android key codes by their `KeyEvent.KEYCODE_*` name without the prefix,
 //! and the mouse buttons, which get codes above every key code. A layout's text names its
 //! triggers this way (`#` and the number for a code without a name here); a marker shows a
-//! shorter label.
+//! shorter label, a punctuation key by what is printed on it.
 //!
 //! Spec: AOSP `KeyEvent` (`KEYCODE_*`).
 
@@ -224,12 +224,47 @@ pub(super) fn code(text: &str) -> Option<i32> {
     text.strip_prefix('#')?.parse().ok().filter(|k| *k > 0)
 }
 
-/// What a marker shows for `key`: "A", "Space", "Up", "Pad A", "Shift Left", "LMB", "Mouse Back";
-/// "Key 300" for a code without a name.
+/// What is printed on the key named `name`, for the keys whose `KEYCODE_*` name says
+/// something else: the punctuation keys (as a US keyboard prints them), and the two keys
+/// Android names after what they delete.
+fn printed(name: &str) -> Option<&'static str> {
+    Some(match name {
+        // With its other glyph: a backquote alone is too small to make out on a marker.
+        "GRAVE" => "` ~",
+        "MINUS" => "-",
+        "EQUALS" => "=",
+        "LEFT_BRACKET" => "[",
+        "RIGHT_BRACKET" => "]",
+        "BACKSLASH" => "\\",
+        "SEMICOLON" => ";",
+        "APOSTROPHE" => "'",
+        "SLASH" => "/",
+        "COMMA" => ",",
+        "PERIOD" => ".",
+        "STAR" => "*",
+        "POUND" => "#",
+        "DEL" => "Backspace",
+        "FORWARD_DEL" => "Delete",
+        "NUMPAD_DIVIDE" => "Numpad /",
+        "NUMPAD_MULTIPLY" => "Numpad *",
+        "NUMPAD_SUBTRACT" => "Numpad -",
+        "NUMPAD_ADD" => "Numpad +",
+        "NUMPAD_DOT" => "Numpad .",
+        "NUMPAD_COMMA" => "Numpad ,",
+        "NUMPAD_EQUALS" => "Numpad =",
+        _ => return None,
+    })
+}
+
+/// What a marker shows for `key`: "A", "Space", "Up", "Pad A", "Shift Left", "LMB", "Mouse Back",
+/// a punctuation key as it is printed ("` ~", "["); "Key 300" for a code without a name.
 pub fn key_label(key: i32) -> String {
     let Some(name) = name(key) else {
         return format!("Key {key}");
     };
+    if let Some(printed) = printed(name) {
+        return printed.into();
+    }
     // A marker has room for a short word a line: the mouse buttons by their usual initials.
     match key {
         MOUSE_LEFT => return "LMB".into(),
@@ -326,5 +361,32 @@ mod tests {
         assert_eq!(key_label(108), "Pad Start");
         assert_eq!(key_label(145), "Numpad 1");
         assert_eq!(key_label(300), "Key 300");
+    }
+
+    #[test]
+    fn punctuation_keys_show_what_is_printed_on_them() {
+        for (name, label) in [
+            ("GRAVE", "` ~"),
+            ("MINUS", "-"),
+            ("EQUALS", "="),
+            ("LEFT_BRACKET", "["),
+            ("RIGHT_BRACKET", "]"),
+            ("BACKSLASH", "\\"),
+            ("SEMICOLON", ";"),
+            ("APOSTROPHE", "'"),
+            ("SLASH", "/"),
+            ("COMMA", ","),
+            ("PERIOD", "."),
+            ("STAR", "*"),
+            ("POUND", "#"),
+            ("NUMPAD_ADD", "Numpad +"),
+            ("NUMPAD_DIVIDE", "Numpad /"),
+            // Android's DEL is the Backspace key.
+            ("DEL", "Backspace"),
+            ("FORWARD_DEL", "Delete"),
+        ] {
+            assert_eq!(key_label(code(name).unwrap()), label, "{name}");
+        }
+        assert_eq!(printed("NUMPAD_ENTER"), None);
     }
 }

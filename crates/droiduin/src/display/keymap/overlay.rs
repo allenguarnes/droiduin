@@ -55,6 +55,7 @@ impl State {
                 radius,
                 keys: s.keys.map(name),
                 pad: s.pad.map_or("", PadStick::label),
+                invert: s.invert,
                 selected,
                 next,
             }
@@ -66,6 +67,8 @@ impl State {
                 reach,
                 key: name(l.toggle),
                 sensitivity: l.sensitivity,
+                pad: l.pad.map_or("", PadStick::label),
+                invert: l.invert,
                 selected,
             }
         };
@@ -112,9 +115,10 @@ impl State {
             return Some(paint::Look {
                 size,
                 markers: editor.markers().map(|(t, s)| marker(t, s)).collect(),
-                stick: editor
-                    .stick()
-                    .map(|(s, next)| stick(s, next, next.is_some())),
+                sticks: editor
+                    .sticks()
+                    .map(|(s, next)| stick(s, next, next.is_some()))
+                    .collect(),
                 anchor: editor.look().map(|(l, selected)| anchor(l, selected)),
                 swipes: editor
                     .swipes()
@@ -138,7 +142,9 @@ impl State {
         Some(paint::Look {
             size,
             markers: layout.taps.iter().map(|t| marker(*t, false)).collect(),
-            stick: layout.stick.map(|s| stick(s, None, false)),
+            sticks: (layout.sticks.iter())
+                .map(|s| stick(*s, None, false))
+                .collect(),
             anchor: layout.look.map(|l| anchor(l, false)),
             swipes: layout.swipes.iter().map(|s| swipe(*s, false)).collect(),
             pinch: layout.pinch.map(|p| pinch(p, None, false)),

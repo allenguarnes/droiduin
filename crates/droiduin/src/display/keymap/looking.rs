@@ -21,10 +21,10 @@ use crate::display::{
 /// Mouse-look from its toggle until it ends: asked for, then on once the compositor locks
 /// the pointer.
 pub(super) struct Looking {
-    window: WindowId,
+    pub(super) window: WindowId,
     /// The layout's mouse-look as it was turned on.
     config: MouseLook,
-    finger: mouselook::LookFinger,
+    pub(super) finger: mouselook::LookFinger,
     /// The mouse buttons held as fingers: their trigger and point (content px).
     taps: Vec<(i32, (f32, f32))>,
     /// The mouse buttons (evdev) that went down since the pointer locked: their releases
@@ -45,7 +45,8 @@ impl State {
         };
         let px = (size.width_px as f32, size.height_px as f32);
         // Finger travel in logical units per count, so a turn is as long at any scale.
-        let k = l.config.sensitivity * size.scale_120.max(1) as f32 / SCALE_DENOM as f32;
+        let k = size.scale_120.max(1) as f32 / SCALE_DENOM as f32;
+        let by = l.config.turn((by.0 * k, by.1 * k));
         let (anchor, reach) = l.config.place(px);
         let area = mouselook::Area {
             anchor,
@@ -55,7 +56,7 @@ impl State {
         let Some(l) = &mut self.keys.look else {
             return;
         };
-        let steps = l.finger.motion((by.0 * k, by.1 * k), time_ms, &area);
+        let steps = l.finger.motion(by, time_ms, &area);
         self.finger(window, LOOK_ID, steps, time_ms);
     }
 
@@ -164,6 +165,8 @@ impl Display {
             return;
         }
         if self.lock_pointer(root, true) {
+            // One finger looks: the mouse has it from here, and a pushed stick moves it too.
+            self.state.drop_pad_look();
             self.state.keys.look = Some(Looking {
                 window: root,
                 config,

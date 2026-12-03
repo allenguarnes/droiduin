@@ -7,34 +7,55 @@
 //! - [`KeyTap`]s: a trigger and a point. A trigger is an Android key code (a keyboard key or
 //!   a game controller's button) or a mouse button ([`MOUSE_LEFT`]..., which only tap while
 //!   mouse-look has the pointer).
-//! - A [`Joystick`]: an on-screen stick (its center and radius, the radius a fraction of the
-//!   content's shorter side) a finger drags, driven by four keys and/or a game controller's
-//!   stick or D-pad hat.
-//! - A [`MouseLook`]: an anchor a finger drags from as the mouse moves, while the toggle key
-//!   has turned it on, never farther than its reach (a fraction of the shorter side).
-//!
+//! - [`Joystick`]s, [`Joystick::MAX`] at most: an on-screen stick (its center and radius, the
+//!   radius a fraction of the content's shorter side) a finger drags, driven by four keys
+//!   and/or a game controller's stick or D-pad hat. Each has a finger of its own, so a game
+//!   with a stick to move and one to aim gets both.
+//! - A [`MouseLook`], for games that turn the camera by dragging: an anchor a finger drags
+//!   from, never farther than its reach (a fraction of the shorter side). The mouse drags
+//!   it while the toggle key has turned mouse-look on, and a game controller's stick drags
+//!   it whenever it is pushed, faster the farther.
 //! - Gestures (`gesture`): [`Swipe`]s, a [`Pinch`] and [`Macro`]s, fingers that move by
 //!   themselves once their trigger is pressed.
 //!
-//! A trigger does one thing. While the app's key mapping is on, its window is locked to the
+//! A trigger does one thing, and so does a controller's stick: it drives one joystick or
+//! the look. A controller stick's axes can be inverted for a joystick, and either direction
+//! of the look for the mouse and the stick alike. While the app's key mapping is on, its window is locked to the
 //! layout's ratio, so the fractions stay where the user put them.
 //!
 //! In the permissions file a layout is one readable value: the ratio, then each element.
 //! A tap is `KEY@x,y`, keys by their `KeyEvent.KEYCODE_*` name without the prefix (`#` and
-//! the number for a code without a name here). The joystick is
-//! `STICK:up,left,down,right[,PAD_LEFT|PAD_RIGHT|PAD_HAT]@x,y,radius` (`-` for a direction
-//! without a key; the keys may be left out when a controller stick drives it), and
-//! mouse-look is `LOOK:toggle,sensitivity@x,y,reach`; the gestures are `SWIPE:`, `PINCH:`
-//! and `MACRO:` (`gesture`):
+//! the number for a code without a name here). The other elements:
+//!
+//! ```text
+//! STICK:up,left,down,right[,PAD][,INVERT_X][,INVERT_Y]@x,y,radius
+//! STICK:PAD[,INVERT_X][,INVERT_Y]@x,y,radius
+//! LOOK:toggle,sensitivity[,PAD][,INVERT_X][,INVERT_Y]@x,y,reach
+//! PAD = PAD_LEFT | PAD_RIGHT | PAD_HAT
+//! ```
+//!
+//! - `STICK:` a joystick, once for each. `-` stands for a direction without a key, and the
+//!   four keys may be left out when a controller stick drives it. `INVERT_X` and `INVERT_Y`
+//!   turn the controller stick's axes around (the keys are bound where they should push).
+//! - `LOOK:` the look, once. `-` stands for no toggle key (a look only a controller stick
+//!   turns). `INVERT_X` and `INVERT_Y` turn the camera the other way, for the mouse and
+//!   the stick.
+//! - `SWIPE:`, `PINCH:` and `MACRO:` are the gestures (`gesture`).
+//!
+//! Every option is left out when it is off, so a layout without them reads and writes as
+//! it did before they existed.
 //!
 //! ```toml
 //! key_layout = "9:16 A@0.25,0.8 SPACE@0.5,0.9 BUTTON_A@0.8,0.75"
 //! key_layout = "16:9 STICK:W,A,S,D,PAD_LEFT@0.15,0.75,0.12 LOOK:GRAVE,1@0.7,0.5,0.25 MOUSE_LEFT@0.9,0.8"
+//! key_layout = "16:9 STICK:W,A,S,D,PAD_LEFT@0.15,0.75,0.12 STICK:PAD_HAT@0.5,0.8,0.1 LOOK:GRAVE,1.5,PAD_RIGHT,INVERT_Y@0.7,0.5,0.25"
 //! key_layout = "16:9 SWIPE:SPACE@0.5,0.7,0.5,0.3,150 PINCH:EQUALS,MINUS,CTRL_WHEEL@0.5,0.5,0.3 MACRO:F@tap(0.2,0.8,50);wait(120);tap(0.8,0.8,50)"
 //! ```
 //!
 //! Elements that don't parse are dropped, so a layout written by a later version still
-//! loads here with what this one knows (a version before the gestures drops them).
+//! loads here with what this one knows (a version before the gestures drops them, and one
+//! before the options drops a joystick or a look that has one). Of the elements there is
+//! one of, the last written counts; joysticks past [`Joystick::MAX`] are dropped.
 
 pub mod gesture;
 mod names;
@@ -58,7 +79,7 @@ pub struct KeyTap {
     pub y: f32,
 }
 
-/// A game controller's stick that drives the joystick.
+/// A game controller's stick that drives a joystick or the look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PadStick {
     Left,
@@ -76,10 +97,11 @@ impl PadStick {
         }
     }
 
+    /// Every stick, in the order the editor offers them.
+    pub const ALL: [PadStick; 3] = [PadStick::Left, PadStick::Right, PadStick::Hat];
+
     fn named(text: &str) -> Option<PadStick> {
-        [PadStick::Left, PadStick::Right, PadStick::Hat]
-            .into_iter()
-            .find(|p| p.name() == text)
+        PadStick::ALL.into_iter().find(|p| p.name() == text)
     }
 
     /// What a marker shows for it.
@@ -110,10 +132,51 @@ pub struct Joystick {
     pub keys: [i32; 4],
     /// The game controller stick that moves it too.
     pub pad: Option<PadStick>,
+    /// Whether the controller stick's x and y axes are turned around.
+    pub invert: (bool, bool),
+}
+
+/// The options a joystick and the look share, as a layout names them.
+const INVERT_X: &str = "INVERT_X";
+const INVERT_Y: &str = "INVERT_Y";
+
+/// `by` with the axes `invert` names turned around.
+fn inverted(by: (f32, f32), invert: (bool, bool)) -> (f32, f32) {
+    (
+        if invert.0 { -by.0 } else { by.0 },
+        if invert.1 { -by.1 } else { by.1 },
+    )
+}
+
+/// Takes option `part` of a joystick or the look: false when it is none.
+fn option(part: &str, pad: &mut Option<PadStick>, invert: &mut (bool, bool)) -> bool {
+    match (part, PadStick::named(part)) {
+        (_, Some(p)) => *pad = Some(p),
+        (INVERT_X, _) => invert.0 = true,
+        (INVERT_Y, _) => invert.1 = true,
+        _ => return false,
+    }
+    true
+}
+
+/// Writes the options that are on, each after a comma.
+fn push_options(out: &mut String, pad: Option<PadStick>, invert: (bool, bool)) {
+    let names = [
+        pad.map(PadStick::name),
+        invert.0.then_some(INVERT_X),
+        invert.1.then_some(INVERT_Y),
+    ];
+    for name in names.into_iter().flatten() {
+        out.push(',');
+        out.push_str(name);
+    }
 }
 
 impl Joystick {
     pub const RADIUS: (f32, f32) = (0.02, 1.0);
+    /// How many joysticks a layout holds: one for each stick a controller has (its two
+    /// sticks and its D-pad), which is also more than a touch game puts on screen.
+    pub const MAX: usize = 3;
 
     /// A joystick at (`x`, `y`) with the usual keys: W, A, S and D.
     pub fn new(x: f32, y: f32) -> Joystick {
@@ -123,7 +186,13 @@ impl Joystick {
             radius: 0.12,
             keys: [51, 29, 47, 32],
             pad: None,
+            invert: (false, false),
         }
+    }
+
+    /// Where the controller stick at `push` (each axis -1..1) pushes this joystick.
+    pub fn pushed(&self, push: (f32, f32)) -> (f32, f32) {
+        inverted(push, self.invert)
     }
 
     /// The center and radius in a content area of `size`, in its units.
@@ -142,7 +211,8 @@ impl Joystick {
     }
 }
 
-/// Mouse-look: while on, the mouse drags a finger from the anchor.
+/// The look: the mouse, while mouse-look is on, or a controller's stick drags a finger from
+/// the anchor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MouseLook {
     /// The anchor, fractions of the content area's width and height.
@@ -153,8 +223,12 @@ pub struct MouseLook {
     pub reach: f32,
     /// The key that turns it on and off; 0: none.
     pub toggle: i32,
-    /// Finger travel per mouse travel.
+    /// Finger travel per mouse travel, and how fast a controller stick drags the finger.
     pub sensitivity: f32,
+    /// The game controller stick that turns it too.
+    pub pad: Option<PadStick>,
+    /// Whether the finger goes the other way along x and y.
+    pub invert: (bool, bool),
 }
 
 impl MouseLook {
@@ -169,7 +243,15 @@ impl MouseLook {
             reach: 0.25,
             toggle: 68,
             sensitivity: 1.0,
+            pad: None,
+            invert: (false, false),
         }
+    }
+
+    /// How far the finger goes for `by` of the mouse or of a controller stick.
+    pub fn turn(&self, by: (f32, f32)) -> (f32, f32) {
+        let (x, y) = inverted(by, self.invert);
+        (x * self.sensitivity, y * self.sensitivity)
     }
 
     /// The anchor and reach in a content area of `size`, in its units.
@@ -196,8 +278,8 @@ impl MouseLook {
 pub enum Trigger {
     /// Touches this point (fractions of the content area).
     Tap(f32, f32),
-    /// Pushes the joystick in this direction ([`UP`]...).
-    Stick(usize),
+    /// Pushes this one of the layout's joysticks in this direction ([`UP`]...).
+    Stick(usize, usize),
     /// Turns mouse-look on or off.
     Look,
     /// Swipes a finger.
@@ -213,7 +295,8 @@ pub enum Trigger {
 pub struct KeyLayout {
     pub ratio: (u32, u32),
     pub taps: Vec<KeyTap>,
-    pub stick: Option<Joystick>,
+    /// The joysticks, [`Joystick::MAX`] at most.
+    pub sticks: Vec<Joystick>,
     pub look: Option<MouseLook>,
     pub swipes: Vec<Swipe>,
     pub pinch: Option<Pinch>,
@@ -238,12 +321,11 @@ fn parse_stick(keys: &str, at: &str) -> Option<Joystick> {
         radius,
         keys: [0; 4],
         pad: None,
+        invert: (false, false),
     };
     let mut n = 0;
     for part in keys.split(',') {
-        if let Some(pad) = PadStick::named(part) {
-            stick.pad = Some(pad);
-        } else {
+        if !option(part, &mut stick.pad, &mut stick.invert) {
             let key = if part == "-" { 0 } else { code(part)? };
             *stick.keys.get_mut(n)? = key;
             n += 1;
@@ -254,14 +336,20 @@ fn parse_stick(keys: &str, at: &str) -> Option<Joystick> {
 
 fn parse_look(keys: &str, at: &str) -> Option<MouseLook> {
     let [x, y, reach] = numbers(at)?;
-    let (toggle, sensitivity) = keys.split_once(',')?;
-    Some(MouseLook {
+    let mut parts = keys.split(',');
+    let (toggle, sensitivity) = (parts.next()?, parts.next()?);
+    let mut look = MouseLook {
         x,
         y,
         reach,
         toggle: if toggle == "-" { 0 } else { code(toggle)? },
         sensitivity: sensitivity.parse().ok().filter(|v: &f32| v.is_finite())?,
-    })
+        pad: None,
+        invert: (false, false),
+    };
+    parts
+        .all(|part| option(part, &mut look.pad, &mut look.invert))
+        .then_some(look)
 }
 
 fn push_key(out: &mut String, key: i32) {
@@ -280,7 +368,7 @@ impl KeyLayout {
         KeyLayout {
             ratio,
             taps: Vec::new(),
-            stick: None,
+            sticks: Vec::new(),
             look: None,
             swipes: Vec::new(),
             pinch: None,
@@ -304,7 +392,7 @@ impl KeyLayout {
             };
             if let Some(keys) = what.strip_prefix("STICK:") {
                 if let Some(stick) = parse_stick(keys, at) {
-                    layout.set_stick(stick);
+                    layout.add_stick(stick);
                 }
             } else if let Some(keys) = what.strip_prefix("LOOK:") {
                 if let Some(look) = parse_look(keys, at) {
@@ -337,20 +425,21 @@ impl KeyLayout {
             push_key(&mut out, t.key);
             let _ = write!(out, "@{},{}", fraction(t.x), fraction(t.y));
         }
-        if let Some(s) = &self.stick {
+        for s in &self.sticks {
             out.push_str(" STICK:");
-            let keys = s.keys != [0; 4] || s.pad.is_none();
-            for (i, key) in s.keys.iter().enumerate().filter(|_| keys) {
-                if i > 0 {
-                    out.push(',');
+            let mut options = String::new();
+            push_options(&mut options, s.pad, s.invert);
+            if s.keys != [0; 4] || s.pad.is_none() {
+                for (i, key) in s.keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    push_key(&mut out, *key);
                 }
-                push_key(&mut out, *key);
-            }
-            if let Some(pad) = s.pad {
-                if keys {
-                    out.push(',');
-                }
-                out.push_str(pad.name());
+                out.push_str(&options);
+            } else {
+                // No keys: the options alone, without the comma before the first.
+                out.push_str(&options[1..]);
             }
             let _ = write!(
                 out,
@@ -363,10 +452,11 @@ impl KeyLayout {
         if let Some(l) = &self.look {
             out.push_str(" LOOK:");
             push_key(&mut out, l.toggle);
+            let _ = write!(out, ",{}", fraction(l.sensitivity));
+            push_options(&mut out, l.pad, l.invert);
             let _ = write!(
                 out,
-                ",{}@{},{},{}",
-                fraction(l.sensitivity),
+                "@{},{},{}",
                 fraction(l.x),
                 fraction(l.y),
                 fraction(l.reach)
@@ -389,10 +479,10 @@ impl KeyLayout {
         self.count() == 0
     }
 
-    /// How many controls it has: its taps, the joystick, mouse-look and the gestures.
+    /// How many controls it has: its taps, the joysticks, the look and the gestures.
     pub fn count(&self) -> usize {
         self.taps.len()
-            + usize::from(self.stick.is_some())
+            + self.sticks.len()
             + usize::from(self.look.is_some())
             + self.swipes.len()
             + usize::from(self.pinch.is_some())
@@ -416,22 +506,39 @@ impl KeyLayout {
         }
     }
 
-    /// Makes `stick` the layout's joystick, fitted into its ranges; its keys leave whatever
-    /// else they did.
-    pub fn set_stick(&mut self, stick: Joystick) {
-        self.stick = None;
+    /// Adds joystick `stick`, fitted into its ranges, unless the layout is full of them
+    /// ([`Joystick::MAX`]); its keys and its controller stick leave whatever else they did.
+    pub fn add_stick(&mut self, stick: Joystick) {
+        if self.sticks.len() == Joystick::MAX {
+            return;
+        }
         for key in stick.keys {
             self.unbind(key);
         }
-        self.stick = Some(stick.fit());
+        self.unpad(stick.pad);
+        self.sticks.push(stick.fit());
     }
 
-    /// Makes `look` the layout's mouse-look, fitted into its ranges; its toggle key leaves
-    /// whatever else it did.
+    /// Makes `look` the layout's look, fitted into its ranges; its toggle key and its
+    /// controller stick leave whatever else they did.
     pub fn set_look(&mut self, look: MouseLook) {
         self.look = None;
         self.unbind(look.toggle);
+        self.unpad(look.pad);
         self.look = Some(look.fit());
+    }
+
+    /// Takes controller stick `pad` from the joystick or the look it drives.
+    fn unpad(&mut self, pad: Option<PadStick>) {
+        if pad.is_none() {
+            return;
+        }
+        let sticks = self.sticks.iter_mut().map(|s| &mut s.pad);
+        for p in sticks.chain(self.look.iter_mut().map(|l| &mut l.pad)) {
+            if *p == pad {
+                *p = None;
+            }
+        }
     }
 
     /// Adds `swipe`, fitted into its ranges; its trigger leaves whatever else it did.
@@ -472,11 +579,9 @@ impl KeyLayout {
                 }
             }
         }
-        if let Some(s) = &mut self.stick {
-            for k in &mut s.keys {
-                if *k == key {
-                    *k = 0;
-                }
+        for k in self.sticks.iter_mut().flat_map(|s| &mut s.keys) {
+            if *k == key {
+                *k = 0;
             }
         }
         if let Some(l) = self.look.as_mut().filter(|l| l.toggle == key) {
@@ -492,11 +597,10 @@ impl KeyLayout {
         if let Some(t) = self.taps.iter().find(|t| t.key == key) {
             return Some(Trigger::Tap(t.x, t.y));
         }
-        if let Some(dir) = self
-            .stick
-            .and_then(|s| s.keys.iter().position(|k| *k == key))
-        {
-            return Some(Trigger::Stick(dir));
+        for (i, s) in self.sticks.iter().enumerate() {
+            if let Some(dir) = s.keys.iter().position(|k| *k == key) {
+                return Some(Trigger::Stick(i, dir));
+            }
         }
         if self.look.is_some_and(|l| l.toggle == key) {
             return Some(Trigger::Look);
@@ -546,7 +650,7 @@ mod tests {
                     LOOK:GRAVE,1.5@0.7,0.5,0.25";
         let layout = KeyLayout::parse(text).unwrap();
         assert_eq!(layout.taps[0].key, MOUSE_LEFT);
-        let stick = layout.stick.unwrap();
+        let stick = layout.sticks[0];
         assert_eq!(stick.keys, [51, 29, 47, 32]);
         assert_eq!(stick.pad, Some(PadStick::Left));
         assert_eq!(Joystick { pad: None, ..stick }, Joystick::new(0.15, 0.75));
@@ -589,6 +693,10 @@ mod tests {
             "1:1 LOOK:GRAVE@0.5,0.5,0.2",
             "1:1 LOOK:GRAVE,fast@0.5,0.5,0.2",
             "1:1 LOOK:GRAVE,1@0.5,0.5",
+            "1:1 LOOK:GRAVE,1,PAD_UP@0.5,0.5,0.2",
+            "1:1 LOOK:GRAVE,1,INVERT@0.5,0.5,0.2",
+            "1:1 STICK:INVERT_X@0.5,0.5,0.2",
+            "1:1 STICK:W,A,S,D,INVERT_Z@0.5,0.5,0.2",
             "1:1 TURBO:A@0.5,0.5",
         ] {
             assert_eq!(KeyLayout::parse(text).unwrap().format(), "1:1", "{text}");
@@ -601,6 +709,79 @@ mod tests {
     }
 
     #[test]
+    fn several_joysticks_a_stick_for_the_look_and_inverted_axes_read_back() {
+        let text = "16:9 STICK:W,A,S,D,PAD_LEFT@0.15,0.75,0.12 \
+                    STICK:DPAD_UP,DPAD_LEFT,DPAD_DOWN,DPAD_RIGHT,INVERT_X,INVERT_Y@0.5,0.8,0.1 \
+                    STICK:PAD_HAT,INVERT_Y@0.85,0.75,0.12 \
+                    LOOK:GRAVE,1.5,PAD_RIGHT,INVERT_Y@0.7,0.4,0.25";
+        let layout = KeyLayout::parse(text).unwrap();
+        assert_eq!(layout.format(), text);
+        assert_eq!(layout.count(), 4);
+        let pads: Vec<_> = layout.sticks.iter().map(|s| (s.pad, s.invert)).collect();
+        assert_eq!(
+            pads,
+            [
+                (Some(PadStick::Left), (false, false)),
+                (None, (true, true)),
+                (Some(PadStick::Hat), (false, true))
+            ]
+        );
+        let look = layout.look.unwrap();
+        assert_eq!(
+            (look.pad, look.invert),
+            (Some(PadStick::Right), (false, true))
+        );
+        // Each joystick's keys are its own.
+        assert_eq!(layout.trigger(51), Some(Trigger::Stick(0, UP)));
+        assert_eq!(layout.trigger(22), Some(Trigger::Stick(1, RIGHT)));
+        // Inverted axes turn a push around; the look's sensitivity scales it too.
+        assert_eq!(layout.sticks[1].pushed((0.5, -1.0)), (-0.5, 1.0));
+        assert_eq!(layout.sticks[2].pushed((0.5, -1.0)), (0.5, 1.0));
+        assert_eq!(look.turn((2.0, -4.0)), (3.0, 6.0));
+        // Every other spelling of the options, each alone.
+        for text in [
+            "1:1 STICK:W,A,S,D,INVERT_X@0.5,0.5,0.2",
+            "1:1 STICK:PAD_RIGHT,INVERT_X,INVERT_Y@0.5,0.5,0.2",
+            "1:1 LOOK:-,1,PAD_LEFT@0.5,0.5,0.2",
+            "1:1 LOOK:GRAVE,1,INVERT_X@0.5,0.5,0.2",
+            "1:1 LOOK:-,2,PAD_HAT,INVERT_X,INVERT_Y@0.5,0.5,0.2",
+        ] {
+            assert_eq!(KeyLayout::parse(text).unwrap().format(), text);
+        }
+        // The options in any order are written in the one order.
+        let layout = KeyLayout::parse("1:1 STICK:INVERT_Y,W,A,PAD_LEFT,S,D@0.5,0.5,0.2").unwrap();
+        assert_eq!(
+            layout.format(),
+            "1:1 STICK:W,A,S,D,PAD_LEFT,INVERT_Y@0.5,0.5,0.2"
+        );
+    }
+
+    #[test]
+    fn a_controller_stick_drives_one_thing_and_joysticks_have_a_cap() {
+        // The look took the right stick from the first joystick, and the third joystick the
+        // left one from the second; W went to the joystick that asked last.
+        let text = "1:1 STICK:W,A,S,D,PAD_RIGHT@0.2,0.5,0.1 STICK:PAD_LEFT@0.4,0.5,0.1 \
+                    LOOK:-,1,PAD_RIGHT@0.5,0.2,0.2 STICK:W,-,-,-,PAD_LEFT@0.6,0.5,0.1";
+        let mut layout = KeyLayout::parse(text).unwrap();
+        assert_eq!(
+            layout.format(),
+            "1:1 STICK:-,A,S,D@0.2,0.5,0.1 STICK:-,-,-,-@0.4,0.5,0.1 \
+             STICK:W,-,-,-,PAD_LEFT@0.6,0.5,0.1 LOOK:-,1,PAD_RIGHT@0.5,0.2,0.2"
+        );
+        // Full: a fourth is not added, and takes nothing from the others.
+        layout.add_stick(Joystick {
+            pad: Some(PadStick::Left),
+            ..Joystick::new(0.8, 0.5)
+        });
+        assert_eq!(layout.sticks.len(), Joystick::MAX);
+        assert_eq!(layout.sticks[2].pad, Some(PadStick::Left));
+        assert_eq!(layout.trigger(29), Some(Trigger::Stick(0, LEFT)));
+        // A second look replaces the first.
+        let layout = KeyLayout::parse("1:1 LOOK:A,1@0.5,0.2,0.2 LOOK:B,2@0.5,0.5,0.2").unwrap();
+        assert_eq!(layout.format(), "1:1 LOOK:B,2@0.5,0.5,0.2");
+    }
+
+    #[test]
     fn a_trigger_does_one_thing() {
         let text = "1:1 W@0.1,0.1 E@0.2,0.2 STICK:W,A,S,D@0.5,0.5,0.2 LOOK:A,1@0.5,0.5,0.2";
         let mut layout = KeyLayout::parse(text).unwrap();
@@ -610,8 +791,8 @@ mod tests {
             "1:1 E@0.2,0.2 STICK:W,-,S,D@0.5,0.5,0.2 LOOK:A,1@0.5,0.5,0.2"
         );
         assert_eq!(layout.trigger(33), Some(Trigger::Tap(0.2, 0.2)));
-        assert_eq!(layout.trigger(51), Some(Trigger::Stick(UP)));
-        assert_eq!(layout.trigger(32), Some(Trigger::Stick(RIGHT)));
+        assert_eq!(layout.trigger(51), Some(Trigger::Stick(0, UP)));
+        assert_eq!(layout.trigger(32), Some(Trigger::Stick(0, RIGHT)));
         assert_eq!(layout.trigger(29), Some(Trigger::Look));
         assert_eq!(layout.trigger(30), None);
         assert_eq!(layout.trigger(0), None);

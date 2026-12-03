@@ -1,12 +1,13 @@
 //! Drawing the key mapping overlay with Skia: the bound keys as round chips over the app's
-//! content, the joystick as a ring around its cap with its keys as tags around it,
-//! mouse-look as a chip in a crosshair inside its dashed reach, a swipe as an arrow from its
+//! content, a joystick as a ring around its cap with its keys as tags around it,
+//! the look as a chip in a crosshair inside its dashed reach, a swipe as an arrow from its
 //! chip to a hollow end, the pinch as a ring with its two fingers' paths and its keys as
 //! tags above and under it, and a macro as a rounded square on its first step (its steps
 //! numbered along their path while it is selected or recorded). They are faint while the
 //! app runs ("Show keys while playing"); in the editor they are solid over a dimmed
 //! window, the selected one in blue with a glow, handles on its ring where it resizes, its
-//! remove badge and its own buttons, under the editor's toolbar and help (`editor::chrome`;
+//! remove badge and its own buttons (a joystick's and the look's row of options: the
+//! controller stick that drives it and its inverted axes, lit while they are on), under the editor's toolbar and help (`editor::chrome`;
 //! `editor::geometry` has the numbers). The main thread records a [`Look`] into a picture
 //! in the content's px; the render thread draws it over each frame (`render`).
 //!
@@ -24,7 +25,8 @@ use skia_safe::{
 use super::{
     super::caption::paint::{BLUE as SELECTED, DANGER, fill, styled, with_alpha},
     editor::{
-        self, END, MARKER, REMOVE, REMOVE_AT, SPEED, SPEED_AT, UNPAD, UNPAD_AT, WHEEL, WHEEL_AT,
+        self, END, LOOK_OPTIONS_AT, MARKER, REMOVE, REMOVE_AT, SPEED, SPEED_AT, WHEEL, WHEEL_AT,
+        option_cells, options_rect, stick_parts,
     },
     pinch::NEAR,
 };
@@ -47,7 +49,7 @@ pub(super) struct Marker {
     pub selected: bool,
 }
 
-/// The joystick: its center and radius (logical), and what it shows.
+/// A joystick: its center and radius (logical), and what it shows.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Stick {
     pub at: (f32, f32),
@@ -56,12 +58,14 @@ pub(super) struct Stick {
     pub keys: [String; 4],
     /// The controller stick that drives it; empty: none.
     pub pad: &'static str,
+    /// Whether that stick's x and y axes are inverted.
+    pub invert: (bool, bool),
     pub selected: bool,
     /// The direction the next key binds, in the editor.
     pub next: Option<usize>,
 }
 
-/// Mouse-look: its anchor and reach (logical), and what it shows.
+/// The look: its anchor and reach (logical), and what it shows.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Anchor {
     pub at: (f32, f32),
@@ -69,6 +73,10 @@ pub(super) struct Anchor {
     /// The toggle key's name; empty without one.
     pub key: String,
     pub sensitivity: f32,
+    /// The controller stick that turns it; empty: none.
+    pub pad: &'static str,
+    /// Whether its x and y directions are inverted.
+    pub invert: (bool, bool),
     pub selected: bool,
 }
 
@@ -121,7 +129,7 @@ pub(super) struct Macro {
 pub(super) struct Look {
     pub size: (f32, f32),
     pub markers: Vec<Marker>,
-    pub stick: Option<Stick>,
+    pub sticks: Vec<Stick>,
     pub anchor: Option<Anchor>,
     pub swipes: Vec<Swipe>,
     pub pinch: Option<Pinch>,
@@ -164,11 +172,11 @@ pub(super) fn picture(look: &Look, scale: f32) -> Option<Picture> {
         canvas.draw_rect(Rect::from_wh(w, h), &fill(0x73_00_00_00));
     }
     let ink = if editing { EDITING } else { PLAYING };
-    if let Some(s) = &look.stick {
-        stick(canvas, s, ink, editing);
+    for s in &look.sticks {
+        stick(canvas, s, ink, editing, look.size);
     }
     if let Some(a) = &look.anchor {
-        anchor(canvas, a, ink, editing);
+        anchor(canvas, a, ink, editing, look.size);
     }
     if let Some(p) = &look.pinch {
         pinch(canvas, p, ink, editing);
@@ -232,7 +240,12 @@ fn one_line(text: &str, size: f32, color: u32) -> Paragraph {
 /// A key's name centered on `at` in a chip with `room` across: on one line in the largest
 /// of the label sizes that fits, else on two lines in the smallest.
 fn key_name(canvas: &Canvas, name: &str, at: (f32, f32), room: f32, color: u32) {
-    for size in LABEL_SIZES {
+    key_name_from(canvas, name, at, room, color, LABEL_SIZES[0]);
+}
+
+/// As [`key_name`], in no larger a size than `largest`.
+fn key_name_from(canvas: &Canvas, name: &str, at: (f32, f32), room: f32, color: u32, largest: f32) {
+    for size in LABEL_SIZES.into_iter().filter(|s| *s <= largest) {
         let p = one_line(name, size, color);
         let w = p.max_intrinsic_width();
         if w <= room {
@@ -375,6 +388,33 @@ fn less_more(canvas: &Canvas, at: (f32, f32), value: &str) {
     text(canvas, value, (at.0, y), TAG_SIZE, LIGHT);
 }
 
+/// The row of options under the selected joystick or look, in `row`: the controller stick
+/// that drives it (`pad`; empty: none) and its two inverted axes, each lit while it is on.
+fn options(canvas: &Canvas, row: [f32; 4], pad: &str, invert: (bool, bool)) {
+    let [x, y, w, h] = row;
+    tray(canvas, Rect::from_xywh(x, y, w, h));
+    let cells = [
+        (
+            if pad.is_empty() { "No stick" } else { pad },
+            !pad.is_empty(),
+        ),
+        ("Invert X", invert.0),
+        ("Invert Y", invert.1),
+    ];
+    for ((label, on), [cx, cy, cw, ch]) in cells.into_iter().zip(option_cells(row)) {
+        let color = if on { SELECTED } else { light(0x29) };
+        let cell = Rect::from_xywh(cx, cy, cw, ch);
+        canvas.draw_round_rect(cell, ch / 2.0, ch / 2.0, &fill(color));
+        text(
+            canvas,
+            label,
+            (cx + cw / 2.0, cy + ch / 2.0),
+            SMALL_SIZE,
+            LIGHT,
+        );
+    }
+}
+
 fn marker(canvas: &Canvas, m: &Marker, ink: Ink) {
     key_chip(canvas, m.at, or_ask(&m.label), m.selected, ink);
     if m.selected {
@@ -382,18 +422,17 @@ fn marker(canvas: &Canvas, m: &Marker, ink: Ink) {
     }
 }
 
-fn stick(canvas: &Canvas, s: &Stick, ink: Ink, editing: bool) {
+fn stick(canvas: &Canvas, s: &Stick, ink: Ink, editing: bool, size: (f32, f32)) {
     canvas.draw_circle(s.at, s.radius, &fill(with_alpha(DISC, ink.fill / 2)));
     ring(canvas, s.at, s.radius, s.selected, ink);
     // The stick's cap at rest, with the controller stick that drives it.
-    let cap = (s.radius * 0.36).clamp(12.0, 30.0);
+    let (cap, out, below) = stick_parts(s.radius);
     canvas.draw_circle(s.at, cap, &fill(light(ink.line / 6)));
     canvas.draw_circle(s.at, cap - 0.5, &stroke(light(ink.line / 2), 1.0));
     if !s.pad.is_empty() {
         text(canvas, s.pad, s.at, SMALL_SIZE, light(ink.text));
     }
-    // The keys around it, apart enough to read on a small ring.
-    let out = (s.radius * 0.7).max(cap + 13.0);
+    // The keys around it.
     let places = [(0.0, -out), (-out, 0.0), (0.0, out), (out, 0.0)];
     for (i, (key, (dx, dy))) in s.keys.iter().zip(places).enumerate() {
         let name = match key.as_str() {
@@ -407,21 +446,11 @@ fn stick(canvas: &Canvas, s: &Stick, ink: Ink, editing: bool) {
     if s.selected {
         handles(canvas, s.at, s.radius);
         remove_badge(canvas, s.at);
-        if !s.pad.is_empty() {
-            let at = (s.at.0 + UNPAD_AT.0, s.at.1 + UNPAD_AT.1);
-            canvas.draw_circle(at, UNPAD + 1.0, &fill(light(0x4d)));
-            badge(
-                canvas,
-                at,
-                UNPAD,
-                with_alpha(DISC, 0xf2),
-                &[[-2.5, -2.5, 2.5, 2.5], [2.5, -2.5, -2.5, 2.5]],
-            );
-        }
+        options(canvas, options_rect(s.at, below, size), s.pad, s.invert);
     }
 }
 
-fn anchor(canvas: &Canvas, a: &Anchor, ink: Ink, editing: bool) {
+fn anchor(canvas: &Canvas, a: &Anchor, ink: Ink, editing: bool, size: (f32, f32)) {
     // The reach: dashed, as nothing is there to touch.
     let color = if a.selected {
         SELECTED
@@ -447,24 +476,28 @@ fn anchor(canvas: &Canvas, a: &Anchor, ink: Ink, editing: bool) {
     canvas.draw_path(&ticks, &stroke(color, 2.0));
     chip(canvas, a.at, MARKER, a.selected, ink);
     let room = 2.0 * MARKER - 9.0;
-    match a.key.as_str() {
+    // Its toggle key; without one, the controller stick that turns it.
+    let by = if a.key.is_empty() { a.pad } else { &a.key };
+    match by {
         "" if !editing => text(canvas, "Look", a.at, SMALL_SIZE, light(ink.text)),
-        key => {
+        by => {
             let caption = (a.at.0, a.at.1 - 9.0);
             text(canvas, "LOOK", caption, 8.0, light(ink.text * 3 / 4));
-            key_name(
-                canvas,
-                or_ask(key),
-                (a.at.0, a.at.1 + 5.0),
-                room,
-                light(ink.text),
-            );
+            let size = if a.key.is_empty() { SMALL_SIZE } else { 14.0 };
+            let name = (a.at.0, a.at.1 + 5.0);
+            key_name_from(canvas, or_ask(by), name, room, light(ink.text), size);
         }
     }
     if a.selected {
         handles(canvas, a.at, a.reach);
         remove_badge(canvas, a.at);
         less_more(canvas, a.at, &format!("×{:.1}", a.sensitivity));
+        let row = options_rect(a.at, LOOK_OPTIONS_AT, size);
+        options(canvas, row, a.pad, a.invert);
+    } else if editing && !a.key.is_empty() && !a.pad.is_empty() {
+        // The stick that turns it too, under the chip with its key.
+        let under = (a.at.0, a.at.1 + MARKER + 14.0);
+        tag(canvas, a.pad, under, false, ink);
     }
 }
 

@@ -1,4 +1,4 @@
-//! The joystick's finger: where the keys held and a game controller's stick put it, and the
+//! A joystick's finger (one for each of the layout's joysticks): where the keys held and a game controller's stick put it, and the
 //! touch points that take it there. Positions are px of the window's content; y grows down,
 //! as a stick's axis does.
 //!
@@ -59,6 +59,18 @@ pub(super) fn direction(held: [bool; 4]) -> (f32, f32) {
     }
 }
 
+/// How far a controller's stick at (`x`, `y`) is pushed past its dead zone, the stick's edge
+/// being 1; `None`: it is at rest.
+pub(super) fn past_rest((x, y): (f32, f32)) -> Option<(f32, f32)> {
+    let far = x.hypot(y);
+    if far <= DEAD_ZONE {
+        return None;
+    }
+    // A stick's range is a square: its corners reach no farther than its sides.
+    let push = (far.min(1.0) - DEAD_ZONE) / (1.0 - DEAD_ZONE);
+    Some((x / far * push, y / far * push))
+}
+
 impl StickFinger {
     /// Key `key` went down for direction `dir`.
     pub(super) fn press(&mut self, dir: usize, key: i32) {
@@ -97,14 +109,7 @@ impl StickFinger {
         if held.contains(&true) {
             return Some(direction(held));
         }
-        let (x, y) = self.pad;
-        let far = x.hypot(y);
-        if far <= DEAD_ZONE {
-            return None;
-        }
-        // A stick's range is a square: its corners reach no farther than its sides.
-        let push = (far.min(1.0) - DEAD_ZONE) / (1.0 - DEAD_ZONE);
-        Some((x / far * push, y / far * push))
+        past_rest(self.pad)
     }
 
     /// Takes the finger where the keys and the stick put it at `now_ms` on a joystick at
