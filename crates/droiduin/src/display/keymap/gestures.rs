@@ -13,7 +13,7 @@
 //! - **Clock.** While a finger plays, a thread wakes the main thread every [`TICK`] (the
 //!   display's wake eventfd, as its reader does), which moves the fingers on
 //!   ([`State::play_gestures`]): a touch point each tick, as a screen reports a moving
-//!   finger each frame. It also takes a joystick's held first move (`stick`) and the
+//!   finger each frame. It also takes a joystick's held first move and glide (`stick`) and the
 //!   look's finger while a controller stick turns it (`padlook`). No thread runs otherwise.
 //! - **End.** The window losing the keyboard, the editor opening or the mapping going off
 //!   lifts every finger where it is and ends every play (`State::drop_key_fingers`).

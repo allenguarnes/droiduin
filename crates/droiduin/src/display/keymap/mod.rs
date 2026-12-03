@@ -12,7 +12,8 @@
 //!   finger around its center (`stick`): each joystick has a finger of its own. The finger
 //!   is made here, as touch events on the path real touches take; the framework only says
 //!   when the key comes up ([`Display::key_up`]). Its first move waits for the clock
-//!   (`gestures`), so the app sees it go down alone.
+//!   (`gestures`), so the app sees it go down alone, and it glides by the clock, never
+//!   jumping.
 //! - **Mouse-look.** The layout's toggle key locks the pointer on the window (`capture`) and
 //!   the mouse's relative motion drags a finger from the layout's anchor (`looking`,
 //!   `mouselook`), until the key, Ctrl+Shift+Esc, the window losing the keyboard or the

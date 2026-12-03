@@ -12,11 +12,13 @@ import android.view.View;
  * keygesture.sh): every touch event with its pointers, every key event, a game controller's
  * sticks, the mouse wheel, and its view's size. With the system property
  * {@code keytap.timing} each touch line ends with the event's time, in ms since the first
- * touch event. The Q key finishes it.
+ * touch event. With {@code keytap.history} a touch event's historical samples come first,
+ * a {@code path} line each, with the same pointers. The Q key finishes it.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "KeyTap";
     private static final boolean TIMING = System.getProperty("keytap.timing") != null;
+    private static final boolean HISTORY = System.getProperty("keytap.history") != null;
     /** The time of the first touch event; -1 before it. */
     private long mFirst = -1;
 
@@ -31,6 +33,14 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onTouchEvent(MotionEvent ev) {
+                for (int h = 0; HISTORY && h < ev.getHistorySize(); h++) {
+                    StringBuilder path = new StringBuilder("path");
+                    for (int i = 0; i < ev.getPointerCount(); i++) {
+                        path.append(" [id=").append(ev.getPointerId(i)).append(String.format(
+                                " %.0f,%.0f]", ev.getHistoricalX(i, h), ev.getHistoricalY(i, h)));
+                    }
+                    Log.d(TAG, path.toString());
+                }
                 StringBuilder sb = new StringBuilder("touch ")
                         .append(action(ev.getActionMasked()))
                         .append(" index=").append(ev.getActionIndex())
