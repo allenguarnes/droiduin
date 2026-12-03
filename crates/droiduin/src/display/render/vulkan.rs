@@ -347,9 +347,9 @@ impl Window {
         let info = vk::WaylandSurfaceCreateInfoKHR::default()
             .display(gpu.display.cast())
             .surface(surface.id().as_ptr().cast());
-        // SAFETY: both pointers are live libwayland objects; the window drops its Vulkan
-        // surface before the render thread exits, and the render thread is joined before the
-        // `wl_surface` is destroyed.
+        // SAFETY: both pointers are live libwayland objects: the render thread draws only
+        // windows not yet removed, and drops this Vulkan surface (`Backend::remove`) before
+        // the retired `wl_surface`.
         let vk_surface =
             unsafe { gpu.wayland_fn.create_wayland_surface(&info, None) }.map_err(vk_err)?;
         let destroy = || unsafe { gpu.surface_fn.destroy_surface(vk_surface, None) };

@@ -41,6 +41,10 @@
 # 2e. Stacking, live: a popup on the Activity is covered by a dialog opened after it (it
 #    becomes a subsurface below the dialog), a popup of the dialog is over the dialog, and a
 #    popup on the Activity opened after the dialog is below it; pixels are probed.
+# 2f. A popup gone before the GPU renderer takes over, live on a GPU cage (skipped without
+#    one) with the takeover held back (DROIDUIN_TEST_GPU_DELAY_MS): the PopupWindow opens and
+#    is dismissed while raster draws; the takeover doesn't draw the destroyed popup (a
+#    swapchain on its destroyed surface crashed the Vulkan driver), and the next popup draws.
 # 3. Live again with the dialog opened from onCreate: it must wait for the Activity window
 #    to be mapped (else the compositor sees no parent and maximizes it), then OK closes it.
 #    Again while a pre-draw listener holds the Activity's draws for 1.5 s (a splash screen's
@@ -517,6 +521,43 @@ target/debug/wl-inject --size 420x900 --log "$stacking" --script "$root/steps-st
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 -J-Dpopup.stacking=1 "$apk" || fail "live stacking" "$stacking"
 cat "$stacking" >> "$log"
+
+# ---- 2f. a popup gone before the GPU renderer takes over ----
+# On a GPU cage, with the GPU renderer's takeover held back 3 s: the PopupWindow opens and
+# is dismissed while raster draws, then the takeover draws the shown windows again, never the
+# destroyed popup (its surface is gone: a swapchain on it crashed RADV's WSI), and the Activity
+# keeps drawing on the GPU renderer. Skipped without a render node or when cage can't start.
+late=$root/gpu-late.log
+cat > "$root/steps-gpu-late" <<STEPS
+wait-log "^I/Window: First frame on screen" 30000
+wait 300
+click 124 212
+wait-log "^D/Popup: popup shown"
+wait 300
+click 350 700
+wait-log "^D/Popup: popup dismissed"
+wait-log "^droiduin: renderer (Vulkan|Gl) " 10000
+wait 500
+click 124 212
+wait-log "^D/Popup: popup shown"
+wait 500
+expect-pixel 100 330 #94bb96 6
+click 350 700
+wait-log "^D/Popup: popup dismissed"
+key Escape
+wait-exit 30000
+STEPS
+if target/debug/wl-inject --renderer gles2 --size 420x900 --log "$late" \
+    --script "$root/steps-gpu-late" -- env DROIDUIN_ROOT="$root/prefix" \
+    DROIDUIN_TEST_GPU_DELAY_MS=3000 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 "$apk"; then
+    gpu_late="GPU takeover after a closed popup on $(grep -o '^droiduin: renderer [A-Za-z]*' "$late" | tail -n 1 | cut -d' ' -f3)"
+    cat "$late" >> "$log"
+elif ! grep -q '^D/Popup: ' "$late"; then
+    gpu_late="GPU takeover after a closed popup skipped (cage did not start)"
+else
+    fail "GPU takeover after a closed popup" "$late"
+fi
 
 # ---- 3. a dialog shown before the Activity window is mapped ----
 early=$root/early.log
@@ -1019,7 +1060,7 @@ fi
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 2500 ] && [ "$shown" -le 3200 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
-    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; media controller headless/live; popup screen locations headless/live; FixedSize dialog size, dialog-themed activity window headless/live, title bar Back; dialog from onCreate; action bar; window decor layouts" \
+    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; $gpu_late; media controller headless/live; popup screen locations headless/live; FixedSize dialog size, dialog-themed activity window headless/live, title bar Back; dialog from onCreate; action bar; window decor layouts" \
     "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input; wrapped dialog 320 dp;" \
     "preferences: defaults, inflation, listeners, dependency, headers, list dialog, nested screen, ringtone, Back, two panes;" \
     "permission dialog answers)"
