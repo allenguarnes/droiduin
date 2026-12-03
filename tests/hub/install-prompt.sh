@@ -4,8 +4,8 @@
 # session with no service activation (tests/hub/bus.conf).
 #
 # Run 1: `droiduin-hub --install hello.apk` (opening the APK from the desktop) asks first:
-# a new app, version 1.0, unsigned (a warning). Cancel leaves nothing installed (no package
-# line, no app dir).
+# a new app, version 1.0, no native code, unsigned (a warning). Cancel leaves nothing
+# installed (no package line, no app dir).
 # Run 2: the same, then Install (one click, unsigned or not): it installs, and finishes with
 # Open and Done.
 # Run 3: opened again, it's a reinstall of the same version; Esc cancels.
@@ -67,7 +67,7 @@ run_hub() {
 # Continue…, a final confirmation's), the rightmost, ends right of (1020,57).
 cat > "$root/cancel.steps" << EOF
 wait-log "^hub: first frame" 20000
-wait-log "^hub: install prompt: com.example.hello 1.0 New, unsigned$" 30000
+wait-log "^hub: install prompt: com.example.hello 1.0 New, native code Some[(]Runs[(]None[)][)], unsigned$" 30000
 wait 500
 screenshot $root/new.png
 click 921 57
@@ -81,7 +81,7 @@ run_hub cancel --install "$hello"
 
 cat > "$root/install.steps" << EOF
 wait-log "^hub: first frame" 20000
-wait-log "^hub: install prompt: com.example.hello 1.0 New, unsigned$" 30000
+wait-log "^hub: install prompt: com.example.hello 1.0 New, native code Some[(]Runs[(]None[)][)], unsigned$" 30000
 wait 300
 click 1020 57
 wait-log "^hub: droiduin install: " 180000
@@ -94,7 +94,7 @@ grep -q '^com\.example\.hello	' "$packages" || fail "hello not listed"
 
 cat > "$root/reinstall.steps" << EOF
 wait-log "^hub: first frame" 20000
-wait-log "^hub: install prompt: com.example.hello 1.0 Reinstall, unsigned$" 30000
+wait-log "^hub: install prompt: com.example.hello 1.0 Reinstall, native code Some[(]Runs[(]None[)][)], unsigned$" 30000
 wait 500
 screenshot $root/reinstall.png
 key Escape
@@ -104,7 +104,7 @@ run_hub reinstall --install "$hello"
 
 # Another developer's signature on the installed app.
 echo 'signer 00ff00ff' > "$app_dir/signatures"
-replace_prompt="^hub: install prompt: com.example.hello 1.0 Reinstall, unsigned, signers differ$"
+replace_prompt="^hub: install prompt: com.example.hello 1.0 Reinstall, native code Some[(]Runs[(]None[)][)], unsigned, signers differ$"
 cat > "$root/replace-enter.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "$replace_prompt" 30000
@@ -156,7 +156,7 @@ echo x > "$root/x.txt"
 echo 'signer 00ff00ff' > "$app_dir/signatures"
 cat > "$root/broken-signature.steps" << EOF
 wait-log "^hub: first frame" 20000
-wait-log "^hub: install prompt: com.example.hello 1.0 Reinstall, broken signature: .*, signers differ$" 30000
+wait-log "^hub: install prompt: com.example.hello 1.0 Reinstall, native code Some[(]Runs[(]None[)][)], broken signature: .*, signers differ$" 30000
 wait 500
 screenshot $root/broken-signature.png
 click 1020 57
