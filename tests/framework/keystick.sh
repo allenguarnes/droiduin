@@ -11,11 +11,12 @@
 #    from its center (DOWN there, then MOVEs of the same pointer to center + radius x
 #    direction: straight, a diagonal as long, back), lifted by the last key up; a tap key
 #    held meanwhile is a second pointer; a held key repeats nothing. The finger's first
-#    move comes at least 30 ms after its DOWN (a frame of its own). The controller's stick
-#    drags the finger in proportion past a dead zone and lifts it at rest (rest noise inside
-#    the dead zone), and the app sees that stick at rest while the other stick still moves
-#    for it. A direction of
-#    the D-pad hat bound as its D-pad key is a finger; an unbound one stays the app's.
+#    move comes at least 30 ms after its DOWN (a frame of its own), and it glides: no move
+#    jumps farther than a third of the radius. The controller's stick drags the finger in
+#    proportion past a dead zone and lifts it at rest (rest noise inside the dead zone), a
+#    stick springing back from the ring lifts it there, and the app sees that stick at rest
+#    while the other stick still moves for it. A direction of the D-pad hat bound as its
+#    D-pad key is a finger; an unbound one stays the app's.
 # 2. twin: two joysticks are two fingers, each by its own keys, down together; a joystick
 #    with its controller stick's y axis inverted goes down for a push up.
 # 3. padlook: the controller stick the look has drags the look's finger from the anchor
@@ -73,7 +74,7 @@ run() {
     DROIDUIN_TEST_GAMEPADS=$dev target/debug/wl-inject --size 420x900 --log "$log" \
         --script "$root/$1.steps" -- env DROIDUIN_CAPTION=always \
         DROIDUIN_ROOT="$root/$1/prefix" target/debug/droiduin run --framework target/framework \
-        -J-Ddroiduin.density=1 -J-Dkeytap.timing=1 "$apk" || {
+        -J-Ddroiduin.density=1 -J-Dkeytap.timing=1 -J-Dkeytap.history=1 "$apk" || {
         echo "FAIL: $1: wl-inject failed; app log:" >&2
         grep -v '\[INFO\]' "$log" >&2 || true
         exit 1
@@ -96,12 +97,16 @@ prefix() {
     printf '%b' "$2" > "$root/$1/prefix/data/system/permissions.toml"
 }
 
-# got NAME: what the app logged in run NAME, without its sizes, its touches' times, and
-# where the mouse clicked (in KWin that depends on its decoration).
+# got NAME: what the app logged in run NAME, without its sizes, its touches' times, where
+# the mouse clicked (in KWin that depends on its decoration), and the MOVEs a joystick's
+# finger glides through (by the clock) before the last of each run of MOVEs.
 got() {
     grep '^D/KeyTap: ' "$root/$1.log" | sed -e 's/^D\/KeyTap: //' -e 's/ t=[0-9]*$//' \
         -e 's/\(source=0x2002 buttons=0 .id=0 tool=1\) [0-9]*,[0-9]*/\1 at the pointer/' |
-        grep -v '^size \|^done$' || true
+        grep -v '^size \|^done$\|^path ' |
+        awk '/^touch MOVE / { held = $0; next }
+            { if (held != "") print held; held = ""; print }
+            END { if (held != "") print held }' || true
 }
 
 # same NAME WANT: the app of run NAME logged exactly WANT.
@@ -140,14 +145,22 @@ abs 11 -1 1 0 0 0
 CAPS
 mkfifo "$dev/event0"
 exec 3<> "$dev/event0"
-# pad.py <axis> <value>...: axis events (evdev EV_ABS) and their SYN_REPORT.
+# pad.py <axis> <value>...: axis events (evdev EV_ABS) and their SYN_REPORT; a "." between
+# them ends a report there too, for several reports at once.
 cat > "$root/pad.py" << PAD
 import struct, sys
 a = sys.argv[1:]
+syn = struct.pack("qqHHi", 0, 0, 0, 0, 0)
 with open("$dev/event0", "wb") as f:
-    for i in range(0, len(a), 2):
+    i = 0
+    while i < len(a):
+        if a[i] == ".":
+            f.write(syn)
+            i += 1
+            continue
         f.write(struct.pack("qqHHi", 0, 0, 3, int(a[i], 0), int(a[i + 1])))
-    f.write(struct.pack("qqHHi", 0, 0, 0, 0, 0))
+        i += 2
+    f.write(syn)
 PAD
 pad="run python3 -I $root/pad.py"
 ABS_X=0 ABS_Y=1 ABS_RX=3 ABS_RY=4 ABS_HAT0X=0x10 ABS_HAT0Y=0x11
@@ -183,6 +196,10 @@ $pad $ABS_X 3000 $ABS_Y -2500
 wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 269,401. t=[0-9]+$"
 $pad $ABS_RX 0
 wait 300
+$pad $ABS_X -32768 $ABS_Y 0
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 105,430. t=[0-9]+$"
+$pad $ABS_X -21000 . $ABS_X -10000 . $ABS_X 0
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 105,430. t=[0-9]+$"
 $pad $ABS_HAT0Y -1
 wait-log "^D/KeyTap: touch DOWN index=0 $t .id=0 tool=1 210,215. t=[0-9]+$"
 $pad $ABS_HAT0Y 0
@@ -197,8 +214,6 @@ STEPS
 prefix stick "$app\nkey_mapping = \"true\"\nkey_layout = \"21:43 E@0.25,0.75 DPAD_UP@0.5,0.25 STICK:W,A,S,D,PAD_LEFT@0.5,0.5,0.25\"\n"
 run stick
 same stick "touch DOWN index=0 $t [id=0 tool=1 210,430]
-touch MOVE index=0 $t [id=0 tool=1 210,325]
-touch MOVE index=0 $t [id=0 tool=1 284,356]
 touch MOVE index=0 $t [id=0 tool=1 315,430]
 touch POINTER_DOWN index=1 $t [id=0 tool=1 315,430] [id=1 tool=1 105,645]
 touch POINTER_UP index=1 $t [id=0 tool=1 315,430] [id=1 tool=1 105,645]
@@ -215,6 +230,13 @@ joystick X=0.00 Y=0.00 Z=1.00 HAT=0,0
 joystick X=0.00 Y=0.00 Z=1.00 HAT=0,0
 touch UP index=0 $t [id=0 tool=1 269,401]
 joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch DOWN index=0 $t [id=0 tool=1 210,430]
+touch MOVE index=0 $t [id=0 tool=1 105,430]
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
+touch UP index=0 $t [id=0 tool=1 105,430]
 touch DOWN index=0 $t [id=0 tool=1 210,215]
 joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
 touch UP index=0 $t [id=0 tool=1 210,215]
@@ -231,7 +253,16 @@ grep '^D/KeyTap: touch \(DOWN\|MOVE\|UP\) index=0 .*id=0 tool=1 [0-9,]*\] t=' "$
         / MOVE / && down != "" { t = $NF; sub(/t=/, "", t); n++
             if (t - down < 30) { print "FAIL: stick: first MOVE " t - down " ms after its DOWN" > "/dev/stderr"; bad = 1 } }
         { down = "" }
-        END { if (n != 3) { print "FAIL: stick: " n " first MOVEs timed, wanted 3" > "/dev/stderr"; bad = 1 }; exit bad }'
+        END { if (n != 4) { print "FAIL: stick: " n " first MOVEs timed, wanted 4" > "/dev/stderr"; bad = 1 }; exit bad }'
+
+# It never jumps: from its DOWN, each of its points (a MOVE's historical samples too) is at
+# most a third of the radius (35 px) from the last.
+grep '^D/KeyTap: touch [A-Z_]* .*\[id=0 tool=1 \|^D/KeyTap: path \[id=0 ' "$root/stick.log" |
+    sed -e 's/^D\/KeyTap: touch \([A-Z_]*\) .*\[id=0 tool=1 \([0-9]*\),\([0-9]*\)\].*/\1 \2 \3/' \
+        -e 's/^D\/KeyTap: path \[id=0 \([0-9]*\),\([0-9]*\)\].*/path \1 \2/' |
+    awk '$1 != "DOWN" && (($2 - x) ^ 2 + ($3 - y) ^ 2) > 36 ^ 2 {
+            print "FAIL: stick: the finger jumped from " x "," y " to " $2 "," $3 > "/dev/stderr"; bad = 1 }
+        { x = $2; y = $3 } END { exit bad }'
 
 # 2. Two joysticks, 84 px in radius: at (105,645) on W, A, S, D and the left stick with its
 # y axis inverted, and at (315,645) on I, J, K, L.

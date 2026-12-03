@@ -17,6 +17,15 @@
 //!   and a floating joystick (Unity's and others') puts its base wherever the touch is
 //!   first seen in a frame: a down and a far move in one frame would anchor it off-center,
 //!   out of reach of the opposite side. Pushed back to rest meanwhile, it lifts.
+//! - It glides where it is pushed, a radius in [`RADIUS_MS`] at most, by the same clock: a
+//!   real finger never jumps. A jump of a whole radius in one move is all a game's drag
+//!   threshold sees (uGUI's, a map's pan): it takes the jump as the drag's start, and a
+//!   finger then held still never moves the drag on. A flip to the other side passes the
+//!   center on the way, as a thumb does, instead of landing two radii off in one move.
+//! - A push back toward the center waits [`INWARD_MS`] before the finger follows it: a
+//!   released stick springs back through it in a few reports, and a thumb lets go where it
+//!   is, not after a quick slide back (a drag's fling the wrong way). Back at rest by then,
+//!   it lifts where it was; still pushed, it glides there.
 
 use settings::keymap::{DOWN, LEFT, RIGHT, UP};
 
@@ -32,6 +41,17 @@ const DEAD_ZONE: f32 = 0.15;
 /// 30 fps (33 ms), so the app sees the down in a frame of its own.
 pub(super) const FIRST_MOVE_MS: u64 = 40;
 
+/// How long (ms) the finger takes at least to travel a radius: a quick thumb's pace, in 6
+/// moves of the clock.
+const RADIUS_MS: u64 = 48;
+
+/// How long (ms) a push back toward the center waits: longer than a stick's spring back.
+const INWARD_MS: u64 = 40;
+
+/// The longest (ms) a glide's move covers: a 60 Hz screen's frame. A finger at rest that is
+/// pushed again starts from there, not from when it last moved.
+const MOVE_MS: u64 = 16;
+
 /// The joystick's finger.
 #[derive(Default)]
 pub(super) struct StickFinger {
@@ -43,6 +63,11 @@ pub(super) struct StickFinger {
     at: Option<(f32, f32)>,
     /// When its held first move may go, while it waits.
     first_move_ms: Option<u64>,
+    /// When it last moved, and whether it is still short of where it is pushed.
+    moved_ms: u64,
+    gliding: bool,
+    /// Since when it is pushed back toward the center, while that waits.
+    inward_ms: Option<u64>,
 }
 
 /// Where the directions held push: a unit vector, or nothing (none held, or they cancel).
@@ -98,9 +123,10 @@ impl StickFinger {
         self.at.is_some()
     }
 
-    /// Whether the finger is down and its first move waits for the clock.
+    /// Whether the finger is down and its first move waits for the clock, or it glides by
+    /// the clock to where it is pushed.
     pub(super) fn waits(&self) -> bool {
-        self.first_move_ms.is_some()
+        self.first_move_ms.is_some() || self.gliding
     }
 
     /// Where the finger is pushed, in radii from the center; `None`: nothing pushes it.
@@ -130,10 +156,32 @@ impl StickFinger {
         }
         self.first_move_ms = None;
         let to = (center.0 + x * radius, center.1 + y * radius);
-        if from != to {
-            steps.push(TouchKind::Motion, to);
+        let off = |p: (f32, f32)| (p.0 - center.0).hypot(p.1 - center.1);
+        if off(to) < off(from) - 0.5 {
+            let since = *self.inward_ms.get_or_insert(now_ms);
+            if now_ms < since + INWARD_MS {
+                // The clock comes back for it.
+                self.gliding = true;
+                return steps;
+            }
+        } else {
+            self.inward_ms = None;
         }
-        self.at = Some(to);
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+        let far = dx.hypot(dy);
+        let ms = now_ms.saturating_sub(self.moved_ms).min(MOVE_MS);
+        let reach = radius * ms as f32 / RADIUS_MS as f32;
+        let at = if far <= reach {
+            to
+        } else {
+            (from.0 + dx * reach / far, from.1 + dy * reach / far)
+        };
+        self.gliding = at != to;
+        if at != from {
+            steps.push(TouchKind::Motion, at);
+            self.moved_ms = now_ms;
+        }
+        self.at = Some(at);
         steps
     }
 
@@ -141,6 +189,8 @@ impl StickFinger {
     pub(super) fn lift(&mut self) -> Steps {
         let mut steps = Steps::default();
         self.first_move_ms = None;
+        self.gliding = false;
+        self.inward_ms = None;
         if let Some(at) = self.at.take() {
             steps.push(TouchKind::Up, at);
         }
@@ -188,39 +238,66 @@ mod tests {
         assert_eq!(d(false, false, false, false), (0.0, 0.0));
     }
 
-    /// A time well after any first move's wait.
-    const LATE: u64 = 1000;
+    /// Runs the clock from `now`: syncs then, and every 8 ms while the finger waits or
+    /// glides. Returns every step and the time it settled.
+    fn run(f: &mut StickFinger, mut now: u64) -> (Vec<(TouchKind, (f32, f32))>, u64) {
+        let mut all = list(f.sync(C, R, now));
+        for _ in 0..100 {
+            if !f.waits() {
+                return (all, now);
+            }
+            now += 8;
+            all.extend(list(f.sync(C, R, now)));
+        }
+        panic!("the finger never settled: {all:?}");
+    }
+
+    /// Where `steps` left the finger, and that no move took it farther than a third of the
+    /// radius (a frame's glide).
+    fn ends(steps: &[(TouchKind, (f32, f32))]) -> (TouchKind, (f32, f32)) {
+        for w in steps.windows(2) {
+            let ((_, a), (_, b)) = (w[0], w[1]);
+            assert!(
+                (b.0 - a.0).hypot(b.1 - a.1) <= R / 3.0 + 1e-3,
+                "a jump: {steps:?}"
+            );
+        }
+        let (kind, (x, y)) = *steps.last().expect("no step");
+        (kind, (x.round(), y.round()))
+    }
 
     #[test]
     fn keys_drag_the_finger_from_the_center() {
         let mut f = StickFinger::default();
         assert_eq!(list(f.sync(C, R, 0)), []);
         f.press(UP, W);
-        assert_eq!(list(f.sync(C, R, 0)), [(Down, (200.0, 600.0))]);
-        assert_eq!(list(f.sync(C, R, LATE)), [(Motion, (200.0, 500.0))]);
+        let (steps, t) = run(&mut f, 0);
+        assert_eq!(steps[0], (Down, (200.0, 600.0)));
+        assert_eq!(ends(&steps), (Motion, (200.0, 500.0)));
         // Nothing changed: nothing moves.
-        assert_eq!(list(f.sync(C, R, LATE)), []);
+        assert_eq!(list(f.sync(C, R, t + 100)), []);
         f.press(RIGHT, D);
-        let diagonal = R * std::f32::consts::FRAC_1_SQRT_2;
-        assert_eq!(
-            list(f.sync(C, R, LATE)),
-            [(Motion, (200.0 + diagonal, 600.0 - diagonal))]
-        );
+        let diagonal = (R * std::f32::consts::FRAC_1_SQRT_2).round();
+        let (steps, t) = run(&mut f, t + 200);
+        assert_eq!(ends(&steps), (Motion, (200.0 + diagonal, 600.0 - diagonal)));
         assert!(f.release(W));
-        assert_eq!(list(f.sync(C, R, LATE)), [(Motion, (300.0, 600.0))]);
+        let (steps, t) = run(&mut f, t + 100);
+        assert_eq!(ends(&steps), (Motion, (300.0, 600.0)));
         // The opposite key too: the finger rests on the center, still down.
         f.press(LEFT, A);
-        assert_eq!(list(f.sync(C, R, LATE)), [(Motion, (200.0, 600.0))]);
+        let (steps, t) = run(&mut f, t + 100);
+        assert_eq!(ends(&steps), (Motion, (200.0, 600.0)));
         assert!(f.release(D));
-        assert_eq!(list(f.sync(C, R, LATE)), [(Motion, (100.0, 600.0))]);
+        let (steps, t) = run(&mut f, t + 100);
+        assert_eq!(ends(&steps), (Motion, (100.0, 600.0)));
         assert!(!f.release(S));
         assert!(f.release(A));
-        assert_eq!(list(f.sync(C, R, LATE)), [(Up, (100.0, 600.0))]);
+        assert_eq!(list(f.sync(C, R, t + 100)), [(Up, (100.0, 600.0))]);
         assert!(!f.is_down());
     }
 
     #[test]
-    fn the_first_move_waits_and_goes_to_the_push_then() {
+    fn the_first_move_waits_then_glides_to_the_push() {
         let mut f = StickFinger::default();
         f.set_pad((0.3, 0.0));
         assert_eq!(list(f.sync(C, R, 100)), [(Down, (200.0, 600.0))]);
@@ -228,21 +305,37 @@ mod tests {
         // Pushed on meanwhile: nothing moves until the wait is over.
         f.set_pad((-1.0, 0.0));
         assert_eq!(list(f.sync(C, R, 100 + FIRST_MOVE_MS - 1)), []);
-        assert_eq!(
-            list(f.sync(C, R, 100 + FIRST_MOVE_MS)),
-            [(Motion, (100.0, 600.0))]
+        // Then a frame's glide at most, the clock running until it is there.
+        let first = list(f.sync(C, R, 100 + FIRST_MOVE_MS));
+        let [(Motion, (x, 600.0))] = first[..] else {
+            panic!("{first:?}");
+        };
+        assert!((200.0 - R / 3.0 - 1e-3..200.0).contains(&x));
+        assert!(f.waits());
+        let (steps, t) = run(&mut f, 100 + FIRST_MOVE_MS + 8);
+        assert_eq!(ends(&steps), (Motion, (100.0, 600.0)));
+        assert!(!f.waits());
+        assert!(t - 100 - FIRST_MOVE_MS >= RADIUS_MS - MOVE_MS);
+        // A flip to the other side passes the center, never jumping.
+        f.set_pad((1.0, 0.0));
+        let (steps, t) = run(&mut f, t + 100);
+        assert_eq!(ends(&steps), (Motion, (300.0, 600.0)));
+        assert!(steps.len() >= 6);
+        // Back at rest it lifts where it is, mid-glide too.
+        f.set_pad((-1.0, 0.0));
+        let _ = f.sync(C, R, t + 100);
+        f.set_pad((0.0, 0.0));
+        let up = list(f.sync(C, R, t + 108));
+        assert!(
+            matches!(up[..], [(Up, (x, 600.0))] if x > 200.0 && x < 300.0),
+            "{up:?}"
         );
         assert!(!f.waits());
-        // Later moves go at once.
-        f.set_pad((1.0, 0.0));
-        assert_eq!(list(f.sync(C, R, 141)), [(Motion, (300.0, 600.0))]);
-        f.set_pad((0.0, 0.0));
-        assert_eq!(list(f.sync(C, R, 142)), [(Up, (300.0, 600.0))]);
         // Back at rest during the wait: it lifts where it went down.
         f.press(UP, W);
-        assert_eq!(list(f.sync(C, R, 200)), [(Down, (200.0, 600.0))]);
+        assert_eq!(list(f.sync(C, R, 500)), [(Down, (200.0, 600.0))]);
         f.release(W);
-        assert_eq!(list(f.sync(C, R, 210)), [(Up, (200.0, 600.0))]);
+        assert_eq!(list(f.sync(C, R, 510)), [(Up, (200.0, 600.0))]);
         assert!(!f.waits());
     }
 
@@ -253,41 +346,66 @@ mod tests {
         let half = DEAD_ZONE + (1.0 - DEAD_ZONE) / 2.0;
         assert!(f.set_pad((half, 0.0)));
         assert!(!f.set_pad((half, 0.0)));
-        assert_eq!(list(f.sync(C, R, 0)), [(Down, (200.0, 600.0))]);
-        assert_eq!(list(f.sync(C, R, LATE)), [(Motion, (250.0, 600.0))]);
+        let (steps, t) = run(&mut f, 0);
+        assert_eq!(steps[0], (Down, (200.0, 600.0)));
+        assert_eq!(ends(&steps), (Motion, (250.0, 600.0)));
         f.set_pad((0.0, -half));
-        assert_eq!(list(f.sync(C, R, LATE)), [(Motion, (200.0, 550.0))]);
+        let (steps, t) = run(&mut f, t + 100);
+        assert_eq!(ends(&steps), (Motion, (200.0, 550.0)));
         // The stick's edge and a corner of its square are on the ring.
         f.set_pad((0.0, 1.0));
-        assert_eq!(list(f.sync(C, R, LATE)), [(Motion, (200.0, 700.0))]);
+        let (steps, t) = run(&mut f, t + 100);
+        assert_eq!(ends(&steps), (Motion, (200.0, 700.0)));
         f.set_pad((1.0, 1.0));
-        let Some((Motion, (x, y))) = f.sync(C, R, LATE).iter().next() else {
-            panic!("no move");
-        };
+        let (steps, t) = run(&mut f, t + 100);
+        let (_, (x, y)) = *steps.last().unwrap();
         assert!(((x - 200.0).hypot(y - 600.0) - R).abs() < 1e-3);
         // Rest noise inside the dead zone is rest: the finger lifts.
         f.set_pad((0.08, -0.1));
-        assert_eq!(list(f.sync(C, R, LATE)), [(Up, (x, y))]);
-        assert_eq!(list(f.sync(C, R, LATE)), []);
+        assert_eq!(list(f.sync(C, R, t + 100)), [(Up, (x, y))]);
+        assert_eq!(list(f.sync(C, R, t + 200)), []);
         // A key held wins over the stick; the stick has the finger again after it.
         f.set_pad((1.0, 0.0));
         f.press(DOWN, S);
-        assert_eq!(list(f.sync(C, R, 0)), [(Down, (200.0, 600.0))]);
-        assert_eq!(list(f.sync(C, R, LATE)), [(Motion, (200.0, 700.0))]);
+        let (steps, t) = run(&mut f, t + 300);
+        assert_eq!(steps[0], (Down, (200.0, 600.0)));
+        assert_eq!(ends(&steps), (Motion, (200.0, 700.0)));
         f.release(S);
-        assert_eq!(list(f.sync(C, R, LATE)), [(Motion, (300.0, 600.0))]);
+        let (steps, _) = run(&mut f, t + 100);
+        assert_eq!(ends(&steps), (Motion, (300.0, 600.0)));
+    }
+
+    #[test]
+    fn a_released_stick_lifts_where_it_was() {
+        let mut f = StickFinger::default();
+        f.set_pad((1.0, 0.0));
+        let (_, t) = run(&mut f, 0);
+        // Springing back in three reports: the finger stays, then lifts on the ring.
+        f.set_pad((0.66, 0.0));
+        assert_eq!(list(f.sync(C, R, t + 100)), []);
+        f.set_pad((0.33, 0.0));
+        assert_eq!(list(f.sync(C, R, t + 108)), []);
+        f.set_pad((0.0, 0.0));
+        assert_eq!(list(f.sync(C, R, t + 116)), [(Up, (300.0, 600.0))]);
+        // Pulled back and held there: the finger follows once the wait is over.
+        f.set_pad((1.0, 0.0));
+        let (_, t) = run(&mut f, t + 200);
+        let half = DEAD_ZONE + (1.0 - DEAD_ZONE) / 2.0;
+        f.set_pad((half, 0.0));
+        let (steps, end) = run(&mut f, t + 100);
+        assert_eq!(ends(&steps), (Motion, (250.0, 600.0)));
+        assert!(end >= t + 100 + INWARD_MS);
     }
 
     #[test]
     fn dropped_keys_lift_the_finger() {
         let mut f = StickFinger::default();
         f.press(UP, W);
-        f.sync(C, R, 0);
-        f.sync(C, R, LATE);
+        let (_, t) = run(&mut f, 0);
         assert_eq!(list(f.drop_keys()), [(Up, (200.0, 500.0))]);
         assert_eq!(list(f.drop_keys()), []);
         // W's release never came, and none is needed.
         assert!(!f.release(W));
-        assert_eq!(list(f.sync(C, R, LATE)), []);
+        assert_eq!(list(f.sync(C, R, t + 100)), []);
     }
 }
