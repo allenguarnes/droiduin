@@ -92,7 +92,8 @@ pub(in crate::display) struct BarLayout {
     pub back: (f32, f32),
     pub title: (f32, f32),
     pub size: (f32, f32),
-    /// The size menu's label width; 0: only its chevron fits.
+    /// The size menu's label width, its icon included (`paint::SIZE_ICON`); 0: only its icon
+    /// fits.
     pub label_w: f32,
     /// The Input menu's button, right of the size menu's (empty without a size menu).
     pub input: (f32, f32),
@@ -277,7 +278,7 @@ impl Decor {
             self.label_w = if label.is_empty() {
                 0.0
             } else {
-                paint::text_width(&label)
+                paint::SIZE_ICON + paint::text_width(&label)
             };
             self.label = label;
         }
@@ -874,7 +875,7 @@ mod tests {
         assert_eq!(l.hit(280.0), Part::Input);
         assert_eq!(l.hit(320.0), Part::Minimize);
         assert_eq!(l.hit(400.0), Part::Close);
-        // Narrow: the size menu keeps only its chevron; no minimize without the capability.
+        // Narrow: the size menu keeps only its icon; no minimize without the capability.
         let l = BarLayout::new(250.0, 60.0, true, false, true);
         assert_eq!(l.label_w, 0.0);
         assert_eq!(l.min, None);

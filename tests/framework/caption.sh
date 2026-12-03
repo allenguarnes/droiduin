@@ -237,6 +237,38 @@ requests=$(grep -c 'xdg_toplevel#[0-9]*\.\(un\)\{0,1\}set_maximized()' "$root/wi
     exit 1
 }
 want window '^I/Bridge: Back from a touchpad swipe$'
+# The size menu's button draws its resize icon before the label: on the bar's middle row,
+# the pill starts somewhere in x=200..336 (its left edge follows the label's width) and the
+# icon's diagonal crosses 13-19 px into it, with the pill's color between it and the label.
+# The screenshot is wl-inject's 8-bit RGB PNG, decoded down to that row.
+python3 -I - "$root/window.png" << 'EOF' || {
+import struct, sys, zlib
+data = open(sys.argv[1], "rb").read()
+i, idat = 8, b""
+while i < len(data):
+    n, kind = struct.unpack(">I4s", data[i:i + 8])
+    chunk = data[i + 8:i + 8 + n]
+    if kind == b"IHDR":
+        w = struct.unpack(">I", chunk[:4])[0]
+    elif kind == b"IDAT":
+        idat += chunk
+    i += 12 + n
+raw, stride, prev = zlib.decompressobj().decompress(idat, 64 * (w * 3 + 1)), w * 3, bytearray(w * 3)
+for y in range(21):
+    f, row = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+    for x in range(stride):
+        a, b, c = row[x - 3] if x >= 3 else 0, prev[x], prev[x - 3] if x >= 3 else 0
+        p = a + b - c
+        pred = [0, a, b, (a + b) // 2, a if abs(p - a) <= min(abs(p - b), abs(p - c)) else b if abs(p - b) <= abs(p - c) else c][f]
+        row[x] = (row[x] + pred) & 0xff
+    prev = row
+px = [sum(prev[x * 3:x * 3 + 3]) // 3 for x in range(200, 336)]
+x0 = next((x for x, v in enumerate(px) if abs(v - px[0]) > 4), None)
+sys.exit(not (x0 is not None and min(px[x0 + 13:x0 + 20]) < 0x60 and min(px[x0 + 22:x0 + 26]) > 0x90))
+EOF
+    echo "FAIL: window: no resize icon on the size menu's button" >&2
+    exit 1
+}
 grep -q 'window = "ratio:16:9"' "$root/window/prefix/data/system/permissions.toml" || {
     echo "FAIL: window: the size menu's mode was not stored" >&2
     exit 1
