@@ -12,6 +12,8 @@
 //! doctor` finds, checked each time the page opens), About (`about`). The theme follows the
 //! effective night mode, font scale and accent color (`theme`). Speech's "Get Natural voices"
 //! opens Components at Natural voices, and installing or removing them updates Speech.
+//! Where the compositor leaves the window's decorations to it (GNOME), the hub draws its own
+//! title bar (`title_bar`).
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
@@ -64,6 +66,7 @@ mod running;
 mod sandbox;
 mod store_move;
 mod theme;
+mod title_bar;
 mod toc;
 mod tts;
 mod ui;
@@ -75,11 +78,12 @@ use std::{ffi::OsString, path::PathBuf};
 use gpui::{
     App, AppContext as _, Application, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, KeyBinding, MouseButton, NavigationDirection, ParentElement as _, Pixels, Render,
-    Styled as _, Window, WindowOptions, div, px, size,
+    Styled as _, Window, WindowOptions, div, prelude::FluentBuilder as _, px, size,
 };
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Root, Theme, ThemeMode, h_flex,
     sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem},
+    v_flex,
 };
 
 use crate::{
@@ -205,6 +209,8 @@ struct Hub {
     diagnostics: Entity<DiagnosticsPage>,
     play_services: Entity<PlayServicesPage>,
     about: Entity<AboutPage>,
+    /// Whether the last frame drew the Hub's own title bar (`title_bar`), to log changes.
+    title_bar: bool,
     _subscriptions: Vec<gpui::Subscription>,
 }
 
@@ -340,6 +346,18 @@ impl Render for Hub {
         );
         // A narrow window keeps the sidebar to its icons, leaving the page room.
         let narrow = window.viewport_size().width < NARROW;
+        let title_bar = title_bar::shown(window);
+        if title_bar != self.title_bar {
+            self.title_bar = title_bar;
+            eprintln!(
+                "hub: own title bar {}",
+                if title_bar { "shown" } else { "hidden" }
+            );
+        }
+        let logo = match narrow {
+            true => brand::logo(Logo::Mascot, size(px(16.), px(16.)), window, cx),
+            false => brand::logo(Logo::Horizontal, size(px(139.), px(20.)), window, cx),
+        };
         let content = match self.page {
             Page::Apps => self.apps.clone().into_any_element(),
             Page::Monitor => self.monitor.clone().into_any_element(),
@@ -356,7 +374,7 @@ impl Render for Hub {
             Page::PlayServices => self.play_services.clone().into_any_element(),
             Page::About => self.about.clone().into_any_element(),
         };
-        h_flex()
+        v_flex()
             .id("hub")
             .track_focus(&self.focus)
             .key_context("Hub")
@@ -378,17 +396,21 @@ impl Render for Hub {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .when(title_bar, |hub| hub.child(title_bar::title_bar(cx)))
             .child(
-                Sidebar::new("nav")
-                    .collapsible(SidebarCollapsible::Icon)
-                    .collapsed(narrow)
-                    .header(div().p_2().child(match narrow {
-                        true => brand::logo(Logo::Mascot, size(px(16.), px(16.)), window, cx),
-                        false => brand::logo(Logo::Horizontal, size(px(139.), px(20.)), window, cx),
-                    }))
-                    .child(menu),
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(
+                        Sidebar::new("nav")
+                            .collapsible(SidebarCollapsible::Icon)
+                            .collapsed(narrow)
+                            .header(div().p_2().child(logo))
+                            .child(menu),
+                    )
+                    .child(div().flex_1().h_full().overflow_hidden().child(content)),
             )
-            .child(div().flex_1().h_full().overflow_hidden().child(content))
     }
 }
 
@@ -586,7 +608,7 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            window.set_window_title("Droiduin Hub");
+            window.set_window_title(title_bar::TITLE);
             let apps = cx.new(|cx| AppsPage::new(prefix.clone(), prefs.clone(), window, cx));
             let page = first_page;
             eprintln!("hub: page {}", page.title());
@@ -627,6 +649,7 @@ fn main() {
                     diagnostics: diagnostics.clone(),
                     play_services: cx.new(|cx| PlayServicesPage::new(window, cx)),
                     about: cx.new(|_| AboutPage::new(&prefix)),
+                    title_bar: false,
                     _subscriptions: vec![
                         cx.subscribe_in(&monitor, window, |hub, _, e: &OpenApp, window, cx| {
                             hub.apps.update(cx, |p, cx| p.show_package(&e.0, cx));

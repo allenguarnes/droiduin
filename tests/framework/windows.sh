@@ -12,8 +12,9 @@
 #    portrait turns the lock to 9:16: 420x747 at the top.
 #    With 16:9 as the default mode instead (the Hub's Windows page) and none of the app's
 #    own, the same lock applies.
-# 2. Auto (the default), in the 420x900 output (not the default preset's 9:16): a resizable
-#    activity fills the window; requesting portrait still fills it, as on a portrait phone
+# 2. Auto (the default), in the 420x900 output (not the default preset's 9:16): the window
+#    opens at the preset fitted inside the output (388x690), then a resizable activity fills
+#    the window cage forces; requesting portrait still fills it, as on a portrait phone
 #    of any ratio (Android letterboxes only for the other orientation); requesting landscape
 #    locks it to the default preset's shape turned (800:450 -> 420x236 at the top); portrait
 #    again fills it. Its maxAspectRatio (1.5) is ignored, as Android ignores aspect limits
@@ -162,6 +163,13 @@ key Escape
 wait-exit 30000
 EOF
 run auto none
+# It opened at the preset's shape fitted inside the output less room for panels and a title
+# bar (450x800 doesn't fit 420x900 less 32x96), before cage forced the output's size.
+grep -q '^I/droiduin: window 0: toplevel .* size=388x690 min=200x200 logical$' "$root/auto.log" || {
+    echo "FAIL: auto: opening size not fitted to the output" >&2
+    grep '^I/droiduin: window 0: toplevel' "$root/auto.log" >&2
+    exit 1
+}
 expect auto 'window 0: size mode auto (default), lock Free
 420x900 dp, 420x900 px, view 420x900, portrait
 request orientation 1

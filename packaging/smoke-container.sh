@@ -1,6 +1,7 @@
 #!/bin/sh
 # packaging/smoke.sh's part inside a clean container (as root): installs the package the
-# case names, then runs packaging/smoke-user.sh as an ordinary user. /pkgs holds the
+# case names, then runs packaging/smoke-user.sh as an ordinary user; removes it, and purges a
+# .deb. /pkgs holds the
 # packages, /apks the app, /results this case's results.
 #   sh smoke-container.sh ubuntu|debian|arch|tarball|upgrade
 set -eu
@@ -107,3 +108,13 @@ esac
 [ ! -e /usr/lib/droiduin ] && [ ! -e /usr/local/lib/droiduin ] || { result "FAIL: files left after removal"; exit 1; }
 as_user removed
 result "removed; ~/.droiduin kept"
+# Purge removes the AppArmor profile's compiled cache (stand-ins: a container can't load it).
+case $c in
+    ubuntu | debian | upgrade)
+        mkdir -p /var/cache/apparmor/smoke.0
+        touch /var/cache/apparmor/smoke.0/droiduin /var/cache/apparmor/smoke.0/droiduin-webview
+        dpkg --purge droiduin > /dev/null
+        [ -z "$(ls -A /var/cache/apparmor/smoke.0)" ] || { result "FAIL: AppArmor cache left after purge"; exit 1; }
+        result "purged; AppArmor cache removed"
+        ;;
+esac

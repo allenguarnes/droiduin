@@ -328,6 +328,32 @@ pub(super) fn initial_dp(
     }
 }
 
+/// Room (logical px) a new window leaves on its output for the desktop's panels and its title
+/// bar, as Wayland tells clients no work area: GNOME's top bar (32) or a Plasma panel (44-52)
+/// plus a server-side title bar (30-46).
+const DESKTOP_MARGIN: (u32, u32) = (32, 96);
+
+/// A new window's `size` (logical) scaled down, keeping its shape, to fit `output` (its
+/// logical size) less [`DESKTOP_MARGIN`], but no smaller than `min` on its short side. A size
+/// that fits is kept.
+pub(super) fn fit_output(size: (u32, u32), output: (u32, u32), min: u32) -> (u32, u32) {
+    let room = (
+        output.0.saturating_sub(DESKTOP_MARGIN.0).max(min),
+        output.1.saturating_sub(DESKTOP_MARGIN.1).max(min),
+    );
+    if size.0 <= room.0 && size.1 <= room.1 {
+        return size;
+    }
+    let ratio = Ratio::of(size);
+    let fitted = ratio.inside(room);
+    let short = fitted.0.min(fitted.1);
+    if short >= min {
+        fitted
+    } else {
+        ratio.at_least(min)
+    }
+}
+
 /// A lock in logical units (Wayland surface coordinates), for one density factor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Logical {
@@ -752,6 +778,17 @@ mod tests {
             ..WindowDefaults::default()
         };
         assert_eq!(initial_dp(Lock::Free, tablet, None), (720, 960));
+    }
+
+    #[test]
+    fn opening_size_fits_the_output_keeping_its_shape() {
+        // An 800 px tall screen (a VM) takes a 450x800 window down to 396x704.
+        assert_eq!(fit_output((450, 800), (1280, 800), 220), (396, 704));
+        // Fitting sizes stay; a wide window is bounded by width.
+        assert_eq!(fit_output((450, 800), (1920, 1080), 220), (450, 800));
+        assert_eq!(fit_output((1600, 900), (1280, 1024), 220), (1248, 702));
+        // Never below the minimum short side.
+        assert_eq!(fit_output((450, 800), (300, 300), 220), (220, 391));
     }
 
     fn floating(size: Option<(u32, u32)>) -> Proposal {

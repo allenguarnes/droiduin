@@ -45,7 +45,7 @@ With full logs off, Droiduin prints its warnings and errors and one-time notes s
 | `DROIDUIN_TRANSLATE_STRICT=1` | a method or class the translator can't handle fails the translation, instead of throwing `VerifyError` when used (see [Testing](../CONTRIBUTING.md#testing)) |
 | `VK_LOADER_DRIVERS_SELECT`, `__EGL_VENDOR_LIBRARY_FILENAMES` | droiduin and the Hub set them at start to the drivers of the GPUs present (`crates/gpu-driver`), unless you already steer driver choice (any of these, `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_DIRS`, PRIME offload such as `DRI_PRIME` or `__NV_PRIME_RENDER_OFFLOAD`): then they leave the loaders alone |
 | `DROIDUIN_FRAMESTATS=<file>` | write per-frame render timings to a file |
-| `DROIDUIN_CAPTION=always\|off` | force Droiduin's title bar on or off, over the Hub's title bar setting (`tools/wl-inject` starts apps with `off` unless set, so click coordinates don't include the bar) |
+| `DROIDUIN_CAPTION=always\|off` | force Droiduin's title bar on or off, over the Hub's title bar setting (`tools/wl-inject` starts apps with `off` unless set, so click coordinates don't include the bar); `off` also hides the Hub's own title bar, which it draws where the desktop leaves decorations to apps (GNOME) |
 | `DROIDUIN_CAMERA_PERF=1` | print the camera pipeline's per-stage timings and frame rates every 2 s |
 | `DROIDUIN_NO_USERNS=1` | run apps unsandboxed, as on a system without unprivileged user namespaces |
 | `DROIDUIN_PORTAL_BUS=<address>` | the bus of the desktop portals apps use: file chooser, print and OpenURI (tests run fakes, `crates/dbus-lite/examples/fake_file_chooser` and `fake_open_uri_portal`); headless runs show no chooser and open no links without it |

@@ -74,7 +74,7 @@ check "system density 1 after relaunch" '^D/Density: app=1.0 system=1.0$'
 check "button at density 2" '^D/ViewRoot:         android.widget.Button app:id/button \[440,[0-9]*\]\[840,[0-9]*\]$'
 
 size=$root/prefix/data/data/com.example.interactive/.droiduin_window
-echo "500 700 0" > "$size"
+echo "500 600 0" > "$size"
 cat > "$root/window-steps" <<'EOF2'
 wait-log "^I/Window: First frame on screen" 30000
 click 640 380
@@ -95,12 +95,12 @@ run_window() {
 }
 run_window
 log=$wlog
-check "app_id, title, size, min" '^I/droiduin: window 0: toplevel app_id=droiduin-com.example.interactive title="Droiduin input test" size=500x700 min=200x200 logical$'
+check "app_id, title, size, min" '^I/droiduin: window 0: toplevel app_id=droiduin-com.example.interactive title="Droiduin input test" size=500x600 min=200x200 logical$'
 check "decorations" '^I/droiduin: window 0: decorations client (none drawn)$'
 check "launcher token" '^W/droiduin: no xdg_activation_v1; the launcher.s token is unused$'
-check "size saved" '^I/Window: Saved window size 500x700 dp, maximized$'
-[ "$(cat "$size")" = "500 700 1" ] || { echo "FAIL: size file: $(cat "$size")" >&2; exit 1; }
+check "size saved" '^I/Window: Saved window size 500x600 dp, maximized$'
+[ "$(cat "$size")" = "500 600 1" ] || { echo "FAIL: size file: $(cat "$size")" >&2; exit 1; }
 run_window
-check "size restored" '^I/Window: Restored window size 500x700 dp, maximized$'
-check "opened maximized" '^I/droiduin: window 0: toplevel .* size=500x700 min=200x200 logical maximized$'
+check "size restored" '^I/Window: Restored window size 500x600 dp, maximized$'
+check "opened maximized" '^I/droiduin: window 0: toplevel .* size=500x600 min=200x200 logical maximized$'
 echo "ok: scale (output scale 2 -> density 2, 1280x720 px buffer for a 640x360 window; scale 1 relaunches at density 1; system Resources follow the density; window app_id, live title, min size, size memory)"

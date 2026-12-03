@@ -3,7 +3,8 @@
 #   first     doctor, install the app (which sets the prefix up), run it to its first frame
 #   again     run it again (it maps the AOT cache the first run left)
 #   upgraded  after a package update: run it again (the prefix is set up for the new version)
-#   removed   after the package's removal: the app and its data are still there
+#   removed   after the package's removal: the app and its data are still there, its entry
+#             hidden (TryExec)
 # Each run is under a headless cage with no host desktop, bus or sound.
 set -eu
 step=$1
@@ -55,6 +56,8 @@ case $step in
         in_cage "$res/doctor.txt" droiduin doctor
         grep -E '^  (error|warn) ' "$res/doctor.txt" | sed 's/^/RESULT first: doctor /' || true
         result "doctor: $(tail -n 2 "$res/doctor.txt" | paste -sd ' ')"
+        # Nothing is set up before the first command: doctor says so, without a warning.
+        ! grep -E '^  warn +(Setup|Broker units) ' "$res/doctor.txt" || fail "doctor warns before setup"
         droiduin install "$app" > "$res/install.out" 2>&1 || { cat "$res/install.out"; fail "install"; }
         grep -q "setting up" "$res/install.out" || fail "install did not set the prefix up"
         result "install: $(grep -m1 '^Installed' "$res/install.out")"
@@ -84,6 +87,9 @@ case $step in
         command -v droiduin > /dev/null && fail "droiduin still on PATH"
         [ -f "$HOME/.droiduin/data/app/$PKG/base.apk" ] || fail "the app is gone"
         [ -d "$HOME/.droiduin/data/data/$PKG" ] || fail "the app's data is gone"
+        # Its menu entry stays (for a reinstall), hidden: its TryExec binary is gone.
+        try=$(sed -n 's/^TryExec=//p' "$HOME/.local/share/applications/droiduin-$PKG.desktop")
+        [ -n "$try" ] && [ ! -e "$try" ] || fail "app entry's TryExec: '$try'"
         result "apps and data kept: $(du -sh "$HOME/.droiduin" | cut -f1)"
         ;;
 esac

@@ -88,7 +88,14 @@ Most apps want these. The `.deb` pulls them in where your distribution has them;
 
 **Updating:** install the newer package the same way. Your apps and their data stay; the first app you open or install afterwards moves them to the new version (open apps keep running the old one until you restart them).
 
-**Uninstalling:** remove the package (`sudo apt remove droiduin`, `sudo pacman -R droiduin`; for the tarball, the `README` inside it lists its files). Your apps and their data stay in `~/.droiduin` and their menu entries in `~/.local/share`, so a later install finds them again. To remove everything, uninstall your apps first (`droiduin uninstall <package>`, or in the Hub), then delete `~/.droiduin`.
+**Uninstalling:** remove the package (`sudo apt remove droiduin`, `sudo pacman -R droiduin`; for the tarball, the `README` inside it lists its files). Your apps and their data stay in `~/.droiduin` and their menu entries in `~/.local/share` (hidden from the menu while Droiduin is gone), so a later install finds them again. The broker's systemd user units in `~/.config/systemd/user` stay too, as packages can't remove per-user units; they no longer start from your next login. To remove everything, uninstall your apps first (`droiduin uninstall <package>`, or in the Hub), then delete `~/.droiduin` and the units:
+
+```sh
+systemctl --user disable --now droiduin-system.socket droiduin-boot.service
+rm ~/.config/systemd/user/droiduin-system.socket ~/.config/systemd/user/droiduin-system.service \
+    ~/.config/systemd/user/droiduin-boot.service
+systemctl --user daemon-reload
+```
 
 ## Quick start
 

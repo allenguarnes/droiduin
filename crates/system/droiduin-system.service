@@ -2,6 +2,7 @@
 [Unit]
 Description=Droiduin system broker (Binder between Android apps)
 Requires=droiduin-system.socket
+ConditionPathExists=@BIN@/droiduin-system
 
 [Service]
 ExecStart=@BIN@/droiduin-system

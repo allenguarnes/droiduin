@@ -5,6 +5,7 @@
 Description=Droiduin: BOOT_COMPLETED to Android apps at login
 Requires=droiduin-system.socket
 After=droiduin-system.socket
+ConditionPathExists=@BIN@/droiduin
 
 [Service]
 Type=oneshot

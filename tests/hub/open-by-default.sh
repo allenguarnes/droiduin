@@ -127,7 +127,8 @@ rm "$root/links/down.test.down"
 statement "$root/links/down.test.json" "$fp"
 
 # Coordinates: applinks' page scrolled to its end shows Open by default with its switch at
-# (989,87), other.test's checkbox at (884,233) and Check again at (948,379).
+# (989,14), other.test's checkbox at (884,160) and Check again at (948,306): Storage and
+# data (with its Architecture row) follows it.
 cat > "$root/choose.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait-log "^hub: app page com.example.applinks"
@@ -135,11 +136,11 @@ wait 500
 scroll 700 400 0 20
 wait 500
 screenshot $root/open-by-default.png
-click 884 233
+click 884 160
 wait-log "^hub: com.example.applinks link host other.test = true .taken from ..com.example.oauth...$"
 wait 300
 screenshot $root/open-by-default-chosen.png
-click 948 379
+click 948 306
 wait-log "^hub: droiduin verify-links: done" 30000
 wait 500
 scroll 700 400 0 20
@@ -209,7 +210,7 @@ wait-log "^hub: app page com.example.applinks"
 wait 500
 scroll 700 400 0 20
 wait 500
-click 989 87
+click 989 14
 wait-log "^hub: com.example.applinks open supported links = false"
 wait 300
 screenshot $root/open-by-default-off.png

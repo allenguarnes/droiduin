@@ -9,6 +9,13 @@
 //! set no default for a type, the desktop may open it with any entry that lists it, so an
 //! app doesn't become the opener of files the user already has a program for.
 //!
+//! Every entry names the droiduin binary as its `TryExec`, so desktops hide the entries an
+//! uninstalled Droiduin leaves (they come back with a reinstall). Icons are written before
+//! their entry, and the hicolor directory's mtime is then bumped ([`touch_icon_theme`]), as
+//! `xdg-icon-resource` does: GTK and GNOME Shell rescan a theme without an `icon-theme.cache`
+//! only when that changes, so an app installed into existing size directories would show a
+//! generic icon until the next login.
+//!
 //! Specs: Desktop Entry Specification 1.5 (value escaping, the `Exec` quoting rules, field
 //! codes, additional actions) and the Icon Theme Specification
 //! (`hicolor/<size>x<size>/apps/<name>.png`).
@@ -17,6 +24,7 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::SystemTime,
 };
 
 use crate::Result;
@@ -112,6 +120,7 @@ impl Entry<'_> {
         if !self.handlers.is_empty() {
             out.push_str(" --view %u");
         }
+        try_exec(self.exec, &mut out);
         out.push_str(&format!(
             "\nIcon={id}\nStartupWMClass={id}\nTerminal=false\n",
             id = app_id(self.package)
@@ -155,6 +164,7 @@ pub fn shortcut_entry(
     escape_value(label, &mut out);
     out.push_str("\nExec=");
     exec_value(exec, &mut out);
+    try_exec(exec, &mut out);
     out.push_str(&format!(
         "\nIcon={icon}\nStartupWMClass={}\nTerminal=false\n",
         app_id(package)
@@ -163,6 +173,20 @@ pub fn shortcut_entry(
         out.push_str("NoDisplay=true\n");
     }
     out
+}
+
+/// A `TryExec` line (after an unterminated `Exec` line) for a [`launcher`] command line: its
+/// program, past `env` and its assignments, so desktops hide the entry once that is gone.
+pub(crate) fn try_exec(exec: &[String], out: &mut String) {
+    let mut args = exec.iter();
+    let mut program = args.next();
+    if program.is_some_and(|p| p == "env") {
+        program = args.find(|a| !a.contains('='));
+    }
+    if let Some(program) = program {
+        out.push_str("\nTryExec=");
+        escape_value(program, out);
+    }
 }
 
 /// A `;`-terminated list value, its items escaped (`;` as `\;`). Ends the line.
@@ -322,11 +346,17 @@ pub fn command(exec: &str, uri: &str) -> Option<Vec<String>> {
     Some(args)
 }
 
-/// Writes `text` to the `.desktop` file `path` (write then rename).
+/// Writes `text` to the `.desktop` file `path` (write then rename), in
+/// `<data home>/applications`: the icons it shows are written by then, so the icon theme is
+/// marked changed ([`touch_icon_theme`]) before the entry appears.
 pub fn write_entry(path: &Path, text: &str) -> Result<()> {
-    fs::create_dir_all(path.parent().unwrap())?;
+    let apps = path.parent().unwrap();
+    fs::create_dir_all(apps)?;
     let tmp = path.with_extension("desktop.tmp");
     fs::write(&tmp, text)?;
+    if let Some(data_home) = apps.parent() {
+        touch_icon_theme(data_home);
+    }
     fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -368,9 +398,21 @@ pub fn uninstall(data_home: &Path, package: &str) -> Result<()> {
     Ok(())
 }
 
-/// Runs `update-desktop-database` and `gtk-update-icon-cache` when present; failures are
-/// ignored, as desktops also watch these directories themselves.
+/// Sets the mtime of `<data_home>/icons/hicolor` to now, if it exists, as `xdg-icon-resource`
+/// does: GTK and GNOME Shell (St) reread a theme without an `icon-theme.cache` only when that
+/// changes, and adding or removing a file in its size directories doesn't change it.
+/// Failures are ignored, as for [`refresh`].
+pub fn touch_icon_theme(data_home: &Path) {
+    if let Ok(dir) = fs::File::open(data_home.join("icons/hicolor")) {
+        let _ = dir.set_modified(SystemTime::now());
+    }
+}
+
+/// Marks the icon theme changed ([`touch_icon_theme`]) and runs `update-desktop-database` and
+/// `gtk-update-icon-cache` when present; failures are ignored, as desktops also watch these
+/// directories themselves.
 pub fn refresh(data_home: &Path) {
+    touch_icon_theme(data_home);
     let quiet = |cmd: &mut Command| {
         let _ = cmd
             .stdin(Stdio::null())
@@ -419,6 +461,7 @@ mod tests {
             entry.format(),
             "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Calc\n\
              Exec=/opt/droiduin/bin/droiduin run com.example.calc\n\
+             TryExec=/opt/droiduin/bin/droiduin\n\
              Icon=droiduin-com.example.calc\nStartupWMClass=droiduin-com.example.calc\n\
              Terminal=false\nCategories=Office;\n"
         );
@@ -451,6 +494,8 @@ mod tests {
             text.contains("Exec=env \"DROIDUIN_ROOT=/a b/\\\\$x\" /p/100%%/droiduin\n"),
             "{text}"
         );
+        // The program, past `env`, unquoted: TryExec is a plain string.
+        assert!(text.contains("\nTryExec=/p/100%/droiduin\n"), "{text}");
         assert!(!text.contains("Categories="));
     }
 
@@ -479,7 +524,7 @@ mod tests {
         assert_eq!(
             entry.format(),
             "[Desktop Entry]\nType=Application\nVersion=1.5\nName=A\n\
-             Exec=droiduin run a.b --view %u\n\
+             Exec=droiduin run a.b --view %u\nTryExec=droiduin\n\
              Icon=droiduin-a.b\nStartupWMClass=droiduin-a.b\nTerminal=false\n\
              MimeType=x-scheme-handler/myscheme;text/plain;\nActions=new-20note;\n\
              \n[Desktop Action new-20note]\nName=New; note\n\
@@ -499,7 +544,7 @@ mod tests {
         assert_eq!(
             text,
             "[Desktop Entry]\nType=Application\nVersion=1.5\nName=Pin\n\
-             Exec=droiduin --shortcut \"a b\"\nIcon=droiduin-a.b.shortcut.p\n\
+             Exec=droiduin --shortcut \"a b\"\nTryExec=droiduin\nIcon=droiduin-a.b.shortcut.p\n\
              StartupWMClass=droiduin-a.b\nTerminal=false\nNoDisplay=true\n"
         );
     }
