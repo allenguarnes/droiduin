@@ -57,6 +57,8 @@
 #    render node or when cage can't start): decoded as HARDWARE, its pixels move to the GPU
 #    renderer's texture (the native statistics count it under gpu bitmaps), it draws there, and
 #    copy() reads it back.
+# 4a. The same on a GPU cage whose Vulkan loader finds no device (VK_LOADER_VENDOR_ID_FILTER):
+#    Vulkan is refused without crashing and GL draws.
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -518,6 +520,29 @@ STEPS
     else
         fail "live HARDWARE bitmap" "$live"
     fi
+    # ---- 4a. Vulkan loader present but no GPU that presents: falls back to GL ----
+    # The vendor filter (loader 1.4.3xx and later) hides every device from a created instance,
+    # as a VM's CPU-only lavapipe does; the instance's teardown once crashed with the loader
+    # already unloaded. Older loaders ignore the filter and pick the GPU: skipped then.
+    live=$root/novk.log
+    if [ "${hardware_result#HARDWARE bitmap on}" = "$hardware_result" ]; then
+        novk_result="no-Vulkan fallback skipped (no GPU cage)"
+    elif ! target/debug/wl-inject --renderer gles2 --size 420x900 --log "$live" \
+        --script "$root/steps-hardware" -- env DROIDUIN_ROOT="$root/prefix" \
+        VK_LOADER_VENDOR_ID_FILTER=0xffff target/debug/droiduin run \
+        --framework target/framework -J-Ddroiduin.density=1 -J-Dgl.hardware=1 "$apk"; then
+        fail "no-Vulkan fallback" "$live"
+    elif grep -q '^droiduin: renderer Vulkan on ' "$live"; then
+        novk_result="no-Vulkan fallback skipped (loader ignores VK_LOADER_VENDOR_ID_FILTER)"
+    else
+        grep -q '^droiduin: renderer Vulkan unavailable: no GPU can present to Wayland$' "$live" ||
+            fail "no-Vulkan run: Vulkan not refused" "$live"
+        grep -q '^droiduin: renderer Gl on ' "$live" || fail "no-Vulkan run: no GL fallback" "$live"
+        novk_result="no presentable Vulkan GPU falls back to GL"
+        cat "$live" >> "$log"
+    fi
+else
+    novk_result="no-Vulkan fallback skipped (no render node)"
 fi
 
 if grep -q 'NotImplemented\|^Exception in thread' "$log"; then
@@ -531,4 +556,4 @@ sed -n 's/^I\/Gl: \(texture 1080x1920.*\)$/  debug natives: \1/p' "$texture"
 sed -n 's/^I\/Gl: \(es1 GL10 calls.*\)$/  debug natives: \1/p' "$es1"
 echo "ok: gl (headless canvas + GL readback; snapshot composites surfaces; $es1_result; live subsurfaces in cage: $renderer; canvas" \
     "$canvas; hide + move; hidden window destroys and recreates surfaces; clipped to parent and window; stale layers redrawn; TextureView GL + lockCanvas + transform, headless and live; layers keep erases, opaque" \
-    "window over black: $backdrop; $hardware_result)"
+    "window over black: $backdrop; $hardware_result; $novk_result)"

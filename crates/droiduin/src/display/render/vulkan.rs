@@ -105,9 +105,10 @@ impl Vulkan {
     /// and a device description for the log.
     pub(super) fn new(display: *mut c_void) -> Result<(Vulkan, String), String> {
         let (entry, instance) = create_instance()?;
-        // The instance is destroyed on every error path below.
+        // The instance is destroyed on every error path below, while `entry` still holds the
+        // loader: dropping the last `Entry` unloads it, and the destroy would jump into freed code.
         // SAFETY: `instance` was created above and nothing else uses it yet.
-        unsafe { Self::with_instance(entry, instance, display) }.map_err(|err| {
+        unsafe { Self::with_instance(&entry, instance, display) }.map_err(|err| {
             let (instance, e) = *err;
             // SAFETY: every child object was destroyed before the error was returned.
             unsafe { instance.destroy_instance(None) };
@@ -119,11 +120,11 @@ impl Vulkan {
     /// `instance` comes from `entry` and is unused elsewhere. On error it is handed back with
     /// no children left.
     unsafe fn with_instance(
-        entry: Entry,
+        entry: &Entry,
         instance: Instance,
         display: *mut c_void,
     ) -> Result<(Vulkan, String), Box<(Instance, String)>> {
-        let wayland_fn = khr::wayland_surface::Instance::new(&entry, &instance);
+        let wayland_fn = khr::wayland_surface::Instance::new(entry, &instance);
         let picked = unsafe { pick_device(&instance, &wayland_fn, display) };
         let Some((physical, family, name, driver)) = picked else {
             return Err(Box::new((instance, "no GPU can present to Wayland".into())));
@@ -199,10 +200,11 @@ impl Vulkan {
                 "Skia rejected the Vulkan device".into(),
             )));
         };
-        let surface_fn = khr::surface::Instance::new(&entry, &instance);
+        let surface_fn = khr::surface::Instance::new(entry, &instance);
         let swapchain_fn = khr::swapchain::Device::new(&instance, &device);
         let gpu = Gpu {
-            _entry: entry,
+            // Keeps the loader loaded until `Drop` has destroyed the instance.
+            _entry: entry.clone(),
             instance,
             surface_fn,
             wayland_fn,

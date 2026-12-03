@@ -33,7 +33,7 @@ pub(crate) fn exported(handle: String) {
 }
 
 /// Keeps `handle` as the parent of this process's dialogs; one that can't be a handle (too
-/// long, spaces, control characters) is ignored. Whether it was kept.
+/// long, control characters, not ASCII) is ignored. Whether it was kept.
 pub(crate) fn set(handle: &str) -> bool {
     if !valid(handle) {
         return false;
@@ -53,8 +53,11 @@ pub(crate) fn portal() -> String {
     get().map_or_else(String::new, |h| format!("wayland:{h}"))
 }
 
+/// Printable ASCII, the space included: Mutter's handles are 32 random bytes in `0x20..=0x7e`.
 fn valid(handle: &str) -> bool {
-    !handle.is_empty() && handle.len() <= MAX_LEN && handle.bytes().all(|b| b.is_ascii_graphic())
+    !handle.is_empty()
+        && handle.len() <= MAX_LEN
+        && handle.bytes().all(|b| (b' '..=b'~').contains(&b))
 }
 
 #[cfg(test)]
@@ -62,11 +65,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn handles_are_short_printable_words() {
+    fn handles_are_short_printable_ascii() {
         assert!(valid("2a3b-c4d5_E6"));
+        // A GNOME 46 (Mutter) handle: spaces and backslashes are part of it.
+        assert!(valid(r"Kf \t)~8%S6]r!IX^l}&tye@Lt_C&AE]"));
         assert!(!valid(""));
-        assert!(!valid("two words"));
         assert!(!valid("line\nbreak"));
+        assert!(!valid("tab\there"));
+        assert!(!valid("del\x7f"));
+        assert!(!valid("caf\u{e9}"));
         assert!(!valid(&"x".repeat(MAX_LEN + 1)));
     }
 }
