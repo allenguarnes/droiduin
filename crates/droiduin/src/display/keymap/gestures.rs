@@ -13,7 +13,8 @@
 //! - **Clock.** While a finger plays, a thread wakes the main thread every [`TICK`] (the
 //!   display's wake eventfd, as its reader does), which moves the fingers on
 //!   ([`State::play_gestures`]): a touch point each tick, as a screen reports a moving
-//!   finger each frame. No thread runs otherwise.
+//!   finger each frame. It also takes the joystick's held first move (`stick`). No thread
+//!   runs otherwise.
 //! - **End.** The window losing the keyboard, the editor opening or the mapping going off
 //!   lifts every finger where it is and ends every play (`State::drop_key_fingers`).
 //!
@@ -125,6 +126,12 @@ impl Gestures {
                 on: false,
             },
         }
+    }
+
+    /// Runs the clock, for the joystick's finger's held first move (`stick`): it stops once
+    /// nothing plays or waits.
+    pub(super) fn tick(&mut self) {
+        self.ticker.start();
     }
 
     /// Window `id` is going away: nothing is left to lift its fingers from.
@@ -292,18 +299,26 @@ impl State {
         taken
     }
 
-    /// Moves the playing fingers to where they are now, and stops the clock when none is
-    /// left. The main thread calls it whenever it wakes.
+    /// Moves the playing fingers to where they are now, and the joystick's finger whose first
+    /// move waits, and stops the clock when none is left. The main thread calls it whenever
+    /// it wakes.
     pub(in crate::display) fn play_gestures(&mut self) {
-        let g = &self.keys.gestures;
+        if self.keys.stick.waits() {
+            self.move_stick(self.keys.stick_window);
+        }
+        let waits = self.keys.stick.waits();
+        let g = &mut self.keys.gestures;
         if g.plays.is_empty() && !g.pinch.is_down() {
+            if !waits {
+                g.ticker.stop();
+            }
             return;
         }
         let now = monotonic_ms();
         if now.saturating_sub(g.played_ms) < MIN_GAP_MS {
             return;
         }
-        let area = self.pinch_area(g.pinch_window);
+        let area = self.pinch_area(self.keys.gestures.pinch_window);
         let State { keys, events, .. } = self;
         keys.gestures.played_ms = now;
         keys.gestures.plays.retain_mut(|p| {
@@ -320,7 +335,7 @@ impl State {
             None => p.lift(&mut emit),
         });
         let g = &mut self.keys.gestures;
-        if g.plays.is_empty() && !g.pinch.is_down() {
+        if g.plays.is_empty() && !g.pinch.is_down() && !self.keys.stick.waits() {
             g.ticker.stop();
         }
     }

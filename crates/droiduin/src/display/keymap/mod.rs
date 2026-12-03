@@ -11,6 +11,7 @@
 //!   controller's stick that drives it ([`Display::pad_sticks`]), drags one finger around the
 //!   joystick's center (`stick`). The finger is made here, as touch events on the path real
 //!   touches take; the framework only says when the key comes up ([`Display::key_up`]).
+//!   Its first move waits for the clock (`gestures`), so the app sees it go down alone.
 //! - **Mouse-look.** The layout's toggle key locks the pointer on the window (`capture`) and
 //!   the mouse's relative motion drags a finger from the layout's anchor (`looking`,
 //!   `mouselook`), until the key, Ctrl+Shift+Esc, the window losing the keyboard or the
@@ -191,14 +192,19 @@ impl State {
         }
         let window = self.keys.stick_window;
         let stick = crate::live_settings::key_mapping_with(|l| l.stick).flatten();
+        let now = monotonic_ms();
         let steps = match stick {
             Some(s) => {
                 let (center, radius) = s.place(self.key_px(window));
-                self.keys.stick.sync(center, radius)
+                self.keys.stick.sync(center, radius, now)
             }
             None => self.keys.stick.lift(),
         };
-        self.finger(window, STICK_ID, steps, monotonic_ms());
+        self.finger(window, STICK_ID, steps, now);
+        if self.keys.stick.waits() {
+            // Its held first move goes by the gestures' clock.
+            self.keys.gestures.tick();
+        }
     }
 
     /// The key mapping's own fingers end: the window lost the keyboard (the keys' releases
