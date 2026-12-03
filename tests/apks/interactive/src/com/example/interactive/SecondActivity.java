@@ -13,7 +13,9 @@ import android.widget.LinearLayout;
  * when clicked; with {@code interactive.close=freeze} it does the same and, 1.5 s after the
  * click, stops the whole process (SIGSTOP through the supervisor), as a crash reporter
  * suspends every thread; with {@code interactive.close=stuck}, its onDestroy blocks the main
- * thread for 30 s (a close the app does not finish); another value does nothing on click.
+ * thread for 30 s (a close the app does not finish); with {@code interactive.close=back}, a
+ * click moves the task to the back from a thread of its own, as Unity games quit; another
+ * value does nothing on click.
  * Logs its creation and destruction.
  */
 public class SecondActivity extends Activity {
@@ -29,6 +31,14 @@ public class SecondActivity extends Activity {
             @Override
             public void onClick(View v) {
                 String mode = System.getProperty("interactive.close");
+                if ("back".equals(mode)) {
+                    new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            Log.d("Close", "moved back " + moveTaskToBack(true));
+                        }
+                    }).start();
+                }
                 if ("freeze".equals(mode)) {
                     Log.d("Close", "freezing");
                     new Thread(new Runnable() {
