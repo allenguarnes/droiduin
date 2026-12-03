@@ -23,7 +23,8 @@ import java.util.Map;
  *
  * <p>Events arrive on a native thread through {@link #onEvent}; asset requests are answered
  * there, everything else is posted to the main Looper for the WebView it names. The browser
- * profile is {@code <app data>/app_webview}, as on Android.
+ * profile is {@code <app data>/app_webview} (with {@link WebView#setDataDirectorySuffix}'s
+ * suffix), as on Android; one app process at a time uses it.
  *
  * <p>When the helper exits, its WebViews hear {@code onRenderProcessGone} (as when Android's
  * renderer dies) and, unless the app handles it, reload their page in a new helper, started
@@ -122,6 +123,10 @@ final class WebViewHost {
     private static String sVersion;
     private static Context sApp;
     private static boolean sStarted;
+    /** {@link WebView#setDataDirectorySuffix}'s suffix, null for none. */
+    private static String sSuffix;
+    /** The profile directory was used: the suffix can no longer change. */
+    private static boolean sProfileUsed;
     private static boolean sBridgeServed;
     private static final int RESTART_LIMIT = 3;
     private static final long RESTART_WINDOW_MS = 60_000;
@@ -381,12 +386,35 @@ final class WebViewHost {
         return sStarted && sError == null;
     }
 
-    /** The browser profile's directory. */
+    /**
+     * The browser profile's directory: {@code app_webview}, or {@code app_webview_<suffix>}
+     * after {@link #setSuffix}, as on Android.
+     */
     static synchronized File profileDir() {
         if (sApp == null) {
             attachRunningApp();
         }
-        return sApp != null ? new File(sApp.getDataDir(), "app_webview") : null;
+        if (sApp == null) {
+            return null;
+        }
+        sProfileUsed = true;
+        String name = sSuffix == null ? "app_webview" : "app_webview_" + sSuffix;
+        return new File(sApp.getDataDir(), name);
+    }
+
+    /**
+     * {@link WebView#setDataDirectorySuffix}: each app process that uses WebView at the same
+     * time as another needs its own profile (the helper refuses one that is in use).
+     */
+    static synchronized void setSuffix(String suffix) {
+        if (sProfileUsed) {
+            throw new IllegalStateException(
+                    "Can't set data directory suffix: WebView already initialized");
+        }
+        if (suffix.indexOf(File.separatorChar) >= 0) {
+            throw new IllegalArgumentException("Suffix " + suffix + " contains a path separator");
+        }
+        sSuffix = suffix;
     }
 
     /** Answers {@code file:///android_asset/} and {@code file:///android_res/} requests. */
