@@ -271,29 +271,29 @@ grep -q '^I/droiduin: window 0: M still plays: ignored$' "$root/play.log" || {
     exit 1
 }
 
-# 2. The editor, from the menu (its button at (300,20); Edit key mapping… at (200,685)).
-# Content y is the output's less the 40 px bar. The buttons down the right edge: Done (and
-# Stop) at (372,68), Joystick (and Undo) at (356,106), Swipe at (356,178), Pinch at
-# (356,214), Macro at (356,250). The swipe is drawn from (210,700) to (210,300); its + is
+# 2. The editor, from the Input menu (its button at (322,20); Edit key mapping… at
+# (200,251)). Content y is the output's less the 40 px bar. The toolbar's buttons: Swipe at
+# (175,82), Pinch at (231,82), Macro at (287,82); while recording, Undo at (256,82) and
+# Stop at (318,82). The swipe is drawn from (210,700) to (210,300); its + is
 # at (240,740). The macro: a click at (105,255), a drag from (105,470) to (315,470), a click
 # at (315,255) that Undo takes back.
 cat > "$root/editor.steps" << STEPS
 wait-log "^D/KeyTap: size 420x860$" 30000
 wait 300
-click 300 20
-wait-log "size menu open"
+click 322 20
+wait-log "input menu open"
 wait 300
-click 200 685
+click 200 251
 wait-log "key mapping editor open$"
 wait 300
-click 356 178
+click 175 82
 drag 210 700 210 300
 click 240 740
 key j
-click 356 214
+click 231 82
 key z
 key x
-click 356 250
+click 287 82
 wait 200
 click 105 255
 wait 300
@@ -302,8 +302,8 @@ wait 200
 click 315 255
 wait 200
 screenshot $root/recording.png
-click 356 106
-click 372 68
+click 256 82
+click 318 82
 wait 200
 screenshot $root/editor.png
 key m
@@ -340,20 +340,20 @@ if not (20 <= tap <= 200 and 280 <= wait <= 500 and 280 <= swipe <= 450):
 CHECK
 
 # 3. Hints over the running app (#204060): every kind of control, each checked on a pixel
-# of its own: the tap's disc (E, at (105,147) of the output), the joystick's disc (around
-# (105,685)), the anchor's disc ((315,685)), the swipe's line (up from (315,255)), the
-# pinch's disc ((210,470)) and the macro's square (around (105,362): its corner, where a
-# disc has nothing); and the app untouched beside them.
+# of its own: the tap's chip (E, at (105,147) of the output), the joystick's disc (around
+# (105,685)), the anchor's chip ((315,685)), the swipe's line (up from (315,255)), the
+# pinch's chip ((210,470)) and the macro's square (around (105,362): its corner, where a
+# round chip has nothing); and the app untouched beside them.
 cat > "$root/hints.steps" << STEPS
 wait-log "^D/KeyTap: size 420x860$" 30000
 wait 500
 screenshot $root/hints.png
-expect-pixel 91 158 #1d344b 8
-expect-pixel 60 640 #1e3a55 8
-expect-pixel 315 668 #1d344b 8
-expect-pixel 315 180 #8496a7 24
-expect-pixel 210 452 #1d344b 8
-expect-pixel 87 345 #1d344b 8
+expect-pixel 91 158 #1c3146 8
+expect-pixel 60 640 #1e3953 8
+expect-pixel 315 668 #1c3146 8
+expect-pixel 315 180 #97a3af 24
+expect-pixel 210 452 #1c3146 8
+expect-pixel 88 346 #1c3146 8
 expect-pixel 380 300 #204060 2
 key q
 wait-exit 30000

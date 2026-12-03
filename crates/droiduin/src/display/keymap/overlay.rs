@@ -1,7 +1,7 @@
 //! The key mapping overlay of a window: what its editor or its layout shows (`paint` draws
 //! it), recorded into a picture in the content's px that the render thread draws over each
 //! frame (`Renderer::set_cover`), again whenever the window's size, the editor or the
-//! settings change.
+//! settings change. The editor's toolbar and help take the chrome's colors (night mode).
 
 use settings::{
     MouseLook, PadStick,
@@ -12,36 +12,24 @@ use settings::{
     },
 };
 
-use super::{editor::Mode, paint};
+use super::{editor::Outcome, paint};
 use crate::display::{Display, State, WindowId, metrics::SCALE_DENOM};
-
-/// The editor's line of help.
-fn help(mode: Mode) -> String {
-    match mode {
-        Mode::Editing => "Click to add a key, then press the key or controller button, or \
-                          click it again for the mouse button. Joystick, Mouse look, Swipe, \
-                          Pinch and Macro add those; select one and press its key. Drag to \
-                          move, a ring to resize. Delete removes. Esc saves."
-            .into(),
-        Mode::Swipe => "Drag from where the swipe starts to where it ends, then press its \
-                        key."
-            .into(),
-        Mode::Recording { steps, ms } => format!(
-            "Recording a macro: click to tap, drag to swipe, at the pace it should play. \
-             Undo takes back a step. Stop, then press its key. {steps} of {} steps, {:.1} of \
-             {} s.",
-            Macro::MAX_STEPS,
-            ms as f32 / 1000.0,
-            Macro::MAX_MS / 1000,
-        ),
-    }
-}
 
 impl State {
     /// Window `id`'s overlay is to be recorded again.
     pub(in crate::display) fn keys_stale(&mut self, id: WindowId) {
         if !self.keys.stale.contains(&id) {
             self.keys.stale.push(id);
+        }
+    }
+
+    /// The pointer is on window `id`'s chrome, off its content: its editor's toolbar has no
+    /// button under it.
+    pub(in crate::display) fn keys_unhover(&mut self, id: WindowId) {
+        if let Some((_, editor)) = self.keys.editor.as_mut().filter(|(w, _)| *w == id)
+            && editor.unhover() == Outcome::Changed
+        {
+            self.keys_stale(id);
         }
     }
 
@@ -104,7 +92,7 @@ impl State {
                 next,
             }
         };
-        let macro_ = |m: &Macro, open| paint::Macro {
+        let macro_ = |m: &Macro, open, removable| paint::Macro {
             label: name(m.key),
             steps: m
                 .steps
@@ -118,6 +106,7 @@ impl State {
                 })
                 .collect(),
             open,
+            removable,
         };
         if let Some((_, editor)) = self.keys.editor.as_ref().filter(|(w, _)| *w == id) {
             return Some(paint::Look {
@@ -134,12 +123,11 @@ impl State {
                 pinch: editor
                     .pinch()
                     .map(|(p, next)| pinch(p, next, next.is_some())),
-                macros: editor.macros().map(|(m, open)| macro_(m, open)).collect(),
-                editing: Some(paint::Chrome {
-                    buttons: editor.buttons(),
-                    pressed: editor.pressed(),
-                    help: help(editor.mode()),
-                }),
+                macros: editor
+                    .macros()
+                    .map(|(m, open)| macro_(m, open, open && !editor.is_recording()))
+                    .collect(),
+                editing: Some(editor.chrome(self.theme(None))),
             });
         }
         if !self.takes_keys(id) {
@@ -154,7 +142,11 @@ impl State {
             anchor: layout.look.map(|l| anchor(l, false)),
             swipes: layout.swipes.iter().map(|s| swipe(*s, false)).collect(),
             pinch: layout.pinch.map(|p| pinch(p, None, false)),
-            macros: layout.macros.iter().map(|m| macro_(m, false)).collect(),
+            macros: layout
+                .macros
+                .iter()
+                .map(|m| macro_(m, false, false))
+                .collect(),
             editing: None,
         })
     }

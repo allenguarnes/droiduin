@@ -21,7 +21,7 @@
 # 3b. The Hub's lists and default mode: the app without its own mode opens locked to the
 #    default mode; its menu shows the shown sizes and ratios (custom names too), and Use
 #    default goes back to the default mode.
-# 3c. The menu's Input section: with the app's Touch input on, choosing Mouse makes a click a
+# 3c. The Input menu: with the app's Touch input on, choosing Mouse makes a click a
 #    mouse again at once (no restart), and Touch a finger on the touchscreen; each choice is
 #    stored as the Hub's switch is.
 # 4. The title bar setting: with the Hub's default the bar is drawn here; with "the
@@ -168,10 +168,10 @@ got=$(grep -c '^D/Back: invoked\|^D/Back: finish' "$root/off.log" || true)
 want off '^I/droiduin: window 0: title bar Close$'
 
 # 3. The window: content below the bar, the size menu, window buttons, App info, swipe.
-# The menu opens below its button: Automatic at y=58, rows 32 apart; with the default lists,
-# 16:9 at y=447, Foldable preview at y=488, Mouse at y=557, Touch at y=589, Key mapping at
-# y=621, Show keys while playing at y=653, Edit key mapping at y=685, Rotate at y=726,
-# App info at y=758.
+# The size menu opens below its button: Automatic at y=58, rows 32 apart; with the default
+# lists, 16:9 at y=447, Foldable preview at y=488, Rotate at y=529, App info at y=561. The
+# Input menu opens below its own button, at (322,20): Mouse at y=86, Touch at y=118, Key
+# mapping at y=187, Show keys while playing at y=219, Edit key mapping at y=251.
 cat > "$root/hub.sh" << 'EOF'
 #!/bin/sh
 echo "$@" > "$(dirname "$0")/hub.args"
@@ -200,7 +200,7 @@ expect-pixel 10 100 #$app 8
 click 300 20
 wait-log "size menu open"
 wait 200
-click 200 726
+click 200 529
 wait-log "^D/Size: 420x747 dp"
 click 362 20
 wait-log "title bar Maximize"
@@ -210,7 +210,7 @@ wait 300
 click 300 20
 wait-log "size menu open"
 wait 200
-click 200 758
+click 200 561
 wait-log "^I/HostIntents: Opening hub page app:com.example.interactive"
 wait 500
 hswipe 210 450 -60
@@ -281,27 +281,27 @@ grep -q '^window = ' "$root/presets/prefix/data/system/permissions.toml" && {
     exit 1
 }
 
-# 3c. Input from the menu: the app starts with Touch input on; Mouse, then a click is a mouse
+# 3c. Input from its menu: the app starts with Touch input on; Mouse, then a click is a mouse
 # (SOURCE_MOUSE 0x2002); Touch, then a click is a finger (SOURCE_TOUCHSCREEN 0x1002, tool
 # finger, no buttons).
 cat > "$root/touch.steps" << EOF
 wait-log "^D/Size: 420x860 dp" 30000
 wait 300
-click 300 20
-wait-log "size menu open"
+click 322 20
+wait-log "input menu open"
 wait 300
 screenshot $root/menu-touch.png
-click 200 557
-wait-log "size menu TouchInput.false.$"
+click 200 86
+wait-log "input menu TouchInput.false.$"
 wait 300
 click 210 450
 wait-log "^D/Events: touch action=1 source=0x2002 "
 wait 300
-click 300 20
-wait-log "size menu open"
+click 322 20
+wait-log "input menu open"
 wait 300
-click 200 589
-wait-log "size menu TouchInput.true.$"
+click 200 118
+wait-log "input menu TouchInput.true.$"
 wait 300
 click 210 450
 wait-log "^D/Events: touch action=1 source=0x1002 tool=1 buttons=0$"

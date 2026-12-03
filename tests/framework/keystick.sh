@@ -19,9 +19,8 @@
 # 2. editor: the Joystick button adds the joystick, a drag moves it, a drag of its ring
 #    sizes it, four keys bind its directions and a pushed stick drives it; the Mouse look
 #    button adds mouse-look, a key is its toggle and + raises its sensitivity; a click on
-#    the selected marker binds the mouse button. Escape saves it all, the title bar says
-#    Keys, Rotate does nothing while the layout locks the window, and the saved joystick
-#    works.
+#    the selected marker binds the mouse button. Escape saves it all, the size menu's
+#    Rotate does nothing while the layout locks the window, and the saved joystick works.
 # In a headless KWin (cage has no pointer constraints; skipped without kwin_wayland), driven
 # by tools/wl-inject's kwin-input:
 # 3. look: the toggle key locks the pointer; relative motion drags a finger from the anchor
@@ -225,21 +224,22 @@ grep '^D/KeyTap: touch \(DOWN\|MOVE\|UP\) index=0 .*id=0 tool=1 [0-9,]*\] t=' "$
         { down = "" }
         END { if (n != 3) { print "FAIL: stick: " n " first MOVEs timed, wanted 3" > "/dev/stderr"; bad = 1 }; exit bad }'
 
-# 2. The editor, from the menu (its button at (300,20); Edit key mapping… at (200,685),
-# Rotate at (200,726)). Content y is the output's less the 40 px bar: the Joystick button
-# is at (356,106) and Mouse look at (356,142); the new joystick is at (105,685) with a ring
-# 50 px out, and mouse-look's anchor at (294,427) with its + at (324,467).
+# 2. The editor, from the Input menu (its button at (322,20); Edit key mapping… at
+# (200,251)); Rotate is in the size menu (its button at (280,20)) at (200,529). Content y is
+# the output's less the 40 px bar: the toolbar's Joystick button is at (63,82) and Look at
+# (119,82); the new joystick is at (105,685) with a ring 50 px out, and mouse-look's anchor
+# at (294,427) with its + at (324,467).
 cat > "$root/editor.steps" << STEPS
 wait-log "^D/KeyTap: size 420x860$" 30000
 wait-log "^I/droiduin: game controller 1: "
 wait 300
-click 300 20
-wait-log "size menu open"
+click 322 20
+wait-log "input menu open"
 wait 300
-click 200 685
+click 200 251
 wait-log "key mapping editor open$"
 wait 300
-click 356 106
+click 63 82
 drag 105 685 210 470
 drag 260 470 315 470
 key Up
@@ -249,7 +249,7 @@ key Right
 click 210 470
 $pad $ABS_RX 32767
 $pad $ABS_RX 0
-click 356 142
+click 119 82
 key l
 click 294 427
 click 324 467
@@ -261,11 +261,11 @@ key Escape
 wait-log "key mapping saved: 21:43 MOUSE_LEFT@0.25,0.2442 STICK:DPAD_UP,DPAD_LEFT,DPAD_DOWN,DPAD_RIGHT,PAD_RIGHT@0.5,0.5,0.25 LOOK:L,1.1@0.7,0.45,0.25$"
 wait-log "^I/droiduin: window 0: lock Ratio.Ratio . w: 21, h: 43 .. .key mapping.$"
 wait 300
-click 300 20
+click 280 20
 wait-log "size menu open"
 wait 300
 screenshot $root/menu.png
-click 200 726
+click 200 529
 wait 300
 hold Up 300
 wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,325. t=[0-9]+$"

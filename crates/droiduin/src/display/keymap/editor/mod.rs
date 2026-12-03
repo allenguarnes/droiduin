@@ -1,6 +1,7 @@
 //! The key mapping editor's state: the layout being edited, which of its controls is
 //! selected or dragged, and what each click and key does to them. Positions are logical
-//! units of the window's content area; `paint` draws the same geometry.
+//! units of the window's content area (`geometry`); `paint` draws the controls by the same
+//! geometry, and `chrome` the editor's own toolbar and its line of help.
 //!
 //! - A click on empty space adds a marker and selects it; the next key (or game controller
 //!   button) binds it. A click on the selected marker binds the mouse button clicked instead
@@ -29,11 +30,14 @@
 //! - Delete or Backspace, or the selected control's remove badge, removes it.
 //! - Escape or the Done button ends the editing. Markers, swipes and macros never bound
 //!   are not kept, nor is a pinch nothing drives.
+//! - The toolbar's buttons light up under the pointer, and a click on the toolbar between
+//!   them does nothing.
 //!
 //! A trigger does one thing: bound again, it leaves what it did (its marker goes; a swipe
 //! or a macro stays, without a trigger). Escape, Delete and Backspace are the editor's
 //! own, so they can't be bound.
 
+mod chrome;
 mod geometry;
 mod record;
 #[cfg(test)]
@@ -47,9 +51,9 @@ use settings::{
     },
 };
 
+pub(super) use chrome::{Chrome, draw as draw_chrome};
 pub(super) use geometry::{
-    END, MARGIN, MARKER, REMOVE, REMOVE_AT, SPEED, SPEED_AT, UNPAD, UNPAD_AT, WHEEL, WHEEL_AT,
-    button_rect,
+    END, MARKER, REMOVE, REMOVE_AT, SPEED, SPEED_AT, UNPAD, UNPAD_AT, WHEEL, WHEEL_AT,
 };
 use geometry::{Part, far, fractions};
 use record::Recorder;
@@ -120,19 +124,6 @@ enum Drag {
     End(usize),
 }
 
-/// What the editor is in the middle of, for its help line.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Mode {
-    Editing,
-    /// The next drag draws a swipe.
-    Swipe,
-    /// Recording a macro of this many steps and ms so far.
-    Recording {
-        steps: usize,
-        ms: u32,
-    },
-}
-
 pub(super) struct Editor {
     /// The markers; key 0 until bound.
     taps: Vec<KeyTap>,
@@ -149,6 +140,8 @@ pub(super) struct Editor {
     /// was a click.
     click: Option<(f32, f32)>,
     pressed: Option<Control>,
+    /// The toolbar button under the pointer.
+    hover: Option<Control>,
     /// The Swipe button armed a swipe: the next press starts it.
     arming: bool,
     /// The swipe a press just started, and where: released without a move, it gets its
@@ -187,6 +180,7 @@ impl Editor {
             drag: None,
             click: None,
             pressed: None,
+            hover: None,
             arming: false,
             placing: None,
             recording: None,
@@ -243,34 +237,18 @@ impl Editor {
         })
     }
 
-    /// The button held down.
-    pub(super) fn pressed(&self) -> Option<Control> {
-        self.pressed
-    }
-
-    pub(super) fn mode(&self) -> Mode {
-        match &self.recording {
-            Some((i, _)) => Mode::Recording {
-                steps: self.macros[*i].steps.len(),
-                ms: self.macros[*i].ms(),
-            },
-            None if self.arming => Mode::Swipe,
-            None => Mode::Editing,
-        }
-    }
-
-    /// The buttons along the content's right edge now, with their labels.
-    pub(super) fn buttons(&self) -> &'static [(Control, &'static str)] {
+    /// The toolbar's buttons now, left to right, with their labels.
+    fn buttons(&self) -> &'static [(Control, &'static str)] {
         if self.recording.is_some() {
-            &[(Control::Stop, "Stop"), (Control::Undo, "Undo")]
+            &[(Control::Undo, "Undo"), (Control::Stop, "Stop")]
         } else {
             &[
-                (Control::Done, "Done"),
                 (Control::AddStick, "Joystick"),
-                (Control::AddLook, "Mouse look"),
+                (Control::AddLook, "Look"),
                 (Control::AddSwipe, "Swipe"),
                 (Control::AddPinch, "Pinch"),
                 (Control::AddMacro, "Macro"),
+                (Control::Done, "Done"),
             ]
         }
     }
@@ -290,6 +268,24 @@ impl Editor {
             .macros
             .extend(self.macros.iter().filter(bound).cloned());
         layout
+    }
+
+    /// The pointer left the content: no toolbar button is under it.
+    pub(super) fn unhover(&mut self) -> Outcome {
+        if self.hover.take().is_some() {
+            Outcome::Changed
+        } else {
+            Outcome::Nothing
+        }
+    }
+
+    /// Whether a macro is being recorded.
+    pub(super) fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    fn on_toolbar_button(&self, control: Control) -> bool {
+        self.buttons().iter().any(|(c, _)| *c == control)
     }
 
     fn select(&mut self, item: Item) {
@@ -344,6 +340,8 @@ impl Editor {
                 self.select(item);
                 self.drag = Some(Drag::Move(item, (at.0 - cx, at.1 - cy)));
             }
+            // The toolbar is not the game: no key goes under it by a click on it.
+            None if self.on_toolbar(at, size) => return Outcome::Nothing,
             None => {
                 let (x, y) = fractions(at, size);
                 self.taps.push(KeyTap { key: 0, x, y });
@@ -357,7 +355,16 @@ impl Editor {
     /// ring or far end does.
     pub(super) fn motion(&mut self, at: (f32, f32), size: (f32, f32)) -> Outcome {
         let Some(drag) = self.drag else {
-            return Outcome::Nothing;
+            // Nothing held: the toolbar button under the pointer lights up.
+            let hover = self
+                .control_at(at, size)
+                .filter(|c| self.on_toolbar_button(*c));
+            let changed = std::mem::replace(&mut self.hover, hover) != hover;
+            return if changed {
+                Outcome::Changed
+            } else {
+                Outcome::Nothing
+            };
         };
         if size.0 <= 0.0 || size.1 <= 0.0 {
             return Outcome::Nothing;

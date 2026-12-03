@@ -1,5 +1,5 @@
 //! Droiduin's own title bar on app toplevels (client-side decorations), in the spirit of
-//! ChromeOS's caption for Android apps: `[←] Title …… [size ▾] [–] [□] [×]`.
+//! ChromeOS's caption for Android apps: `[←] Title …… [size ▾] [input] [–] [□] [×]`.
 //!
 //! A toplevel asks for client-side decorations through `zxdg_decoration_manager_v1` when the
 //! Hub's title bar setting is Droiduin's (the default) or Droiduin's always, else for the
@@ -19,13 +19,14 @@
 //!
 //! The bar handles its own input here, never reaching the app: Back (sent to the framework as
 //! [`Event::Back`]), the title (drag moves the window, a double click maximizes, a right click
-//! opens the compositor's window menu), the size menu (`menu`), and minimize, maximize and
+//! opens the compositor's window menu), the size menu and the Input menu (`menu`; the Input
+//! button is lit while the app's key mapping is on), and minimize, maximize and
 //! close (xdg_toplevel requests; close is the compositor's close). Around a floating window,
 //! the shadow's inner band resizes it with the matching cursor. Keyboard focus never goes to
 //! the bar.
 //!
 //! A window of fixed size (a dialog that is its task's root, `crop`) gets a compact bar: no
-//! size menu, no maximize button, no resize band, and a double click doesn't maximize it, as
+//! size or Input menu, no maximize button, no resize band, and a double click doesn't maximize it, as
 //! a desktop dialog's title bar.
 //!
 //! Spec: xdg-shell (`move`, `resize`, `show_window_menu`, `set_minimized`, `set_maximized`,
@@ -61,6 +62,8 @@ const CORNER: f64 = 22.0;
 /// Slot widths: buttons are 36 wide, the bar keeps 4 px at each end.
 const SLOT: f32 = 36.0;
 const END: f32 = 4.0;
+/// The Input menu's button is this wide.
+const INPUT: f32 = 28.0;
 /// Two presses on the title this close (ms, px) are a double click.
 const DOUBLE_CLICK_MS: u32 = 400;
 const DOUBLE_CLICK_SLOP: f64 = 6.0;
@@ -76,6 +79,8 @@ pub(in crate::display) enum Part {
     /// The title and the rest of the bar: drag, double click, window menu.
     Title,
     Size,
+    /// The Input menu's button.
+    Input,
     Minimize,
     Maximize,
     Close,
@@ -89,13 +94,15 @@ pub(in crate::display) struct BarLayout {
     pub size: (f32, f32),
     /// The size menu's label width; 0: only its chevron fits.
     pub label_w: f32,
+    /// The Input menu's button, right of the size menu's (empty without a size menu).
+    pub input: (f32, f32),
     pub min: Option<(f32, f32)>,
     pub max: Option<(f32, f32)>,
     pub close: (f32, f32),
 }
 
 impl BarLayout {
-    /// The bar of a window `width` wide whose size menu label is `label_w` wide (no size
+    /// The bar of a window `width` wide whose size menu label is `label_w` wide (neither
     /// menu unless `size`), with minimize and maximize buttons when the compositor supports
     /// them.
     pub(super) fn new(width: f32, label_w: f32, size: bool, min: bool, max: bool) -> BarLayout {
@@ -117,14 +124,16 @@ impl BarLayout {
                 title: (title_x, (right - 8.0).max(title_x)),
                 size: (right, right),
                 label_w: 0.0,
+                input: (right, right),
                 min,
                 max,
                 close,
             };
         }
+        let input = (right - 8.0 - INPUT, right - 8.0);
         let with_label = |label_w: f32| {
             let pill = if label_w > 0.0 { label_w + 36.0 } else { 28.0 };
-            (right - 8.0 - pill, right - 8.0)
+            (input.0 - 4.0 - pill, input.0 - 4.0)
         };
         let mut label_w = label_w;
         let mut size = with_label(label_w);
@@ -137,6 +146,7 @@ impl BarLayout {
             title: (title_x, (size.0 - 12.0).max(title_x)),
             size,
             label_w,
+            input,
             min,
             max,
             close,
@@ -150,6 +160,8 @@ impl BarLayout {
             Part::Back
         } else if within(self.size) {
             Part::Size
+        } else if within(self.input) {
+            Part::Input
         } else if self.min.is_some_and(within) {
             Part::Minimize
         } else if self.max.is_some_and(within) {
@@ -193,6 +205,8 @@ pub(super) struct Decor {
     /// What the size menu shows as the current mode, and its width.
     label: String,
     label_w: f32,
+    /// The menu that closed last (`menu`).
+    menu_closed: Option<menu::Kind>,
     hover: Option<Part>,
     pressed: Option<Part>,
     /// A title press not yet turned into a move: its position.
@@ -216,6 +230,7 @@ impl Decor {
             color: None,
             label: String::new(),
             label_w: 0.0,
+            menu_closed: None,
             hover: None,
             pressed: None,
             drag: None,
@@ -378,13 +393,13 @@ fn choose(env: Option<bool>, setting: settings::TitleBar) -> Option<bool> {
     }
 }
 
-/// What the title bar's size button says of a window sized by `policy`: "Keys" while its key
-/// mapping locks it to the layout's ratio (whatever its size mode, which then neither shows
-/// nor turns), "Foldable" in the Foldable preview, else its size mode, turned a quarter when
-/// `rotated`.
+/// What the title bar's size button says of a window sized by `policy`: "Locked" while its
+/// key mapping locks it to the layout's ratio (whatever its size mode, which then neither
+/// shows nor turns; the Input button beside it is lit then), "Foldable" in the Foldable
+/// preview, else its size mode, turned a quarter when `rotated`.
 pub(super) fn size_label(policy: &super::Policy, fold: bool, rotated: bool) -> String {
     if policy.keys.is_some() {
-        "Keys".into()
+        "Locked".into()
     } else if fold {
         "Foldable".into()
     } else {
@@ -536,6 +551,12 @@ impl State {
             title: d.title.clone(),
             layout: d.layout(gw),
             size_label: d.label.clone(),
+            keys_on: w.policy.keys.is_some(),
+            menu_open: self
+                .menu
+                .as_ref()
+                .filter(|m| m.parent == id)
+                .map(menu::Menu::kind),
             hover: d.hover,
             pressed: d.pressed,
             maximized: d.maximized || !w.floating,
@@ -619,6 +640,7 @@ impl State {
                 if !self.chrome_grab {
                     self.set_chrome_cursor(conn, Some(cursor));
                     self.set_hover(id, part);
+                    self.keys_unhover(id);
                 }
                 let drag = self.win(id).and_then(|w| w.decor.as_ref()?.drag);
                 if let Some((x0, y0)) = drag
@@ -643,9 +665,7 @@ impl State {
                 self.input_serial = serial;
                 match (button, hit) {
                     (BTN_LEFT, Hit::Edge(edge)) => self.start_resize(id, serial, edge),
-                    (BTN_LEFT, Hit::Part(Part::Size)) => {
-                        self.pending.push((id, super::Pending::Menu));
-                    }
+                    (BTN_LEFT, Hit::Part(p @ (Part::Size | Part::Input))) => self.ask_menu(id, p),
                     (BTN_LEFT, Hit::Part(p)) => {
                         self.chrome_grab = true;
                         let double = p == Part::Title && self.double_click(id, e.position, time);
@@ -706,11 +726,20 @@ impl State {
                     w.move_(&seat, serial);
                 }
             }
-            Hit::Part(Part::Size) => self.pending.push((id, super::Pending::Menu)),
+            Hit::Part(p @ (Part::Size | Part::Input)) => self.ask_menu(id, p),
             Hit::Part(p) => self.activate_part(id, p),
             Hit::Edge(edge) => self.start_resize(id, serial, edge),
             _ => {}
         }
+    }
+
+    /// A press on the bar's menu button `part` of window `id`: its menu opens, or closes.
+    fn ask_menu(&mut self, id: WindowId, part: Part) {
+        let kind = match part {
+            Part::Input => menu::Kind::Input,
+            _ => menu::Kind::Size,
+        };
+        self.pending.push((id, super::Pending::Menu(kind)));
     }
 
     /// Starts the compositor's interactive resize of window `id` from `edge`.
@@ -735,7 +764,7 @@ impl State {
     }
 
     fn activate_part(&mut self, id: WindowId, part: Part) {
-        if !matches!(part, Part::Title | Part::Size) && crate::run::verbose() {
+        if !matches!(part, Part::Title | Part::Size | Part::Input) && crate::run::verbose() {
             eprintln!("I/droiduin: window {id}: title bar {part:?}");
         }
         match part {
@@ -747,7 +776,7 @@ impl State {
                 }
             }
             Part::Maximize => self.toggle_maximized(id),
-            Part::Title | Part::Size => {}
+            Part::Title | Part::Size | Part::Input => {}
         }
     }
 
@@ -782,7 +811,7 @@ impl Display {
         for (id, pending) in std::mem::take(&mut self.state.pending) {
             match pending {
                 super::Pending::Hide => self.hide(id),
-                super::Pending::Menu => self.toggle_menu(id),
+                super::Pending::Menu(kind) => self.toggle_menu(id, kind),
                 super::Pending::CloseMenu => self.close_menu(id),
                 super::Pending::Action(action) => self.menu_action(id, action),
                 super::Pending::KeysDone => self.finish_key_editing(id),
@@ -836,24 +865,28 @@ mod tests {
         assert_eq!(l.close, (380.0, 416.0));
         assert_eq!(l.max, Some((344.0, 380.0)));
         assert_eq!(l.min, Some((308.0, 344.0)));
-        assert_eq!(l.size, (204.0, 300.0));
-        assert_eq!(l.title, (48.0, 192.0));
+        assert_eq!(l.input, (272.0, 300.0));
+        assert_eq!(l.size, (172.0, 268.0));
+        assert_eq!(l.title, (48.0, 160.0));
         assert_eq!(l.hit(10.0), Part::Back);
         assert_eq!(l.hit(100.0), Part::Title);
         assert_eq!(l.hit(250.0), Part::Size);
+        assert_eq!(l.hit(280.0), Part::Input);
         assert_eq!(l.hit(320.0), Part::Minimize);
         assert_eq!(l.hit(400.0), Part::Close);
         // Narrow: the size menu keeps only its chevron; no minimize without the capability.
-        let l = BarLayout::new(220.0, 60.0, true, false, true);
+        let l = BarLayout::new(250.0, 60.0, true, false, true);
         assert_eq!(l.label_w, 0.0);
         assert_eq!(l.min, None);
         assert_eq!(l.size.1 - l.size.0, 28.0);
+        assert_eq!(l.input.1 - l.input.0, 28.0);
     }
 
     #[test]
     fn a_fixed_size_bar_has_no_size_menu() {
         let l = BarLayout::new(353.0, 60.0, false, true, false);
         assert_eq!((l.size.1 - l.size.0, l.label_w, l.max), (0.0, 0.0, None));
+        assert_eq!(l.input.1 - l.input.0, 0.0);
         assert_eq!(l.min, Some((277.0, 313.0)));
         assert_eq!(l.title, (48.0, 269.0));
         assert_eq!(l.hit(260.0), Part::Title);

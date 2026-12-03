@@ -11,7 +11,7 @@
 #    0 and 1); a held key makes one finger however long it repeats; a bound game controller
 #    button is a finger too; no bound key ever reaches onKeyDown, an unbound one does, and
 #    the mouse still clicks as a mouse.
-# 2. editor: "Edit key mapping…" in the title bar's menu opens the editor over the app,
+# 2. editor: "Edit key mapping…" in the title bar's Input menu opens the editor over the app,
 #    which gets no input meanwhile: clicks add markers, keys bind them, a drag moves one,
 #    Delete removes the selected one, and Escape saves the layout with the content's ratio and
 #    turns Key mapping on (stored in permissions.toml; the window is locked to the ratio). The
@@ -162,16 +162,17 @@ grep -q '^I/droiduin: window 0: size mode .*, lock Ratio(Ratio { w: 21, h: 43 })
     exit 1
 }
 
-# 2. The editor, from the menu (its button at (300,20); Edit key mapping… at (200,685), Show
-# keys while playing at (200,653)). Content y is the output's less the 40 px bar.
+# 2. The editor, from the Input menu (its button at (322,20); Edit key mapping… at (200,251),
+# Show keys while playing at (200,219)). Content y is the output's less the 40 px bar; the
+# pixel checked in the editor is on its toolbar's Done button.
 cat > "$root/editor.steps" << STEPS
 wait-log "^D/KeyTap: size 420x860$" 30000
 wait 300
-click 300 20
-wait-log "size menu open"
+click 322 20
+wait-log "input menu open"
 wait 300
 screenshot $root/menu.png
-click 200 685
+click 200 251
 wait-log "key mapping editor open$"
 wait 300
 click 105 470
@@ -185,7 +186,7 @@ key Delete
 drag 105 470 210 240
 wait 300
 screenshot $root/editor.png
-expect-pixel 342 56 #ffffff 8
+expect-pixel 330 80 #0a0a0a 8
 key Escape
 wait-log "key mapping saved: 21:43 A@0.5,0.2326 S@0.75,0.6977$"
 wait-log "^I/droiduin: window 0: lock Ratio.Ratio . w: 21, h: 43 .. .key mapping.$"
@@ -194,14 +195,14 @@ key a
 wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,200.$"
 key s
 wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 315,600.$"
-click 300 20
-wait-log "size menu open"
+click 322 20
+wait-log "input menu open"
 wait 300
-click 200 653
-wait-log "size menu KeyHints.true.$"
+click 200 219
+wait-log "input menu KeyHints.true.$"
 wait 500
 screenshot $root/hints.png
-expect-pixel 196 250 #1e354c 8
+expect-pixel 196 250 #1c3146 8
 expect-pixel 100 700 #204060 2
 key q
 wait-exit 30000
@@ -219,7 +220,7 @@ stored editor 'key_mapping = "true"'
 stored editor 'key_hints = "true"'
 stored editor 'key_layout = "21:43 A@0.5,0.2326 S@0.75,0.6977"'
 
-# 3. The ratio lock: on at launch, off from the menu (Key mapping at (200,621)), on again
+# 3. The ratio lock: on at launch, off from the Input menu (Key mapping at (200,187)), on again
 # from outside as the Hub writes it.
 on="$app\nkey_mapping = \"true\"\nkey_layout = \"1:1 A@0.5,0.5\"\n"
 cat > "$root/hub.sh" << HUB
@@ -231,11 +232,11 @@ wait-log "^D/KeyTap: size 420x420$" 30000
 wait 300
 key a
 wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,210.$"
-click 300 20
-wait-log "size menu open"
+click 322 20
+wait-log "input menu open"
 wait 300
-click 200 621
-wait-log "size menu KeyMapping.false.$"
+click 200 187
+wait-log "input menu KeyMapping.false.$"
 wait-log "^D/KeyTap: size 420x860$"
 wait 300
 key a

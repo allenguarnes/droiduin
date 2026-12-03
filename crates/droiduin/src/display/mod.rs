@@ -51,7 +51,7 @@
 //!
 //! Desktop identity: a toplevel's `app_id` is the app's desktop file id (`desktop::app_id`),
 //! so the compositor groups its windows under the launcher entry and icon.
-//! Toplevels draw Droiduin's own title bar (`caption`: Back, title, size menu, window
+//! Toplevels draw Droiduin's own title bar (`caption`: Back, title, size and Input menus, window
 //! buttons) where the compositor lets clients decorate, or, with the Hub's "the desktop's
 //! title bar", request server-side decorations (`zxdg_decoration_manager_v1`, `toplevel`)
 //! and draw none. Focus requests go through xdg-activation (`activation`); output modes for
@@ -232,7 +232,7 @@ struct State {
     /// Windows whose chrome changed (`caption`), and bar clicks for `Display` to act on.
     redecorate: Vec<WindowId>,
     pending: Vec<(WindowId, Pending)>,
-    /// The open size menu, and when the last one closed.
+    /// The open title bar menu (size or Input), and when the last one closed.
     menu: Option<caption::menu::Menu>,
     menu_closed: Option<std::time::Instant>,
     /// Key mapping: its editor and overlays (`keymap`).
@@ -255,9 +255,9 @@ struct State {
 enum Pending {
     /// Unmap the toplevel at once: the user closed it ([`Display::hide`]).
     Hide,
-    /// Open (or close) the size menu of the toplevel.
-    Menu,
-    /// Close the size menu, this popup.
+    /// Open (or close) this title bar menu of the toplevel.
+    Menu(caption::menu::Kind),
+    /// Close the title bar menu, this popup.
     CloseMenu,
     Action(caption::menu::Action),
     /// The key mapping editor of the toplevel finished ([`Display::finish_key_editing`]).
@@ -907,7 +907,7 @@ impl Display {
     pub fn next_event(&mut self) -> Option<Event> {
         loop {
             let e = self.state.events.pop_front()?;
-            // The size menu is the display's own: the framework never hears of it.
+            // The title bar menus are the display's own: the framework never hears of them.
             if !e.window().is_some_and(|w| self.state.is_menu(w)) {
                 return Some(e);
             }
@@ -1049,7 +1049,7 @@ impl Display {
     /// until the app destroys it; should the app not answer the close, the "not responding"
     /// prompt comes up in a window of its own (`hang`).
     fn hide(&mut self, id: WindowId) {
-        // Its size menu, a popup of it, goes with it.
+        // Its open title bar menu, a popup of it, goes with it.
         if let Some(popup) = self
             .state
             .menu
