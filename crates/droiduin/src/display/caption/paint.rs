@@ -1,5 +1,5 @@
-//! Drawing Droiduin's window chrome with Skia: the caption bar with its shadow and the size
-//! menu, as vector shapes and shaped text at the surface's scale, so they stay crisp at any
+//! Drawing Droiduin's window chrome with Skia: the caption bar with its shadow and its
+//! menus, as vector shapes and shaped text at the surface's scale, so they stay crisp at any
 //! scale. The render thread rasterizes a [`Look`] once per change, into images of the parts
 //! of the surface outside the content ([`rasterize`]), and blits them over each frame
 //! (`render`); the main thread only measures text here, for hit-testing the
@@ -48,7 +48,9 @@ pub(in crate::display) struct Theme {
 }
 
 /// gpui-component's danger red (red-500), Close's hover.
-pub(super) const DANGER: u32 = 0xff_ef_44_44;
+pub(in crate::display) const DANGER: u32 = 0xff_ef_44_44;
+/// gpui-component's blue-500: what is on or selected.
+pub(in crate::display) const BLUE: u32 = 0xff_3b_82_f6;
 
 impl Theme {
     /// The chrome for night mode `dark`, the bar in the app's `color` (opaque ARGB) when it
@@ -142,12 +144,16 @@ pub(in crate::display) struct CaptionLook {
     pub title: String,
     pub layout: BarLayout,
     pub size_label: String,
+    /// The app's key mapping is on: the Input button is lit.
+    pub keys_on: bool,
+    /// The bar's menu that is open: its button shows held.
+    pub menu_open: Option<menu::Kind>,
     pub hover: Option<Part>,
     pub pressed: Option<Part>,
     pub maximized: bool,
 }
 
-/// The size menu, its content at `content` (x, y, width, height) in a surface with room for
+/// One of the bar's menus, its content at `content` (x, y, width, height) in a surface with room for
 /// its shadow around it.
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::display) struct MenuLook {
@@ -381,8 +387,13 @@ fn caption(canvas: &Canvas, c: &CaptionLook, pen: &Pen) {
     canvas.translate((gx, gy));
     let fg = if c.active { t.fg } else { t.muted };
     let l = &c.layout;
+    let open = |part: Part| match c.menu_open {
+        Some(menu::Kind::Size) => part == Part::Size,
+        Some(menu::Kind::Input) => part == Part::Input,
+        None => false,
+    };
     let state = |part: Part| {
-        if c.pressed == Some(part) {
+        if c.pressed == Some(part) || open(part) {
             Some(0x29)
         } else if c.hover == Some(part) && c.pressed.is_none() {
             Some(0x17)
@@ -418,6 +429,25 @@ fn caption(canvas: &Canvas, c: &CaptionLook, pen: &Pen) {
             chevron_x = sx1 - 14.0;
         }
         chevron(canvas, (chevron_x, c.bar / 2.0), fg, pen);
+    }
+    // Input menu: a pill with a keyboard, lit (a stronger pill and a blue dot) while the
+    // app's key mapping is on.
+    let (ix0, ix1) = l.input;
+    if ix1 > ix0 {
+        let pill = Rect::from_xywh(ix0, (c.bar - 28.0) / 2.0, ix1 - ix0, 28.0);
+        let rest = match (c.keys_on, t.app_color) {
+            (true, _) => 0x24,
+            (false, true) => 0x14,
+            (false, false) => 0x0d,
+        };
+        let alpha = state(Part::Input).unwrap_or(rest);
+        canvas.draw_round_rect(pill, 8.0, 8.0, &fill(with_alpha(t.fg, alpha)));
+        keyboard(canvas, (pill.center_x(), c.bar / 2.0), fg, pen);
+        if c.keys_on {
+            let dot = (pill.right - 5.5, pill.top + 5.5);
+            canvas.draw_circle(dot, 4.5, &fill(t.bar));
+            canvas.draw_circle(dot, 3.0, &fill(BLUE));
+        }
     }
     // Window buttons.
     if let Some(r) = l.min {
@@ -514,6 +544,24 @@ fn chevron(canvas: &Canvas, (cx, cy): (f32, f32), color: u32, pen: &Pen) {
         .line_to((cx, cy + 2.0))
         .line_to((cx + 4.0, cy - 2.0));
     canvas.draw_path(&path.detach(), &pen.stroke(color));
+}
+
+/// A keyboard, 16 px wide, centered: three keys above a space bar.
+fn keyboard(canvas: &Canvas, (cx, cy): (f32, f32), color: u32, pen: &Pen) {
+    let (l, t) = (pen.snap(cx - 8.0), pen.snap(cy - 5.5));
+    canvas.draw_round_rect(
+        Rect::from_xywh(l, t, 16.0, 11.0),
+        2.5,
+        2.5,
+        &pen.stroke(color),
+    );
+    let (cx, cy) = (l + 8.0, t + 5.5);
+    for dx in [-4.0, 0.0, 4.0] {
+        canvas.draw_circle((cx + dx, cy - 1.75), 0.9, &fill(color));
+    }
+    let mut space = pen.stroke(color);
+    space.set_stroke_width(pen.width.min(1.5));
+    canvas.draw_line((cx - 3.5, cy + 2.0), (cx + 3.5, cy + 2.0), &space);
 }
 
 /// A check mark in a 16 px box at (`x`, `cy`).
@@ -638,11 +686,12 @@ fn soft_edge(canvas: &Canvas, r: Rect, radius: f32, spread: [f32; 4], alpha: u32
     );
 }
 
-fn menu_popup(canvas: &Canvas, m: &MenuLook, pen: &Pen) {
-    let [x, y, w, h] = m.content;
-    let t = m.theme;
-    let shape = RRect::new_rect_xy(Rect::from_xywh(x, y, w, h), MENU_RADIUS, MENU_RADIUS);
-    shadow(canvas, shape, t.dark, pen);
+/// A floating panel in the chrome's look: `rect` rounded by `radius`, in the popover color
+/// with a hairline border and a soft shadow around it. `scale`: buffer px per logical unit.
+pub(in crate::display) fn panel(canvas: &Canvas, rect: Rect, radius: f32, t: &Theme, scale: f32) {
+    let pen = Pen::new(scale);
+    let shape = RRect::new_rect_xy(rect, radius, radius);
+    shadow(canvas, shape, t.dark, &pen);
     canvas.draw_rrect(shape, &fill(t.popover));
     let mut border = Paint::default();
     border.set_anti_alias(true);
@@ -652,6 +701,18 @@ fn menu_popup(canvas: &Canvas, m: &MenuLook, pen: &Pen) {
     let mut inner = shape;
     inner.inset((pen.hairline() / 2.0, pen.hairline() / 2.0));
     canvas.draw_rrect(inner, &border);
+}
+
+fn menu_popup(canvas: &Canvas, m: &MenuLook, pen: &Pen) {
+    let [x, y, w, h] = m.content;
+    let t = m.theme;
+    panel(
+        canvas,
+        Rect::from_xywh(x, y, w, h),
+        MENU_RADIUS,
+        &t,
+        pen.scale,
+    );
     canvas.save();
     canvas.translate((x, y));
     for (i, row) in m.rows.iter().enumerate() {

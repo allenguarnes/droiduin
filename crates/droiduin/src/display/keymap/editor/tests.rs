@@ -1,6 +1,6 @@
 //! The editor's rules, one control at a time.
 
-use super::*;
+use super::{geometry::button_rect, *};
 
 const SIZE: (f32, f32) = (400.0, 800.0);
 const A: i32 = 29;
@@ -15,6 +15,30 @@ fn click(e: &mut Editor, at: (f32, f32)) -> Outcome {
 fn button(e: &mut Editor, control: Control) -> Outcome {
     let [x, y, w, h] = button_rect(control, SIZE.0);
     click(e, (x + w / 2.0, y + h / 2.0))
+}
+
+/// What the editor is in the middle of.
+#[derive(Debug, PartialEq)]
+enum Mode {
+    Editing,
+    /// The next drag draws a swipe.
+    Swipe,
+    /// Recording a macro of this many steps and ms so far.
+    Recording {
+        steps: usize,
+        ms: u32,
+    },
+}
+
+fn mode(e: &Editor) -> Mode {
+    match &e.recording {
+        Some((i, _)) => Mode::Recording {
+            steps: e.macros[*i].steps.len(),
+            ms: e.macros[*i].ms(),
+        },
+        None if e.arming => Mode::Swipe,
+        None => Mode::Editing,
+    }
 }
 
 fn text(e: &Editor) -> String {
@@ -123,7 +147,7 @@ fn escape_and_done_finish() {
     let [x, y, w, h] = button_rect(Control::Done, SIZE.0);
     let on = (x + w / 2.0, y + h / 2.0);
     assert_eq!(e.press(on, SIZE), Outcome::Changed);
-    assert_eq!(e.pressed(), Some(Control::Done));
+    assert_eq!(e.pressed, Some(Control::Done));
     assert_eq!(e.release(on, SIZE, true), Outcome::Done);
     // Done added no marker.
     assert_eq!(e.markers().count(), 0);
@@ -217,7 +241,7 @@ fn the_badge_takes_the_controller_stick_off_the_joystick() {
     // Still selected: another stick can drive it, and without one there is no badge.
     assert_eq!(e.stick().unwrap().1, Some(UP));
     e.press(badge, SIZE);
-    assert_eq!(e.pressed(), None);
+    assert_eq!(e.pressed, None);
     e.release(badge, SIZE, true);
     assert_eq!(e.pad(PadStick::Right), Some(Outcome::Changed));
     assert_eq!(text(&e), "1:2 STICK:W,A,S,D,PAD_RIGHT@0.5,0.5,0.25");
@@ -227,12 +251,12 @@ fn the_badge_takes_the_controller_stick_off_the_joystick() {
 fn a_swipe_is_drawn_bound_timed_and_reshaped() {
     let mut e = Editor::new(None);
     assert_eq!(button(&mut e, Control::AddSwipe), Outcome::Changed);
-    assert_eq!(e.mode(), Mode::Swipe);
+    assert_eq!(mode(&e), Mode::Swipe);
     // The next drag draws it; not bound yet, it is not in the layout.
     e.press((200.0, 600.0), SIZE);
     e.motion((200.0, 200.0), SIZE);
     e.release((200.0, 200.0), SIZE, true);
-    assert_eq!(e.mode(), Mode::Editing);
+    assert_eq!(mode(&e), Mode::Editing);
     assert_eq!(text(&e), "1:2");
     assert_eq!(e.swipes().map(|(_, s)| s).collect::<Vec<_>>(), [true]);
     // The + and − under its start change its time by 25 ms.
@@ -316,22 +340,22 @@ fn stroke(e: &mut Editor, from: (f32, f32), t0: u64, to: (f32, f32), t1: u64) ->
 fn a_macro_is_recorded_with_its_timing_and_bound() {
     let mut e = editor("1:2 A@0.75,0.75");
     assert_eq!(button(&mut e, Control::AddMacro), Outcome::Changed);
-    assert_eq!(e.mode(), Mode::Recording { steps: 0, ms: 0 });
+    assert_eq!(mode(&e), Mode::Recording { steps: 0, ms: 0 });
     assert_eq!(e.buttons().len(), 2);
     stroke(&mut e, (200.0, 400.0), 1000, (200.0, 400.0), 1050);
     // Keys bind nothing meanwhile.
     assert_eq!(e.key(B), Outcome::Nothing);
     stroke(&mut e, (100.0, 600.0), 1250, (100.0, 200.0), 1400);
     stroke(&mut e, (300.0, 200.0), 1500, (300.0, 200.0), 1530);
-    assert_eq!(e.mode(), Mode::Recording { steps: 5, ms: 530 });
+    assert_eq!(mode(&e), Mode::Recording { steps: 5, ms: 530 });
     // Undo takes the last tap and the wait before it; the next step waits the usual gap.
     button(&mut e, Control::Undo);
-    assert_eq!(e.mode(), Mode::Recording { steps: 3, ms: 400 });
+    assert_eq!(mode(&e), Mode::Recording { steps: 3, ms: 400 });
     // A click on a marker is a tap of the macro, not a selection.
     stroke(&mut e, (300.0, 600.0), 5000, (300.0, 600.0), 5040);
     // Stop: it is selected, and the next key is its trigger.
     assert_eq!(button(&mut e, Control::Stop), Outcome::Changed);
-    assert_eq!(e.mode(), Mode::Editing);
+    assert_eq!(mode(&e), Mode::Editing);
     assert_eq!(text(&e), "1:2 A@0.75,0.75");
     assert_eq!(e.key(B), Outcome::Changed);
     assert_eq!(
@@ -365,17 +389,17 @@ fn a_recording_ends_by_escape_or_at_its_caps() {
     let mut e = Editor::new(None);
     button(&mut e, Control::AddMacro);
     assert_eq!(e.key(KEYCODE_ESCAPE), Outcome::Changed);
-    assert_eq!((e.mode(), e.macros().count()), (Mode::Editing, 0));
+    assert_eq!((mode(&e), e.macros().count()), (Mode::Editing, 0));
     assert_eq!(e.key(KEYCODE_ESCAPE), Outcome::Done);
     // Delete takes back a step while recording.
     button(&mut e, Control::AddMacro);
     stroke(&mut e, (100.0, 100.0), 0, (100.0, 100.0), 30);
     assert_eq!(e.key(KEYCODE_DEL), Outcome::Changed);
-    assert_eq!(e.mode(), Mode::Recording { steps: 0, ms: 0 });
+    assert_eq!(mode(&e), Mode::Recording { steps: 0, ms: 0 });
     // The step that would pass ten seconds ends it, without that step.
     stroke(&mut e, (100.0, 100.0), 1000, (100.0, 100.0), 1030);
     stroke(&mut e, (100.0, 100.0), 12_000, (100.0, 100.0), 12_030);
-    assert_eq!(e.mode(), Mode::Editing);
+    assert_eq!(mode(&e), Mode::Editing);
     e.key(A);
     assert_eq!(text(&e), "1:2 MACRO:A@tap(0.25,0.125,30)");
     // The 32nd step ends it too: 16 taps and the waits between them.
@@ -389,8 +413,35 @@ fn a_recording_ends_by_escape_or_at_its_caps() {
             i * 100 + 30,
         );
     }
-    assert_eq!(e.mode(), Mode::Editing);
+    assert_eq!(mode(&e), Mode::Editing);
     e.key(B);
     let layout = e.layout((1, 2));
     assert_eq!(layout.macros[1].steps.len(), 31);
+}
+
+#[test]
+fn the_toolbar_takes_its_clicks_and_lights_under_the_pointer() {
+    let mut e = Editor::new(None);
+    let [x, y, w, h] = button_rect(Control::AddPinch, SIZE.0);
+    let on = (x + w / 2.0, y + h / 2.0);
+    // The button under the pointer lights up, once.
+    assert_eq!(e.motion(on, SIZE), Outcome::Changed);
+    assert_eq!(e.hover, Some(Control::AddPinch));
+    assert_eq!(e.motion((on.0 + 1.0, on.1), SIZE), Outcome::Nothing);
+    assert_eq!(e.motion((200.0, 400.0), SIZE), Outcome::Changed);
+    assert_eq!(e.hover, None);
+    // A selected control's own buttons are not the toolbar's: no light for them.
+    click(&mut e, (200.0, 400.0));
+    let remove = (200.0 + REMOVE_AT.0, 400.0 + REMOVE_AT.1);
+    assert_eq!(e.motion(remove, SIZE), Outcome::Nothing);
+    e.key(A);
+    // A click on the toolbar between its buttons adds no key under it.
+    let [tx, ty, ..] = geometry::toolbar_rect(false, SIZE.0);
+    assert_eq!(e.press((tx + 2.0, ty + 2.0), SIZE), Outcome::Nothing);
+    e.release((tx + 2.0, ty + 2.0), SIZE, true);
+    assert_eq!(e.markers().count(), 1);
+    // A key that is under its edge already can still be taken hold of.
+    let mut e = editor("1:2 A@0.5,0.02");
+    assert_eq!(e.press((200.0, 16.0), SIZE), Outcome::Changed);
+    assert_eq!(e.markers().map(|(_, s)| s).collect::<Vec<_>>(), [true]);
 }

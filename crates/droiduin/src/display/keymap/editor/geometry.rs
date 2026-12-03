@@ -1,5 +1,10 @@
-//! The editor's geometry: where its controls and buttons are, and what a point is on.
-//! Logical units of the window's content area; `paint` draws by the same numbers.
+//! The editor's geometry: where its controls, its toolbar and the toolbar's buttons are, and
+//! what a point is on. Logical units of the window's content area; `paint` and `chrome` draw
+//! by the same numbers.
+//!
+//! The toolbar is a panel centered along the content's top: while editing, a tile for each
+//! control to add, a divider and Done; while a macro is recorded, the recording's status, a
+//! divider, Undo and Stop. On a narrow content its tiles are smaller and lose their labels.
 
 use settings::keymap::{Swipe, gesture::Step};
 
@@ -23,12 +28,21 @@ pub(in crate::display::keymap) const UNPAD_AT: (f32, f32) = (0.0, 20.0);
 /// The selected pinch's wheel button: its size, and its center from the pinch's.
 pub(in crate::display::keymap) const WHEEL: (f32, f32) = (96.0, 22.0);
 pub(in crate::display::keymap) const WHEEL_AT: (f32, f32) = (0.0, 68.0);
-/// The Done button's size, and its distance from the content's top right corner.
-const DONE: (f32, f32) = (72.0, 32.0);
-/// The buttons under it that add the controls.
-const ADD: (f32, f32) = (104.0, 28.0);
+/// The toolbar's distance from the content's top, and the least from its sides.
 pub(in crate::display::keymap) const MARGIN: f32 = 12.0;
-const GAP: f32 = 8.0;
+/// Padding inside the toolbar, the room its divider takes, and the gap between Undo and
+/// Stop.
+const PAD: f32 = 6.0;
+const DIVIDER: f32 = 9.0;
+const GAP: f32 = 4.0;
+/// The tiles that add the controls.
+const TOOLS: [Control; 5] = [
+    Control::AddStick,
+    Control::AddLook,
+    Control::AddSwipe,
+    Control::AddPinch,
+    Control::AddMacro,
+];
 /// How near its ring a press is on it.
 const RING: f32 = 8.0;
 
@@ -41,24 +55,101 @@ pub(super) enum Part {
     End,
 }
 
-/// The rect (x, y, width, height) of one of the buttons along the content's right edge, in
-/// a content area `width` wide.
-pub(in crate::display::keymap) fn button_rect(control: Control, width: f32) -> [f32; 4] {
-    let add = |row: f32| {
-        [
-            width - MARGIN - ADD.0,
-            MARGIN + DONE.1 + GAP + row * (ADD.1 + GAP),
-            ADD.0,
-            ADD.1,
-        ]
+/// The sizes of the toolbar's parts in a content area `width` wide.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::display::keymap) struct Sizes {
+    /// A tile: a control to add, or Undo.
+    pub tile: (f32, f32),
+    /// The width of Done and of Stop.
+    main: f32,
+    /// The width of the recording's status.
+    status: f32,
+    /// Too narrow for labels: the tiles show their icons only.
+    pub compact: bool,
+}
+
+impl Sizes {
+    const FULL: Sizes = Sizes {
+        tile: (56.0, 48.0),
+        main: 60.0,
+        status: 148.0,
+        compact: false,
     };
+    const COMPACT: Sizes = Sizes {
+        tile: (40.0, 40.0),
+        main: 44.0,
+        status: 96.0,
+        compact: true,
+    };
+
+    pub(in crate::display::keymap) fn of(width: f32) -> Sizes {
+        if Sizes::FULL.editing() + 2.0 * MARGIN <= width {
+            Sizes::FULL
+        } else {
+            Sizes::COMPACT
+        }
+    }
+
+    /// The toolbar's width while editing, and while recording.
+    fn editing(&self) -> f32 {
+        2.0 * PAD + TOOLS.len() as f32 * self.tile.0 + DIVIDER + self.main
+    }
+
+    fn recording(&self) -> f32 {
+        2.0 * PAD + self.status + DIVIDER + self.tile.0 + GAP + self.main
+    }
+}
+
+/// The toolbar's rect (x, y, width, height) in a content area `width` wide, while a macro
+/// is `recording` or not.
+pub(in crate::display::keymap) fn toolbar_rect(recording: bool, width: f32) -> [f32; 4] {
+    let s = Sizes::of(width);
+    let w = if recording {
+        s.recording()
+    } else {
+        s.editing()
+    };
+    let x = ((width - w) / 2.0).floor().max(0.0);
+    [x, MARGIN, w, s.tile.1 + 2.0 * PAD]
+}
+
+/// The rect of the recording's status, at the toolbar's left.
+pub(in crate::display::keymap) fn status_rect(width: f32) -> [f32; 4] {
+    let s = Sizes::of(width);
+    let [x, y, ..] = toolbar_rect(true, width);
+    [x + PAD, y + PAD, s.status, s.tile.1]
+}
+
+/// Where the toolbar's divider is: its x, and its top and bottom.
+pub(in crate::display::keymap) fn divider(recording: bool, width: f32) -> (f32, f32, f32) {
+    let s = Sizes::of(width);
+    let [x, y, ..] = toolbar_rect(recording, width);
+    let before = if recording {
+        s.status
+    } else {
+        TOOLS.len() as f32 * s.tile.0
+    };
+    let x = x + PAD + before + DIVIDER / 2.0;
+    (x, y + PAD + 6.0, y + PAD + s.tile.1 - 6.0)
+}
+
+/// The rect (x, y, width, height) of one of the toolbar's buttons, in a content area
+/// `width` wide.
+pub(in crate::display::keymap) fn button_rect(control: Control, width: f32) -> [f32; 4] {
+    let s = Sizes::of(width);
+    let recording = matches!(control, Control::Stop | Control::Undo);
+    let [x, y, ..] = toolbar_rect(recording, width);
+    let (x, y) = (x + PAD, y + PAD);
+    let tile = |x: f32| [x, y, s.tile.0, s.tile.1];
+    let main = |x: f32| [x, y, s.main, s.tile.1];
+    let undo = x + s.status + DIVIDER;
     match control {
-        Control::AddStick | Control::Undo => add(0.0),
-        Control::AddLook => add(1.0),
-        Control::AddSwipe => add(2.0),
-        Control::AddPinch => add(3.0),
-        Control::AddMacro => add(4.0),
-        _ => [width - MARGIN - DONE.0, MARGIN, DONE.0, DONE.1],
+        Control::Undo => tile(undo),
+        Control::Stop => main(undo + s.tile.0 + GAP),
+        tool => match TOOLS.iter().position(|t| *t == tool) {
+            Some(i) => tile(x + i as f32 * s.tile.0),
+            None => main(x + TOOLS.len() as f32 * s.tile.0 + DIVIDER),
+        },
     }
 }
 
@@ -132,6 +223,11 @@ impl Editor {
             .map(|i| (i, Part::Ring))
     }
 
+    /// Whether `at` is on the toolbar: its buttons, or the panel around them.
+    pub(super) fn on_toolbar(&self, at: (f32, f32), size: (f32, f32)) -> bool {
+        within(at, toolbar_rect(self.recording.is_some(), size.0))
+    }
+
     pub(super) fn control_at(&self, at: (f32, f32), size: (f32, f32)) -> Option<Control> {
         for (button, _) in self.buttons() {
             if within(at, button_rect(*button, size.0)) {
@@ -173,5 +269,69 @@ impl Editor {
             }
             Item::Tap(_) | Item::Macro(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The toolbar's buttons in a content area `width` wide, left to right.
+    fn buttons(recording: bool, width: f32) -> Vec<[f32; 4]> {
+        let controls: &[Control] = if recording {
+            &[Control::Undo, Control::Stop]
+        } else {
+            &[
+                Control::AddStick,
+                Control::AddLook,
+                Control::AddSwipe,
+                Control::AddPinch,
+                Control::AddMacro,
+                Control::Done,
+            ]
+        };
+        controls.iter().map(|c| button_rect(*c, width)).collect()
+    }
+
+    #[test]
+    fn the_toolbar_is_centered_and_holds_its_buttons() {
+        for (recording, width) in [(false, 420.0), (true, 420.0), (false, 300.0), (true, 300.0)] {
+            let [x, y, w, h] = toolbar_rect(recording, width);
+            assert_eq!(y, MARGIN);
+            assert!(x >= MARGIN && ((x + w / 2.0) - width / 2.0).abs() <= 0.5);
+            let mut right = if recording {
+                let [sx, _, sw, _] = status_rect(width);
+                assert_eq!(sx, x + PAD);
+                sx + sw
+            } else {
+                x + PAD
+            };
+            let rects = buttons(recording, width);
+            for [bx, by, bw, bh] in &rects {
+                // Left to right without overlap, inside the panel's padding.
+                assert!(*bx >= right, "{recording} {width}");
+                right = bx + bw;
+                assert_eq!((*by, *bh), (y + PAD, h - 2.0 * PAD));
+            }
+            assert_eq!(right, x + w - PAD);
+            let (dx, top, bottom) = divider(recording, width);
+            assert!(dx > x && dx < rects[rects.len() - 1][0]);
+            assert!(top > y && bottom < y + h);
+        }
+    }
+
+    #[test]
+    fn a_narrow_content_gets_small_tiles() {
+        assert!(!Sizes::of(420.0).compact);
+        assert_eq!(
+            button_rect(Control::AddStick, 420.0),
+            [35.0, 18.0, 56.0, 48.0]
+        );
+        assert_eq!(button_rect(Control::Done, 420.0), [324.0, 18.0, 60.0, 48.0]);
+        assert_eq!(button_rect(Control::Stop, 420.0), [288.0, 18.0, 60.0, 48.0]);
+        assert!(Sizes::of(360.0).compact);
+        assert_eq!(button_rect(Control::AddStick, 360.0)[2..], [40.0, 40.0]);
+        // Narrower than the toolbar: it starts at the content's edge.
+        assert_eq!(toolbar_rect(false, 200.0)[0], 0.0);
     }
 }
