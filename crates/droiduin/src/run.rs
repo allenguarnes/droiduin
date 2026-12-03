@@ -723,6 +723,10 @@ fn process_setup(
             let _ = request.reply("delivered");
             token
         }
+        Start::Again => {
+            intent.args.clear();
+            String::new()
+        }
         _ => {
             let (token, kind) = supervisor::first_envelope()?;
             opts.push(format!("-Ddroiduin.process.envelope={kind}"));

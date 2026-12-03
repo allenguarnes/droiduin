@@ -71,6 +71,8 @@ import android.widget.TextView;
  * and the batched touch events logged ({@link MultiTouch}).
  * With {@code interactive.events}, each touch and generic motion event the Activity gets is
  * logged with its action, source, tool type and button state (tag {@code Events}).
+ * With {@code interactive.kill}, {@code onDestroy} ends the process
+ * ({@code Process.killProcess(myPid())}), as Unity's player does.
  * Stops and restarts are logged (tag {@code Life}).
  */
 public class MainActivity extends Activity {
@@ -889,6 +891,9 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("interactive.overlay") != null) {
             OverlayService.activityDestroyed();
+        }
+        if (System.getProperty("interactive.kill") != null) {
+            android.os.Process.killProcess(android.os.Process.myPid());
         }
     }
 

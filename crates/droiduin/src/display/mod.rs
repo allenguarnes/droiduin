@@ -306,6 +306,11 @@ struct Win {
     letterbox: Option<letterbox::Letterbox>,
     /// What part of its content a toplevel shows, and is sized to ([`Display::set_crop`]).
     crop: Option<letterbox::Crop>,
+    /// A ratio-locked toplevel that has shown no frame yet: its min and max size are its
+    /// size, as a locked size's are, so tiling compositors (Hyprland, Sway) float it at its
+    /// own ratio instead of tiling it to another shape, which would letterbox it. They decide
+    /// as the window maps; the lock's own hints follow its first frame.
+    mapping: bool,
     /// The shown activity's shape, and whether the user rotated the window.
     shape: Option<Shape>,
     rotated: bool,
@@ -494,7 +499,8 @@ impl Display {
         let own_bar = caption.is_some();
         // Until the compositor answers, assume the bar it was asked for.
         let bar = if own_bar { caption::BAR } else { 0 };
-        let hints = if dialog {
+        let mapping = !dialog && !maximized && matches!(lock, sizing::Lock::Ratio(_));
+        let hints = if dialog || mapping {
             (logical, logical)
         } else {
             sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor))
@@ -532,6 +538,7 @@ impl Display {
         if let Some(w) = self.state.win_mut(id) {
             w.policy = policy;
             w.lock = lock;
+            w.mapping = mapping;
             w.backdrop = backdrop;
             let all = [0, 0, logical.0, logical.1];
             w.crop = dialog.then_some(letterbox::Crop {
@@ -772,7 +779,9 @@ impl Display {
             return None;
         }
         let logical = sizing::Logical::of(lock, |dp| dp_to_logical(dp, factor));
-        set_hints(window, logical.hints(min), bar);
+        if !w.mapping {
+            set_hints(window, logical.hints(min), bar);
+        }
         if !w.configured {
             return None;
         }
@@ -872,6 +881,7 @@ impl Display {
             chosen: sizing::Chosen::default(),
             letterbox: None,
             crop: None,
+            mapping: false,
             shape: None,
             rotated: false,
             fold: None,
@@ -1305,6 +1315,9 @@ impl CompositorHandler for State {
         if let Some(window) = self.window_of(surface) {
             if let Some(w) = self.win_mut(window) {
                 w.negotiation.frame();
+                if std::mem::take(&mut w.mapping) {
+                    self.apply_hints(window);
+                }
             }
             self.activate_at_startup(window);
             self.events.push_back(Event::Frame {
@@ -1508,8 +1521,10 @@ impl State {
         let window::Shell::Toplevel(window) = &w.shell else {
             return;
         };
+        let size = (w.size.width_logical, w.size.height_logical);
         let hints = match crop {
             Some([_, _, cw, ch]) => ((cw, ch), (cw, ch)),
+            None if w.mapping => (size, size),
             None => sizing::Logical::of(w.lock, |dp| dp_to_logical(dp, self.factor))
                 .hints(dp_to_logical(MIN_DP, self.factor)),
         };
