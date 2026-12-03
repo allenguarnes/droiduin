@@ -389,7 +389,8 @@ pub(crate) fn first_on_path() -> Option<PathBuf> {
 }
 
 /// The hub's desktop entry with its `Exec` program replaced by `exec` (the installed binary,
-/// so the entry works whether or not `bin/` is on `PATH`); the arguments after it stay.
+/// so the entry works whether or not `bin/` is on `PATH`; the arguments after it stay), and
+/// that binary as `TryExec`, so the menu hides the entry once Droiduin is removed.
 pub(crate) fn hub_entry(exec: &[String]) -> String {
     let mut out = String::with_capacity(HUB_ENTRY.len() + 64);
     for line in HUB_ENTRY.lines() {
@@ -400,6 +401,7 @@ pub(crate) fn hub_entry(exec: &[String]) -> String {
                 out.push(' ');
                 out.push_str(args);
             }
+            desktop::try_exec(exec, &mut out);
         } else {
             out.push_str(line);
         }
@@ -590,7 +592,10 @@ pub(crate) fn broker_units_dir() -> Option<PathBuf> {
 pub(crate) fn broker_unit_files(bin: &Path) -> [(&'static str, String); 3] {
     let bin = bin.display().to_string();
     [
-        ("droiduin-system.socket", BROKER_SOCKET.to_owned()),
+        (
+            "droiduin-system.socket",
+            BROKER_SOCKET.replace("@BIN@", &bin),
+        ),
         (
             "droiduin-system.service",
             BROKER_SERVICE.replace("@BIN@", &bin),
@@ -811,10 +816,12 @@ mod tests {
         let entry = hub_entry(&["/p q/bin/droiduin-hub".to_owned()]);
         assert!(entry.starts_with("[Desktop Entry]\n"), "{entry}");
         assert!(
-            entry.contains("\nExec=\"/p q/bin/droiduin-hub\" --install %f\n"),
+            entry.contains(
+                "\nExec=\"/p q/bin/droiduin-hub\" --install %f\nTryExec=/p q/bin/droiduin-hub\n"
+            ),
             "{entry}"
         );
-        assert_eq!(entry.matches("Exec=").count(), 1, "{entry}");
+        assert_eq!(entry.matches("\nExec=").count(), 1, "{entry}");
         assert!(entry.contains("\nIcon=droiduin-hub\n"), "{entry}");
         assert!(
             entry.contains(

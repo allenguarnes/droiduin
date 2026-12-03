@@ -191,6 +191,7 @@ Type=Application
 Version=1.5
 Name=Calculator
 Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $droiduin run --log com.example.calc
+TryExec=$droiduin
 Icon=droiduin-com.example.calc
 StartupWMClass=droiduin-com.example.calc
 Terminal=false"
@@ -462,8 +463,14 @@ expect_gone "$icons_app/aot-0.aot"
 # The desktop's MIME database is the test's own, empty at first.
 export XDG_DATA_DIRS=$work/xdg-sys XDG_CONFIG_HOME=$work/config XDG_CONFIG_DIRS=$work/config-sys
 sh tests/apks/intents/build.sh > /dev/null
+# An install into existing hicolor size dirs bumps the theme dir's mtime, which GTK and GNOME
+# Shell rescan a theme without icon-theme.cache by (as xdg-icon-resource does); removal too.
+hicolor=$XDG_DATA_HOME/icons/hicolor
+theme_touched() { [ "$(stat -c %Y "$hicolor")" -gt 1000000000 ] || fail "$1: $hicolor mtime kept"; }
+touch -d @1000000000 "$hicolor"
 out=$("$droiduin" install --framework "$fw" tests/apks/intents/build/intents.apk 2>&1) ||
     fail "install intents: $out"
+theme_touched "install intents"
 echo "$out" | grep -qx 'Opens text/plain x-scheme-handler/cctscheme x-scheme-handler/examplescheme x-scheme-handler/myscheme' || fail "handlers: $out"
 echo "$out" | grep -q '^Not registered for audio/\* http https image/\* (web links stay with the browser' ||
     fail "skipped handlers: $out"
@@ -474,6 +481,7 @@ Type=Application
 Version=1.5
 Name=Intents
 Exec=$irun --view %u
+TryExec=$droiduin
 Icon=droiduin-com.example.intents
 StartupWMClass=droiduin-com.example.intents
 Terminal=false
@@ -518,7 +526,9 @@ unset XDG_DATA_DIRS XDG_CONFIG_HOME XDG_CONFIG_DIRS
 # The shortcut icon: the pink shape drawable, like app icons.
 probe check "$XDG_DATA_HOME/icons/hicolor/96x96/apps/droiduin-com.example.intents.shortcut.compose.png" \
     96 center 48 48 '#ffe91e63'
+touch -d @1000000000 "$hicolor"
 "$droiduin" uninstall com.example.intents > /dev/null || fail "uninstall intents"
+theme_touched "uninstall intents"
 expect_gone "$ientry" "$XDG_DATA_HOME/icons/hicolor/96x96/apps/droiduin-com.example.intents.shortcut.compose.png"
 
 # --- 3. uninstall ----------------------------------------------------------------------
@@ -593,6 +603,8 @@ for i in 1 2; do
     fi
     grep -qx "Exec=env DROIDUIN_ROOT=$DROIDUIN_ROOT $DROIDUIN_ROOT/bin/droiduin-hub --install %f" \
         "$hub_entry" || fail "setup $i: hub entry: $(cat "$hub_entry")"
+    grep -qx "TryExec=$DROIDUIN_ROOT/bin/droiduin-hub" "$hub_entry" ||
+        fail "setup $i: hub entry has no TryExec: $(cat "$hub_entry")"
     grep -qx 'MimeType=application/vnd.android.package-archive;application/x-apkm;application/x-apks;application/x-xapk;' \
         "$hub_entry" || fail "setup $i: hub entry opens no APKs or bundles: $(cat "$hub_entry")"
     if command -v update-mime-database > /dev/null; then

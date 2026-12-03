@@ -98,6 +98,16 @@ fn set_up(ctx: &Context) -> Check {
             "source install: install.sh sets the prefix up".into(),
         );
     };
+    if !ctx.prefix.root.is_dir() {
+        // A package's user before their first command: nothing to set up yet.
+        return new(
+            Status::Info,
+            format!(
+                "{} is set up the first time you install or open an app",
+                ctx.prefix.root.display()
+            ),
+        );
+    }
     if setup::is_set_up(&ctx.prefix) {
         return new(
             Status::Ok,
@@ -505,6 +515,16 @@ fn broker_units(ctx: &Context) -> Check {
         return new(
             Status::Ok,
             format!("droiduin-system units in {}", dir.display()),
+        );
+    }
+    if !ctx.prefix.root.is_dir() {
+        // Before the first command, which sets the prefix up and writes them.
+        return new(
+            Status::Info,
+            format!(
+                "written to {} the first time you install or open an app",
+                dir.display()
+            ),
         );
     }
     // Setup writes them only for a systemd user instance.

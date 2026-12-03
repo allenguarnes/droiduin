@@ -20,6 +20,15 @@ Uninstall (your apps and their data stay in ~/.droiduin):
         /usr/local/share/icons/hicolor/scalable/apps/droiduin-hub.svg \
         /usr/local/share/mime/packages/droiduin.xml /usr/local/share/doc/droiduin
 
+Your apps' menu entries stay in ~/.local/share/applications, hidden while Droiduin is gone,
+and come back with a reinstall. Droiduin's systemd user units stay in ~/.config/systemd/user
+(they no longer start from your next login). To remove them too, as your user:
+
+    systemctl --user disable --now droiduin-system.socket droiduin-boot.service
+    rm ~/.config/systemd/user/droiduin-system.socket ~/.config/systemd/user/droiduin-system.service \
+        ~/.config/systemd/user/droiduin-boot.service
+    systemctl --user daemon-reload
+
 It also runs from any other directory: unpack it there and run usr/bin/droiduin or
 usr/bin/droiduin-hub (the app menu entry needs droiduin-hub on PATH).
 
