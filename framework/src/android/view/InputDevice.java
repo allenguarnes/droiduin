@@ -5,9 +5,11 @@ package android.view;
  * touch screen in one; -1 is the virtual keyboard of synthesized key events. Game controllers
  * are devices of their own, from 1 up ({@link droiduin.display.Gamepads}), described as AOSP's
  * input reader describes them: sources, motion ranges, key codes, ids, descriptor, controller
- * number. None has vibrators or sensors: their managers are the host's empty ones. Lights and
- * battery state need {@code LightsManager} and {@code BatteryState} implementations, which are
- * not here.
+ * number. A controller that rumbles has vibrators, as AOSP's
+ * ({@link android.hardware.input.InputDeviceVibratorManager}); the other devices' vibrator
+ * managers, and every device's sensor manager, are the host's empty ones. Lights and battery
+ * state need {@code LightsManager} and {@code BatteryState} implementations, which are not
+ * here.
  */
 public final class InputDevice implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator<android.view.InputDevice> CREATOR =
@@ -23,13 +25,14 @@ public final class InputDevice implements android.os.Parcelable {
             final int sources = in.readInt();
             final int keyboardType = in.readInt();
             final boolean external = in.readInt() != 0;
+            final boolean hasVibrator = in.readInt() != 0;
             final MotionRange[] ranges = new MotionRange[in.readInt()];
             for (int i = 0; i < ranges.length; i++) {
                 ranges[i] = new MotionRange(in.readInt(), in.readInt(), in.readFloat(),
                         in.readFloat(), in.readFloat(), in.readFloat(), in.readFloat());
             }
             return new InputDevice(id, name, descriptor, vendor, product, controllerNumber,
-                    sources, keyboardType, external, ranges, in.createIntArray());
+                    sources, keyboardType, external, hasVibrator, ranges, in.createIntArray());
         }
 
         @Override
@@ -76,7 +79,7 @@ public final class InputDevice implements android.os.Parcelable {
     private static final float MAX_COORDINATE = Short.MAX_VALUE;
     private static final InputDevice SEAT = new InputDevice(0, "Droiduin seat", "droiduin:0", 0,
             0, 0, SOURCE_KEYBOARD | SOURCE_MOUSE | SOURCE_TOUCHSCREEN, KEYBOARD_TYPE_ALPHABETIC,
-            false, new MotionRange[] {
+            false, false, new MotionRange[] {
                 new MotionRange(MotionEvent.AXIS_X, SOURCE_MOUSE, 0, MAX_COORDINATE),
                 new MotionRange(MotionEvent.AXIS_Y, SOURCE_MOUSE, 0, MAX_COORDINATE),
                 new MotionRange(MotionEvent.AXIS_VSCROLL, SOURCE_MOUSE, -1, 1),
@@ -88,7 +91,7 @@ public final class InputDevice implements android.os.Parcelable {
             }, null);
     private static final InputDevice VIRTUAL = new InputDevice(KeyCharacterMap.VIRTUAL_KEYBOARD,
             "Virtual", "droiduin:-1", 0, 0, 0, SOURCE_KEYBOARD, KEYBOARD_TYPE_ALPHABETIC, false,
-            new MotionRange[0], null);
+            false, new MotionRange[0], null);
 
     private final int mId;
     private final String mName;
@@ -99,13 +102,17 @@ public final class InputDevice implements android.os.Parcelable {
     private final int mSources;
     private final int mKeyboardType;
     private final boolean mExternal;
+    private final boolean mHasVibrator;
     private final java.util.List<MotionRange> mRanges;
     /** The key codes the device has, sorted; null: every key code (the seat's keyboard). */
     private final int[] mKeyCodes;
+    /** Made on first use, as AOSP's. */
+    private android.os.Vibrator mVibrator;
+    private android.os.VibratorManager mVibratorManager;
 
     private InputDevice(int id, String name, String descriptor, int vendorId, int productId,
             int controllerNumber, int sources, int keyboardType, boolean external,
-            MotionRange[] ranges, int[] keyCodes) {
+            boolean hasVibrator, MotionRange[] ranges, int[] keyCodes) {
         mId = id;
         mName = name;
         mDescriptor = descriptor;
@@ -115,18 +122,20 @@ public final class InputDevice implements android.os.Parcelable {
         mSources = sources;
         mKeyboardType = keyboardType;
         mExternal = external;
+        mHasVibrator = hasVibrator;
         mRanges = java.util.List.of(ranges);
         mKeyCodes = keyCodes;
     }
 
     /**
      * A game controller: {@code axes} its joystick axes, {@code ranges} each one's min, max,
-     * flat, fuzz and resolution, {@code keyCodes} the key codes its buttons make (sorted).
+     * flat, fuzz and resolution, {@code keyCodes} the key codes its buttons make (sorted);
+     * {@code hasVibrator}: it rumbles.
      */
     @droiduin.Internal
     public static InputDevice gamepad(int id, String name, String descriptor, int vendorId,
-            int productId, int controllerNumber, int sources, boolean external, int[] axes,
-            float[] ranges, int[] keyCodes) {
+            int productId, int controllerNumber, int sources, boolean external,
+            boolean hasVibrator, int[] axes, float[] ranges, int[] keyCodes) {
         final MotionRange[] motionRanges = new MotionRange[axes.length];
         for (int i = 0; i < axes.length; i++) {
             final int r = i * 5;
@@ -136,7 +145,7 @@ public final class InputDevice implements android.os.Parcelable {
         return new InputDevice(id, name, descriptor, vendorId, productId, controllerNumber,
                 sources, (sources & SOURCE_KEYBOARD) == SOURCE_KEYBOARD
                         ? KEYBOARD_TYPE_NON_ALPHABETIC : KEYBOARD_TYPE_NONE,
-                external, motionRanges, keyCodes);
+                external, hasVibrator, motionRanges, keyCodes);
     }
 
     @Override
@@ -223,11 +232,26 @@ public final class InputDevice implements android.os.Parcelable {
     public int getVendorId() {
         return mVendorId;
     }
+    /** The whole device's vibrator (both motors of a controller that rumbles), or none. */
     @Deprecated public android.os.Vibrator getVibrator() {
-        return android.os.VibratorManager.defaultVibrator();
+        synchronized (mRanges) {
+            if (mVibrator == null) {
+                mVibrator = mHasVibrator
+                        ? android.hardware.input.InputDeviceVibrator.forDevice(mId)
+                        : android.os.VibratorManager.defaultVibrator();
+            }
+            return mVibrator;
+        }
     }
     public android.os.VibratorManager getVibratorManager() {
-        return android.os.VibratorManager.get();
+        synchronized (mRanges) {
+            if (mVibratorManager == null) {
+                mVibratorManager = mHasVibrator
+                        ? new android.hardware.input.InputDeviceVibratorManager(mId)
+                        : android.os.VibratorManager.get();
+            }
+            return mVibratorManager;
+        }
     }
     public boolean[] hasKeys(int... p0) {
         if (mKeyCodes == null) {
@@ -264,6 +288,7 @@ public final class InputDevice implements android.os.Parcelable {
         p0.writeInt(mSources);
         p0.writeInt(mKeyboardType);
         p0.writeInt(mExternal ? 1 : 0);
+        p0.writeInt(mHasVibrator ? 1 : 0);
         p0.writeInt(mRanges.size());
         for (MotionRange r : mRanges) {
             p0.writeInt(r.mAxis);

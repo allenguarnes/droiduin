@@ -9,19 +9,26 @@
 //! `onMotion`; the axis values go into the `float[]` `onAdded` returned), and controllers
 //! come and go (`onAdded`, `onRemoved`, after canceled releases of the buttons held). Reading
 //! allocates nothing.
+//!
+//! A controller that can rumble is announced with a vibrator: `nVibrate` (any thread, even
+//! from within an upcall) plays a pattern on it ([`Rumble`], kept apart in [`RUMBLES`]),
+//! stepped on by a timerfd in the main Looper, and `nCancelVibrate` stops it; a controller
+//! going away stops its rumble.
 
 use std::{
     ffi::c_void,
     mem::MaybeUninit,
-    os::fd::{AsRawFd as _, OwnedFd},
+    os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
     sync::Mutex,
 };
 
 use jni::{
     JNIEnv, NativeMethod,
-    objects::{GlobalRef, JClass, JFloatArray, JObject, JStaticMethodID, JValue},
+    objects::{
+        GlobalRef, JClass, JFloatArray, JIntArray, JLongArray, JObject, JStaticMethodID, JValue,
+    },
     signature::{Primitive, ReturnType},
-    sys::{jlong, jvalue},
+    sys::{jint, jlong, jvalue},
 };
 use rustix::fs::inotify::{self, ReadFlags};
 
@@ -31,6 +38,7 @@ use crate::gamepad::{
     caps::Caps,
     device::{Device, InputEvent, Output},
     node::is_event_node,
+    rumble::{self, Rumble},
 };
 
 const GAMEPADS: &str = "droiduin/display/Gamepads";
@@ -50,6 +58,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(Landroid/os/MessageQueue;)V",
                 attach as *mut c_void,
             ),
+            native("nVibrate", "(I[J[III)V", vibrate as *mut c_void),
+            native("nCancelVibrate", "(II)V", cancel_vibrate as *mut c_void),
         ],
     )
 }
@@ -85,6 +95,25 @@ struct State {
 /// Set by `nStart`; the fd callbacks run on the main thread, `nStart` may run on another.
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+/// The rumbles of the open controllers that have one. Apart from [`STATE`], which upcalls
+/// hold (an app may vibrate from a key handler); taken after it, never the other way, and
+/// never held across an upcall.
+struct Rumbles {
+    /// Fires when a rumble's next step is due (a `CLOCK_MONOTONIC` timerfd, made by
+    /// `nStart`); without it, no controller rumbles.
+    timer: Option<OwnedFd>,
+    pads: Vec<Rumble>,
+}
+
+static RUMBLES: Mutex<Rumbles> = Mutex::new(Rumbles {
+    timer: None,
+    pads: Vec::new(),
+});
+
+fn rumbles() -> std::sync::MutexGuard<'static, Rumbles> {
+    RUMBLES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn i(v: i32) -> jvalue {
     JValue::Int(v).as_jni()
 }
@@ -116,7 +145,7 @@ extern "system" fn start(mut env: JNIEnv, class: JClass) {
         let (Ok(added), Ok(removed), Ok(key), Ok(motion)) = (
             id(
                 "onAdded",
-                "(ILjava/lang/String;Ljava/lang/String;IIII[I[F[I)[F",
+                "(ILjava/lang/String;Ljava/lang/String;IIIIZ[I[F[I)[F",
             ),
             id("onRemoved", "(I)V"),
             id("onKey", "(IZZIIJ)V"),
@@ -144,6 +173,20 @@ extern "system" fn start(mut env: JNIEnv, class: JClass) {
             return;
         }
     };
+    // SAFETY: timerfd_create has no memory arguments.
+    let timer = unsafe {
+        libc::timerfd_create(
+            libc::CLOCK_MONOTONIC,
+            libc::TFD_NONBLOCK | libc::TFD_CLOEXEC,
+        )
+    };
+    if timer >= 0 {
+        // SAFETY: a new descriptor that nothing else owns.
+        rumbles().timer = Some(unsafe { OwnedFd::from_raw_fd(timer) });
+    } else {
+        let e = std::io::Error::last_os_error();
+        eprintln!("W/droiduin: game controllers won't rumble: {e}");
+    }
     let state = state.insert(State {
         up,
         watch,
@@ -182,6 +225,15 @@ extern "system" fn attach(mut env: JNIEnv, _: JClass, queue: JObject) {
     ) {
         eprintln!("W/droiduin: game controller hotplug not watched: {e}");
     }
+    if let Some(timer) = &rumbles().timer
+        && let Err(e) = lp.add_fd(
+            timer.as_raw_fd(),
+            libc::EPOLLIN as u32,
+            Box::new(|env, _| on_timer(env)),
+        )
+    {
+        eprintln!("W/droiduin: game controller rumble not timed: {e}");
+    }
     for pad in &mut state.pads {
         pad.watch = watch_pad(looper, pad);
     }
@@ -213,8 +265,15 @@ fn open(env: &mut JNIEnv, state: &mut State, name: String) {
     };
     let id = state.next_id;
     state.next_id += 1;
+    let rumble = (caps.has_rumble() && rumbles().timer.is_some())
+        .then(|| fd.try_clone())
+        .and_then(|r| {
+            r.inspect_err(|e| eprintln!("W/droiduin: game controller {name} won't rumble: {e}"))
+                .ok()
+        })
+        .map(|fd| Rumble::new(id, fd));
     let device = Device::new(caps);
-    let Some(values) = announce(env, &state.up, id, &device) else {
+    let Some(values) = announce(env, &state.up, id, &device, rumble.is_some()) else {
         let _ = env.exception_describe();
         let _ = env.exception_clear();
         return;
@@ -222,9 +281,16 @@ fn open(env: &mut JNIEnv, state: &mut State, name: String) {
     if crate::run::verbose() {
         let c = &device.caps;
         eprintln!(
-            "I/droiduin: game controller {id}: {} ({name}, {:04x}:{:04x} version {:04x})",
-            c.name, c.vendor, c.product, c.version
+            "I/droiduin: game controller {id}: {} ({name}, {:04x}:{:04x} version {:04x}{})",
+            c.name,
+            c.vendor,
+            c.product,
+            c.version,
+            if rumble.is_some() { ", rumble" } else { "" }
         );
+    }
+    if let Some(r) = rumble {
+        rumbles().pads.push(r);
     }
     let mut pad = Pad {
         id,
@@ -241,7 +307,13 @@ fn open(env: &mut JNIEnv, state: &mut State, name: String) {
 }
 
 /// `onAdded`: the device's description; the `float[]` for its axis values.
-fn announce(env: &mut JNIEnv, up: &Upcalls, id: i32, device: &Device) -> Option<GlobalRef> {
+fn announce(
+    env: &mut JNIEnv,
+    up: &Upcalls,
+    id: i32,
+    device: &Device,
+    vibrator: bool,
+) -> Option<GlobalRef> {
     let c: &Caps = &device.caps;
     let axes = device.axis_ids();
     let mut ranges = Vec::with_capacity(axes.len() * 5);
@@ -276,6 +348,7 @@ fn announce(env: &mut JNIEnv, up: &Upcalls, id: i32, device: &Device) -> Option<
                 i(c.vendor.into()),
                 i(c.product.into()),
                 i(device.sources()),
+                JValue::Bool(vibrator.into()).as_jni(),
                 JValue::Object(&axes_array).as_jni(),
                 JValue::Object(&ranges_array).as_jni(),
                 JValue::Object(&codes_array).as_jni(),
@@ -337,6 +410,11 @@ fn event_time(ev: &InputEvent) -> i64 {
     if ev.sec != 0 || ev.usec != 0 {
         return ev.sec * 1000 + ev.usec / 1000;
     }
+    now()
+}
+
+/// Now, in ms on `CLOCK_MONOTONIC`.
+fn now() -> i64 {
     let mut t = MaybeUninit::<libc::timespec>::uninit();
     // SAFETY: clock_gettime fills `t`.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, t.as_mut_ptr()) };
@@ -387,13 +465,19 @@ fn deliver(
 /// removed.
 fn remove(env: &mut JNIEnv, state: &mut State, index: usize) {
     let mut pad = state.pads.remove(index);
+    {
+        let mut rumbles = rumbles();
+        // Dropped: its rumble stops.
+        rumbles.pads.retain(|r| r.id != pad.id);
+        rearm(&rumbles);
+    }
     if let Some(w) = pad.watch
         && state.looper != 0
     {
         // SAFETY: the main thread's live loop, on the main thread.
         let _ = unsafe { event_loop(state.looper) }.remove_fd(w);
     }
-    let time = event_time(&InputEvent::default());
+    let time = now();
     let values: &JFloatArray = pad.values.as_obj().into();
     let up = &state.up;
     pad.device
@@ -441,4 +525,97 @@ fn on_watch(env: &mut JNIEnv) {
             _ => {}
         }
     }
+}
+
+/// `nVibrate(id, timings, amplitudes, repeat, token)`: plays a rumble pattern on controller
+/// `id` (AOSP `nativeVibrate`), for vibrator `token`; any thread.
+extern "system" fn vibrate(
+    env: JNIEnv,
+    _: JClass,
+    id: jint,
+    timings: JLongArray,
+    amplitudes: JIntArray,
+    repeat: jint,
+    token: jint,
+) {
+    let mut t = [0i64; rumble::MAX_PATTERN + 1];
+    let mut a = [0i32; rumble::MAX_PATTERN + 1];
+    let n = env.get_array_length(&timings).unwrap_or(0).max(0) as usize;
+    let m = env.get_array_length(&amplitudes).unwrap_or(0).max(0) as usize;
+    if n != m {
+        return;
+    }
+    // A longer pattern is read only as far as needed to be refused.
+    let len = n.min(t.len());
+    if env
+        .get_long_array_region(&timings, 0, &mut t[..len])
+        .is_err()
+        || env
+            .get_int_array_region(&amplitudes, 0, &mut a[..len])
+            .is_err()
+    {
+        return;
+    }
+    let mut rumbles = rumbles();
+    if let Some(r) = rumbles.pads.iter_mut().find(|r| r.id == id) {
+        r.vibrate(&t[..len], &a[..len], repeat, token, now());
+        rearm(&rumbles);
+    }
+}
+
+/// `nCancelVibrate(id, token)`: stops controller `id`'s rumble if vibrator `token` started it.
+extern "system" fn cancel_vibrate(_: JNIEnv, _: JClass, id: jint, token: jint) {
+    let mut rumbles = rumbles();
+    if let Some(r) = rumbles.pads.iter_mut().find(|r| r.id == id) {
+        r.cancel(token);
+        rearm(&rumbles);
+    }
+}
+
+/// The rumble timer fired: plays the steps that are due.
+fn on_timer(_: &mut JNIEnv) {
+    let mut rumbles = rumbles();
+    if let Some(timer) = &rumbles.timer {
+        let mut expirations = 0u64;
+        // SAFETY: reads the 8-byte expiration count into `expirations`.
+        unsafe { libc::read(timer.as_raw_fd(), (&raw mut expirations).cast(), 8) };
+    }
+    let now = now();
+    for r in &mut rumbles.pads {
+        if r.next_time().is_some_and(|t| t <= now) {
+            r.step(now);
+        }
+    }
+    rearm(&rumbles);
+}
+
+/// Sets the rumble timer to the earliest next step, or disarms it.
+fn rearm(rumbles: &Rumbles) {
+    let Some(timer) = &rumbles.timer else {
+        return;
+    };
+    let next = rumbles.pads.iter().filter_map(Rumble::next_time).min();
+    // An absolute time of zero disarms; a due step fires at once (1 ns).
+    let at = next
+        .map_or(0, |ms| ms.max(0) * 1_000_000)
+        .max(i64::from(next.is_some()));
+    let spec = libc::itimerspec {
+        it_interval: libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+        it_value: libc::timespec {
+            tv_sec: at / 1_000_000_000,
+            tv_nsec: at % 1_000_000_000,
+        },
+    };
+    // SAFETY: reads one `itimerspec`; no old value is asked for.
+    unsafe {
+        libc::timerfd_settime(
+            timer.as_raw_fd(),
+            libc::TFD_TIMER_ABSTIME,
+            &spec,
+            std::ptr::null_mut(),
+        )
+    };
 }

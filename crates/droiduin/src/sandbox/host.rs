@@ -463,7 +463,8 @@ fn serve(listener: UnixListener, host: Arc<Host>) {
                 return;
             }
             // Game controllers, opened here: the app never sees /dev/input
-            // (`crate::gamepad::node` opens nothing but game controllers).
+            // (`crate::gamepad::node` opens nothing but game controllers). One that rumbles
+            // comes read-write, for its force feedback requests.
             let gamepad = match request.as_slice() {
                 [watch] if watch == "gamepad-watch" => Some(crate::gamepad::node::watch()),
                 [open, name] if open == "gamepad" => Some(

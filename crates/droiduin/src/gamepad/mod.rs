@@ -1,6 +1,7 @@
 //! Game controllers for apps, read from evdev (Wayland has no protocol for them): which nodes
-//! may be read ([`caps`], [`node`]), their AOSP key layouts ([`layout`]), and their events
-//! made into Android's ([`device`]). The app reaches them through `natives::gamepad`.
+//! may be read ([`caps`], [`node`]), their AOSP key layouts ([`layout`]), their events made
+//! into Android's ([`device`]), and their rumble ([`rumble`]). The app reaches them through
+//! `natives::gamepad`.
 //!
 //! A sandboxed app never sees `/dev/input`: the sandbox host opens game controllers for it
 //! and passes their descriptors over its socket (requests `gamepad-watch` and
@@ -11,6 +12,7 @@ pub(crate) mod caps;
 pub(crate) mod device;
 mod layout;
 pub(crate) mod node;
+pub(crate) mod rumble;
 
 use std::{io, os::fd::OwnedFd};
 
