@@ -35,6 +35,9 @@
 #    the ending process has marked its instance lock as ending (the hub then shows the app
 #    stopped) while it still holds it; the launch is not lost to it; the app's window shows
 #    again; the second run is closed by the compositor (close-window) and exits 0.
+# 7. Back (interactive.close=back): a click on the second Activity calls moveTaskToBack(true)
+#    from a thread of its own, as a Unity game's quit does; cage can't minimize (no such
+#    wm_capabilities), so the window closes as Close does: hidden, the task removed, exit 0.
 # The prompt's layout is unit-tested in crates/droiduin/src/display/caption/prompt.rs.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -326,4 +329,21 @@ sed -n '/^relaunching$/,$p' "$root/relaunch.log" | grep -q '^I/droiduin: process
     exit 1
 }
 
-echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; an app hung before Close is hidden at once and gets the not-responding prompt in a window of its own, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; the same for the compositor's close; an app frozen whole after Close is stopped by the supervisor; a click on an ANR'd window brings it up; a closed window is hidden at once, an app stuck tearing down gets the prompt in a window of its own, and a relaunch while the recording run ends, marked as ending, shows the app and the compositor's close ends it)"
+# 7. moveTaskToBack where the compositor can't minimize closes the window.
+cat > "$root/back.steps" << EOF
+wait-log "^I/Window: First frame on screen" 30000
+wait 300
+click 210 495
+wait-log "^D/Close: second created"
+wait 500
+click 210 300
+wait-exit 20000
+EOF
+run back back
+want back '^D/Close: moved back true$'
+want back '^I/droiduin: window 0: closed: hidden$'
+want back '^D/Close: main destroyed$'
+want back '^app exit 0$'
+status back 0
+
+echo "ok: close (Close removes the task: 2 activities, onTaskRemoved, exit 0; an app hung before Close is hidden at once and gets the not-responding prompt in a window of its own, Wait hides it until the next 5 s, Force quit ends the sandboxed process tree as stopped; the same for the compositor's close; an app frozen whole after Close is stopped by the supervisor; a click on an ANR'd window brings it up; a closed window is hidden at once, an app stuck tearing down gets the prompt in a window of its own, and a relaunch while the recording run ends, marked as ending, shows the app and the compositor's close ends it; moveTaskToBack from any thread closes the window where the compositor can't minimize)"

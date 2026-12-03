@@ -281,6 +281,8 @@ struct Win {
     activated: bool,
     /// Last toplevel state: maximized, and floating (neither maximized, fullscreen nor tiled).
     maximized: bool,
+    /// The compositor can minimize this toplevel (`wm_capabilities`; Hyprland, cage can't).
+    minimizable: bool,
     floating: bool,
     /// The output the surface entered last, if it is still on it.
     output: Option<wl_output::WlOutput>,
@@ -825,7 +827,10 @@ impl Display {
     }
 
     /// Asks the compositor to minimize Activity toplevel `id` (`xdg_toplevel.set_minimized`),
-    /// as the title bar's Minimize button does; a request it may ignore.
+    /// as the title bar's Minimize button does. A compositor that can't minimize (no such
+    /// `wm_capabilities`) would leave it on screen, so the window closes as its Close does:
+    /// a task sent to the back leaves the screen on Android, and there is no launcher behind a
+    /// desktop window to come back from (as Back on an app's last screen).
     pub fn minimize(&mut self, id: WindowId) -> io::Result<()> {
         let Some(w) = self.state.win(id) else {
             return Err(io::Error::other("no such window"));
@@ -833,6 +838,13 @@ impl Display {
         let window::Shell::Toplevel(window) = &w.shell else {
             return Err(io::Error::other("not a toplevel"));
         };
+        if !w.minimizable {
+            if crate::run::verbose() {
+                eprintln!("I/droiduin: window {id}: no minimize here: closing it");
+            }
+            self.state.close_requested(id);
+            return Ok(());
+        }
         window.set_minimized();
         if crate::run::verbose() {
             eprintln!("I/droiduin: window {id}: minimize requested");
@@ -865,6 +877,7 @@ impl Display {
             configured: false,
             activated: false,
             maximized: false,
+            minimizable: true,
             floating: false,
             output: None,
             visibility: Default::default(),
@@ -1421,6 +1434,9 @@ impl State {
         let Some(w) = self.win_mut(id) else {
             return;
         };
+        w.minimizable = configure.capabilities.contains(
+            smithay_client_toolkit::reexports::csd_frame::WindowManagerCapabilities::MINIMIZE,
+        );
         w.visibility.suspended = configure
             .state
             .contains(smithay_client_toolkit::reexports::csd_frame::WindowState::SUSPENDED);
