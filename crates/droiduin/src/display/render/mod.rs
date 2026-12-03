@@ -28,7 +28,10 @@
 //!
 //! Destroyed windows come back as `Retired` protocol objects: the render thread frees the
 //! window's backend state (swapchain, EGL surface, shm buffers) first, then drops them, so a
-//! surface never goes away under its swapchain.
+//! surface never goes away under its swapchain. A destroyed window is hidden for good from
+//! the moment it is removed: nothing draws it again, neither a redraw still pending nor the
+//! GPU backend's takeover, which would make a new swapchain on its destroyed `wl_surface`
+//! (a NULL proxy that crashes the driver's WSI).
 //!
 //! The GPU backends' Skia resource cache follows HWUI's policy ([`cache`]): a budget from the
 //! largest window, resources unused for seconds freed while frames keep coming, and everything
@@ -206,6 +209,9 @@ struct Slot {
     starting: Option<(u32, Option<Sendable<Picture>>)>,
     /// Hidden for good ([`Renderer::hide`]): no frames.
     hidden: bool,
+    /// Destroyed ([`Renderer::remove`], hidden too): its surface goes with its retired
+    /// objects, so the render thread never touches it again.
+    gone: bool,
 }
 
 #[derive(Default)]
@@ -307,6 +313,7 @@ impl Renderer {
             opaque: false,
             starting: None,
             hidden: false,
+            gone: false,
         });
     }
 
@@ -323,10 +330,15 @@ impl Renderer {
         self.shared.lock().windows[window as usize].opaque = opaque;
     }
 
-    /// Drops the window's pending frame and hands its protocol objects over for teardown.
+    /// Drops the window's pending frame, hides it for good and hands its protocol objects
+    /// over for teardown.
     pub(super) fn remove(&self, window: WindowId, retired: Retired) {
         let mut q = self.shared.lock();
-        q.windows[window as usize].frame = None;
+        let slot = &mut q.windows[window as usize];
+        slot.frame = None;
+        slot.redraw = false;
+        slot.hidden = true;
+        slot.gone = true;
         q.retired.push((window, retired));
         drop(q);
         self.shared.wake.notify_one();
@@ -533,14 +545,18 @@ impl Ctx {
                     if let Some(i) =
                         (0..wins.len()).find(|&i| q.windows[i].hidden && !wins[i].hidden)
                     {
+                        let gone = q.windows[i].gone;
                         drop(q);
                         let win = &mut wins[i];
                         win.hidden = true;
                         win.last = None;
-                        win.target.surface.attach(None, 0, 0);
-                        win.target.surface.commit();
-                        let _ = self.conn.flush();
-                        eprintln!("I/droiduin: window {i}: closed: hidden");
+                        // A destroyed window's surface is unmapped by its destruction.
+                        if !gone {
+                            win.target.surface.attach(None, 0, 0);
+                            win.target.surface.commit();
+                            let _ = self.conn.flush();
+                            eprintln!("I/droiduin: window {i}: closed: hidden");
+                        }
                         q = self.shared.lock();
                         continue;
                     }
@@ -827,6 +843,13 @@ impl Ctx {
         let spawned = std::thread::Builder::new()
             .name("droiduin-gpu-init".into())
             .spawn(move || {
+                // Test hook: a late takeover, for windows that come and go before it.
+                if let Some(ms) = std::env::var("DROIDUIN_TEST_GPU_DELAY_MS")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
                 let display = conn.backend().display_ptr().cast();
                 for (i, &kind) in kinds.iter().enumerate() {
                     if kind == Kind::Raster {
