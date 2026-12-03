@@ -36,7 +36,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(ILjava/lang/String;)Z",
                 start_isolated as *mut c_void,
             ),
-            native("nExiting", "()V", exiting as *mut c_void),
+            native("nExiting", "(Z)V", exiting as *mut c_void),
             native("nShown", "()V", shown as *mut c_void),
             native("nEnd", "(I)V", end as *mut c_void),
         ],
@@ -108,9 +108,10 @@ extern "system" fn shown(_: JNIEnv, _: JClass) {
     let _ = supervisor::shown();
 }
 
-/// Tells the supervisor that this process ends itself (`supervisor::exiting`).
-extern "system" fn exiting(_: JNIEnv, _: JClass) {
-    let _ = supervisor::exiting();
+/// Tells the supervisor that this process ends itself, to start again when `again`
+/// (`supervisor::exiting`).
+extern "system" fn exiting(_: JNIEnv, _: JClass, again: jboolean) {
+    let _ = supervisor::exiting(again != 0);
 }
 
 /// Ends the process with `status` at once, unless its VM must do its exit work.

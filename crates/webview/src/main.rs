@@ -27,6 +27,7 @@
 //! reaches from this process (not a utility process of its own, which would not inherit the
 //! descriptor the endpoint's path goes through); its ALSA fallback gets the null device. The
 //! helper exits when the app closes the socket, and with the app (`PR_SET_PDEATHSIG`).
+//! It is the only browser process on its profile directory (`profile`).
 
 mod browser;
 mod capture;
@@ -38,6 +39,7 @@ mod fonts;
 mod gpu;
 mod keys;
 mod paint;
+mod profile;
 mod renderer;
 mod resource;
 mod sandbox;
@@ -150,6 +152,18 @@ fn serve(fd: i32, data_dir: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Held until this process exits: the profile is ours alone (`profile`).
+    let profile = std::fs::create_dir_all(data_dir)
+        .map_err(|e| format!("{}: {e}", data_dir.display()))
+        .and_then(|()| profile::lock(data_dir));
+    let _profile = match profile {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("droiduin-webview: {error}");
+            helper.send(&Event::Ready { error });
+            return ExitCode::FAILURE;
+        }
+    };
     if let Err(error) = initialize(data_dir) {
         eprintln!("droiduin-webview: {error}");
         helper.send(&Event::Ready { error });
@@ -176,7 +190,6 @@ fn serve(fd: i32, data_dir: &Path) -> ExitCode {
 fn initialize(data_dir: &Path) -> Result<(), String> {
     let dir = cef_dir()?;
     let cef = cef::load(&dir)?;
-    std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
     // Before CEF reads the command line: the switches depend on it.
     let sandboxed = match sandbox::detect() {
         Ok(()) => {

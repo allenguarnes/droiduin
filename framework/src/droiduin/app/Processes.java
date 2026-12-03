@@ -242,11 +242,25 @@ public final class Processes {
     /**
      * The app ends this process itself ({@code Process.killProcess(myPid())}, its own
      * {@code System.exit}): tells the supervisor first, so the app's exit counts as clean, as
-     * Android shows no crash for it.
+     * Android shows no crash for it. Ended while restarting at a new size
+     * ({@link #restarting}), the main process is started again, as Android restarts an app's
+     * process for that change.
      */
     @droiduin.Internal
     public static void exiting() {
-        nExiting();
+        nExiting(sRestarting);
+    }
+
+    /** {@link #exiting}: the main process restarts its Activity at a size the user chose. */
+    private static volatile boolean sRestarting;
+
+    /**
+     * Says whether the main process is restarting an Activity at a size the user chose
+     * ({@link Launcher#restartAtNewSize}): Unity's player ends its process as its Activity is
+     * destroyed.
+     */
+    static void restarting(boolean restarting) {
+        sRestarting = restarting && sIndex == 0;
     }
 
     /**
@@ -462,7 +476,7 @@ public final class Processes {
 
     private static native boolean nStartIsolated(int uid, String name);
 
-    private static native void nExiting();
+    private static native void nExiting(boolean again);
 
     private static native void nShown();
 

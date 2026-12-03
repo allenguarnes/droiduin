@@ -24,6 +24,11 @@
 # 3c. The Input menu: with the app's Touch input on, choosing Mouse makes a click a
 #    mouse again at once (no restart), and Touch a finger on the touchscreen; each choice is
 #    stored as the Hub's switch is.
+# 3d. An app whose process ends as its Activity is destroyed (Unity's player) comes back
+#    after the size menu's 9:16 restarts it: the supervisor starts it again at 9:16. Its new,
+#    ratio-locked window opens with its size as both min and max size, as a locked size's
+#    window, so tiling compositors (Hyprland, Sway) float it at its ratio instead of tiling
+#    it to another shape, then takes the lock's hints after its first frame.
 # 4. The title bar setting: with the Hub's default the bar is drawn here; with "the
 #    desktop's", none is, and the app gets the whole window.
 # 5. HiDPI (cage at scale 2): the bar is 80 px and Back works at its scaled place.
@@ -322,6 +327,43 @@ grep -q '^touch_input = "true"$' "$root/touch/prefix/data/system/permissions.tom
     echo "FAIL: touch: Touch from the menu was not stored" >&2
     exit 1
 }
+
+# 3d. Back after a size from the menu, with -Dinteractive.kill: its onDestroy ends the
+# process. 9:16 is at y=351 in the default menu.
+cat > "$root/again.steps" << EOF
+wait-log "^D/Size: 420x860 dp" 30000
+wait 300
+click 300 20
+wait-log "size menu open"
+wait 300
+click 200 351
+wait-log "^I/droiduin: process com.example.interactive .pid [0-9]*. exited with 137$"
+wait-log "^D/Size: 420x747 dp" 30000
+wait 300
+key Escape
+wait-exit 30000
+EOF
+prefix again
+props="-J-Dinteractive.window=1 -J-Dinteractive.kill=1" run again always WAYLAND_DEBUG=client
+want again '^I/Launcher: Restarting com.example.interactive/.MainActivity at the window.s new size$'
+starts=$(grep -c '^I/droiduin: process com.example.interactive started' "$root/again.log")
+[ "$starts" = 2 ] || {
+    echo "FAIL: again: the app started $starts times, want 2 (again after the restart)" >&2
+    exit 1
+}
+want again '^I/droiduin: window 0: size mode ratio:9:16, lock Ratio(Ratio { w: 9, h: 16 })$'
+# The new process's size hints, in order: min and max its opening size (the 9:16 preset
+# fitted to the output, and the bar), then no max after its first frame.
+hints=$(awk '/^I\/droiduin: process com.example.interactive started/ { n++ }
+    n == 2 && /xdg_toplevel#[0-9]*\.set_(min|max)_size\(/ { sub(/.*\.set_/, ""); print }' \
+    "$root/again.log" | tr '\n' ' ')
+case $hints in
+"min_size(388, 730) max_size(388, 730) "*"max_size(0, 0) "*) ;;
+*)
+    echo "FAIL: again: the ratio-locked window's hints: $hints" >&2
+    exit 1
+    ;;
+esac
 
 # 4. The title bar setting, without the override: Droiduin's by default, none with the
 # desktop's.
