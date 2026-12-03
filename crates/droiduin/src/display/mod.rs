@@ -370,7 +370,7 @@ impl Display {
                 Connection::connect_to_env().map_err(io_err)?
             }
         };
-        let (globals, queue) = registry_queue_init::<State>(&conn).map_err(io_err)?;
+        let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(io_err)?;
         let qh = queue.handle();
         let viewporter: Option<WpViewporter> = globals.bind(&qh, 1..=1, NoEvents).ok();
         let fractional = viewporter.clone().and_then(|v| {
@@ -426,6 +426,8 @@ impl Display {
             toplevels: Arc::new(toplevel::Toplevels::new(&conn, wake.clone())),
             foreign: foreign::Globals::bind(&globals, &qh),
         };
+        // Outputs' sizes and scales, known before the first window opens (`create_window`).
+        queue.roundtrip(&mut state).map_err(io_err)?;
         let renderer = Renderer::spawn(&conn, state.shm.wl_shm(), &qh, gpu_buffers);
         let reader = reader::Reader::spawn(conn.clone(), wake.clone())?;
         state.hang = hang::Hang::new(
@@ -474,10 +476,20 @@ impl Display {
             && policy.defaults.remember
             && remembered.is_some()
             && !matches!(lock, sizing::Lock::Size(..));
-        let logical = (
+        let mut logical = (
             dp_to_logical(size_dp.0, factor),
             dp_to_logical(size_dp.1, factor),
         );
+        // Opens inside the smallest output: the compositor picks the one it opens on.
+        let screen = (self.state.output.outputs())
+            .filter_map(|o| self.state.output.info(&o)?.logical_size)
+            .min_by_key(|&(w, h)| (h, w));
+        if let Some((w, h)) = screen
+            && !matches!(lock, sizing::Lock::Size(..))
+        {
+            let output = (w.max(0) as u32, h.max(0) as u32);
+            logical = sizing::fit_output(logical, output, dp_to_logical(MIN_DP, factor));
+        }
         let caption = caption::choice(policy.defaults.title_bar);
         let own_bar = caption.is_some();
         // Until the compositor answers, assume the bar it was asked for.
