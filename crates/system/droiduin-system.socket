@@ -1,8 +1,11 @@
-# Installed by `droiduin setup` into the user's systemd units: connecting to the socket starts
-# droiduin-system (Binder between Android apps); it exits when idle and starts again on the
-# next connection.
+# Installed by `droiduin setup` (which fills in the path) into the user's systemd units:
+# connecting to the socket starts droiduin-system (Binder between Android apps); it exits when
+# idle and starts again on the next connection. Once Droiduin is uninstalled (these units stay:
+# packages can't remove a user's units), the condition keeps the socket from listening at the
+# next login.
 [Unit]
 Description=Droiduin system broker socket
+ConditionPathExists=@BIN@/droiduin-system
 
 [Socket]
 ListenSequentialPacket=%t/droiduin/system.sock

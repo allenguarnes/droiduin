@@ -104,8 +104,9 @@ Description: $desc_short
 $(echo "$desc_long" | sed 's/^/ /')
 EOF
 # The sandbox's user namespaces, where AppArmor restricts them: the profile is loaded at
-# install (as dh_apparmor does) and unloaded at removal. The scripts touch nothing else; the
-# users' data (~/.droiduin) is never theirs to touch.
+# install (as dh_apparmor does), unloaded at removal, and its compiled cache (named after the
+# file and, by some parser versions, after each profile) deleted at purge. The scripts touch
+# nothing else; the users' data (~/.droiduin) is never theirs to touch.
 mkdir -p "$deb/etc/apparmor.d"
 cp packaging/apparmor-droiduin "$deb/etc/apparmor.d/droiduin"
 echo /etc/apparmor.d/droiduin > "$deb/DEBIAN/conffiles"
@@ -125,7 +126,16 @@ if [ "$1" = remove ] && command -v apparmor_parser > /dev/null &&
     apparmor_parser -R /etc/apparmor.d/droiduin 2> /dev/null || true
 fi
 EOS
-chmod 0755 "$deb/DEBIAN/postinst" "$deb/DEBIAN/prerm"
+cat > "$deb/DEBIAN/postrm" <<'EOS'
+#!/bin/sh
+set -e
+if [ "$1" = purge ]; then
+    for p in droiduin droiduin-webview; do
+        rm -f /var/cache/apparmor/*/"$p" "/var/cache/apparmor/$p" || true
+    done
+fi
+EOS
+chmod 0755 "$deb/DEBIAN/postinst" "$deb/DEBIAN/prerm" "$deb/DEBIAN/postrm"
 dpkg-deb --root-owner-group -Zxz --build "$deb" "$out/droiduin_${v}_amd64.deb" > /dev/null
 
 # --- Arch Linux --------------------------------------------------------------------------
