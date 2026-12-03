@@ -30,7 +30,7 @@
 //! when the main process ends itself while restarting at a size the user chose (Unity's
 //! player ends its process as its Activity is destroyed): the supervisor then starts it again
 //! ([`Start::Again`]), as Android restarts the process for that change. The notice may be read
-//! after the process was reaped, so the pid each slot ran last is kept for it.
+//! after the process was reaped, so the pid the main process ran last is kept for it.
 //!
 //! [`SHOWN`] says that a process showed a window (its activity task was shown; a headless run
 //! counts as shown), with its pid. A process started for another app's component (a
@@ -524,8 +524,8 @@ struct Supervisor<'a> {
     children: Vec<Option<Child>>,
     /// Which processes ran or run, by index.
     started: Vec<bool>,
-    /// The pid each slot's last process had, once it ended (see [`EXITING`]).
-    ended: Vec<libc::pid_t>,
+    /// The pid the main process last had, once it ended (see [`EXITING`]).
+    ended: libc::pid_t,
     /// The main process ended itself to start again (see [`EXITING`]).
     again: bool,
     /// The exit status of the app process that ended last.
@@ -559,7 +559,7 @@ pub(crate) fn supervise(
         shared,
         children: names.iter().map(|_| None).collect(),
         started: vec![false; names.len()],
-        ended: vec![0; names.len()],
+        ended: 0,
         again: false,
         status: 0,
         background,
@@ -681,7 +681,9 @@ impl Supervisor<'_> {
         TARGETS[i].store(0, Ordering::Relaxed);
         let exiting = child.as_ref().is_some_and(|c| c.exiting);
         self.again |= i == 0 && child.as_ref().is_some_and(|c| c.again);
-        self.ended[i] = pid;
+        if i == 0 {
+            self.ended = pid;
+        }
         let unseen = child.as_ref().is_some_and(|c| c.unseen);
         // Killed, its VM wrote no training data, or part of it.
         if child.is_some_and(|c| c.recording)
@@ -742,7 +744,7 @@ impl Supervisor<'_> {
                     if let Some(c) = self.children.iter_mut().flatten().find(|c| c.pid == pid) {
                         c.exiting = true;
                         c.again = again;
-                    } else if again && self.ended[0] == pid && self.children[0].is_none() {
+                    } else if again && self.ended == pid && self.children[0].is_none() {
                         // Reaped before its notice was read.
                         self.again = true;
                         self.status = 0;
