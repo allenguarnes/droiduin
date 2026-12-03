@@ -406,15 +406,23 @@ public final class ActivityTask {
     /**
      * {@code Activity.moveTaskToBack(nonRoot)}: as on Android, refused (false) only when
      * {@code nonRoot} is false and {@code activity} is not the task's root. The task goes to
-     * the back as its window minimizing; the Activities stay as they are.
+     * the back as its window minimizing (closing where the compositor can't minimize: see
+     * the display's {@code minimize}); the Activities stay as they are. Any thread may ask, as
+     * on Android (Unity games do from their own thread); the window is the main thread's.
      */
     public static boolean moveTaskToBack(Activity activity, boolean nonRoot) {
         ActivityTask task = sCurrent;
         if (task == null || task.indexOf(activity) < 0 || (!nonRoot && !isTaskRoot(activity))) {
             return false;
         }
-        if (task.mWindow != null) {
-            task.mWindow.minimize();
+        final droiduin.display.Window window = task.mWindow;
+        if (window != null) {
+            task.mMain.post(new Runnable() {
+                @Override
+                public void run() {
+                    window.minimize();
+                }
+            });
         }
         return true;
     }

@@ -442,7 +442,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         }
         return c;
     }
-    /** Minimizes the task's window (see {@code ActivityTask.moveTaskToBack}). */
+    /** Minimizes the task's window, or closes it (see {@code ActivityTask.moveTaskToBack}). */
     public boolean moveTaskToBack(boolean p0) {
         return droiduin.app.ActivityTask.moveTaskToBack(this, p0);
     }
@@ -493,7 +493,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
      * the launcher, to keep it in memory; a desktop window has no launcher behind it, so Back on
      * the last screen closes the window, as the window's Close does: the Activity finishes
      * either way (AOSP's {@code requestFinish}). An app that calls {@link #moveTaskToBack}
-     * itself is minimized.
+     * itself is minimized, or closed where the compositor can't minimize (Hyprland, cage).
      */
     private void navigateBack() {
         finishAfterTransition();
