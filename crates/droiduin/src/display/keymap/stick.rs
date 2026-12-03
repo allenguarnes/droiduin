@@ -71,7 +71,7 @@ pub(super) struct StickFinger {
 }
 
 /// Where the directions held push: a unit vector, or nothing (none held, or they cancel).
-pub(super) fn direction(held: [bool; 4]) -> (f32, f32) {
+fn direction(held: [bool; 4]) -> (f32, f32) {
     let axis = |plus: usize, minus: usize| f32::from(held[plus]) - f32::from(held[minus]);
     let (x, y) = (axis(RIGHT, LEFT), axis(DOWN, UP));
     if x != 0.0 && y != 0.0 {
@@ -94,6 +94,15 @@ pub(super) fn past_rest((x, y): (f32, f32)) -> Option<(f32, f32)> {
     // A stick's range is a square: its corners reach no farther than its sides.
     let push = (far.min(1.0) - DEAD_ZONE) / (1.0 - DEAD_ZONE);
     Some((x / far * push, y / far * push))
+}
+
+/// Where a joystick is pushed, in radii from its center: by the directions `held`, else by
+/// its controller stick at `pad`; `None`: nothing pushes it.
+pub(super) fn pushed(held: [bool; 4], pad: (f32, f32)) -> Option<(f32, f32)> {
+    if held.contains(&true) {
+        return Some(direction(held));
+    }
+    past_rest(pad)
 }
 
 impl StickFinger {
@@ -131,11 +140,7 @@ impl StickFinger {
 
     /// Where the finger is pushed, in radii from the center; `None`: nothing pushes it.
     fn push(&self) -> Option<(f32, f32)> {
-        let held = self.keys.map(|k| k != 0);
-        if held.contains(&true) {
-            return Some(direction(held));
-        }
-        past_rest(self.pad)
+        pushed(self.keys.map(|k| k != 0), self.pad)
     }
 
     /// Takes the finger where the keys and the stick put it at `now_ms` on a joystick at

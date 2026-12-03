@@ -6,6 +6,10 @@
 //! gesture starts it, and nothing else of the mouse reaches the app. A button that was
 //! already down for the app when the pointer locked is the exception: its release is still
 //! the app's, which would otherwise hold that button for good.
+//!
+//! Over the key mapping editor it is tried out, not played ([`Looking::preview`]): the
+//! editor shows where the finger would be and which buttons are held (`editor::live`), and
+//! no finger reaches the app.
 
 use settings::{
     MouseLook,
@@ -30,6 +34,8 @@ pub(super) struct Looking {
     /// The mouse buttons (evdev) that went down since the pointer locked: their releases
     /// are mouse-look's too.
     pressed: Vec<u32>,
+    /// Tried out over the editor, which shows what it would do: nothing reaches the app.
+    preview: bool,
 }
 
 impl State {
@@ -57,7 +63,19 @@ impl State {
             return;
         };
         let steps = l.finger.motion(by, time_ms, &area);
-        self.finger(window, LOOK_ID, steps, time_ms);
+        if !l.preview {
+            self.finger(window, LOOK_ID, steps, time_ms);
+        } else if let (Some((_, at)), Some((id, editor))) =
+            (steps.iter().last(), &mut self.keys.editor)
+        {
+            let from = (
+                (at.0 - anchor.0) / reach.max(1.0),
+                (at.1 - anchor.1) / reach.max(1.0),
+            );
+            let (id, outcome) = (*id, editor.look_finger(from, time_ms, mouselook::IDLE_MS));
+            self.keys.gestures.tick();
+            self.editor_did(id, outcome);
+        }
     }
 
     /// Mouse button `button` (evdev) went down or up while mouse-look has the pointer: a
@@ -87,6 +105,10 @@ impl State {
         let Some(code) = mouse_trigger(button) else {
             return true;
         };
+        if l.preview {
+            self.editor_hold(code, down);
+            return true;
+        }
         if !down {
             self.gesture_key_up(code);
         }
@@ -129,6 +151,16 @@ impl State {
         let Some(mut l) = self.keys.look.take_if(|l| l.window == window) else {
             return;
         };
+        if crate::run::verbose() {
+            eprintln!("I/droiduin: window {window}: mouse look off");
+        }
+        if l.preview {
+            if let Some((id, editor)) = &mut self.keys.editor {
+                let (id, outcome) = (*id, editor.set_looking(false));
+                self.editor_did(id, outcome);
+            }
+            return;
+        }
         let now = monotonic_ms();
         let steps = l.finger.lift();
         self.finger(window, LOOK_ID, steps, now);
@@ -141,9 +173,6 @@ impl State {
                 kind: TouchKind::Up,
                 time_ms: now,
             });
-        }
-        if crate::run::verbose() {
-            eprintln!("I/droiduin: window {window}: mouse look off");
         }
     }
 
@@ -158,8 +187,9 @@ impl State {
 
 impl Display {
     /// Mouse-look's toggle key went down for toplevel `root`: turns it on (the pointer is
-    /// locked on the window once the compositor grants it), or off.
-    pub(super) fn toggle_look(&mut self, root: WindowId, config: MouseLook) {
+    /// locked on the window once the compositor grants it), or off. `preview`: over the
+    /// editor, to try it out.
+    pub(super) fn toggle_look(&mut self, root: WindowId, config: MouseLook, preview: bool) {
         if self.state.keys.look.is_some() {
             self.state.drop_look(&self.conn);
             return;
@@ -173,6 +203,7 @@ impl Display {
                 finger: mouselook::LookFinger::default(),
                 taps: Vec::new(),
                 pressed: Vec::new(),
+                preview,
             });
         } else if crate::run::verbose() {
             eprintln!("I/droiduin: window {root}: mouse look: the pointer can't be locked here");
