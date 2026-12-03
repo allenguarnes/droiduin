@@ -555,8 +555,8 @@ impl Ctx {
                             win.target.surface.attach(None, 0, 0);
                             win.target.surface.commit();
                             let _ = self.conn.flush();
-                            eprintln!("I/droiduin: window {i}: closed: hidden");
                         }
+                        eprintln!("I/droiduin: window {i}: closed: hidden");
                         q = self.shared.lock();
                         continue;
                     }
