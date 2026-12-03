@@ -239,6 +239,9 @@ pub(in crate::display) fn styled(
     p
 }
 
+/// What the size menu's resize icon and its gap to the label take before the label, px.
+pub(super) const SIZE_ICON: f32 = 18.0;
+
 /// The width `text` takes in the caption's label style, px (logical).
 pub(super) fn text_width(text: &str) -> f32 {
     paragraph(text, LABEL_SIZE, Weight::MEDIUM, 0xff000000, f32::MAX)
@@ -399,25 +402,28 @@ fn caption(canvas: &Canvas, c: &CaptionLook, pen: &Pen) {
         let p = paragraph(&c.title, TITLE_SIZE, Weight::SEMI_BOLD, fg, title_w);
         p.paint(canvas, (l.title.0, ((c.bar - p.height()) / 2.0).round()));
     }
-    // Size menu: a pill with the current mode and a chevron (none on a fixed-size window).
+    // Size menu: a pill with a resize icon, the current mode and a chevron; only the icon
+    // when the label doesn't fit (no pill on a fixed-size window).
     let (sx0, sx1) = l.size;
     if sx1 > sx0 {
         let pill = Rect::from_xywh(sx0, (c.bar - 28.0) / 2.0, sx1 - sx0, 28.0);
         let pill_alpha = state(Part::Size).unwrap_or(if t.app_color { 0x14 } else { 0x0d });
         canvas.draw_round_rect(pill, 8.0, 8.0, &fill(with_alpha(t.fg, pill_alpha)));
-        let mut chevron_x = pill.center_x();
         if l.label_w > 0.0 {
+            resize(canvas, (sx0 + 16.0, c.bar / 2.0), fg, pen);
             let p = paragraph(
                 &c.size_label,
                 LABEL_SIZE,
                 Weight::MEDIUM,
                 fg,
-                l.label_w + 2.0,
+                l.label_w - SIZE_ICON + 2.0,
             );
-            p.paint(canvas, (sx0 + 10.0, ((c.bar - p.height()) / 2.0).round()));
-            chevron_x = sx1 - 14.0;
+            let x = sx0 + 10.0 + SIZE_ICON;
+            p.paint(canvas, (x, ((c.bar - p.height()) / 2.0).round()));
+            chevron(canvas, (sx1 - 14.0, c.bar / 2.0), fg, pen);
+        } else {
+            resize(canvas, (pill.center_x(), c.bar / 2.0), fg, pen);
         }
-        chevron(canvas, (chevron_x, c.bar / 2.0), fg, pen);
     }
     // Window buttons.
     if let Some(r) = l.min {
@@ -504,6 +510,22 @@ fn back_arrow(canvas: &Canvas, (cx, cy): (f32, f32), color: u32, pen: &Pen) {
         .move_to((cx - 1.0, y - 6.0))
         .line_to((cx - 7.0, y))
         .line_to((cx - 1.0, y + 6.0));
+    canvas.draw_path(&path.detach(), &pen.stroke(color));
+}
+
+/// Material's open_in_full: a diagonal arrow pointing both ways, 12 px square, centered.
+fn resize(canvas: &Canvas, (cx, cy): (f32, f32), color: u32, pen: &Pen) {
+    let (l, t) = (pen.snap(cx - 5.0), pen.snap(cy - 5.0));
+    let (r, b) = (l + 10.0, t + 10.0);
+    let mut path = PathBuilder::new();
+    path.move_to((l, b))
+        .line_to((r, t))
+        .move_to((r - 4.0, t))
+        .line_to((r, t))
+        .line_to((r, t + 4.0))
+        .move_to((l, b - 4.0))
+        .line_to((l, b))
+        .line_to((l + 4.0, b));
     canvas.draw_path(&path.detach(), &pen.stroke(color));
 }
 
