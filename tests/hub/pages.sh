@@ -11,6 +11,10 @@
 # window (720x600), go to target/hub-tests/pages/<theme>-<page>.png (PAGES_SHOTS=DIR puts
 # them elsewhere, for before/after comparisons); with an accent color, accent-<theme>-<page>.png.
 #
+# The hub's own title bar where the compositor leaves decorations to it (cage, like GNOME):
+# drawn in both themes (<theme>-title-bar.png) above the page, and its close button closes
+# the hub.
+#
 # Then the Apps page's filter, order and view: each filter lists its packages, "Recently used"
 # lists the apps by their last run (never-run packages last, by name), and the grid view and
 # the order are kept in settings.toml.
@@ -116,6 +120,30 @@ done
 printf '[droiduin]\nnight_mode = "light"\n' > "$settings"
 shot narrow-apps 720x600 apps
 shot narrow-privacy 720x600 privacy
+# The hub's own title bar, where the compositor leaves decorations to it (cage does, as GNOME;
+# wl-inject's DROIDUIN_CAPTION=off hides it elsewhere): its bottom border at y=33 (#e5e5e5
+# light, #262626 dark) and the page below it (Apps' highlighted sidebar item at y=108, not
+# 74); its close button at (1082,16) closes the window, and the hub exits.
+for theme in light:e5e5e5 dark:262626; do
+    printf '[droiduin]\nnight_mode = "%s"\n' "${theme%:*}" > "$settings"
+    cat > "$root/title-bar.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: own title bar shown$"
+wait 800
+screenshot $shots/${theme%:*}-title-bar.png
+expect-pixel 600 33 #${theme#*:} 8
+expect-pixel 100 108 #${theme#*:} 8
+click 1082 16
+wait-exit 10000
+EOF
+    # shellcheck disable=SC2086 # hub_env is a list of assignments
+    DROIDUIN_CAPTION= target/debug/wl-inject --size 1100x700 --log "$root/title-bar.log" \
+        --script "$root/title-bar.steps" -- env $hub_env target/debug/droiduin-hub || {
+        echo "FAIL: wl-inject failed (title bar, ${theme%:*}); hub log:" >&2
+        grep -A20 '^hub:\|panicked' "$root/title-bar.log" >&2 || true
+        exit 1
+    }
+done
 # Coordinates: the filter's All, Apps, Add-ons and Components at (346,178), (388,178),
 # (452,178), (540,178); the Sort by menu at (927,178), opening with Recently used at
 # (901,267); the list and grid views at (989,178) and (1013,178).
