@@ -10,9 +10,11 @@
 # 1. stick: with a stored layout and Key mapping on, the joystick's keys drag one finger
 #    from its center (DOWN there, then MOVEs of the same pointer to center + radius x
 #    direction: straight, a diagonal as long, back), lifted by the last key up; a tap key
-#    held meanwhile is a second pointer; a held key repeats nothing. The controller's stick
-#    drags the finger in proportion and lifts it at rest (inside the axis's flat), and the
-#    app sees that stick at rest while the other stick still moves for it. A direction of
+#    held meanwhile is a second pointer; a held key repeats nothing. The finger's first
+#    move comes at least 30 ms after its DOWN (a frame of its own). The controller's stick
+#    drags the finger in proportion past a dead zone and lifts it at rest (rest noise inside
+#    the dead zone), and the app sees that stick at rest while the other stick still moves
+#    for it. A direction of
 #    the D-pad hat bound as its D-pad key is a finger; an unbound one stays the app's.
 # 2. editor: the Joystick button adds the joystick, a drag moves it, a drag of its ring
 #    sizes it, four keys bind its directions and a pushed stick drives it; the Mouse look
@@ -63,7 +65,7 @@ run() {
     DROIDUIN_TEST_GAMEPADS=$dev target/debug/wl-inject --size 420x900 --log "$log" \
         --script "$root/$1.steps" -- env DROIDUIN_CAPTION=always \
         DROIDUIN_ROOT="$root/$1/prefix" target/debug/droiduin run --framework target/framework \
-        -J-Ddroiduin.density=1 "$apk" || {
+        -J-Ddroiduin.density=1 -J-Dkeytap.timing=1 "$apk" || {
         echo "FAIL: $1: wl-inject failed; app log:" >&2
         grep -v '\[INFO\]' "$log" >&2 || true
         exit 1
@@ -86,10 +88,10 @@ prefix() {
     printf '%b' "$2" > "$root/$1/prefix/data/system/permissions.toml"
 }
 
-# got NAME: what the app logged in run NAME, without its sizes, and without where the mouse
-# clicked (in KWin that depends on its decoration).
+# got NAME: what the app logged in run NAME, without its sizes, its touches' times, and
+# where the mouse clicked (in KWin that depends on its decoration).
 got() {
-    grep '^D/KeyTap: ' "$root/$1.log" | sed -e 's/^D\/KeyTap: //' \
+    grep '^D/KeyTap: ' "$root/$1.log" | sed -e 's/^D\/KeyTap: //' -e 's/ t=[0-9]*$//' \
         -e 's/\(source=0x2002 buttons=0 .id=0 tool=1\) [0-9]*,[0-9]*/\1 at the pointer/' |
         grep -v '^size \|^done$' || true
 }
@@ -152,31 +154,31 @@ wait-log "^D/KeyTap: size 420x860$" 30000
 wait-log "^I/droiduin: game controller 1: "
 wait 300
 keydown w
-wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 210,325.$"
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 210,325. t=[0-9]+$"
 keydown d
-wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 284,356.$"
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 284,356. t=[0-9]+$"
 keyup w
-wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 315,430.$"
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 315,430. t=[0-9]+$"
 key e
 wait-log "^D/KeyTap: touch POINTER_UP index=1 "
 keyup d
-wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 315,430.$"
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 315,430. t=[0-9]+$"
 hold s 1500
-wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,535.$"
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,535. t=[0-9]+$"
 $pad $ABS_X 20000
-wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 274,430.$"
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 267,430. t=[0-9]+$"
 $pad $ABS_Y -10000
-wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 274,398.$"
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 269,401. t=[0-9]+$"
 $pad $ABS_RX 32767
 wait-log "^D/KeyTap: joystick X=0.00 Y=0.00 Z=1.00 "
-$pad $ABS_X 100 $ABS_Y -100
-wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 274,398.$"
+$pad $ABS_X 3000 $ABS_Y -2500
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 269,401. t=[0-9]+$"
 $pad $ABS_RX 0
 wait 300
 $pad $ABS_HAT0Y -1
-wait-log "^D/KeyTap: touch DOWN index=0 $t .id=0 tool=1 210,215.$"
+wait-log "^D/KeyTap: touch DOWN index=0 $t .id=0 tool=1 210,215. t=[0-9]+$"
 $pad $ABS_HAT0Y 0
-wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,215.$"
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,215. t=[0-9]+$"
 $pad $ABS_HAT0X -1
 wait-log "^D/KeyTap: joystick X=0.00 Y=0.00 Z=0.00 HAT=-1,0$"
 $pad $ABS_HAT0X 0
@@ -198,12 +200,12 @@ touch MOVE index=0 $t [id=0 tool=1 210,535]
 touch UP index=0 $t [id=0 tool=1 210,535]
 joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
 touch DOWN index=0 $t [id=0 tool=1 210,430]
-touch MOVE index=0 $t [id=0 tool=1 274,430]
+touch MOVE index=0 $t [id=0 tool=1 267,430]
 joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
-touch MOVE index=0 $t [id=0 tool=1 274,398]
+touch MOVE index=0 $t [id=0 tool=1 269,401]
 joystick X=0.00 Y=0.00 Z=1.00 HAT=0,0
 joystick X=0.00 Y=0.00 Z=1.00 HAT=0,0
-touch UP index=0 $t [id=0 tool=1 274,398]
+touch UP index=0 $t [id=0 tool=1 269,401]
 joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
 touch DOWN index=0 $t [id=0 tool=1 210,215]
 joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
@@ -213,6 +215,15 @@ joystick X=0.00 Y=0.00 Z=0.00 HAT=-1,0
 joystick X=0.00 Y=0.00 Z=0.00 HAT=0,0
 key down KEYCODE_Q repeat=0
 key up KEYCODE_Q"
+
+# The joystick's finger goes down alone: each first MOVE comes at least 30 ms after its DOWN
+# (the keys' and the stick's).
+grep '^D/KeyTap: touch \(DOWN\|MOVE\|UP\) index=0 .*id=0 tool=1 [0-9,]*\] t=' "$root/stick.log" |
+    awk '/ DOWN / { down = $NF; sub(/t=/, "", down); next }
+        / MOVE / && down != "" { t = $NF; sub(/t=/, "", t); n++
+            if (t - down < 30) { print "FAIL: stick: first MOVE " t - down " ms after its DOWN" > "/dev/stderr"; bad = 1 } }
+        { down = "" }
+        END { if (n != 3) { print "FAIL: stick: " n " first MOVEs timed, wanted 3" > "/dev/stderr"; bad = 1 }; exit bad }'
 
 # 2. The editor, from the menu (its button at (300,20); Edit key mapping… at (200,685),
 # Rotate at (200,726)). Content y is the output's less the 40 px bar: the Joystick button
@@ -256,12 +267,12 @@ wait 300
 screenshot $root/menu.png
 click 200 726
 wait 300
-key Up
-wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,325.$"
+hold Up 300
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 210,325. t=[0-9]+$"
 $pad $ABS_RX 32767
-wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 315,430.$"
+wait-log "^D/KeyTap: touch MOVE index=0 $t .id=0 tool=1 315,430. t=[0-9]+$"
 $pad $ABS_RX 0
-wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 315,430.$"
+wait-log "^D/KeyTap: touch UP index=0 $t .id=0 tool=1 315,430. t=[0-9]+$"
 key q
 wait-exit 30000
 STEPS
