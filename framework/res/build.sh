@@ -63,7 +63,7 @@ OUT=$OUT_DIR/framework-res.apk
 if [ ! -f "$ARCHIVE" ]; then
     mkdir -p "$CACHE"
     echo "downloading core/res @ $TAG"
-    curl -fsSL -o "$ARCHIVE.part" "$URL" || die "download failed: $URL"
+    curl -fsSL --retry 5 --retry-all-errors --connect-timeout 20 -o "$ARCHIVE.part" "$URL" || die "download failed: $URL"
     mv "$ARCHIVE.part" "$ARCHIVE"
 fi
 
