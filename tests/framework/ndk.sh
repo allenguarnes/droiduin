@@ -485,11 +485,10 @@ else
         check_native "$gpugl" "NativeActivity on a GPU cage"
         check_srgb "$gpugl" "NativeActivity on a GPU cage"
         gpugl_result="ok: NativeActivity on a GPU cage ($(grep -o 'gles srgb [a-z]*' "$gpugl" | tail -1))"
-    elif grep -q 'I/NativeSample: gles srgb stored' "$gpugl"; then
-        check_srgb "$gpugl" "NativeActivity on a GPU cage"
     elif ! grep -q 'I/NativeSample' "$gpugl"; then
         gpugl_result="skip: NativeActivity on a GPU cage (GPU cage did not start; see $gpugl)"
     else
+        check_srgb "$gpugl" "NativeActivity on a GPU cage"
         echo "FAIL: NativeActivity on a GPU cage; app log:" >&2
         grep -v '\[INFO\]' "$gpugl" >&2 || true
         exit 1
