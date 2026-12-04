@@ -334,7 +334,7 @@ fn write_stamp(prefix: &Prefix) -> io::Result<()> {
 /// after a package update the prefix moves to the new version, as `droiduin setup` (which
 /// `install.sh` runs) does for a source install. Failures are warnings: the command goes on.
 pub(crate) fn ensure_set_up() {
-    if prefix::system_install().is_none() {
+    if prefix::system_install().is_none() || set_up_by_parent() {
         return;
     }
     let Ok(prefix) = Prefix::from_env() else {
@@ -358,6 +358,20 @@ pub(crate) fn ensure_set_up() {
     if let Err(e) = result {
         eprintln!("droiduin: {} is not set up: {e}", prefix.root.display());
     }
+}
+
+/// Set by `install::cli` on the `droiduin` it runs, to its own pid: that parent set the prefix
+/// up already, or is setting it up and holds [`SetupLock`] (setup installs and removes the
+/// preinstalled packages through it), so the child must not wait for that lock.
+pub(crate) const SET_UP_BY_PARENT: &str = "DROIDUIN_SET_UP_BY_PARENT";
+
+/// Whether this process's parent is the one [`SET_UP_BY_PARENT`] names. A pid, not a flag: a
+/// process the child starts in turn inherits the variable but has another parent.
+fn set_up_by_parent() -> bool {
+    env::var(SET_UP_BY_PARENT)
+        .ok()
+        .and_then(|pid| pid.parse().ok())
+        == Some(std::os::unix::process::parent_id())
 }
 
 /// `data/system/setup.lock`, held while a setup runs: one at a time per prefix.
