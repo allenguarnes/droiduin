@@ -11,6 +11,7 @@ A plain `droiduin run` writes the app's log to stderr in logcat style (`I/Tag: m
 - The directory is 0700, the files 0600.
 - Earlier runs are kept as `.log.1` and `.log.2`, none older than 7 days (`prefix::logs`).
 - Uninstall and clear data delete the app's logs. `droiduin setup` filters and redacts logs an older version wrote.
+- How the last run ended goes in `data/data/<package>/.droiduin_exit` (`prefix::last_exit`): `status <n>`, a crash's `reason <text>` from the log, and `log none` when the run kept no log file (a plain `run`, or a log that couldn't be opened). The log file is then an earlier run's, so the Hub's crash card offers no log for that run.
 
 **Redaction** (`redact.rs`). Every line is redacted before it is written: authorization and cookie headers; bearer, Google and JSON web tokens; fields named like `password`, `token`, `SID` or `secret`; and the name part of email addresses.
 

@@ -14,7 +14,9 @@
 //! Each app shows whether it runs (`running`): its Launch button reads "Launching…" until
 //! its window is up, then "Show" (a launch of a running app brings it forward); a badge on its
 //! icon in the list and the grid (a tag on its page) says Running or Crashed, and a crashed
-//! app's page says why, with its log. A running (or
+//! app's page says why, with its log; a run that kept no log (started from a terminal without
+//! `--log`, or ended before starting it) says so instead of offering an earlier run's log, and
+//! how to keep one. A running (or
 //! launching) app's page has Force stop, which after a confirmation ends all its processes
 //! (`droiduin stop`), even when it hangs; the app then counts as stopped, not crashed. An
 //! app that crashed out of Java heap points to its memory limit.
@@ -73,7 +75,7 @@ use crate::{
     paths,
     prefs::Prefs,
     privacy,
-    running::{self, Runs, State},
+    running::{self, Crash, RunLog, Runs, State},
     sandbox, store_move,
     ui::{self, AppIcon, Card, Page, Row},
 };
@@ -856,7 +858,7 @@ impl AppsPage {
                 SharedString::from("Running"),
                 None,
             )),
-            State::Crashed(why) => Some((
+            State::Crashed(Crash { why, .. }) => Some((
                 theme.danger,
                 theme.danger_foreground,
                 div().font_bold().child("!").into_any_element(),
@@ -925,13 +927,14 @@ impl AppsPage {
         }
     }
 
-    /// Why `p`'s last run crashed, with buttons to see its log.
+    /// Why `p`'s last run crashed, with buttons to see its log when the log file is that
+    /// run's.
     fn crash_card(&self, p: &Package, cx: &mut Context<Self>) -> Option<Card> {
-        let State::Crashed(why) = self.runs.state(&p.name) else {
+        let State::Crashed(crash) = self.runs.state(&p.name) else {
             return None;
         };
         let log = self.prefix.log_file(&p.name);
-        let has_log = log.is_file();
+        let has_log = crash.log == RunLog::Kept && log.is_file();
         let shown = p.clone();
         let buttons = h_flex().gap_2().when(has_log, |d| {
             d.child(
@@ -955,7 +958,7 @@ impl AppsPage {
             Card::new().child(
                 Row::new("The app crashed")
                     .leading(Icon::new(Lucide::TriangleAlert).text_color(cx.theme().danger))
-                    .description(crash_note(why))
+                    .description(crash_note(&crash, &p.name))
                     .control(buttons),
             ),
         )
@@ -1797,20 +1800,29 @@ fn short(text: &str, max: usize) -> String {
     }
 }
 
-/// Whether `p` matches the search box: its label or package name contains `query`,
-/// ignoring case. An empty query matches everything.
-/// The crash card's description for crash reason `why`: when the app ran out of Java heap,
-/// where to raise its memory limit.
-fn crash_note(why: SharedString) -> SharedString {
-    match why.contains("OutOfMemoryError: Java heap space") {
-        true => format!(
+/// The crash card's description of `package`'s `crash`: why, then, when the run kept no log,
+/// that it kept none and how to keep one; when the app ran out of Java heap, where to raise
+/// its memory limit.
+fn crash_note(crash: &Crash, package: &str) -> SharedString {
+    let why = &crash.why;
+    match crash.log {
+        RunLog::NotKept => format!(
+            "{why}. It was started without a log, as from a terminal, so its output went \
+             there. To keep one next time, launch it from here or run \
+             droiduin run --log {package}."
+        )
+        .into(),
+        RunLog::NotStarted => format!("{why}. It ended before starting its log.").into(),
+        RunLog::Kept if why.contains("OutOfMemoryError: Java heap space") => format!(
             "{why}. It ran out of memory: you can raise its memory limit under Advanced, below."
         )
         .into(),
-        false => why,
+        RunLog::Kept => why.clone(),
     }
 }
 
+/// Whether `p` matches the search box: its label or package name contains `query`,
+/// ignoring case. An empty query matches everything.
 fn matches(p: &Package, query: &str) -> bool {
     let query = query.to_lowercase();
     p.label.to_lowercase().contains(&query) || p.name.to_lowercase().contains(&query)
@@ -1856,12 +1868,30 @@ mod tests {
         }
     }
 
+    fn crash(why: &str, log: RunLog) -> Crash {
+        Crash {
+            why: why.into(),
+            log,
+        }
+    }
+
     #[test]
     fn heap_crashes_point_to_the_memory_limit() {
-        let oom = crash_note("java.lang.OutOfMemoryError: Java heap space".into());
-        assert!(oom.ends_with("raise its memory limit under Advanced, below."));
+        let oom = crash("java.lang.OutOfMemoryError: Java heap space", RunLog::Kept);
+        assert!(crash_note(&oom, "a.b").ends_with("raise its memory limit under Advanced, below."));
         let other = "java.lang.OutOfMemoryError: Metaspace";
-        assert_eq!(crash_note(other.into()), other);
+        assert_eq!(crash_note(&crash(other, RunLog::Kept), "a.b"), other);
+    }
+
+    #[test]
+    fn crashes_without_a_log_say_how_to_keep_one() {
+        let note = crash_note(&crash("Exit code 10", RunLog::NotKept), "com.example.x");
+        assert!(note.starts_with("Exit code 10. It was started without a log"));
+        assert!(note.ends_with("run droiduin run --log com.example.x."));
+        assert_eq!(
+            crash_note(&crash("no launcher activity", RunLog::NotStarted), "a.b"),
+            "no launcher activity. It ended before starting its log."
+        );
     }
 
     #[test]

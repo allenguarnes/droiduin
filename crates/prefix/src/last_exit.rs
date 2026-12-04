@@ -5,9 +5,11 @@
 //! it when it becomes the app's running instance (`instance`). A run that never got that far
 //! (another one was running, or it failed before starting the app) leaves it alone.
 //!
-//! Two lines of text: `status <n>`, the exit code of the app process that ended last (128 +
-//! the signal number when a signal ended it, as shells report it), then, for a crash whose
-//! log says why, `reason <text>`: see [`reason`].
+//! Lines of text: `status <n>`, the exit code of the app process that ended last (128 + the
+//! signal number when a signal ended it, as shells report it); for a crash whose log says
+//! why, `reason <text>` (see [`reason`]); and `log none` when the run kept no log file (a
+//! plain `run`, without `--log`, or one whose log could not be opened): the app's log file
+//! is then an earlier run's. Records without that line (older ones) count as logged.
 
 use std::{
     fs,
@@ -23,6 +25,8 @@ const STOP_SIGNALS: [i32; 3] = [1, 2, 15];
 pub struct LastExit {
     pub status: i32,
     pub reason: Option<String>,
+    /// Whether the run wrote the app's log file (`run --log`).
+    pub logged: bool,
 }
 
 impl LastExit {
@@ -34,14 +38,20 @@ impl LastExit {
         };
         let mut status = None;
         let mut reason = None;
+        let mut logged = true;
         for line in text.lines() {
             match line.split_once(' ') {
                 Some(("status", n)) => status = n.parse().ok(),
                 Some(("reason", r)) => reason = Some(r.to_owned()),
+                Some(("log", "none")) => logged = false,
                 _ => {}
             }
         }
-        Ok(status.map(|status| LastExit { status, reason }))
+        Ok(status.map(|status| LastExit {
+            status,
+            reason,
+            logged,
+        }))
     }
 
     /// Writes the record to `path` (replacing it whole, so a reader never sees half). The
@@ -51,6 +61,9 @@ impl LastExit {
         let mut text = format!("status {}\n", self.status);
         if let Some(r) = &self.reason {
             text.push_str(&format!("reason {}\n", r.replace('\n', " ")));
+        }
+        if !self.logged {
+            text.push_str("log none\n");
         }
         let tmp = path.with_extension("tmp");
         let _ = fs::remove_file(&tmp);
@@ -227,6 +240,7 @@ mod tests {
         let exit = |status| LastExit {
             status,
             reason: None,
+            logged: true,
         };
         assert!(!exit(0).crashed());
         assert!(!exit(143).crashed());
@@ -236,6 +250,7 @@ mod tests {
         let why = LastExit {
             status: 10,
             reason: Some("java.lang.Error: x".into()),
+            logged: true,
         };
         assert_eq!(why.summary(), "java.lang.Error: x");
     }
@@ -253,11 +268,29 @@ mod tests {
         let record = LastExit {
             status: 10,
             reason: Some("a\nb".into()),
+            logged: true,
         };
         record.write(&path).unwrap();
         let back = LastExit::read(&path).unwrap().unwrap();
         assert_eq!(back.status, 10);
         assert_eq!(back.reason.as_deref(), Some("a b"));
+        assert!(back.logged);
+        // A run without a log says so; the record of one with a log stays as it was.
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "status 10\nreason a b\n"
+        );
+        let unlogged = LastExit {
+            status: 10,
+            reason: None,
+            logged: false,
+        };
+        unlogged.write(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "status 10\nlog none\n");
+        assert_eq!(LastExit::read(&path).unwrap().unwrap(), unlogged);
+        // Older records, which have no log line, count as logged.
+        fs::write(&path, "status 1\nreason boom\n").unwrap();
+        assert!(LastExit::read(&path).unwrap().unwrap().logged);
         // A link the app left at the temporary name is replaced, not written through.
         let victim = dir.join("victim");
         fs::write(&victim, "mine").unwrap();

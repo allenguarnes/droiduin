@@ -30,7 +30,8 @@
 //! earlier runs as `.log.1` (the run before) and `.log.2` (`prefix::logs`), so a crash leaves
 //! a trace. What of it is written, redacted, and by which process: `app_log`. Only the app
 //! process does: a run that hands its intent to a running one leaves that process's log
-//! alone. How the run ended is recorded for the hub (`supervisor::finish`). A `--log` run
+//! alone. How the run ended is recorded for the hub (`supervisor::finish`), with whether it
+//! kept a log (a run without one leaves an earlier run's log in place). A `--log` run
 //! also moves into a systemd scope of the app's own, unless the desktop already gave it one
 //! (`app_scope`), so the app is not charged to (or stopped with) whatever started it. A run
 //! without `--log` (from a terminal) stays in its caller's cgroup.
@@ -264,12 +265,6 @@ pub fn run(args: &[String]) -> Result<()> {
     for report in crate::crash::reports(&jvm_error) {
         let _ = fs::remove_file(report);
     }
-    supervisor::record_exit(supervisor::ExitRecord {
-        path: last_exit,
-        log: log.then(|| prefix.log_file(&manifest.package)),
-        jvm_error,
-        crash_report: prefix.crash_report(&manifest.package),
-    });
     if !exposed {
         sandbox.expose(&mut intent);
     }
@@ -296,6 +291,15 @@ pub fn run(args: &[String]) -> Result<()> {
         // Asked for here, made before the first process starts (below), so they all follow.
         scope = crate::app_scope::enter(&manifest.package);
     }
+    // The log file is this run's only once it opened it: without, it is an earlier run's.
+    supervisor::record_exit(supervisor::ExitRecord {
+        path: last_exit,
+        log: log_file
+            .is_some()
+            .then(|| prefix.log_file(&manifest.package)),
+        jvm_error,
+        crash_report: prefix.crash_report(&manifest.package),
+    });
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
     let headless = vm_args.opts.iter().any(|o| o == "-Ddroiduin.headless=1")
         || env::var_os("WAYLAND_DISPLAY").is_none();
