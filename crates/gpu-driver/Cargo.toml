@@ -1,6 +1,6 @@
 [package]
 name = "gpu-driver"
-description = "Restricts the host's Vulkan loader and EGL (glvnd) to the drivers of the GPUs present"
+description = "Restricts the host's Vulkan loader and EGL (glvnd) to the drivers of the GPUs present, and picks NVIDIA's EGL Wayland platform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
