@@ -1090,7 +1090,8 @@ pub(crate) fn exit_code(status: i32) -> i32 {
 pub(crate) struct ExitRecord {
     /// `prefix::last_exit`.
     pub path: PathBuf,
-    /// The run's own output, when it has one.
+    /// The run's own log file, when it opened one (else the file is an earlier run's, and
+    /// the record says so).
     pub log: Option<PathBuf>,
     /// `Prefix::jvm_error_file`, after whose name each process writes its error report
     /// (`crash::reports`); the newest becomes the app's crash report (`Prefix::crash_report`).
@@ -1135,6 +1136,7 @@ pub(crate) fn finish(status: i32) -> ! {
         let mut record = prefix::last_exit::LastExit {
             status,
             reason: None,
+            logged: r.log.is_some(),
         };
         if record.crashed()
             && let Some(log) = &r.log

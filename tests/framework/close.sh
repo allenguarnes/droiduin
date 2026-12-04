@@ -92,7 +92,7 @@ want() {
 
 # status NAME N: the exit record of run NAME says N.
 status() {
-    got=$(cat "$root/$1/prefix/data/data/com.example.interactive/.droiduin_exit" 2> /dev/null || true)
+    got=$(head -n 1 "$root/$1/prefix/data/data/com.example.interactive/.droiduin_exit" 2> /dev/null || true)
     [ "$got" = "status $2" ] || {
         echo "FAIL: $1: exit record '$got', want 'status $2'" >&2
         exit 1

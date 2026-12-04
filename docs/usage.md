@@ -61,6 +61,8 @@ When you install an app, the Hub first shows what it is, its version, whether it
 
 Each app's log is `~/.droiduin/log/<package>.log`; the two runs before the latest are in `.log.1` and `.log.2`. Nothing older than a week is kept, only you can read them, and they are deleted when you uninstall the app or clear its data.
 
+Apps started from the Hub or the app menu keep a log. `droiduin run <package>` in a terminal doesn't: the output goes to the terminal. If such a run crashes, the Hub says the run was started without a log rather than showing an earlier run's. Use `droiduin run --log <package>` to keep one.
+
 - **By default** the log keeps little, like Android's logcat: the app's warnings and errors, Droiduin's start and exit lines, and, when the app crashes or stops responding, the lines of every level that led up to it.
 - **Full logs** keep every line the app logs, plus Droiduin's own diagnostics (windows, input, frame timings, WebView page loads). Turn them on for one app (its Hub page, **Advanced**) or all apps (**Developer** page), or run `droiduin run --log --verbose <package>`. They turn themselves off after a day.
 - **Native crashes:** `<package>.crash.txt` is the Java VM's report of the app's last native crash (library and function, threads, registers and memory map). A later crash replaces it. The log names it on its `crash report:` line.

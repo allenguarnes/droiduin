@@ -341,7 +341,7 @@ reports=$croot/data/data/com.example.ndk
 [ "$(grep -c '^I/droiduin: process com\.example\.ndk:crashy (pid [0-9]*) exited with 1$' "$clog")" = 3 ] &&
     grep '^I/droiduin: process .* exited with' "$clog" | tail -n 1 | grep -q ':crashy (pid' ||
     cfail "the crashed process's exits"
-[ "$(cat "$reports/.droiduin_exit")" = "status 0" ] || cfail "the app's exit: $(cat "$reports/.droiduin_exit")"
+[ "$(head -n 1 "$reports/.droiduin_exit")" = "status 0" ] || cfail "the app's exit: $(cat "$reports/.droiduin_exit")"
 [ -f "$croot/log/com.example.ndk.crash.txt" ] && [ -z "$(find "$reports" -name '.droiduin_hs_err*')" ] ||
     cfail "the last crash report kept in the logs, none left in the data dir"
 if command -v coredumpctl > /dev/null &&
