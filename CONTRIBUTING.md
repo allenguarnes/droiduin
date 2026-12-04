@@ -132,7 +132,8 @@ crates/speech/        droiduin-speech, the text-to-speech helper (see below)
 crates/prefix/        the ~/.droiduin layout, shared by the CLI and the Hub
                       (and the arm64 bridge component's checked archive install)
 crates/settings/      Android global settings (see below)
-crates/gpu-driver/    limits the host's Vulkan loader and EGL (glvnd) to the drivers of the GPUs present
+crates/gpu-driver/    limits the host's Vulkan loader and EGL (glvnd) to the drivers of the GPUs present,
+                      and picks NVIDIA's EGL Wayland platform (egl-wayland over egl-wayland2)
 crates/dbus-lite/     a small blocking D-Bus client and service library
 crates/system/        droiduin-system, the per-user Binder broker between apps (see Life of an app)
 framework/src/        Droiduin's android.* framework in Java (handwritten and AOSP-derived)

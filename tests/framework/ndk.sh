@@ -76,7 +76,12 @@
 # AChoreographer) runs in the cage: its lifecycle, window and input-queue callbacks are
 # logged, the clear color is probed before and after a click that toggles it, the logged
 # motion coordinates and a key are checked, and an Escape the app leaves unhandled comes
-# back as Back, which finishes it. Last, its Vulkan variant (VulkanActivity,
+# back as Back, which finishes it. Its window surface is sRGB where EGL has
+# EGL_KHR_gl_colorspace (as Unity makes it in linear color space): the first frame's center,
+# read back, must be the sRGB encoding of the linear clear color. The same runs again on a
+# GPU cage (--renderer gles2), where the GPU driver's own Wayland platform presents it (NVIDIA's
+# egl-wayland2 leaves the frame unencoded, dark; skipped without a render node or a GPU
+# cage). Last, its Vulkan variant (VulkanActivity,
 # jni/vulkan_app.c: VK_KHR_android_surface on Wayland) does the same on a GPU cage
 # (--renderer gles2), after logging the Vulkan features the device reports (level 0 or 1, the
 # API version as Android encodes it, compute), with an implicit Vulkan layer of the host's
@@ -436,7 +441,7 @@ I/NativeSample: lifecycle destroy'
 # check_native <log> <what>: the sample's lines (window and input-queue callbacks may come
 # in either order relative to focus and vsync), and no framework gaps.
 check_native() {
-    got=$(grep -o 'I/NativeSample: .*' "$1" | grep -v '^I/NativeSample: vulkan swapchain' | sort)
+    got=$(grep -o 'I/NativeSample: .*' "$1" | grep -v '^I/NativeSample: \(vulkan swapchain\|gles srgb\)' | sort)
     if [ "$got" != "$(echo "$native_want" | sort)" ] || grep -q 'NotImplemented\|^Exception in thread' "$1"; then
         echo "FAIL: $2: unexpected output:" >&2
         grep -v '\[INFO\]' "$1" >&2 || true
@@ -453,6 +458,42 @@ target/debug/wl-inject --size 420x900 --log "$native" --script "$root/native-ste
     exit 1
 }
 check_native "$native" "NativeActivity"
+# check_srgb <log> <what>: an sRGB window surface's frame was stored sRGB-encoded (or the
+# display has no EGL_KHR_gl_colorspace).
+check_srgb() {
+    if ! grep -qE 'I/NativeSample: gles srgb (ok|unsupported)$' "$1"; then
+        echo "FAIL: $2: sRGB window surface not encoded: $(grep -o 'I/NativeSample: gles srgb.*' "$1")" >&2
+        grep '^[EW]/droiduin\|app EGL display' "$1" >&2 || true
+        exit 1
+    fi
+}
+check_srgb "$native" "NativeActivity"
+
+# ---- the GLES NativeActivity again on a GPU cage: the host driver's sRGB window surface ----
+# The cage renders with GLES, so the app's EGL presents through the GPU driver's Wayland
+# platform (NVIDIA's egl-wayland2 1.0.2 leaves an sRGB window surface's frames unencoded,
+# dark; Droiduin makes NVIDIA's driver use egl-wayland where both are installed).
+gpugl=$root/gpu-gles.log
+if ! ls /dev/dri/renderD* > /dev/null 2>&1; then
+    gpugl_result="skip: NativeActivity on a GPU cage (no render node)"
+else
+    native_steps "wait-exit 30000" > "$root/gpu-gles-steps"
+    if target/debug/wl-inject --renderer gles2 --size 420x900 --log "$gpugl" \
+        --script "$root/gpu-gles-steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
+        --framework target/framework -J-Ddroiduin.density=1 -J-Dndk.native=1 \
+        tests/apks/ndk/build/ndk.apk; then
+        check_native "$gpugl" "NativeActivity on a GPU cage"
+        check_srgb "$gpugl" "NativeActivity on a GPU cage"
+        gpugl_result="ok: NativeActivity on a GPU cage ($(grep -o 'gles srgb [a-z]*' "$gpugl" | tail -1))"
+    elif ! grep -q 'I/NativeSample' "$gpugl"; then
+        gpugl_result="skip: NativeActivity on a GPU cage (GPU cage did not start; see $gpugl)"
+    else
+        check_srgb "$gpugl" "NativeActivity on a GPU cage"
+        echo "FAIL: NativeActivity on a GPU cage; app log:" >&2
+        grep -v '\[INFO\]' "$gpugl" >&2 || true
+        exit 1
+    fi
+fi
 
 # ---- its Vulkan variant on a GPU cage ----
 # The run must end by itself with status 0 (cage exits with the app's status, which
@@ -510,4 +551,5 @@ fi
 echo "$log" | sed -n 's/^I\/droiduin: native /  /p; s/^I\/NdkNative: \(bitmap.*\|hardware buffer.*\)/  \1/p'
 echo "ok: ndk (headless + live cage: ANativeWindow, EGL/GLES, OpenSL ES, TLS, libc translations)"
 echo "ok: ndk NativeActivity (cage: lifecycle, ALooper, AInputQueue, AChoreographer, EGL)"
+echo "$gpugl_result"
 echo "$vulkan_result"

@@ -65,6 +65,7 @@ use std::{
     time::Instant,
 };
 
+use gpu_driver::wayland_platform::WaylandPlatform;
 use jni::{JNIEnv, JavaVM, objects::JValue};
 use prefix::{
     APP_INSTANCE, Prefix,
@@ -527,6 +528,17 @@ pub fn run(args: &[String]) -> Result<()> {
         && verbose()
     {
         eprintln!("I/droiduin: GPU drivers for {gpu}");
+    }
+    // SAFETY: as above.
+    match unsafe { gpu_driver::wayland_platform::select() } {
+        Some(WaylandPlatform::EglWayland(list)) if verbose() => {
+            eprintln!("I/droiduin: NVIDIA EGL Wayland platform egl-wayland ({list})");
+        }
+        Some(WaylandPlatform::Wayland2Only) => eprintln!(
+            "W/droiduin: NVIDIA's EGL has egl-wayland2 only, which leaves sRGB window surfaces \
+             unencoded: games in linear color space (Unity's) look dark; install egl-wayland"
+        ),
+        _ => {}
     }
     // Threads only from here: entering the sandbox needs a single-threaded process.
     let settings = live_settings::start(&prefix.root);
