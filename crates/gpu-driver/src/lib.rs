@@ -18,10 +18,14 @@
 //! the software path a compositor without GPU buffers needs (a pixman-rendered headless cage):
 //! on an NVIDIA-only machine it is left out only when the compositor takes dmabufs.
 //!
+//! [`wayland_platform`] also picks NVIDIA's EGL Wayland platform: egl-wayland rather than
+//! egl-wayland2, which leaves sRGB window surfaces unencoded.
+//!
 //! References: Vulkan-Loader `docs/LoaderInterfaceArchitecture.md` (driver discovery, filter
 //! environment variables), libglvnd `src/EGL/icd_enumeration.md`.
 
 mod compositor;
+pub mod wayland_platform;
 
 use std::{
     env,
@@ -291,7 +295,12 @@ fn egl_vendor_files() -> Vec<(PathBuf, String)> {
         PathBuf::from("/etc/glvnd/egl_vendor.d"),
         PathBuf::from("/usr/share/glvnd/egl_vendor.d"),
     ];
-    json_files(&dirs)
+    manifests(&dirs)
+}
+
+/// The driver manifests in `dirs` (see [`json_files`]) with their `library_path`.
+fn manifests(dirs: &[PathBuf]) -> Vec<(PathBuf, String)> {
+    json_files(dirs)
         .into_iter()
         .filter_map(|(path, _)| {
             let library = library_path(&fs::read_to_string(&path).ok()?)?;
