@@ -59,7 +59,7 @@ pub(super) fn binds(run_dir: &Path) -> Vec<(PathBuf, PathBuf)> {
         .map(|name| (run_dir.join(name), Path::new("/etc").join(name)))
         .filter(|(_, at)| at.exists())
         .collect();
-    if let Ok(resolv) = fs::canonicalize("/etc/resolv.conf") {
+    if let Some(resolv) = resolv_conf_path(Path::new("/etc/resolv.conf")) {
         binds.push((run_dir.join(RESOLV_CONF), resolv));
     }
     // Often a link to /etc's, else a copy.
@@ -68,6 +68,38 @@ pub(super) fn binds(run_dir: &Path) -> Vec<(PathBuf, PathBuf)> {
         binds.push((run_dir.join("machine-id"), dbus_id.to_owned()));
     }
     binds
+}
+
+/// Where the host's resolver configuration `conf` leads, for the app's to be shown there:
+/// its canonical path, or, when it is a link to a missing file under `/run` (systemd-resolved's
+/// stub file while resolved is not running, as early at login), that file's path. `/run` is
+/// the view's own (hidden), so the mount point is made there: the app still asks Droiduin's
+/// resolver (the user's DNS settings) and keeps it when the host's file appears later, where
+/// without its resolv.conf glibc would ask `127.0.0.1` for the whole run. Elsewhere (the
+/// view's `/etc` is read-only) nothing new is made.
+fn resolv_conf_path(conf: &Path) -> Option<PathBuf> {
+    if let Ok(path) = fs::canonicalize(conf) {
+        return Some(path);
+    }
+    let mut path = conf.to_owned();
+    // At most as many links as path resolution follows (ELOOP).
+    for _ in 0..40 {
+        match fs::read_link(&path) {
+            Ok(to) => path = path.parent()?.join(to),
+            Err(_) => break,
+        }
+    }
+    let mut lexical = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::ParentDir => {
+                lexical.pop();
+            }
+            std::path::Component::CurDir => {}
+            part => lexical.push(part),
+        }
+    }
+    (lexical != conf && lexical.starts_with("/run")).then_some(lexical)
 }
 
 /// The machine id `package` sees: stable for the app on this machine, and unlinkable to the
@@ -96,5 +128,32 @@ mod tests {
         assert_eq!(a, machine_id("0123", "a.b"));
         assert_ne!(a, machine_id("0123", "c.d"));
         assert_ne!(a, machine_id("4567", "a.b"));
+    }
+
+    #[test]
+    fn resolv_conf_where_its_link_leads() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("droiduin-resolv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("etc")).unwrap();
+        let conf = dir.join("etc/resolv.conf");
+        // A file, or a link to one: its canonical path.
+        fs::write(dir.join("real.conf"), "").unwrap();
+        symlink("../real.conf", &conf).unwrap();
+        let real = fs::canonicalize(dir.join("real.conf")).unwrap();
+        assert_eq!(resolv_conf_path(&conf), Some(real));
+        // A link (through another, relative) to a missing file under /run: that path.
+        fs::remove_file(&conf).unwrap();
+        let missing = "/run/droiduin-test-missing/resolve/stub-resolv.conf";
+        symlink(missing, dir.join("stub")).unwrap();
+        symlink("../stub", &conf).unwrap();
+        assert_eq!(resolv_conf_path(&conf), Some(PathBuf::from(missing)));
+        // Missing elsewhere, or no file at all: nothing.
+        fs::remove_file(dir.join("stub")).unwrap();
+        symlink(dir.join("gone.conf"), dir.join("stub")).unwrap();
+        assert_eq!(resolv_conf_path(&conf), None);
+        fs::remove_file(&conf).unwrap();
+        assert_eq!(resolv_conf_path(&conf), None);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
