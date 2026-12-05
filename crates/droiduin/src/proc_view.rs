@@ -16,7 +16,14 @@
 //! under the sandbox's empty one), each with `/` as the root of its mount: a bind
 //! mount's root is its source's path in its file system, which names the prefix in the
 //! user's home. Host paths the sandbox binds back at their own place (the prefix, the
-//! display's sockets, `/usr`) are left out.
+//! display's sockets, `/usr`) are left out, and so are the mounts an Android process's
+//! list never has ([`NOT_LISTED`]): the app dirs in `/data/app` (with the app's writable
+//! host-library cache, `crate::sandbox::APP_CACHE`), and shared storage anywhere but its
+//! volume `/storage/emulated/<user>` (`/sdcard` and `/storage/self/primary` are links to it
+//! on Android, `/data/media` is out of an app's reach) and what is mounted inside that (the
+//! app's own dirs, mapped host folders). Apps that scan the list for writable volumes (to
+//! put their files in `<volume>/Android/data/<pkg>`) then find Android's one: Spotify put
+//! its cache in `host-cache`, then in `/data/media/0`.
 //!
 //! Each view is a copy made when the file is opened (a memfd), sealed in time.
 
@@ -137,8 +144,9 @@ fn map_line(line: &[u8]) -> &[u8] {
     if host { &line[..end] } else { line }
 }
 
-/// Mount points an Android process's mounts list: `/` and these, and what lies under them.
-const MOUNT_ROOTS: [&[u8]; 12] = [
+/// Mount points an Android process's mounts list: `/` and these, and what lies under them
+/// (but [`NOT_LISTED`]).
+const MOUNT_ROOTS: [&[u8]; 11] = [
     b"/data",
     b"/system",
     b"/system_ext",
@@ -148,18 +156,28 @@ const MOUNT_ROOTS: [&[u8]; 12] = [
     b"/odm",
     b"/dev",
     b"/storage",
-    b"/sdcard",
     b"/proc",
     b"/sys",
 ];
 
+/// Mount points under [`MOUNT_ROOTS`] an Android process's list never has, and what lies
+/// under them.
+const NOT_LISTED: [&[u8]; 3] = [b"/data/app", b"/data/media", b"/storage/self"];
+
+/// Whether `path` is `root` or lies under it.
+fn under(path: &[u8], root: &[u8]) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
+}
+
 fn android_mount(point: &[u8]) -> bool {
+    let inside_volume = point
+        .strip_prefix(b"/storage/emulated/")
+        .is_some_and(|user| user.contains(&b'/'));
     point == b"/"
-        || MOUNT_ROOTS.iter().any(|r| {
-            point
-                .strip_prefix(*r)
-                .is_some_and(|rest| rest.is_empty() || rest[0] == b'/')
-        })
+        || (MOUNT_ROOTS.iter().any(|r| under(point, r))
+            && !NOT_LISTED.iter().any(|r| under(point, r))
+            && !inside_volume)
 }
 
 /// One line of `mountinfo` (`id parent dev root point options ... - type source super`):
@@ -232,6 +250,8 @@ Size:                  4 kB
 5 1 0:7 net:[4026533263] /proc/x rw - nsfs nsfs rw
 6 1 0:36 /@home/u/.jdks/jdk /apex/com.android.art ro - btrfs /dev/sda2 rw
 7 1 0:36 / /datax rw - tmpfs tmpfs rw
+8 2 0:36 /@home/u/.droiduin/data/app/a.b /data/app/a.b ro - btrfs /dev/sda2 rw
+9 8 0:36 /@home/u/.droiduin/data/app/a.b/host-cache /data/app/a.b/host-cache rw - btrfs /dev/sda2 rw
 ";
         assert_eq!(
             lines(File::MountInfo, info),
@@ -246,12 +266,24 @@ Size:                  4 kB
 tmpfs / tmpfs rw 0 0
 /dev/sda2 /home/u/.droiduin/data btrfs rw 0 0
 /dev/sda2 /system/framework btrfs ro 0 0
+/dev/sda2 /data/app/a.b/host-cache btrfs rw 0 0
+/dev/sda2 /data/apps btrfs rw 0 0
+/dev/sda2 /data/data/a.b btrfs rw 0 0
+/dev/sda2 /data/media/0 btrfs rw 0 0
+/dev/sda2 /sdcard btrfs rw 0 0
+/dev/sda2 /storage/emulated/0 btrfs rw 0 0
+/dev/sda2 /storage/emulated/0/Android/data/a.b btrfs rw 0 0
+/dev/sda2 /storage/emulated/0/Download btrfs rw 0 0
+/dev/sda2 /storage/self/primary btrfs rw 0 0
 ";
         assert_eq!(
             lines(File::Mounts, mounts),
             [
                 "tmpfs / tmpfs rw 0 0",
-                "/dev/sda2 /system/framework btrfs ro 0 0"
+                "/dev/sda2 /system/framework btrfs ro 0 0",
+                "/dev/sda2 /data/apps btrfs rw 0 0",
+                "/dev/sda2 /data/data/a.b btrfs rw 0 0",
+                "/dev/sda2 /storage/emulated/0 btrfs rw 0 0"
             ]
         );
     }

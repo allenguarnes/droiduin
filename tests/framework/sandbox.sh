@@ -44,7 +44,8 @@
 # - nothing names the host's user (an installed copy of the app, its Leaks probe): in a
 #   sandboxed run its environment, system properties (Android's user.home, user.name, user.dir
 #   and java.home), working directory, command line, mounts and memory map (read from Java and
-#   native code), its own and the android package's paths, its class loader, /etc/passwd and
+#   native code; the mounts are Android's, shared storage only as /storage/emulated/0 and
+#   nothing in /data/app, so apps that scan them for storage find Android's volume), its own and the android package's paths, its class loader, /etc/passwd and
 #   /home hold
 #   none of the user's name, home, the test's home or the prefix; unsandboxed, its
 #   environment (but DROIDUIN_ROOT, TMPDIR and the XDG dirs), working directory, user
@@ -261,10 +262,16 @@ for want in 'prop user\.name=u0_a[0-9]*' 'app source=/data/app/com\.example\.san
     'stream /proc/self/maps .* /apex/com\.android\.art/lib/server/libjvm\.so' \
     'native /proc/self/maps .* /data/app/com\.example\.sandbox/.*' \
     'java /proc/self/mountinfo .* / /data .*' 'java /proc/self/mounts .* /system/framework .*' \
-    'java /etc/passwd u0_a[0-9]*:x:.*' 'java /proc/self/cmdline com\.example\.sandbox *'; do
+    'java /proc/self/mounts .* /storage/emulated/0 .*' 'java /etc/passwd u0_a[0-9]*:x:.*' 'java /proc/self/cmdline com\.example\.sandbox *'; do
     grep -qx "D/Leaks: $want" "$t/run-leaks.log" ||
         { echo "FAIL: sandboxed leak probe: no line like \"$want\"" >&2; fail=1; }
 done
+# Mounts an Android process's list never has, which apps that scan it for storage would
+# take for volumes: app dirs (with the host-library cache), shared storage but its volume,
+# and what is mounted inside that.
+found=$(grep -E '^D/Leaks: (java|native) /proc/self/mount(s|info) .* (/data/app|/data/media|/sdcard|/storage/self|/storage/emulated/0/)[^ ]* ' \
+    "$t/run-leaks.log" | head -3)
+[ -z "$found" ] || { echo "FAIL: the app's mounts list non-Android mounts:" >&2; echo "$found" >&2; fail=1; }
 grep -q '^D/Leaks: java /proc/self/environ .*[^ ]' "$t/run-leaks.log" &&
     { echo "FAIL: /proc/self/environ still holds the launcher's environment" >&2; fail=1; }
 
