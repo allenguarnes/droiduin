@@ -9,11 +9,15 @@
 # drops everything, so apps see a network), with the host resolver's sockets
 # (systemd-resolved, avahi, nscd) hidden: no route to Google, no name lookups. The test
 # checks that before starting anything and fails otherwise. Nothing signs in to Google: the
-# only server is tests/framework/google-fake.py on the namespace's loopback, which the test
-# reaches by pointing Google's host names at 127.0.0.1 in a bind-mounted /etc/hosts and
-# trusting a test CA made for this run in bind-mounted copies of the JDK trust store and the
-# host CA bundle (both mounts exist only inside the test's namespace; the product has no
-# test hooks for it). Account secrets use the file fallback (never the desktop keyring).
+# only server is tests/framework/google-fake.py on the namespace's loopback. The apps find it
+# as a user would point them anywhere: Google's host names resolve to 127.0.0.1 through a test
+# DNS server (tests/framework/dns-server.py, also on the loopback) set as the prefix's custom
+# DNS server (the hub's Networking page), which Droiduin's resolver asks for every app's
+# lookups (an app never reads the host's /etc/hosts); and the fake reaches them as another
+# app's server (tests/framework/app-server.sh). They trust it through a test CA made for this
+# run in bind-mounted copies of the JDK trust store and the host CA bundle (both mounts exist
+# only inside the test's namespace; the product has no test hooks for it). Account secrets
+# use the file fallback (never the desktop keyring).
 #
 # In a fresh prefix: installs GmsCore and the Companion as the Components page does
 # (--installer droiduin-component, microG's own certificate), then
@@ -28,6 +32,7 @@
 #   location round) with Allow gets the fake's fix and last location; with Allow privately
 #   nothing, though microG holds that fix (microG checks its clients' app ops, which
 #   droiduin-system answers: never the user's own data to an app allowed only stand-in data);
+#   with microG at Allow privately, both get the stand-in place;
 # - a client app (tests/apks/gmsclient, targeting API 35 with no <queries>, as Instagram:
 #   droiduin-system sees microG's packages as force-queryable system packages) speaking
 #   Google Play services' binder protocol binds microG's Clearcut logger service (which
@@ -99,7 +104,8 @@ if [ -z "${DROIDUIN_MICROG_OFFLINE:-}" ]; then
     fake=$PWD/target/framework-tests/microg-run-fake
     rm -rf "$fake" && mkdir -p "$fake"
     names="android.googleapis.com play-fe.googleapis.com accounts.google.com www.googleapis.com android.clients.google.com"
-    echo "127.0.0.1 localhost $names" > "$fake/hosts"
+    # The test DNS server's zone: each name at the loopback.
+    echo "$names" | sed 's/\([^ ]*\)/\1=127.0.0.1/g; s/ /,/g' > "$fake/zone"
     openssl req -x509 -newkey rsa:2048 -nodes -keyout "$fake/ca.key" -out "$fake/ca.pem" \
         -days 2 -subj "/CN=Droiduin test CA (microg-run)" \
         -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2> /dev/null
@@ -118,13 +124,12 @@ if [ -z "${DROIDUIN_MICROG_OFFLINE:-}" ]; then
         cat "$host_bundle" "$fake/ca.pem" > "$fake/bundle.crt"
     fi
     # Root in a new user namespace to make the network namespace, hide the resolver sockets,
-    # mount the fake's hosts and trust stores, bring the loopback up and start the fake; then
+    # mount the trust stores, bring the loopback up and start the fake; then
     # back to this user's ids in a nested one (droiduin's sandbox maps them).
     exec unshare --user --map-root-user --net --mount sh -c '
         for d in /run/systemd/resolve /run/avahi-daemon /run/nscd /var/run/nscd; do
             if [ -d "$d" ]; then mount --bind "$0" "$d"; fi
         done
-        mount --bind "$5/hosts" /etc/hosts
         mount --bind "$5/cacerts" "$6"
         if [ -n "$7" ]; then mount --bind "$5/bundle.crt" "$7"; fi
         ip link set lo up
@@ -150,18 +155,13 @@ if [ -z "${DROIDUIN_MICROG_OFFLINE:-}" ]; then
         "$PWD/tests/framework/google-fake.py"
 fi
 
-# Offline from here: only a loopback and a dummy interface, and no host name resolves but the
-# fake's (to the loopback).
+# Offline from here: only a loopback and a dummy interface, and no host name resolves.
 if [ "$(awk 'NR > 2 { sub(":", "", $1); print $1 }' /proc/self/net/dev | sort | tr '\n' ' ')" != "dummy0 lo " ]; then
     echo "FAIL: not isolated: network interfaces $(awk 'NR > 2 { print $1 }' /proc/self/net/dev)" >&2
     exit 1
 fi
 if getent hosts www.google.com > /dev/null 2>&1; then
     echo "FAIL: not isolated: www.google.com resolves" >&2
-    exit 1
-fi
-if [ "$(getent hosts android.googleapis.com | awk '{ print $1 }' | sort -u)" != 127.0.0.1 ]; then
-    echo "FAIL: android.googleapis.com does not resolve to the fake on the loopback" >&2
     exit 1
 fi
 if ! grep -q '^ready$' "$DROIDUIN_GOOGLE_FAKE/requests.log" 2> /dev/null; then
@@ -192,6 +192,21 @@ fi
 # their reach).
 . tests/framework/app-server.sh
 app_server 443
+# Google's names, for the apps: the test DNS server, the prefix's custom DNS server below.
+python3 -I -u tests/framework/dns-server.py "$t/dns-ports" "$(cat "$DROIDUIN_GOOGLE_FAKE/zone")" \
+    > "$t/dns.log" 2>&1 &
+dns=$!
+cleanup="kill $dns 2> /dev/null; $cleanup"
+for _ in $(seq 100); do
+    [ -f "$t/dns-ports" ] && break
+    sleep 0.1
+done
+dns_port=$(sed -n 's/^plain //p' "$t/dns-ports" 2> /dev/null)
+if [ -z "$dns_port" ]; then
+    echo "FAIL: the test DNS server did not start:" >&2
+    cat "$t/dns.log" >&2
+    exit 1
+fi
 fw=$PWD/target/framework
 d=target/debug/droiduin
 fail=0
@@ -249,6 +264,7 @@ export DROIDUIN_GEOCLUE_BUS="$addr"
 # Location answers Allow for microG and the client, before microG first starts (its
 # sandbox lets it reach GeoClue by the answer it starts with).
 permissions=$t/prefix/data/system/permissions.toml
+printf '[network]\ndns_servers = "127.0.0.1:%s"\n' "$dns_port" >> "$permissions"
 printf '[app."com.google.android.gms"]\nlocation = "allow"\n[app."com.example.gmsclient"]\nlocation = "allow"\n' \
     >> "$permissions"
 # Self-Check (density 1 at 480x1000: every result fits the first layout's dump).
@@ -305,9 +321,6 @@ fused() { # the client's location lines, with more run options
     cat "$t/fused.log" >> "$t/fused-all.log"
     grep '^D/GmsClient: ' "$t/fused.log" || true
 }
-# droiduin-system started from here, not by an app: one an app starts has that app's
-# sandboxed bus addresses (its proxies, gone with it), and so would microG.
-$d microg device-check > /dev/null 2>&1
 check "fused location, Allow" "D/GmsClient: location api com.google.android.gms.location.internal.IGoogleLocationManagerService
 D/GmsClient: location fix 48.8584,2.2945
 D/GmsClient: location last 48.8584,2.2945
@@ -323,6 +336,22 @@ if ! grep -qx "Set DesktopId=droiduin-com.google.android.gms" "$t/geoclue.log"; 
     cat "$t/geoclue.log" >&2
     fail=1
 fi
+# microG at Allow privately: its location is the stand-in place (the prefix's default), which
+# its clients get whether they hold Allow or Allow privately. Taking the user's location
+# from microG stops it (its sandbox reached GeoClue); the next client starts it again.
+sed -i '/^\[app."com.google.android.gms"\]$/,/^location/s/"allow"/"private"/' "$permissions"
+gms_lock=$t/prefix/data/data/com.google.android.gms/.droiduin_launch.lock
+for _ in $(seq 300); do
+    flock -n "$gms_lock" true && break
+    sleep 0.1
+done
+standin="D/GmsClient: location api com.google.android.gms.location.internal.IGoogleLocationManagerService
+D/GmsClient: location fix 48.8566,2.3522
+D/GmsClient: location last 48.8566,2.3522
+D/GmsClient: done"
+check "fused location, microG Allow privately, client Allow privately" "$standin" "$(fused)"
+sed -i '/^\[app."com.example.gmsclient"\]$/,/^location/s/"private"/"allow"/' "$permissions"
+check "fused location, microG Allow privately, client Allow" "$standin" "$(fused)"
 
 # A Gservices value, as check-in would store it, in microG's database (its schema, version 3,
 # as its gservices DatabaseHelper creates it on first use).
