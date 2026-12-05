@@ -25,8 +25,9 @@ package android.app;
  * app-op permissions such as usage stats, so apps fall back to their permission check; an op
  * without a permission has its AOSP default mode. {@code android:system_alert_window} ("Display
  * over other apps") is always {@link #MODE_ALLOWED}: on a desktop any window can sit over other
- * apps' windows. Another uid or package gets
- * {@link #MODE_IGNORED}, as AOSP does for a package it cannot verify. Modes change only with
+ * apps' windows. For another app, an op of a runtime permission is what droiduin-system
+ * says this app may hand it (never the user's own data to an app allowed only stand-in
+ * data), anything else {@link #MODE_IGNORED}. Modes change only with
  * the permissions, and mode listeners are kept but never called; noting records nothing.
  * Started ops are counted for {@link #isOpActive} and active listeners.
  */
@@ -643,7 +644,7 @@ public class AppOpsManager {
         Op op = op(opName);
         if (uid != android.os.Process.myUid()
                 || (packageName != null && !packageName.equals(mContext.getPackageName()))) {
-            return MODE_IGNORED;
+            return otherMode(op, uid, packageName);
         }
         if (op.permission() == null) {
             return op.defaultMode();
@@ -667,6 +668,23 @@ public class AppOpsManager {
             return MODE_ALLOWED;
         }
         return MODE_IGNORED;
+    }
+
+    /**
+     * The mode of {@code op} for another app, as an app passing data on checks its clients
+     * (microG its location clients, before each delivery): an op of a runtime permission
+     * (or one following such an op, as {@code android:monitor_location}) is
+     * {@link #MODE_ALLOWED} when this app may hand that app what the permission guards,
+     * as droiduin-system answers ({@code AmClient.checkOp}: never the user's own data to an
+     * app allowed only stand-in data); anything else {@link #MODE_IGNORED}.
+     */
+    private static int otherMode(Op op, int uid, String packageName) {
+        Op guard = op.kind() == RUNTIME ? op : INFOS[op.switchCode()];
+        if (guard == null || guard.kind() != RUNTIME) {
+            return MODE_IGNORED;
+        }
+        return droiduin.app.AmClient.checkOp(guard.permission(), uid, packageName)
+                ? MODE_ALLOWED : MODE_IGNORED;
     }
 
     /** The throwing variants: SecurityException for {@link #MODE_ERRORED}, as AOSP. */

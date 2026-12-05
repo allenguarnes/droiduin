@@ -4,6 +4,9 @@
     <uses-permission android:name="com.example.ipc.c.READ_NOTES" />
     <!-- ipc-c's signature permission, not held: A is unsigned, ipc-c signed. -->
     <uses-permission android:name="com.example.ipc.c.WRITE_NOTES" />
+    <!-- Location, Allow: A passing it on (the app ops it checks of B's) holds the real one. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <queries>
         <package android:name="com.example.ipc.b" />
         <package android:name="com.example.ipc.c" />

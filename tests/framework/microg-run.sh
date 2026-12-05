@@ -23,6 +23,11 @@
 #   GsfProxy, isn't part of the release and is reported missing, as on a phone without it;
 #   the work profile check fails as for a microG installed as a user app on a phone without a
 #   work profile: INTERACT_ACROSS_USERS is a signature permission it doesn't hold);
+# - fused location (GoogleLocationManagerService) with microG's location answer Allow and a
+#   fake GeoClue (tests/framework/location.sh's) on a private bus: the client (gmsclient's
+#   location round) with Allow gets the fake's fix and last location; with Allow privately
+#   nothing, though microG holds that fix (microG checks its clients' app ops, which
+#   droiduin-system answers: never the user's own data to an app allowed only stand-in data);
 # - a client app (tests/apks/gmsclient, targeting API 35 with no <queries>, as Instagram:
 #   droiduin-system sees microG's packages as force-queryable system packages) speaking
 #   Google Play services' binder protocol binds microG's Clearcut logger service (which
@@ -86,6 +91,7 @@ if [ -z "${DROIDUIN_MICROG_OFFLINE:-}" ]; then
     sh tests/apks/lvlclient/build.sh > /dev/null
     sh tests/apks/signin/build.sh > /dev/null
     sh tests/build.sh -p droiduin -p system -p wl-inject
+    sh tests/build.sh -p dbus-lite --example fake_geoclue
     empty=$PWD/target/framework-tests/microg-run-empty
     mkdir -p "$empty"
     # The fake's names, its certificate from a CA made for this run, and trust stores that
@@ -175,10 +181,12 @@ export DROIDUIN_ROOT="$t/prefix" XDG_DATA_HOME="$t/xdg-data"
 # The broker's socket and the sandbox's run dirs: never the desktop's. A short path (socket
 # paths under it, and wl-inject's own runtime dir, must fit in sun_path): the gate's per-step
 # dir, else a private one in the user's runtime dir, removed at exit.
+cleanup=:
+trap 'eval "$cleanup"' EXIT
 if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
     XDG_RUNTIME_DIR=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/droiduin-microg.XXXXXX")
     export XDG_RUNTIME_DIR
-    trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
+    cleanup='rm -rf "$XDG_RUNTIME_DIR"'
 fi
 # The apps reach the fake as another app's server (the namespace's own services are out of
 # their reach).
@@ -217,6 +225,32 @@ cat > "$prefs/com.google.android.gms_preferences.xml" <<PREFS
 </map>
 PREFS
 
+# A fake GeoClue (tests/framework/location.sh's) on a private bus for the fused location
+# round, set up before anything runs: the broker and the apps it starts take its address.
+# A socket path, not an abstract one: abstract sockets stay in the test's network namespace,
+# and the sandbox's bus proxy for microG (which has INTERNET) runs in the app's own.
+addr="unix:path=$XDG_RUNTIME_DIR/geoclue-bus"
+sed "s|<listen>.*</listen>|<listen>$addr</listen>|" tests/hub/bus.conf > "$t/bus.conf"
+dbus-daemon --config-file="$t/bus.conf" --nofork > "$t/bus.log" 2>&1 &
+bus=$!
+for _ in $(seq 100); do
+    dbus-send --bus="$addr" --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus.GetId > /dev/null 2>&1 && break
+    sleep 0.1
+done
+target/debug/examples/fake_geoclue "$addr" > "$t/geoclue.log" 2>&1 &
+geoclue=$!
+cleanup="kill $bus $geoclue 2> /dev/null; $cleanup"
+for _ in $(seq 100); do
+    grep -qx ready "$t/geoclue.log" 2> /dev/null && break
+    sleep 0.1
+done
+export DROIDUIN_GEOCLUE_BUS="$addr"
+# Location answers Allow for microG and the client, before microG first starts (its
+# sandbox lets it reach GeoClue by the answer it starts with).
+permissions=$t/prefix/data/system/permissions.toml
+printf '[app."com.google.android.gms"]\nlocation = "allow"\n[app."com.example.gmsclient"]\nlocation = "allow"\n' \
+    >> "$permissions"
 # Self-Check (density 1 at 480x1000: every result fits the first layout's dump).
 cat > "$t/steps" <<STEPS
 wait-log "^I/Window: First frame on screen" 120000
@@ -255,6 +289,40 @@ Permission to android.permission.RECEIVE_SMS: checked
 Permission to android.permission.SYSTEM_ALERT_WINDOW: checked
 Permission to interact with work profile: unchecked
 Battery optimizations ignored: checked" "$results"
+
+# Fused location through microG, with microG's location answer Allow (the fake GeoClue's
+# fix stands for the user's own location): the client with Allow gets the fix and its last
+# location; with Allow privately it gets nothing, though microG holds that fix, as microG
+# checks its client's app op before each delivery (droiduin-system: never the user's own
+# data to an app allowed only stand-in data).
+fused() { # the client's location lines, with more run options
+    timeout 300 $d run --framework "$fw" -J-Ddroiduin.headless=1 -J-Dgmsclient.location=1 "$@" \
+        com.example.gmsclient > "$t/fused.log" 2>&1 || {
+        echo "FAIL: the fused location client exited nonzero:" >&2
+        cat "$t/fused.log" >&2
+        exit 1
+    }
+    cat "$t/fused.log" >> "$t/fused-all.log"
+    grep '^D/GmsClient: ' "$t/fused.log" || true
+}
+# droiduin-system started from here, not by an app: one an app starts has that app's
+# sandboxed bus addresses (its proxies, gone with it), and so would microG.
+$d microg device-check > /dev/null 2>&1
+check "fused location, Allow" "D/GmsClient: location api com.google.android.gms.location.internal.IGoogleLocationManagerService
+D/GmsClient: location fix 48.8584,2.2945
+D/GmsClient: location last 48.8584,2.2945
+D/GmsClient: done" "$(fused)"
+grep -h '^I/GmsClient: first fix' "$t/fused.log" | sed 's/^/  /'
+sed -i '/^\[app."com.example.gmsclient"\]$/,/^location/s/"allow"/"private"/' "$permissions"
+check "fused location, Allow privately" "D/GmsClient: location api com.google.android.gms.location.internal.IGoogleLocationManagerService
+D/GmsClient: location fix none
+D/GmsClient: location last none
+D/GmsClient: done" "$(fused -J-Dgmsclient.wait=5)"
+if ! grep -qx "Set DesktopId=droiduin-com.google.android.gms" "$t/geoclue.log"; then
+    echo "FAIL: microG never asked GeoClue for the location:" >&2
+    cat "$t/geoclue.log" >&2
+    fail=1
+fi
 
 # A Gservices value, as check-in would store it, in microG's database (its schema, version 3,
 # as its gservices DatabaseHelper creates it on first use).
@@ -374,4 +442,4 @@ grep -h -e '^I/Launcher: Resumed' "$t/selfcheck.log" | sed 's/^/  /'
 echo "$log" | grep -e '^I/GmsClient: ' | sed 's/^/  /'
 echo "$signin" | grep -e '^I/SignIn: ' | sed 's/^/  /'
 echo "$lvl" | grep -e '^I/LvlClient: ' | sed 's/^/  /'
-echo "ok: microg-run (self-check, GMS service broker round trip, Gservices provider, sign-in, Play licensing, device check switch; offline)"
+echo "ok: microg-run (self-check, fused location by grant, GMS service broker round trip, Gservices provider, sign-in, Play licensing, device check switch; offline)"

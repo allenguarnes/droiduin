@@ -17,6 +17,10 @@
 # - runtime permissions of B's (Allow privately, Allow, Don't allow) checked by A by B's uid
 #   and by its package name (PackageManager.checkPermission, as microG checks its clients):
 #   granted as B's own check grants them; an unknown package holds nothing;
+# - B's app ops checked by A (AppOpsManager for another uid, as an app passing data on checks
+#   its clients: microG its location clients): A holds location with Allow (the user's own),
+#   so B, with Allow privately, gets none of it; B's camera (Allow) is allowed, its microphone
+#   (Don't allow) not, and another package for B's uid nothing;
 # - 50 one-way calls arrive in order;
 # - nested calls: B calls A's callback while A waits, three deep, and every callback runs on
 #   A's waiting thread (holding its lock);
@@ -127,6 +131,9 @@ $d install --framework target/framework tests/apks/ipc-c/build/ipc-c.apk > /dev/
 # B's runtime answers, which A checks: Allow privately, Allow, Don't allow.
 printf '[app."com.example.ipc.b"]\nlocation = "private"\ncamera = "allow"\nmicrophone = "deny"\n' \
     >> "$DROIDUIN_ROOT/data/system/permissions.toml"
+# A's: location Allow, which it may not pass to B (Allow privately).
+printf '[app."com.example.ipc.a"]\nlocation = "allow"\n' \
+    >> "$DROIDUIN_ROOT/data/system/permissions.toml"
 
 fail=0
 bpid=""
@@ -182,6 +189,7 @@ D/IpcA: caller package com.example.ipc.a
 D/IpcA: b uid names com.example.ipc.b true
 D/IpcA: permissions -1,-1 b 0,-1
 D/IpcA: b runtime uid 0 0 -1 name 0 0 -1 unknown -1
+D/IpcA: b ops location 1 monitor 1 camera 0 microphone 1 wrong package 1
 D/IpcA: squat refused true
 D/IpcA: posted in order 50
 D/IpcA: nested 6 on the waiting thread true
