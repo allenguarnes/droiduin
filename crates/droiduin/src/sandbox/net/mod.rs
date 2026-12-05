@@ -5,8 +5,8 @@
 //! - PID 1 enters a network namespace of its own ([`init`]), which the app's processes
 //!   share. `/proc/net`, `/proc/sys/net`, rtnetlink, and with them `getifaddrs`,
 //!   `if_nameindex` and Chromium's network watcher see that namespace by themselves; sysfs
-//!   is mounted fresh in it and its `class` and `devices` bound over the view's, so
-//!   `/sys/class/net` and the `net` dirs of devices show its links only.
+//!   is mounted fresh in it and its `class/net` and `devices/virtual/net` bound over the
+//!   view's, so `/sys/class/net` shows its links only.
 //! - In it, `wlan0` ([`link`]) mirrors the host's default-route link: the same addresses
 //!   (link-local IPv6 ones too, unless made from the host's MAC address: [`link`]) and index,
 //!   its MTU, the MAC address Android 11+ shows apps (02:00:00:00:00:00), and default
@@ -147,9 +147,9 @@ pub(super) fn init(root: &Path, channel: OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
-/// Mounts a sysfs of the current network namespace and binds its `class` and `devices`
-/// over the view's (sysfs shows the network devices of the namespace that mounted it), with
-/// the view's cpufreq policies on top again.
+/// Mounts a sysfs of the current network namespace and binds its `class/net` and
+/// `devices/virtual/net` over the view's (sysfs shows the network devices of the namespace
+/// that mounted it); the view shows no other device's `net` dir (`super::exposed`).
 fn sysfs(root: &Path) -> io::Result<()> {
     let stage = root.join(".sys");
     fs::create_dir_all(&stage)?;
@@ -176,20 +176,20 @@ fn sysfs(root: &Path) -> io::Result<()> {
         Some(c"sysfs"),
         libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
     )?;
-    let bound = ["class", "devices"].iter().try_for_each(|dir| {
-        let src = c(&stage.join(dir));
-        mount(
-            &src,
-            &root.join("sys").join(dir),
-            None,
-            libc::MS_BIND | libc::MS_REC,
-        )
-    });
+    let bound = ["class/net", "devices/virtual/net"]
+        .iter()
+        .try_for_each(|dir| {
+            let src = c(&stage.join(dir));
+            mount(
+                &src,
+                &root.join("sys").join(dir),
+                None,
+                libc::MS_BIND | libc::MS_REC,
+            )
+        });
     // SAFETY: umount2(2) of the stage mounted above; the binds stay.
     unsafe { libc::umount2(c(&stage).as_ptr(), libc::MNT_DETACH) };
     let _ = fs::remove_dir(&stage);
-    // The new `devices` covers the view's cluster policies.
-    super::mounts::cpufreq_clusters(root);
     bound
 }
 

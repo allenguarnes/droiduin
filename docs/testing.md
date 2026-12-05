@@ -15,7 +15,7 @@ Details behind [Testing in CONTRIBUTING.md](../CONTRIBUTING.md#testing): how the
 
 ## End-to-end tests by area
 
-Most scripts are in `tests/framework/` and run in the gate; the opt-in ones are listed after them. Apps run sandboxed here too: a path an app reads or writes outside the prefix must be named on the command line (`-J-D…` options are bound read-write) or live outside your home.
+Most scripts are in `tests/framework/` and run in the gate; the opt-in ones are listed after them. Apps run sandboxed here too: a path an app reads or writes outside the prefix must be named on the command line (`-J-D…` options are bound read-write) or live outside your home, `/etc`, `/var`, `/opt` and `/sys`, of which apps see only what they use (`crates/droiduin/src/sandbox/exposed.rs`).
 
 ### Sandbox and networking
 

@@ -28,7 +28,10 @@ import java.nio.charset.StandardCharsets;
  * other apps: its files, the packages {@code packages.list} names and the apps
  * {@code permissions.toml} has tables for. With the {@code writable} extra it only logs its
  * mounts and every path it may write (access(2) W_OK, links not followed, {@code /proc}
- * skipped): a writable path once, not its writable children on the same file system.
+ * skipped): a writable path once, not its writable children on the same file system. With
+ * the {@code readable} extra it only logs every path it may read (access(2) R_OK, links
+ * not followed, {@code /proc} skipped; under the trees of programs and of its own data only
+ * to the depth {@link #READ_DEPTH} gives), after its cgroup.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Sandbox";
@@ -62,6 +65,11 @@ public class MainActivity extends Activity {
         }
         if (getIntent().getStringExtra("wayland") != null) {
             Log.d(TAG, "escape wayland=" + nativeEscape("wayland", ""));
+            finish();
+            return;
+        }
+        if (getIntent().getStringExtra("readable") != null) {
+            readable();
             finish();
             return;
         }
@@ -628,6 +636,12 @@ public class MainActivity extends Activity {
         // system's logs and the user's core dumps are hidden.
         Log.d(TAG, "escape identity hostname=" + javaRead("/etc/hostname").trim()
                 + " machine-id=" + nativeRead("/etc/machine-id").trim());
+        // The other files that would name the machine, its user or its networks, as the app
+        // reads them (its own: the test checks they hold nothing of the host's).
+        for (String f : new String[] {"/etc/passwd", "/etc/group", "/etc/hosts",
+                "/etc/resolv.conf", "/var/lib/dbus/machine-id"}) {
+            Log.d(TAG, "escape identity file " + f + " " + javaRead(f).trim().replace('\n', '|'));
+        }
         Log.d(TAG, "escape hostdirs etc=" + nativeEscape("readonly", "/etc")
                 + " var=" + nativeEscape("readonly", "/var") + " log=" + nativeList("/var/log")
                 + " cores=" + nativeList("/var/lib/systemd/coredump"));
@@ -728,6 +742,60 @@ public class MainActivity extends Activity {
             Log.d(TAG, "writable failed " + e);
         }
         Log.d(TAG, "writable done");
+    }
+
+    /** Trees logged only this deep ({@link #readable}): programs, and the app's own data. */
+    private static final String[][] READ_DEPTH = {
+        {"/usr", "3"}, {"/opt", "2"}, {"/nix", "2"}, {"/gnu", "2"}, {"/apex", "2"},
+        {"/system", "3"}, {"/data", "4"}, {"/storage", "3"}, {"/sdcard", "1"},
+    };
+
+    private static void readable() {
+        Log.d(TAG, "readable cgroup " + javaRead("/proc/self/cgroup").trim());
+        try {
+            java.nio.file.Files.walkFileTree(java.nio.file.Paths.get("/"),
+                    new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                @Override
+                public java.nio.file.FileVisitResult preVisitDirectory(java.nio.file.Path dir,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    String s = dir.toString();
+                    if (s.equals("/proc")) {
+                        return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                    }
+                    visit(dir);
+                    for (String[] cut : READ_DEPTH) {
+                        if ((s.equals(cut[0]) || s.startsWith(cut[0] + "/"))
+                                && dir.getNameCount() >= Integer.parseInt(cut[1])) {
+                            return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                        }
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFile(java.nio.file.Path file,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    visit(file);
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFileFailed(java.nio.file.Path file,
+                        java.io.IOException e) {
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                private void visit(java.nio.file.Path p) {
+                    if (java.nio.file.Files.isSymbolicLink(p)
+                            || java.nio.file.Files.isReadable(p)) {
+                        Log.d(TAG, "readable " + p);
+                    }
+                }
+            });
+        } catch (java.io.IOException e) {
+            Log.d(TAG, "readable failed " + e);
+        }
+        Log.d(TAG, "readable done");
     }
 
     private static boolean sameDevice(java.nio.file.Path a, java.nio.file.Path b) {
