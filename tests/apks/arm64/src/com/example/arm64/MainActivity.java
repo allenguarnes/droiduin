@@ -13,6 +13,8 @@ public class MainActivity extends Activity {
 
     static {
         System.loadLibrary("arm64test");
+        // Already loaded as libarm64test.so's dependency: its JNI_OnLoad runs now.
+        System.loadLibrary("arm64dep");
     }
 
     /** Short-form {@code Java_} names. */
@@ -29,6 +31,9 @@ public class MainActivity extends Activity {
 
     /** Bound by {@code JNI_OnLoad} with {@code RegisterNatives}. */
     static native long registered(long a, int b);
+
+    /** Bound by libarm64dep.so's {@code JNI_OnLoad}. */
+    static native int depRegistered();
 
     static native int fromThread();
 
@@ -98,7 +103,7 @@ public class MainActivity extends Activity {
         }
         Log.d(TAG, "checksum " + checksum(data) + " scale " + scale(new double[] {1.5, 2.5}, 2f));
         Log.d(TAG, "callback " + callback(21) + " registered " + registered(1L << 40, 3)
-                + " thread " + fromThread());
+                + " thread " + fromThread() + " dep " + depRegistered());
         long start = System.nanoTime();
         long sum = 0;
         for (int i = 0; i < 100000; i++) {
