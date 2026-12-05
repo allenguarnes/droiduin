@@ -773,6 +773,7 @@ public class Canvas {
             dl.f(radiusX);
             dl.f(radiusY);
             dl.f(alpha);
+            dl.markHoles();
             drawn();
         }
     }

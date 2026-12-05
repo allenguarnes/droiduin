@@ -86,10 +86,14 @@ package droiduin.graphics;
  *                     casters within 0.1 of the previous one's Z draw before those casters
  * PROJECTION          i flags (1 project backwards, 2 projection receiver, 4 outline), then
  *                     with flag 4 an outline: i kind, 0 round rect (f l t r b radius), 1 path
- *                     (path). Only first in a render node's prologue: a node projecting
- *                     backwards draws right after the receiver drawn by its nearest ancestor
- *                     list that draws one (not its parent's), clipped to that list's node's
- *                     outline (flag 4), as hwui's projection
+ *                     (path). Only first in a render node's prologue (after HOLES): a node
+ *                     projecting backwards draws right after the receiver drawn by its nearest
+ *                     ancestor list that draws one (not its parent's), clipped to that list's
+ *                     node's outline (flag 4), as hwui's projection
+ * HOLES               -; first in a render node's prologue (before PROJECTION) when the node's
+ *                     list punches holes (PUNCH_HOLE): a compositing layer around the node
+ *                     punches them into what it is drawn onto before it draws (hwui
+ *                     `RenderNode::hasHolePunches`)
  * PAINT               paint record, defines slot:
  *                     i argb, i flags (Paint flags), i style | cap << 2 | join << 4 | align << 6
  *                     | (blendMode + 1) << 8, f strokeWidth miter textSize textScaleX textSkewX
@@ -166,6 +170,7 @@ public final class Op {
     public static final int PROJECTION = 39;
     public static final int CLIP_RRECT = 40;
     public static final int PUNCH_HOLE = 41;
+    public static final int HOLES = 42;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;
