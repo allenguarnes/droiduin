@@ -183,6 +183,12 @@ public class WifiManager {
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
 
+    /** Network byte order read little-endian, as Android packs IPv4 addresses in an int. */
+    private static int packed(java.net.Inet4Address address) {
+        byte[] b = address.getAddress();
+        return (b[0] & 0xff) | (b[1] & 0xff) << 8 | (b[2] & 0xff) << 16 | (b[3] & 0xff) << 24;
+    }
+
     private static int number(String s) {
         return s != null ? Integer.parseInt(s) : -1;
     }
@@ -278,18 +284,47 @@ public class WifiManager {
         }
         String[] link = s.wifiLink != null ? s.wifiLink : new String[6];
         boolean locate = mayLocate();
-        int ip = 0;
-        if (s.wifiAddress != null) {
-            byte[] b = s.wifiAddress.getAddress();
-            // Network byte order read little-endian, as Android packs it.
-            ip = (b[0] & 0xff) | (b[1] & 0xff) << 8 | (b[2] & 0xff) << 16 | (b[3] & 0xff) << 24;
-        }
+        int ip = s.wifiAddress != null ? packed(s.wifiAddress) : 0;
         return new WifiInfo(locate ? link[0] : null, locate ? link[1] : null, locate ? 0 : -1,
                 number(link[2]), link[3] != null ? number(link[3]) : -127, number(link[4]),
                 number(link[5]), ip);
     }
+    /**
+     * As Android's Wi-Fi service ({@code WifiServiceImpl.getDhcpInfo}) for the connected Wi-Fi
+     * network: its IPv4 address and the first two IPv4 DNS servers, each packed as
+     * {@link WifiInfo#getIpAddress}; all zeros without a Wi-Fi connection or IPv4. Android leaves
+     * the netmask 0; the gateway, DHCP server and lease are 0 too, as the app's network view
+     * reports no routes and no DHCP lease (see {@link android.net.LinkProperties}). Needs
+     * {@code ACCESS_WIFI_STATE}.
+     */
     @Deprecated public android.net.DhcpInfo getDhcpInfo() {
-        throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getDhcpInfo()");
+        mContext.enforceCallingOrSelfPermission(android.Manifest.permission.ACCESS_WIFI_STATE,
+                "WifiService");
+        android.net.DhcpInfo info = new android.net.DhcpInfo();
+        android.net.HostNetwork.State s = android.net.HostNetwork.current();
+        if (s.wifiIface == null || s.wifiAddress == null) {
+            return info;
+        }
+        info.ipAddress = packed(s.wifiAddress);
+        android.net.ConnectivityManager cm =
+                mContext.getSystemService(android.net.ConnectivityManager.class);
+        android.net.LinkProperties lp = cm != null
+                ? cm.getLinkProperties(cm.getActiveNetwork()) : null;
+        int found = 0;
+        for (java.net.InetAddress dns : lp != null ? lp.getDnsServers()
+                : java.util.List.<java.net.InetAddress>of()) {
+            if (dns instanceof java.net.Inet4Address v4) {
+                if (found == 0) {
+                    info.dns1 = packed(v4);
+                } else {
+                    info.dns2 = packed(v4);
+                }
+                if (++found > 1) {
+                    break;
+                }
+            }
+        }
+        return info;
     }
     public int getMaxNumberOfChannelsPerNetworkSpecifierRequest() {
         throw new droiduin.NotImplemented("android.net.wifi.WifiManager#getMaxNumberOfChannelsPerNetworkSpecifierRequest()");
