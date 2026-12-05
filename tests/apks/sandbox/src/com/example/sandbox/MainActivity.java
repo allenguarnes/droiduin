@@ -29,9 +29,10 @@ import java.nio.charset.StandardCharsets;
  * {@code permissions.toml} has tables for. With the {@code writable} extra it only logs its
  * mounts and every path it may write (access(2) W_OK, links not followed, {@code /proc}
  * skipped): a writable path once, not its writable children on the same file system. With
- * the {@code readable} extra it only logs every path it may read (access(2) R_OK, links
- * not followed, {@code /proc} skipped; under the trees of programs and of its own data only
- * to the depth {@link #READ_DEPTH} gives), after its cgroup.
+ * the {@code readable} extra it only logs what it reads of the machine's {@code /proc} files
+ * the {@code proc} extra names and of the boot id, and every path it may read (access(2) R_OK, links not followed, {@code /proc} skipped; under
+ * the trees of programs and of its own data only to the depth {@link #READ_DEPTH} gives),
+ * after its cgroup.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Sandbox";
@@ -69,6 +70,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (getIntent().getStringExtra("readable") != null) {
+            proc(getIntent().getStringExtra("proc"));
             readable();
             finish();
             return;
@@ -688,7 +690,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "output write=" + nativeWrite(out, "out") + " other="
                 + nativeRead(prefix + "/data/data/com.example.other/o.txt") + " access="
                 + nativeRead(prefix + "/data/system/permission_access.toml") + " apps="
-                + nativeList(prefix + "/data/app"));
+                + nativeList(prefix + "/data/app")));
     }
 
     private static void writable() {
@@ -742,6 +744,26 @@ public class MainActivity extends Activity {
             Log.d(TAG, "writable failed " + e);
         }
         Log.d(TAG, "writable done");
+    }
+
+    /**
+     * What native code reads of each of {@code paths} (comma-separated: the machine's
+     * {@code /proc} files and dirs the view covers): a file's length or a dir's entry count,
+     * else the error; then the boot id and what writing it gives.
+     */
+    private static void proc(String paths) {
+        for (String p : paths == null ? new String[0] : paths.split(",")) {
+            if (p.isEmpty()) {
+                continue;
+            }
+            String text = new File(p).isDirectory() ? null : nativeRead(p);
+            String got = text == null ? nativeList(p)
+                    : text.matches("E[0-9]+") ? text : String.valueOf(text.length());
+            Log.d(TAG, "proc " + p + "=" + got);
+        }
+        String boot = "/proc/sys/kernel/random/boot_id";
+        Log.d(TAG, "proc boot_id=" + nativeRead(boot).trim() + " write="
+                + nativeWrite(boot, "x"));
     }
 
     /** Trees logged only this deep ({@link #readable}): programs, and the app's own data. */

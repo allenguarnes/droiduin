@@ -8,8 +8,9 @@
 //!   [`View::hide`] (the home, `/mnt`, `/media`, the runtime dir, the prefix, ...), `/etc`,
 //!   `/var`, `/opt` and `/sys` reduced to what apps use (`super::exposed`), a private
 //!   `/tmp`, a `/dev` with only the basic and GPU nodes, a fresh `/proc` (mounted from
-//!   inside the app's PID namespace), and [`View::ro`]/[`View::rw`] bound back at their own
-//!   paths; the prefix's `data/app` is a shared tmpfs holding the
+//!   inside the app's PID namespace, what names the machine covered: `super::exposed`),
+//!   and [`View::ro`]/[`View::rw`] bound back at their own paths; the prefix's `data/app`
+//!   is a shared tmpfs holding the
 //!   app's own app dir and, read-only, those of the packages it sees ([`View::packages`],
 //!   [`bind_package`]), so packages it installs later can be bound in from outside; the
 //!   prefix's `data/system` shows the app's own view of it ([`View::system`]);
@@ -226,7 +227,7 @@ pub(super) fn tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
 }
 
 /// Covers `dst` (created when missing) with an empty, read-only tmpfs of `mode`.
-fn sealed_tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
+pub(super) fn sealed_tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     mount(
         Some(Path::new("tmpfs")),

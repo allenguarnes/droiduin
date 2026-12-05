@@ -17,11 +17,20 @@
 //! rest of a covered dir is not). `/usr` stays whole: the libraries, data and programs the VM
 //! and natives load, as an app sees `/system`.
 //!
+//! The view's `/proc`, mounted fresh in the app's PID namespace, keeps what Android shows an
+//! app (its own processes, memory, CPUs, its network namespace's `net`), but what names the
+//! machine is covered when it is mounted ([`finish_proc`]): its disks, devices, sound cards,
+//! the kernel's command line (the root file system's UUID) and modules, the GPUs' UUIDs and
+//! the monitors' EDIDs NVIDIA's driver lists ([`PROC`]), and the boot id, which an Android
+//! app reads, has a stand-in of the run's own.
+//!
 //! `/sys/fs/cgroup` is a cgroup2 mount of the app's own cgroup namespace (the caller made
 //! one), rooted at the app's cgroup, so the VM still sizes itself by its limits while the
 //! host's units (the user's services and running apps) stay out of sight.
 //!
-//! Spec: sysfs-rules (Documentation/admin-guide/sysfs-rules.rst), cgroup_namespaces(7).
+//! Spec: sysfs-rules (Documentation/admin-guide/sysfs-rules.rst), cgroup_namespaces(7),
+//! proc(5); AOSP system/sepolicy/private/genfs_contexts and domain.te (the `/proc` files an
+//! app may read).
 
 use std::{
     fs, io,
@@ -29,7 +38,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use super::mounts::{at, bind, bind_ro, mount, mountpoint, read_only_tree, tmpfs};
+use super::mounts::{at, bind, bind_ro, mount, mountpoint, read_only_tree, sealed_tmpfs, tmpfs};
 
 /// `/etc` entries shown (`*` ends the prefix of one component's name), and why.
 const ETC: &[(&str, &str)] = &[
@@ -171,6 +180,52 @@ const ATTRIBUTES: &[(&str, &[&str], &str)] = &[
     ),
 ];
 
+/// `/proc` entries covered (`*` as in [`ETC`]), a file with an empty one and a dir with an
+/// empty tmpfs, both read-only, and why. None is an Android app's to read (SELinux), and no
+/// library the app loads reads them: NVIDIA's userspace reads only `driver/nvidia/params`.
+const PROC: &[(&str, &str)] = &[
+    (
+        "cmdline",
+        "the kernel's command line, which names the root file system by its UUID",
+    ),
+    ("bootconfig", "boot options, as the command line"),
+    (
+        "partitions",
+        "the disks and their partitions, with their sizes",
+    ),
+    ("diskstats", "the disks and their partitions"),
+    ("swaps", "the swap devices and files, by path"),
+    ("scsi", "the disks, by model"),
+    ("fs", "the disks, in the file systems' dirs (ext4, ntfs3)"),
+    (
+        "bus",
+        "PCI devices by id, and input devices by name, with their serials",
+    ),
+    ("asound", "the sound cards, by model"),
+    (
+        "interrupts",
+        "devices by driver and name, the host's network links among them",
+    ),
+    ("irq", "devices by name, as interrupts"),
+    ("ioports", "devices by driver"),
+    ("acpi", "devices by bus address (wakeup)"),
+    (
+        "modules",
+        "the kernel's modules: the machine's hardware drivers",
+    ),
+    ("driver/nvidia/gpus/*/information", "a GPU's UUID"),
+    ("driver/nvidia-uvm/gpus", "the GPUs, by their UUIDs"),
+    (
+        "driver/nvidia-modeset/dpys",
+        "the monitors, with their EDIDs (which hold their serials)",
+    ),
+];
+
+/// `/proc`'s boot id, which Android apps read (it changes at every boot): the view's has a
+/// stand-in of the run's own ([`boot_id`]), so apps can't tell one machine's boot, or each
+/// other, by it.
+const BOOT_ID: &str = "sys/kernel/random/boot_id";
+
 /// A GPU's attributes covered with an empty file: ids of the card itself.
 const GPU_SERIALS: [&str; 2] = ["serial_number", "unique_id"];
 
@@ -199,13 +254,13 @@ impl Shown {
 /// A covered dir that is itself a link shows nothing.
 pub(super) fn shown() -> Vec<Shown> {
     let (devices, links) = gpus(Path::new("/sys"));
-    let sys = (names("/sys", SYS).into_iter())
+    let sys = (names(Path::new("/sys"), SYS).into_iter())
         .chain(devices)
         .chain(links)
         .collect();
     let lists = [
-        ("/etc", names("/etc", ETC)),
-        ("/var", names("/var", VAR)),
+        ("/etc", names(Path::new("/etc"), ETC)),
+        ("/var", names(Path::new("/var"), VAR)),
         ("/opt", opt()),
         ("/sys", sys),
     ];
@@ -224,8 +279,7 @@ pub(super) fn shown() -> Vec<Shown> {
 /// The host paths `table`'s entries name in `dir`: each itself, or with a `*` ending one
 /// component, the entries of that component's dir its prefix begins (with the rest of the
 /// entry after each).
-fn names(dir: &str, table: &[(&str, &str)]) -> Vec<PathBuf> {
-    let dir = Path::new(dir);
+fn names(dir: &Path, table: &[(&str, &str)]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for (name, _) in table {
         let Some((head, rest)) = name.split_once('*') else {
@@ -480,6 +534,53 @@ fn hide_gpu_ids(dst: &Path, empty: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(made)
 }
 
+/// A stand-in for the host's boot id ([`BOOT_ID`]): a random UUID (the kernel's `uuid`),
+/// read once per run, so the app's processes agree on it.
+pub(super) fn boot_id() -> io::Result<String> {
+    Ok(fs::read_to_string("/proc/sys/kernel/random/uuid")?
+        .trim()
+        .to_owned())
+}
+
+/// Covers in the `/proc` just mounted at `root`'s `proc` what names the machine ([`PROC`])
+/// and binds `boot_id` ([`boot_id`]) on its [`BOOT_ID`], all read-only. The files bound are
+/// staged in the view's `/tmp`, writable here, and removed from there once bound.
+pub(super) fn finish_proc(root: &Path, boot_id: &str) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = root.join("tmp");
+    let (empty, stand_in) = (tmp.join(".proc-empty"), tmp.join(".proc-boot_id"));
+    let covered = fs::write(&empty, "")
+        .and_then(|()| fs::write(&stand_in, format!("{boot_id}\n")))
+        .and_then(|()| {
+            for file in [&empty, &stand_in] {
+                fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
+            }
+            cover_proc(&root.join("proc"), &empty, &stand_in)
+        });
+    for file in [&empty, &stand_in] {
+        let _ = fs::remove_file(file);
+    }
+    covered
+}
+
+fn cover_proc(proc: &Path, empty: &Path, stand_in: &Path) -> io::Result<()> {
+    for path in names(proc, PROC) {
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            sealed_tmpfs(&path, c"mode=0555")?;
+        } else if meta.is_file() {
+            bind_ro(empty, &path)?;
+        }
+    }
+    let boot = proc.join(BOOT_ID);
+    if boot.is_file() {
+        bind_ro(stand_in, &boot)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,7 +608,7 @@ mod tests {
             fs::create_dir_all(base.join(dir)).unwrap();
         }
         let table = [("module/nvidia*/initstate", ""), ("java*", ""), ("x/y", "")];
-        let mut got: Vec<_> = names(base.to_str().unwrap(), &table)
+        let mut got: Vec<_> = names(&base, &table)
             .iter()
             .map(|p| p.strip_prefix(&base).unwrap().to_owned())
             .collect();

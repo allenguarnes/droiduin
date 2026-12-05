@@ -77,7 +77,10 @@
 # - sandboxed (both storages): nothing is readable of /etc, /var, /opt and /sys but what apps
 #   use (no machine or user ids, package database, logs, services, firmware or hardware
 #   serials; a walk of every path from inside against an allowlist), and the view's cgroup
-#   is the app's own;
+#   is the app's own; of /proc, what names the machine (the kernel's command line and
+#   modules, disks, devices, sound cards, the GPUs' UUIDs and the monitors' EDIDs NVIDIA's
+#   driver lists) reads empty, and the boot id is a stand-in, not the host's, that can't be
+#   written;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -469,14 +472,32 @@ $rt(/.*)?"
 d=$(dirname "$rt")
 while [ "${#d}" -gt 1 ]; do readable="$readable
 $d"; d=$(dirname "$d"); done
+# The machine's /proc files and dirs the view covers (exposed.rs's PROC), those this host has:
+# from inside, each reads empty.
+proc_paths=$(for p in /proc/cmdline /proc/bootconfig /proc/partitions /proc/diskstats \
+    /proc/swaps /proc/scsi /proc/fs /proc/bus /proc/asound /proc/interrupts /proc/irq \
+    /proc/ioports /proc/acpi /proc/modules /proc/driver/nvidia/gpus/*/information \
+    /proc/driver/nvidia-uvm/gpus /proc/driver/nvidia-modeset/dpys; do
+    [ -e "$p" ] && echo "$p"; done | paste -sd, -)
+host_boot=$(cat /proc/sys/kernel/random/boot_id)
 for answer in allow private; do
     printf '[app."%s"]\nstorage = "%s"\n' "$pkg" $answer > "$root/data/system/permissions.toml"
     target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$apk" \
-        --component .MainActivity --extra readable=1 > "$t/run-readable-$answer.log" 2>&1 ||
+        --component .MainActivity --extra readable=1 --extra "proc=$proc_paths" \
+        > "$t/run-readable-$answer.log" 2>&1 ||
         { echo "FAIL: readable run ($answer) exited nonzero:" >&2
             cat "$t/run-readable-$answer.log" >&2; fail=1; }
     grep -qx 'D/Sandbox: readable done' "$t/run-readable-$answer.log" ||
         { echo "FAIL: readable probe ($answer) did not finish" >&2; fail=1; }
+    check "$answer: the machine's /proc" \
+        "$(echo "$proc_paths" | tr , '\n' | sed 's|^|D/Sandbox: proc |; s|$|=0|')" \
+        "$(grep '^D/Sandbox: proc /' "$t/run-readable-$answer.log" || true)"
+    boot=$(sed -n 's/^D\/Sandbox: proc boot_id=//p' "$t/run-readable-$answer.log")
+    case $boot in
+    "$host_boot "*) echo "FAIL: $answer: the app reads the host's boot id" >&2; fail=1 ;;
+    *-*-*-*-*" write=E30") ;;
+    *) echo "FAIL: $answer: the boot id is no stand-in, or writable: $boot" >&2; fail=1 ;;
+    esac
     grep -qx 'D/Sandbox: readable cgroup 0::/' "$t/run-readable-$answer.log" ||
         { echo "FAIL: $answer: the app's cgroup names the host's:" >&2
             grep 'readable cgroup' "$t/run-readable-$answer.log" >&2; fail=1; }
