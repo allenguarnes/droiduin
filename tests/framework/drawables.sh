@@ -44,11 +44,14 @@ sh tests/build.sh
 
 # A fresh prefix, so the translation is never a stale cached one.
 root=target/framework-tests/drawables
-rm -rf "$root" && mkdir -p "$root"
+# The renders go to a folder of their own, named on the command line (drawables.dir, which
+# the app doesn't read) so the sandbox shows the app the whole folder: it writes more renders
+# beside render.png. The sandbox shows no folder that holds the prefix.
+rm -rf "$root" && mkdir -p "$root/out"
 apk=tests/apks/drawables/build/drawables.apk
 log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
-    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=2 \
-    -J-Ddrawables.out="$PWD/$root/render.png" -J-Ddrawables.apk="$PWD/$apk" \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=2 -J-Ddrawables.dir="$PWD/$root/out" \
+    -J-Ddrawables.out="$PWD/$root/out/render.png" -J-Ddrawables.apk="$PWD/$apk" \
     "$apk" 2>&1) || {
     echo "FAIL: droiduin run exited nonzero:" >&2
     echo "$log" >&2
@@ -165,4 +168,4 @@ if [ "$got" != "$want" ]; then
 fi
 
 echo "$log" | grep '^I/Drawables: ' | sed 's/^/  /'
-echo "ok: drawables ($(echo "$want" | wc -l) checks, render in $root/render.png)"
+echo "ok: drawables ($(echo "$want" | wc -l) checks, render in $root/out/render.png)"

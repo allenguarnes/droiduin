@@ -68,6 +68,11 @@
 # - with a compositor that has security contexts (a headless KWin, when installed), the app's
 #   display offers none of the privileged globals (input injection, screen capture, clipboard
 #   reads, window management) the compositor offers its other clients;
+# - sandboxed (storage Allow and app-only): nothing is writable but the app's own dirs, its
+#   storage, its /tmp and /dev/shm, the basic and GPU devices and its per-run sockets (a walk
+#   of every path from inside): not /, /dev, /data, the host's dirs or the empty mounts that
+#   hide them; with an output path the command line names in a folder that holds the prefix,
+#   that file is written and nothing else of the folder, and the prefix stays hidden;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -355,6 +360,55 @@ for answer in private deny; do
         { echo "FAIL: $answer: no app-only storage" >&2; fail=1; }
     [ -f "$ext" ] || { echo "FAIL: $answer: no $ext" >&2; fail=1; }
 done
+
+# What a sandboxed app may write, by every path it can reach (access(2), from inside): its
+# data dir, its storage, its app dir's cache and AOT training data, its own /tmp and
+# /dev/shm, the basic and GPU device nodes (and /dev/null over the host's su), and the
+# sockets of its per-run dir. Nothing of the host (/var, /run, the home) and none of the
+# view's own tmpfs mounts (/, /dev, /data, /data/app, the hidden dirs).
+allowed="/sdcard(/.*)?
+/storage/(emulated/0|self/primary)(/.*)?
+/data/data/$pkg
+/data/app/$pkg/(host-cache|aot\.aotconf)
+/tmp
+/dev/shm
+/dev/(null|zero|full|random|urandom|dri/.*|nvidia.*)
+(/usr)?/s?bin/su
+$rt/droiduin/[^/]*/[^/]*"
+for answer in allow private; do
+    printf '[app."%s"]\nstorage = "%s"\n' "$pkg" $answer > "$root/data/system/permissions.toml"
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$apk" \
+        --component .MainActivity --extra writable=1 > "$t/run-writable-$answer.log" 2>&1 ||
+        { echo "FAIL: writable run ($answer) exited nonzero:" >&2
+            cat "$t/run-writable-$answer.log" >&2; fail=1; }
+    grep -qx 'D/Sandbox: writable done' "$t/run-writable-$answer.log" ||
+        { echo "FAIL: writable probe ($answer) did not finish" >&2; fail=1; }
+    found=$(sed -n 's/^D\/Sandbox: writable \(\/.*\)/\1/p' "$t/run-writable-$answer.log" |
+        grep -vxE "$allowed" || true)
+    [ -z "$found" ] ||
+        { echo "FAIL: $answer: the app can write outside its own dirs:" >&2; echo "$found" >&2; fail=1; }
+done
+# An output path the command line names, in a folder that holds the prefix (as the end-to-end
+# scripts name their snapshots): the app writes that file only; the prefix stays hidden
+# (another app's data, the real data/system), data/app is the app's own shared one, and the
+# view's own mounts are sealed (the same walk, with that file allowed).
+out=$t/output.txt
+rm -f "$out"
+mkdir -p "$root/data/data/com.example.other" "$root/data/app/com.example.ghost"
+printf o > "$root/data/data/com.example.other/o.txt"
+printf 'x\n' > "$root/data/system/permission_access.toml"
+target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+    "-J-Dsandbox.output=$out" "$apk" --component .MainActivity --extra writable=1 \
+    --extra "prefix=$root" > "$t/run-output.log" 2>&1 ||
+    { echo "FAIL: output run exited nonzero:" >&2; cat "$t/run-output.log" >&2; fail=1; }
+rmdir "$root/data/app/com.example.ghost"
+check "output path beside the prefix" "D/Sandbox: output write=ok other=E2 access=E2 apps=1" \
+    "$(grep '^D/Sandbox: output ' "$t/run-output.log" || true)"
+[ "$(cat "$out" 2>&1)" = out ] || { echo "FAIL: the output path was not written" >&2; fail=1; }
+found=$(sed -n 's/^D\/Sandbox: writable \(\/.*\)/\1/p' "$t/run-output.log" |
+    grep -vxE "$allowed" | grep -vxF "$out" || true)
+[ -z "$found" ] ||
+    { echo "FAIL: output run: the app can write outside its own dirs:" >&2; echo "$found" >&2; fail=1; }
 
 # "Open with" while the app runs: the second run hands the file to the running sandbox.
 printf 'second-doc' > "$t/home/doc2.txt"

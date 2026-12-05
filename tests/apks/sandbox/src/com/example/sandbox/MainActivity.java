@@ -26,7 +26,9 @@ import java.nio.charset.StandardCharsets;
  * and from native code), its own and the {@code android} package's paths, its class
  * loader, {@code /etc/passwd} and {@code /home}; and what {@code /data/system} tells it of
  * other apps: its files, the packages {@code packages.list} names and the apps
- * {@code permissions.toml} has tables for.
+ * {@code permissions.toml} has tables for. With the {@code writable} extra it only logs its
+ * mounts and every path it may write (access(2) W_OK, links not followed, {@code /proc}
+ * skipped): a writable path once, not its writable children on the same file system.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Sandbox";
@@ -60,6 +62,12 @@ public class MainActivity extends Activity {
         }
         if (getIntent().getStringExtra("wayland") != null) {
             Log.d(TAG, "escape wayland=" + nativeEscape("wayland", ""));
+            finish();
+            return;
+        }
+        if (getIntent().getStringExtra("writable") != null) {
+            output(getIntent().getStringExtra("prefix"));
+            writable();
             finish();
             return;
         }
@@ -649,6 +657,86 @@ public class MainActivity extends Activity {
             return String.valueOf(m.invoke(null, group, answer));
         } catch (ReflectiveOperationException | RuntimeException e) {
             return e.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * With {@code -Dsandbox.output=<path>} (an output path the command line names, in a folder
+     * that holds the prefix {@code prefix}): writes it, and tries what of the prefix it must not
+     * uncover: another app's data, the real data/system (the app's view lacks the access log)
+     * and data/app (the app's shared one holds its own dir only).
+     */
+    private static void output(String prefix) {
+        String out = System.getProperty("sandbox.output");
+        if (out == null) {
+            return;
+        }
+        Log.d(TAG, "output write=" + nativeWrite(out, "out") + " other="
+                + nativeRead(prefix + "/data/data/com.example.other/o.txt") + " access="
+                + nativeRead(prefix + "/data/system/permission_access.toml") + " apps="
+                + nativeList(prefix + "/data/app"));
+    }
+
+    private static void writable() {
+        for (String line : javaRead("/proc/self/mountinfo").split("\n")) {
+            Log.d(TAG, "mountinfo " + line);
+        }
+        final java.util.Set<java.nio.file.Path> shown = new java.util.HashSet<>();
+        try {
+            java.nio.file.Files.walkFileTree(java.nio.file.Paths.get("/"),
+                    new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                @Override
+                public java.nio.file.FileVisitResult preVisitDirectory(java.nio.file.Path dir,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    if (dir.toString().equals("/proc")) {
+                        return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                    }
+                    visit(dir, attrs);
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFile(java.nio.file.Path file,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    if (!attrs.isSymbolicLink()) {
+                        visit(file, attrs);
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFileFailed(java.nio.file.Path file,
+                        java.io.IOException e) {
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                private void visit(java.nio.file.Path p,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    if (!java.nio.file.Files.isWritable(p)) {
+                        return;
+                    }
+                    java.nio.file.Path parent = p.getParent();
+                    if (parent != null && shown.contains(parent) && sameDevice(parent, p)) {
+                        shown.add(p);
+                        return;
+                    }
+                    shown.add(p);
+                    Log.d(TAG, "writable " + p);
+                }
+            });
+        } catch (java.io.IOException e) {
+            Log.d(TAG, "writable failed " + e);
+        }
+        Log.d(TAG, "writable done");
+    }
+
+    private static boolean sameDevice(java.nio.file.Path a, java.nio.file.Path b) {
+        try {
+            java.nio.file.LinkOption no = java.nio.file.LinkOption.NOFOLLOW_LINKS;
+            return java.nio.file.Files.getAttribute(a, "unix:dev", no)
+                    .equals(java.nio.file.Files.getAttribute(b, "unix:dev", no));
+        } catch (java.io.IOException | RuntimeException e) {
+            return false;
         }
     }
 }

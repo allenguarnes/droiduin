@@ -3,20 +3,26 @@
 //! an app process ([`enter_app`]) and an isolated service's process ([`enter_isolated`]),
 //! the last steps (descriptors, capabilities, the syscall filter) of both.
 
-use std::{env, fs, io, os::fd::OwnedFd, path::Path};
+use std::{
+    env, fs, io,
+    os::fd::OwnedFd,
+    path::{Path, PathBuf},
+};
 
 use super::{HOST_SOCKET_ENV, PROXIED, Setup, mounts, net, request_fd, syscalls};
 use crate::supervisor::{self, Isolation, Role};
 
 /// PID 1 of the app's namespace: see the module docs; `internet`: the app holds the
 /// INTERNET permission, `net` is its end of the network broker's channel, `isolated` what
-/// isolated processes don't see. Returns in app processes only.
+/// isolated processes don't see, `sealed` the view's mounts each process makes read-only
+/// ([`mounts::seal`]). Returns in app processes only.
 pub(super) fn run_init(
     root: &Path,
     setup: &Setup,
     internet: bool,
     net: Option<OwnedFd>,
     isolated: &mounts::IsolatedView,
+    sealed: &[PathBuf],
 ) -> Role {
     // SAFETY: prctl(2) with integer arguments.
     unsafe {
@@ -38,18 +44,19 @@ pub(super) fn run_init(
         Isolation::Namespaces,
         setup.listener,
         |uid| match uid {
-            Some(uid) => enter_isolated(root, uid, isolated),
-            None => enter_app(root, internet),
+            Some(uid) => enter_isolated(root, uid, isolated, sealed),
+            None => enter_app(root, internet, sealed),
         },
     )
 }
 
 /// An app process (`internet`: holding the INTERNET permission): see the module docs.
-fn enter_app(root: &Path, internet: bool) -> io::Result<()> {
+fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf]) -> io::Result<()> {
     // SAFETY: unshare(2) of the mount namespace; single-threaded.
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    mounts::seal(sealed)?;
     mounts::pivot(root)?;
     // Dumpable again only now that the process sees nothing but the view (sealing it writes
     // the process's own uid map, which needs it).
@@ -68,7 +75,12 @@ fn enter_app(root: &Path, internet: bool) -> io::Result<()> {
 }
 
 /// An isolated process (isolated uid `uid`): see the module docs.
-fn enter_isolated(root: &Path, uid: u32, view: &mounts::IsolatedView) -> io::Result<()> {
+fn enter_isolated(
+    root: &Path,
+    uid: u32,
+    view: &mounts::IsolatedView,
+    sealed: &[PathBuf],
+) -> io::Result<()> {
     // Before the host socket is out of sight.
     let binder = request_fd(&["binder", &uid.to_string()])?;
     crate::natives::binder::set_isolated(binder);
@@ -83,6 +95,7 @@ fn enter_isolated(root: &Path, uid: u32, view: &mounts::IsolatedView) -> io::Res
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
         return Err(io::Error::last_os_error());
     }
+    mounts::seal(sealed)?;
     mounts::isolate(root, view)?;
     // Its own PID namespace's: the app's processes are not in it.
     mounts::proc(root)?;
