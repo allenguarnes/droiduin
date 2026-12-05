@@ -58,11 +58,11 @@ const PLACES: [(&str, f64, f64); 10] = [
 ];
 
 /// Google Play services (microG's GmsCore). Apps that ask it for location get what its own
-/// Location answer gives them, whatever theirs is.
+/// Location answer gives them, and never more than theirs does.
 const PLAY_SERVICES: &str = prefix::microg::PACKAGES[0];
 
 /// Whether choosing `chosen` over `current` for `package`'s `group` asks first: allowing
-/// Google Play services the real location, which every app may then learn through it.
+/// Google Play services the real location, which it then holds and gives to apps allowed it.
 fn asks_before(package: &str, group: Group, current: Option<Grant>, chosen: Grant) -> bool {
     package == PLAY_SERVICES
         && group == Group::Location
