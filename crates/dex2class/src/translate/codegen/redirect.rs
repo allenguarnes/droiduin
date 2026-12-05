@@ -41,6 +41,8 @@
 //!   array-backed (Google Maps copies Cronet's responses out with `array()`), so the
 //!   stand-in makes a heap buffer over a pinned array that native code finds as direct, and
 //!   reports those buffers and the ones derived from them as direct.
+//! - **`Path.toFile`** calls `File` (below), which gives the empty path as one of its files:
+//!   Android's empty file, not the JDK's current directory.
 //!
 //! Some JDK classes are also swapped where an app creates one ([`new_class`]): `new` and the
 //! constructor call name a subclass of it in `droiduin.runtime` with libcore's behavior.
@@ -57,10 +59,16 @@
 //!   `ConcurrentModificationException` (TikTok relies on it). App classes that extend
 //!   `java.util.ArrayList`, lists the JDK or framework creates, and `ArrayList::new` method
 //!   handles (only in `invoke-custom`, which d8 emits only without desugaring) keep the JDK's.
+//! - **`java.io.File`** with an empty path does not exist, as on Android: since JDK 24 the
+//!   JDK runs its file system calls against the current directory instead (`/` for apps), so
+//!   a recursive delete of `new File("")` would walk the whole file system. `new File("", c)`
+//!   is `c` alone, as libcore's. Subclasses and files the JDK or framework creates keep the
+//!   JDK's class, as for `ArrayList`.
 //!
-//! The `Runtime`, connection, `Class` and `ClassLoader` methods get the receiver as first argument. A bypass call matches on its
-//! parameter types; its result may be unused, which R8 marks by making the library method
-//! `void`, and the stand-in's result is then popped.
+//! The `Runtime`, connection, `Class`, `ClassLoader` and `Path` methods get the receiver as
+//! first argument. A bypass call matches on its parameter types; its result may be unused,
+//! which R8 marks by making the library method `void`, and the stand-in's result is then
+//! popped.
 
 use crate::dex::InvokeKind;
 
@@ -86,6 +94,9 @@ pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Opt
             "java/nio/ByteBuffer" => table(DIRECT_BUFFERS, ALLOCATE_DIRECT, name, desc),
             _ => native_load(owner, name, desc, false).or_else(|| bypass(owner, name, desc)),
         },
+        InvokeKind::Interface if owner == "java/nio/file/Path" => {
+            table(FILE, PATH_TO_FILE, name, desc)
+        }
         InvokeKind::Virtual => match owner {
             "java/lang/Runtime" => native_load(owner, name, desc, true)
                 .or_else(|| table(PROCESS_LAUNCHER, RUNTIME_EXEC, name, desc)),
@@ -122,6 +133,7 @@ pub(super) fn new_class(internal_name: &str) -> Option<&'static str> {
         "java/util/zip/ZipInputStream" => Some("droiduin/runtime/ZipInputStream"),
         "java/util/zip/ZipFile" => Some("droiduin/runtime/ZipFile"),
         "java/util/ArrayList" => Some("droiduin/runtime/ArrayList"),
+        "java/io/File" => Some(FILE),
         _ => None,
     }
 }
@@ -184,6 +196,8 @@ const SECURITY_PROVIDERS: &str = "droiduin/runtime/SecurityProviders";
 const BYPASS: &str = "droiduin/runtime/HiddenApiBypass";
 /// The class that makes direct buffers array-backed as Android's are.
 const DIRECT_BUFFERS: &str = "droiduin/runtime/DirectBuffers";
+/// `java.io.File` with Android's empty path.
+const FILE: &str = "droiduin/runtime/File";
 
 /// `System.loadLibrary`/`load` (static) or `Runtime.loadLibrary`/`load` (`runtime`).
 fn native_load(owner: &str, name: &str, desc: &str, runtime: bool) -> Option<Redirect> {
@@ -239,6 +253,12 @@ const ALLOCATE_DIRECT: Table = &[(
     "allocateDirect",
     "(I)Ljava/nio/ByteBuffer;",
     "(I)Ljava/nio/ByteBuffer;",
+)];
+
+const PATH_TO_FILE: Table = &[(
+    "toFile",
+    "()Ljava/io/File;",
+    "(Ljava/nio/file/Path;)Ljava/io/File;",
 )];
 
 const IS_DIRECT: Table = &[("isDirect", "()Z", "(Ljava/nio/Buffer;)Z")];

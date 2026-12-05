@@ -59,7 +59,7 @@ public final class Os {
         throw new droiduin.NotImplemented("android.system.Os#accept(java.io.FileDescriptor,java.net.InetSocketAddress)");
     }
     public static boolean access(String p0, int p1) throws android.system.ErrnoException {
-        Path path = path(p0);
+        Path path = path("access", p0);
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS) && !Files.exists(path)) {
             throw new ErrnoException("access", OsConstants.ENOENT);
         }
@@ -78,13 +78,13 @@ public final class Os {
     }
     public static void chmod(String p0, int p1) throws android.system.ErrnoException {
         try {
-            Files.setPosixFilePermissions(path(p0), permissions(p1));
+            Files.setPosixFilePermissions(path("chmod", p0), permissions(p1));
         } catch (IOException e) {
             throw errno("chmod", e);
         }
     }
     public static void chown(String p0, int p1, int p2) throws android.system.ErrnoException {
-        nChown(path(p0).toString(), p1, p2, true);
+        nChown(path("chown", p0).toString(), p1, p2, true);
     }
     public static void close(java.io.FileDescriptor p0) throws android.system.ErrnoException {
         if (!p0.valid()) {
@@ -211,11 +211,11 @@ public final class Os {
         nKill(p0, p1);
     }
     public static void lchown(String p0, int p1, int p2) throws android.system.ErrnoException {
-        nChown(path(p0).toString(), p1, p2, false);
+        nChown(path("lchown", p0).toString(), p1, p2, false);
     }
     public static void link(String p0, String p1) throws android.system.ErrnoException {
         try {
-            Files.createLink(path(p1), path(p0));
+            Files.createLink(path("link", p1), path("link", p0));
         } catch (IOException e) {
             throw errno("link", e);
         }
@@ -240,7 +240,7 @@ public final class Os {
     }
     public static void mkdir(String p0, int p1) throws android.system.ErrnoException {
         try {
-            Files.createDirectory(path(p0),
+            Files.createDirectory(path("mkdir", p0),
                     java.nio.file.attribute.PosixFilePermissions.asFileAttribute(permissions(p1)));
         } catch (IOException e) {
             throw errno("mkdir", e);
@@ -265,7 +265,7 @@ public final class Os {
         nMemory(MUNMAP, p0, p1, 0);
     }
     public static java.io.FileDescriptor open(String p0, int p1, int p2) throws android.system.ErrnoException {
-        return nOpen(path(p0).toString(), p1, p2);
+        return nOpen(path("open", p0).toString(), p1, p2);
     }
     public static java.io.FileDescriptor[] pipe() throws android.system.ErrnoException {
         java.io.FileDescriptor read = new java.io.FileDescriptor();
@@ -320,7 +320,7 @@ public final class Os {
     }
     public static String readlink(String p0) throws android.system.ErrnoException {
         try {
-            return Files.readSymbolicLink(path(p0)).toString();
+            return Files.readSymbolicLink(path("readlink", p0)).toString();
         } catch (IOException e) {
             throw errno("readlink", e);
         }
@@ -339,7 +339,7 @@ public final class Os {
     }
     public static void remove(String p0) throws android.system.ErrnoException {
         try {
-            Files.delete(path(p0));
+            Files.delete(path("remove", p0));
         } catch (IOException e) {
             throw errno("remove", e);
         }
@@ -349,7 +349,8 @@ public final class Os {
     }
     public static void rename(String p0, String p1) throws android.system.ErrnoException {
         try {
-            Files.move(path(p0), path(p1), java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            Files.move(path("rename", p0), path("rename", p1),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
                     java.nio.file.StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
             throw errno("rename", e);
@@ -425,7 +426,7 @@ public final class Os {
     }
     public static android.system.StructStatVfs statvfs(String p0) throws android.system.ErrnoException {
         long[] st = new long[11];
-        nStatvfs(path(p0).toString(), null, st);
+        nStatvfs(path("statvfs", p0).toString(), null, st);
         return structStatVfs(st);
     }
     public static String strerror(int p0) {
@@ -437,7 +438,7 @@ public final class Os {
     }
     public static void symlink(String p0, String p1) throws android.system.ErrnoException {
         try {
-            Files.createSymbolicLink(path(p1), Path.of(p0));
+            Files.createSymbolicLink(path("symlink", p1), Path.of(p0));
         } catch (IOException e) {
             throw errno("symlink", e);
         }
@@ -501,7 +502,14 @@ public final class Os {
         return env;
     }
 
-    private static Path path(String path) {
+    /**
+     * The host path for {@code path}. The empty path fails with {@code ENOENT}, as the system
+     * call does on Android: {@code java.nio.file} would act on the current directory.
+     */
+    private static Path path(String function, String path) throws ErrnoException {
+        if (path.isEmpty()) {
+            throw new ErrnoException(function, OsConstants.ENOENT);
+        }
         return android.os.Environment.hostPath(path).toPath();
     }
 
@@ -548,7 +556,7 @@ public final class Os {
     /** stat(2), or lstat(2) unless {@code follow}. */
     private static StructStat stat(String path, boolean follow) throws ErrnoException {
         long[] st = new long[16];
-        nStat(path(path).toString(), follow, st);
+        nStat(path(follow ? "stat" : "lstat", path).toString(), follow, st);
         return structStat(st);
     }
 
