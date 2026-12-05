@@ -88,20 +88,20 @@ Which libraries an install takes is decided in `crates/droiduin/src/native_libs.
 Apps should look exactly as on an Android phone of the same size and density. `tests/fidelity/run.sh` runs apps on a reference Android 15 emulator and on Droiduin at the same size and density, and compares what they show. It is opt-in, not part of the gate.
 
 ```sh
-sh tests/fidelity/emulator.sh start 540x960@192      # optional: run.sh starts each case's emulator itself
+sh tests/fidelity/emulator.sh start 540x960@200      # optional: run.sh starts each case's emulator itself
 sh tests/fidelity/run.sh widgets                     # one app (a tests/apks name, <group>/<package>, user/<package> or an .apk)
-sh tests/fidelity/run.sh --case 540x960@192 calc     # one size case
+sh tests/fidelity/run.sh --case 540x960@200 calc     # one size case
 sh tests/fidelity/run.sh --side droiduin widgets     # after a framework change: Droiduin's side only, reusing the reference
 sh tests/fidelity/run.sh --renderer vulkan widgets   # Droiduin on a GPU renderer (vulkan or gl) instead of raster
 sh tests/fidelity/run.sh all                         # the corpus (about an hour)
-sh tests/fidelity/emulator.sh stop 540x960@192
+sh tests/fidelity/emulator.sh stop 540x960@200
 ```
 
 ### The reference emulator
 
 - **Its own SDK.** `emulator.sh` installs its own Android SDK and AVDs under `target/fidelity/`, and never touches `~/Android/Sdk` or other AVDs. The SDK has the emulator, platform-tools and the Android 15 AOSP `default` x86_64 image, so the reference has stock AOSP framework values and no Google or Pixel overlays. It takes about 2 GB, with `sdkmanager` from `~/Android/Sdk/cmdline-tools` or `PATH`. It needs KVM.
 - **Offline.** The emulator runs headless (`-no-window`, SwiftShader), in airplane mode. Droiduin's side runs offline too, in a network namespace of its own.
-- **One AVD per size case.** The cases are 540x960 at 192 dpi and 720x1280 at 320 dpi. Each has its own AVD whose display has that size and density: zygote preloads the framework's drawables at the device density, and preloaded drawables used on a display of another density round differently (button insets and padding came out a pixel or two off). `run.sh` runs one case at a time, starting that case's emulator and stopping it afterwards.
+- **One AVD per size case.** The cases are 540x960 at 200 dpi and 720x1280 at 320 dpi. Each has its own AVD whose display has that size and density: zygote preloads the framework's drawables at the device density, and preloaded drawables used on a display of another density round differently (button insets and padding came out a pixel or two off). `run.sh` runs one case at a time, starting that case's emulator and stopping it afterwards.
 - **First boot.** The first boot of each AVD sets it up (no animations, font scale 1, light mode, no lock screen, the same Material You seed as Droiduin's test prefix) and saves a snapshot that later boots load read-only.
 - **Overlay display.** Apps run on an overlay display of the case's size and density, which has no status or navigation bar: the app's window is the whole display, as a Droiduin window is. The r36 overlay below also carries Droiduin's device overlay (`framework/res/overlay/`), so apps that read the bar heights by name get zero on both sides.
 - **Clean state.** Every run starts the app with no data on both sides: `pm clear` on the emulator and `droiduin clear-data`, plus empty shared storage (both keep what apps wrote there).
