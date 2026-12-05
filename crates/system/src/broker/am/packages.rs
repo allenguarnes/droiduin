@@ -429,6 +429,17 @@ impl Packages {
         self.holds_as(uid, Some(permission), None, true)
     }
 
+    /// Whether app `from` may hand app `to` what `permission` guards, as an app-op check
+    /// for another app asks (a location provider checks its clients so before each delivery):
+    /// `to` must hold it, and holding it only with stand-in data (Allow privately), it may
+    /// get nothing from an app that holds it with the user's own data (Allow), whatever that
+    /// app computed from it. One rule for every runtime permission and every app passing its
+    /// data on: the user's data never reaches an app through another one.
+    pub fn may_pass(&self, from: u32, to: u32, permission: &str) -> bool {
+        self.holds(to, Some(permission), None)
+            && (self.holds_real(to, permission) || !self.holds_real(from, permission))
+    }
+
     fn holds_as(
         &self,
         uid: u32,

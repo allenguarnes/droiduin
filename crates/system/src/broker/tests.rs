@@ -2216,3 +2216,48 @@ fn a_process_that_crashes_twice_quickly_is_not_restarted_until_started_on_reques
     assert_eq!(b.am.starting(), ["com.p"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// An app passing location on (a location provider checking its clients' app op): with Allow
+/// (the user's own location) it may pass it only to Allow clients; with Allow privately
+/// (stand-in data) to Allow privately ones too; never to one without the permission.
+#[test]
+fn an_app_with_real_data_passes_none_to_an_app_with_stand_in_data() {
+    const FINE: &str = "android.permission.ACCESS_FINE_LOCATION";
+    let uses = || system::index::Index {
+        uses: vec![FINE.into()],
+        ..system::index::Index::default()
+    };
+    let answers = |provider: &str| {
+        format!(
+            "[app.\"com.p\"]\nlocation = \"{provider}\"\n[app.\"com.allow\"]\nlocation = \"allow\"\n\
+             [app.\"com.private\"]\nlocation = \"private\"\n[app.\"com.deny\"]\nlocation = \"deny\"\n"
+        )
+    };
+    let (root, mut b) = prefix_broker(
+        "pass",
+        vec![
+            ("com.p", 10_001, uses()),
+            ("com.allow", 10_002, uses()),
+            ("com.private", 10_003, uses()),
+            ("com.deny", 10_004, uses()),
+        ],
+        &answers("allow"),
+    );
+    let provider = app(&mut b, 10_001, "com.p");
+    let check = |b: &mut Broker, uid| {
+        let data = Data::default().string(Some(FINE)).int(uid);
+        am_call(b, &provider, system::am::CHECK_OP, &[], &data.0).0
+    };
+    assert_eq!(check(&mut b, 10_002), 0);
+    assert_eq!(check(&mut b, 10_003), -1);
+    assert_eq!(check(&mut b, 10_004), -1);
+    std::fs::write(
+        root.join("data/system/permissions.toml"),
+        answers("private"),
+    )
+    .unwrap();
+    assert_eq!(check(&mut b, 10_002), 0);
+    assert_eq!(check(&mut b, 10_003), 0);
+    assert_eq!(check(&mut b, 10_004), -1);
+    let _ = std::fs::remove_dir_all(&root);
+}
