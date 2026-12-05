@@ -6,6 +6,9 @@
 #  - android.net.ssl.SSLSockets with SSLParameters ALPN (Android 10+, OkHttp 4/5's path),
 #    and its RFC 5705 keying material;
 #  - Conscrypt's hidden socket methods, looked up as OkHttp 3's AndroidPlatform does;
+#  - a handshake listener on a platform socket, as pinning libraries check the finished
+#    session: the event's socket is the app's, and the default hostname verifier is Android's
+#    (OkHttp's, matching the certificate's names), not the JDK's (which refuses every host);
 #  - HttpsURLConnection, which speaks HTTP/1.1 only (as Android's);
 #  - OkHttp 2.7.5 (Android platform when Conscrypt's socket class loads: hidden methods),
 #    3.12.0 (AndroidPlatform: hidden methods), 3.12.13 and 3.14.9 (Android10Platform;
@@ -104,6 +107,7 @@ refused='failed java.net.UnknownServiceException: CLEARTEXT communication to loc
 want="context provider=AndroidOpenSSL socket=com.android.org.conscrypt.PlatformSocket
 sslsockets supported=true protocol=h2 keying=16
 conscrypt methods=setUseSessionTickets,setHostname,setAlpnProtocols,getAlpnSelectedProtocol protocol=h2
+listener socket=same verifier=com.android.okhttp.internal.tls.OkHostnameVerifier localhost=true example.com=false
 httpsurlconnection body=proto=http/1.1
 okhttp-2.7.5 platform=Android protocol=h2 body=proto=h2
 okhttp-3.12.0 platform=AndroidPlatform protocol=h2 body=proto=h2
@@ -126,12 +130,13 @@ if [ "$got" != "$want" ]; then
     diff -u "$work/want" "$work/got" >&2 || true
     fail "the stacks negotiated otherwise"
 fi
-# The server's side: h2 for every stack but HttpsURLConnection, which offers no ALPN; the
+# The server's side: h2 for every stack but HttpsURLConnection and the listener's socket, which
+# offer no ALPN; the
 # hidden setHostname (Conscrypt, OkHttp 2.7.5, 3.12.0 and 4.2.2) sends "localhost" as the server
 # name, which SunJSSE leaves out on its own (no dot).
 [ "$(grep -c ' alpn=h2$' "$work/server.log")" = 9 ] || fail "h2 connections"
-[ "$(grep -c ' alpn=-$' "$work/server.log")" = 1 ] || fail "connections without ALPN"
+[ "$(grep -c ' alpn=-$' "$work/server.log")" = 2 ] || fail "connections without ALPN"
 [ "$(grep -c '^tls sni=localhost alpn=h2$' "$work/server.log")" -ge 4 ] || fail "server names"
 # One cleartext request reached it: OkHttp 2's.
 [ "$(grep -c '^tls error .*HTTP_REQUEST' "$work/server.log")" = 1 ] || fail "cleartext requests"
-echo "ok: tls (h2 through ALPN on the platform TLS: SSLSockets, Conscrypt's hidden methods, OkHttp 2.7.5/3.12.0/3.12.13/3.14.9/4.2.2/4.12.0/5.3.2; HttpsURLConnection HTTP/1.1; cleartext refused by policy)"
+echo "ok: tls (h2 through ALPN on the platform TLS: SSLSockets, Conscrypt's hidden methods, OkHttp 2.7.5/3.12.0/3.12.13/3.14.9/4.2.2/4.12.0/5.3.2; HttpsURLConnection HTTP/1.1; Android's default hostname verifier in handshake listeners; cleartext refused by policy)"

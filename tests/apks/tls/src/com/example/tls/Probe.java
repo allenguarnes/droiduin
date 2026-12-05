@@ -14,6 +14,8 @@ import java.security.cert.CertificateFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import javax.net.ssl.HandshakeCompletedEvent;
+import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -29,7 +31,9 @@ import javax.net.ssl.X509TrustManager;
  * ({@code android.net.ssl.SSLSockets} with {@code SSLParameters}, OkHttp 4/5's Android 10
  * path), Conscrypt's hidden socket methods (OkHttp 3's {@code AndroidPlatform}, looked up as
  * its {@code OptionalMethod} does: public methods of the socket's class), HttpsURLConnection,
- * and OkHttp itself (each version in a class loader of its own). One line per stack. Then the
+ * and OkHttp itself (each version in a class loader of its own). One line per stack; one more
+ * for a handshake listener that checks the finished session with the default hostname
+ * verifier, as certificate pinning libraries do. Then the
  * same server over plain {@code http:} through HttpURLConnection and each OkHttp: the app
  * targets API 35 and has no network security config, so cleartext traffic is not permitted
  * and the stacks that honor the policy refuse before connecting.
@@ -82,6 +86,11 @@ public final class Probe {
             conscrypt();
         } catch (Exception e) {
             failed("conscrypt", e);
+        }
+        try {
+            listener();
+        } catch (Exception e) {
+            failed("listener", e);
         }
         try {
             urlConnection();
@@ -174,6 +183,26 @@ public final class Probe {
             out.line("conscrypt methods=" + (found.isEmpty() ? "none" : String.join(",", found))
                     + " protocol=" + (selected == null ? null
                             : new String(selected, StandardCharsets.UTF_8)));
+        }
+    }
+
+    /**
+     * A pinning library's check after the handshake: a listener on the platform socket asks
+     * the default hostname verifier about the event's session, for the server's name and for
+     * another one.
+     */
+    private void listener() throws Exception {
+        java.util.concurrent.CompletableFuture<HandshakeCompletedEvent> done =
+                new java.util.concurrent.CompletableFuture<>();
+        try (SSLSocket socket = socket()) {
+            socket.addHandshakeCompletedListener(done::complete);
+            socket.startHandshake();
+            HandshakeCompletedEvent event = done.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            HostnameVerifier verifier = HttpsURLConnection.getDefaultHostnameVerifier();
+            out.line("listener socket=" + (event.getSocket() == socket ? "same" : "other")
+                    + " verifier=" + verifier.getClass().getName()
+                    + " " + host + "=" + verifier.verify(host, event.getSession())
+                    + " example.com=" + verifier.verify("example.com", event.getSession()));
         }
     }
 
