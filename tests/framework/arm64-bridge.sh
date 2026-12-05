@@ -5,7 +5,8 @@
 # names (ints, a string through GetStringUTFChars/NewStringUTF and the libc proxy, a byte
 # array, an instance method with doubles and a float), a Java method called back through
 # CallStaticIntMethod (varargs: the bridge asks for the method's shorty), a method JNI_OnLoad
-# registers with RegisterNatives after FindClass of the app's class, a guest thread attaching
+# registers with RegisterNatives after FindClass of the app's class (and one a dependency's
+# JNI_OnLoad registers when the app loads it by name later), a guest thread attaching
 # to the VM, and 100000 calls in a loop; signal handlers next to the JVM's (a guest SIGSEGV
 # handler that recovers from the library's own fault with siglongjmp stays installed while the
 # JVM takes its null-check faults, from Java and from guest callbacks with every signal blocked,
@@ -75,6 +76,21 @@ fail() {
     exit 1
 }
 
+# ---- every name the proxy libraries ask the host for resolves, except the listed known gaps ----
+# (bridge/proxy-gaps.txt): the host functions (NULL thunk) and variables of each proxy's
+# trampoline table; libc and libm are our own proxies (glibc_host/proxy_libc).
+api=$bridge/src/frameworks/libs/native_bridge_support/android_api
+mkdir -p target/framework-tests
+for lib in $(sed -n 's/^libberberis_proxy_\(.*\)_glibc$/\1/p' bridge/tools/targets.txt); do
+    case $lib in libc | libm) continue ;; esac
+    awk -v lib="$lib.so" '/kKnownVariables\[\]/ { v = 1 }
+        /^\{"/ && (v || /\(NULL\)\},$/) { split($0, f, "\""); print lib "\t" f[2] }' \
+        "$api/$lib/proxy/trampolines_arm64_to_x86_64-inl.h"
+done > target/framework-tests/arm64-proxied.tsv
+DROIDUIN_PROXIED=$PWD/target/framework-tests/arm64-proxied.tsv cargo test -q -p droiduin --bin droiduin \
+    arm64_bridge::tests::proxied_names_resolve -- --ignored > target/framework-tests/arm64-proxied.log 2>&1 ||
+    fail "the proxied names without a host function changed" "$(cat target/framework-tests/arm64-proxied.log)"
+
 # ---- off (the default): refused, bridge component or not, pointing at the switch ----
 if out=$(droiduin install --framework target/framework "$apk" 2>&1); then
     fail "an ARM-only app installed with ARM translation off" "$out"
@@ -98,7 +114,7 @@ out=$(droiduin install --framework target/framework "$apk" 2>&1) ||
     fail "the arm64 library was not extracted" "$out"
 want='D/Arm64: add 42 describe aarch64 code greets java (4)
 D/Arm64: checksum 115397260940329 scale 8.0
-D/Arm64: callback 42 registered 1099511627779 thread 42
+D/Arm64: callback 42 registered 1099511627779 thread 42 dep 7
 D/Arm64: loop 5000050000
 D/Arm64: signals installed 1 recovered 1 jvm 1000 blocked 1000 gc 64 recovered 1 restored 1
 D/Arm64: usr1 2 pipe 1 handler java 3

@@ -117,6 +117,10 @@ public class MainActivity extends Activity {
                     android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
             Log.d(TAG, "pick resolves to "
                     + (ri == null ? null : ri.activityInfo.packageName + "/" + ri.activityInfo.name));
+            // No action, type or data: matches no filter (AOSP IntentResolver), though every
+            // filter's own match() accepts a null action.
+            Log.d(TAG, "empty intent resolves to " + getPackageManager().resolveActivity(
+                    new Intent(), android.content.pm.PackageManager.MATCH_DEFAULT_ONLY));
             startActivityForResult(pick, 7);
             Log.d(TAG, "pick started");
         }

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds build/arm64.apk: an Activity whose natives live in lib/arm64-v8a/libarm64test.so only
-# (no x86_64 library), for the arm64 bridge. The library is built with clang against the
+# and the libarm64dep.so it needs (no x86_64 library), for the arm64 bridge. The library is built with clang against the
 # NDK-style arm64 sysroot of the bridge's work directory (bridge/guest/ndk_sysroot.sh: bionic
 # headers and the guest libc from pinned AOSP sources, no NDK download), so bridge/build.sh
 # must have run. It links against the guest's system libraries as an app does (liblog, libandroid,
@@ -19,9 +19,12 @@ G=${DROIDUIN_BRIDGE_DIR:-$root/target/bridge}
 . "$root/bridge/guest/ndk_sysroot.sh"
 # jni.h: AOSP libnativehelper's, as the bridge build fetched it.
 sys=$G/guest_system/system/lib64/arm64
+$CC_NDK -O2 -fPIC -shared -I"$G/src/libnativehelper/include_jni" -Wl,-soname,libarm64dep.so \
+    -o "$out/apk/lib/arm64-v8a/libarm64dep.so" jni/arm64dep.c
 $CC_NDK -O2 -fPIC -shared -I"$G/src/libnativehelper/include_jni" \
     -o "$out/apk/lib/arm64-v8a/libarm64test.so" jni/arm64test.c \
-    "$sys/liblog.so" "$sys/libandroid.so" "$sys/libEGL.so" "$sys/libGLESv2.so"
+    "$sys/liblog.so" "$sys/libandroid.so" "$sys/libEGL.so" "$sys/libGLESv2.so" \
+    "$out/apk/lib/arm64-v8a/libarm64dep.so"
 javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name '*.java')
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
     --min-sdk-version 24 --target-sdk-version 35 --version-code 1 --version-name 1.0 \

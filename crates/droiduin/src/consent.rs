@@ -117,6 +117,9 @@ pub(crate) fn ask_permission(
     .and_then(|i| choices.get(i).copied()) else {
         return Ok(None);
     };
+    let Some(answer) = confirm_play_services(package, group, answer)? else {
+        return Ok(None);
+    };
     let stored = match (answer, before) {
         (Grant::Deny, Some(Grant::Deny)) => Grant::DenyFixed,
         _ => answer,
@@ -131,6 +134,27 @@ pub(crate) fn ask_permission(
         }
     }
     Ok(Some(stored))
+}
+
+/// Asks again before Google Play services (microG's GmsCore) gets the real location: apps
+/// asking it for location get what its answer gives, so every app could learn the real
+/// location through it. `answer`, or Allow privately; `None` when the user dismissed it.
+fn confirm_play_services(package: &str, group: Group, answer: Grant) -> io::Result<Option<Grant>> {
+    if package != prefix::microg::PACKAGES[0] || group != Group::Location || answer != Grant::Allow
+    {
+        return Ok(Some(answer));
+    }
+    let options = [Grant::Private, Grant::Allow];
+    let labels = options.map(|g| answer_label(g).to_owned());
+    Ok(show(
+        "Google Play services: location",
+        prefix::microg::REAL_LOCATION_TITLE,
+        "",
+        prefix::microg::REAL_LOCATION_BODY,
+        &labels,
+        None,
+    )?
+    .map(|i| options[i]))
 }
 
 /// The account chooser for `package`: the accounts it sees or the user may make visible to

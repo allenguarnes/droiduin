@@ -246,6 +246,11 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 /// Library files whose `Java_*` functions were handed out.
 static BOUND: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// Library files [`load`] was asked for: their `JNI_OnLoad` runs on the first, as ART's
+/// `LoadNativeLibrary` runs it for a library no `loadLibrary` loaded before, one already
+/// loaded as another's dependency included.
+static LOADED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 /// A library loaded by [`load`].
 pub(crate) struct Loaded {
     /// The `Java_*` exports of the library files not seen before (the library's and its
@@ -328,8 +333,15 @@ pub(crate) fn load(vm: *mut JavaVM, path: &Path) -> Result<Loaded, String> {
         let addr = unsafe { (api.symbol)(handle, name.as_ptr()) } as usize;
         (addr != 0).then_some(addr)
     };
+    let first_load = {
+        let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+        let first = !loaded.iter().any(|p| p == path);
+        if first {
+            loaded.push(path.to_owned());
+        }
+        first
+    };
     let mut bound = BOUND.lock().unwrap_or_else(|e| e.into_inner());
-    let first_load = !bound.contains(&path.to_owned());
     let mut natives = Vec::new();
     // The library, then the dependencies beside it, breadth-first.
     let mut files = vec![path.to_owned()];
@@ -588,6 +600,44 @@ fn intern_shorty(shorty: &str) -> *const c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every name the bridge's proxy libraries ask the host for (`$DROIDUIN_PROXIED`: lines of
+    /// `library<TAB>name`, which `tests/framework/arm64-bridge.sh` extracts from the proxies'
+    /// trampoline tables) resolves through [`host_symbol`], except the known gaps listed in
+    /// `bridge/proxy-gaps.txt`. A guest call of a gap aborts naming it; a new gap, or a listed
+    /// one that now resolves, fails here with the list to update.
+    #[test]
+    #[ignore = "reads $DROIDUIN_PROXIED; run through tests/framework/arm64-bridge.sh"]
+    fn proxied_names_resolve() {
+        let proxied = std::fs::read_to_string(
+            std::env::var("DROIDUIN_PROXIED").expect("set DROIDUIN_PROXIED"),
+        )
+        .unwrap();
+        let gaps_file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bridge/proxy-gaps.txt");
+        let listed = std::fs::read_to_string(gaps_file).unwrap();
+        let listed: BTreeSet<&str> = listed
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let mut gaps = BTreeSet::new();
+        for line in proxied.lines() {
+            let (library, name) = line.split_once('\t').unwrap();
+            let (library, name) = (CString::new(library).unwrap(), CString::new(name).unwrap());
+            // SAFETY: two C strings.
+            if unsafe { host_symbol(library.as_ptr(), name.as_ptr()) }.is_null() {
+                gaps.insert(line);
+            }
+        }
+        let new: Vec<_> = gaps.difference(&listed).collect();
+        let fixed: Vec<_> = listed.difference(&gaps).collect();
+        assert!(
+            new.is_empty() && fixed.is_empty(),
+            "{} proxied names resolve to nothing ({gaps_file}: {} listed)\nnew gaps: {new:#?}\n\
+             listed but resolved now: {fixed:#?}",
+            gaps.len(),
+            listed.len()
+        );
+    }
 
     #[test]
     fn shorty_of_descriptors() {
