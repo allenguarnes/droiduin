@@ -12,7 +12,7 @@ export ANDROID_AVD_HOME="$AVD_HOME" ANDROID_USER_HOME="$FID/android-user" ANDROI
 # preloads the framework's drawables at that density, as on a phone) whose app runs on an
 # overlay display of the same size and density; on Droiduin, the cage output and density
 # factor (dpi / 160).
-CASES="540x960@192 720x1280@320"
+CASES="540x960@200 720x1280@320"
 # The Material You seed on both sides (#RRGGBB without #).
 ACCENT=4285F4
 mkdir -p "$FID"

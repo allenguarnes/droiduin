@@ -1122,7 +1122,14 @@ public final class Window extends Surface implements FrameSink {
         }
     }
 
+    /**
+     * The window's size in px and its density, a standard {@code densityDpi} over 160 (the
+     * native side snaps it), kept as Android has it: {@code density == densityDpi / 160}
+     * exactly.
+     */
     void onConfigure(int width, int height, float density) {
+        final int dpi = Math.round(DisplayMetrics.DENSITY_DEFAULT * density);
+        density = dpi * DisplayMetrics.DENSITY_DEFAULT_SCALE;
         mConfigured = true;
         if (this == sMain) {
             Output.modes(); // the refresh period frames keep to
@@ -1139,8 +1146,8 @@ public final class Window extends Surface implements FrameSink {
             m.setTo(old);
             m.density = density;
             m.scaledDensity = density;
-            m.densityDpi = Math.round(DisplayMetrics.DENSITY_DEFAULT * density);
-            m.xdpi = m.ydpi = DisplayMetrics.DENSITY_DEFAULT * density;
+            m.densityDpi = dpi;
+            m.xdpi = m.ydpi = dpi;
             m.widthPixels = width;
             m.heightPixels = height;
             mResources.updateConfiguration(

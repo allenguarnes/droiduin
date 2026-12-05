@@ -1,11 +1,16 @@
 //! Window size and density math: dp, Wayland logical units and buffer pixels.
 //!
-//! Android density is `dpi / 160` with an integer `dpi`. We set
-//! `dpi = round(160 × compositor scale × user factor)`, so `density ≈ scale × factor`, exactly
-//! the `DisplayMetrics.density` the framework derives from `densityDpi` (AOSP
-//! `densityDpi * DENSITY_DEFAULT_SCALE`). One Wayland logical unit is `scale` buffer pixels,
-//! which makes one dp about `factor` logical units. Fractional scales come from `wp_fractional_scale_v1`
-//! in 120ths; integer `wl_surface` buffer scales are expressed in the same unit (`n × 120`).
+//! Android density is `dpi / 160` with an integer `dpi`, and phones ship one of the standard
+//! `DisplayMetrics.DENSITY_*` buckets (apps' size thresholds assume them). We take
+//! `160 × compositor scale × user factor` and snap it to the nearest bucket ([`snap_dpi`]);
+//! `density` is that dpi times AOSP's `DENSITY_DEFAULT_SCALE`, exactly the
+//! `DisplayMetrics.density` the framework derives from `densityDpi`. Explicit factors (the
+//! `DROIDUIN_DENSITY_FACTOR` override, the setting) snap the same way, so a bucket's own
+//! `dpi / 160` gives exactly that dpi. One Wayland logical unit is `scale` buffer pixels, and
+//! window sizes in dp become `dp × factor` logical units ([`dp_to_logical`]): a dp is about
+//! `factor` logical units, off by the snap (a window of N dp shows `N × factor × scale / density`
+//! dp, within a few percent of N). Fractional scales come from `wp_fractional_scale_v1` in
+//! 120ths; integer `wl_surface` buffer scales are expressed in the same unit (`n × 120`).
 
 /// Fixed-point denominator of `wp_fractional_scale_v1.preferred_scale`.
 pub(crate) const SCALE_DENOM: u32 = 120;
@@ -64,12 +69,30 @@ impl WindowSize {
     }
 }
 
-/// Android density for a compositor scale and user factor: the integer `densityDpi` nearest
+/// The `DisplayMetrics.DENSITY_*` constants (AOSP android-15.0.0_r36), ascending.
+const STANDARD_DPIS: [u32; 24] = [
+    120, 140, 160, 180, 200, 213, 220, 240, 260, 280, 300, 320, 340, 360, 390, 400, 420, 440, 450,
+    480, 520, 560, 600, 640,
+];
+
+/// The standard `densityDpi` nearest `raw` dpi; a tie goes to the higher one, and values
+/// outside the table get its ends.
+fn snap_dpi(raw: f64) -> u32 {
+    let mut best = STANDARD_DPIS[0];
+    for &dpi in &STANDARD_DPIS[1..] {
+        if (dpi as f64 - raw).abs() <= (raw - best as f64).abs() {
+            best = dpi;
+        }
+    }
+    best
+}
+
+/// Android density for a compositor scale and user factor: the standard `densityDpi` nearest
 /// `160 × scale × factor`, times AOSP's `DENSITY_DEFAULT_SCALE` (`1 / 160` as a float), so
 /// it is bit for bit the `DisplayMetrics.density` Java derives from that `densityDpi`.
 fn density(scale_120: u32, factor: f32) -> f32 {
-    let dpi = (BASE_DPI * (scale_120 as f32 / SCALE_DENOM as f32) * factor).round();
-    dpi * (1.0 / BASE_DPI)
+    let raw = BASE_DPI as f64 * (scale_120 as f64 / SCALE_DENOM as f64) * factor as f64;
+    snap_dpi(raw) as f32 * (1.0 / BASE_DPI)
 }
 
 /// Buffer pixels for a logical length, rounded half away from zero as
@@ -135,14 +158,46 @@ mod tests {
     }
 
     #[test]
-    fn density_is_whole_dpi_over_160() {
-        // Scale 4/3 (160/120): 213.33 dpi rounds to 213, density 213/160 as Java derives it.
-        let s = WindowSize::new(360, 640, 160, 1.0);
-        assert_eq!(s.dpi(), 213.0);
-        assert_eq!(s.density.to_bits(), (213.0f32 * (1.0f32 / 160.0)).to_bits());
-        // Scale 1.2: 192 dpi exactly.
-        let s = WindowSize::new(400, 300, 144, 1.0);
-        assert_eq!((s.dpi(), s.density), (192.0, 1.2));
+    fn dpi_snaps_to_the_nearest_standard_density() {
+        assert_eq!(snap_dpi(160.0), 160);
+        assert_eq!(snap_dpi(320.0), 320);
+        assert_eq!(snap_dpi(208.0), 213);
+        assert_eq!(snap_dpi(228.8), 220);
+        assert_eq!(snap_dpi(229.0), 220);
+        assert_eq!(snap_dpi(192.0), 200);
+        // Ties go up.
+        assert_eq!(snap_dpi(130.0), 140);
+        assert_eq!(snap_dpi(150.0), 160);
+        assert_eq!(snap_dpi(216.5), 220);
+        assert_eq!(snap_dpi(206.5), 213);
+        // Outside the table: its ends.
+        assert_eq!(snap_dpi(80.0), 120);
+        assert_eq!(snap_dpi(900.0), 640);
+    }
+
+    #[test]
+    fn density_is_snapped_dpi_over_160() {
+        // Scale × factor 1.0 / 1.25 / 1.5 / 2.0 × 1.3: 208, 260, 312, 416 dpi.
+        for (scale_120, dpi) in [(120, 213), (150, 260), (180, 320), (240, 420)] {
+            let s = WindowSize::new(400, 300, scale_120, 1.3);
+            assert_eq!(s.dpi(), dpi as f32, "scale {scale_120}/120");
+            assert_eq!(
+                s.density.to_bits(),
+                (dpi as f32 * (1.0f32 / 160.0)).to_bits()
+            );
+        }
+        // Scale 4/3 (160/120): 213.33 dpi, the TV bucket.
+        assert_eq!(WindowSize::new(360, 640, 160, 1.0).dpi(), 213.0);
+    }
+
+    #[test]
+    fn a_standard_dpi_as_factor_gives_exactly_that_dpi() {
+        // The fidelity harness asks for a dpi with factor dpi / 160 at scale 1.
+        for dpi in STANDARD_DPIS {
+            let s = WindowSize::new(400, 300, 120, dpi as f32 / 160.0);
+            assert_eq!(s.dpi(), dpi as f32);
+            assert_eq!(s.density, dpi as f32 * (1.0 / 160.0));
+        }
     }
 
     #[test]
