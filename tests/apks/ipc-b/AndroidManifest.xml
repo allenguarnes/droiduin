@@ -5,6 +5,12 @@
          held: B's own check and A's check of B's uid agree (tests/framework/ipc.sh). -->
     <uses-permission android:name="com.example.ipc.c.WRITE_NOTES" />
     <uses-permission android:name="android.permission.INSTALL_PACKAGES" />
+    <!-- Runtime ones A checks by B's uid and package name, with B's answers Allow privately
+         (location), Allow (camera) and Don't allow (microphone). -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <queries>
         <package android:name="com.example.ipc.a" />
         <package android:name="com.example.ipc.c" />

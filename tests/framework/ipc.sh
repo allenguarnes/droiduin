@@ -14,6 +14,9 @@
 #   its uid: B (signed with ipc-c's key) holds ipc-c's signature permission, A (unsigned) does
 #   not, and neither holds the platform's signature permission INSTALL_PACKAGES they request;
 #   B's own check (its ready line) and A's check of B's uid give the same answers;
+# - runtime permissions of B's (Allow privately, Allow, Don't allow) checked by A by B's uid
+#   and by its package name (PackageManager.checkPermission, as microG checks its clients):
+#   granted as B's own check grants them; an unknown package holds nothing;
 # - 50 one-way calls arrive in order;
 # - nested calls: B calls A's callback while A waits, three deep, and every callback runs on
 #   A's waiting thread (holding its lock);
@@ -121,6 +124,9 @@ d="target/debug/droiduin"
 $d install --framework target/framework tests/apks/ipc-b/build/ipc-b.apk > /dev/null 2>&1
 $d install --framework target/framework tests/apks/ipc-a/build/ipc-a.apk > /dev/null 2>&1
 $d install --framework target/framework tests/apks/ipc-c/build/ipc-c.apk > /dev/null 2>&1
+# B's runtime answers, which A checks: Allow privately, Allow, Don't allow.
+printf '[app."com.example.ipc.b"]\nlocation = "private"\ncamera = "allow"\nmicrophone = "deny"\n' \
+    >> "$DROIDUIN_ROOT/data/system/permissions.toml"
 
 fail=0
 bpid=""
@@ -175,6 +181,7 @@ D/IpcA: uid caller is mine true, distinct from b true, app range true
 D/IpcA: caller package com.example.ipc.a
 D/IpcA: b uid names com.example.ipc.b true
 D/IpcA: permissions -1,-1 b 0,-1
+D/IpcA: b runtime uid 0 0 -1 name 0 0 -1 unknown -1
 D/IpcA: squat refused true
 D/IpcA: posted in order 50
 D/IpcA: nested 6 on the waiting thread true
