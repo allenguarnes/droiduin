@@ -225,7 +225,7 @@ pub(super) fn tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
 }
 
 /// Covers `dst` (created when missing) with an empty, read-only tmpfs of `mode`.
-fn sealed(dst: &Path, mode: &CStr) -> io::Result<()> {
+fn sealed_tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     mount(
         Some(Path::new("tmpfs")),
@@ -328,7 +328,14 @@ const BUILT: [&str; 3] = ["proc", "dev", "tmp"];
 const ANDROID: [&str; 4] = ["data", "sdcard", "storage", "system"];
 
 /// Builds `view` under `view.root` in the current mount namespace (see the module docs).
-pub(super) fn build(view: &View) -> io::Result<()> {
+///
+/// Sandboxed, returns the view's own tmpfs mounts that each app process makes read-only
+/// ([`seal`]): the root, `/dev`, the hidden dirs, `/data` and the prefix's `data/app`, so an
+/// app writes nothing outside what the view binds back writable but its own `/tmp` and
+/// `/dev/shm`, as an Android app has no writable `/`, `/dev`, `/data` or host dirs. They stay
+/// writable in this namespace, where `run` binds packages installed later into `data/app`
+/// and the network's sysfs is staged at the root.
+pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
     let root = &view.root;
     // Nothing done here propagates back to the host's mounts.
     mount(
@@ -366,19 +373,25 @@ pub(super) fn build(view: &View) -> io::Result<()> {
         // Top-level files (a swap file) are left out.
     }
     cpufreq_clusters(root);
+    let mut sealed = Vec::new();
     if view.sandboxed {
         tmpfs(&root.join("tmp"), c"mode=1777")?;
         dev(&root.join("dev"))?;
+        sealed.extend([root.clone(), root.join("dev")]);
         for hidden in &view.hide {
             let dst = at(root, hidden);
             if dst.is_dir() {
                 tmpfs(&dst, c"mode=0755")?;
+                // A hidden dir under this one is covered now (`/run/media` by `/run`).
+                sealed.retain(|s| !s.starts_with(&dst));
+                sealed.push(dst);
             }
         }
         let apps = at(root, &view.prefix.join("data/app"));
         fs::create_dir_all(&apps)?;
         tmpfs(&apps, c"mode=0755")?;
         mount(None, &apps, None, libc::MS_SHARED, None)?;
+        sealed.push(apps);
         let mut back: Vec<(&PathBuf, bool)> = view.ro.iter().map(|p| (p, false)).collect();
         back.extend(view.rw.iter().map(|p| (p, true)));
         // Parents before children, so a child isn't covered by its parent's bind.
@@ -434,10 +447,14 @@ pub(super) fn build(view: &View) -> io::Result<()> {
     // The prefix's `data/media` (every app's shared storage, and the app-only storages)
     // that `/data` shows: empty, and mode 0, closed to a sandboxed app (it has no
     // capabilities).
-    sealed(&root.join("data/media"), c"mode=0000")?;
+    sealed_tmpfs(&root.join("data/media"), c"mode=0000")?;
     // A sandboxed view's prefix is a tmpfs without it.
     super::paths::user_link(&root.join("data"))?;
-    sealed(&root.join("data/local/tmp"), c"mode=0771")?;
+    sealed_tmpfs(&root.join("data/local/tmp"), c"mode=0771")?;
+    if view.sandboxed {
+        // `/data` binds the hidden prefix's `data`, with its `data/app` under it.
+        sealed.extend([root.join("data"), root.join("data/app")]);
+    }
     for (src, dst) in &view.elsewhere {
         if src.exists() {
             let dst = at(root, dst);
@@ -463,7 +480,13 @@ pub(super) fn build(view: &View) -> io::Result<()> {
             )?;
         }
     }
-    Ok(())
+    Ok(sealed)
+}
+
+/// Makes `mounts` ([`build`]'s) read-only in the current mount namespace, an app process's
+/// own, before it pivots; what is mounted on them keeps its own flags.
+pub(super) fn seal(mounts: &[PathBuf]) -> io::Result<()> {
+    mounts.iter().try_for_each(|m| remount_ro(m))
 }
 
 /// The host's cpufreq policies, relative to the root.

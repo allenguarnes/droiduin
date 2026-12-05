@@ -32,9 +32,11 @@
 //!   is Android's boundary: the app's files and components are reached only through the
 //!   binder it was bound with. Without a sandbox it is only a process of its own.
 //!
-//! The view shows the host's dirs read-only and hides the home, `/mnt`, `/media`, `/run`
-//! (but the resolver), `/tmp`, `/var/tmp`, the system's logs and core dumps ([`HIDDEN`]),
-//! the prefix (but this app's dirs) and most of `/dev` (no sound devices); its `/etc` files
+//! The view shows the host's dirs read-only and hides the home, `/mnt`, `/media`, `/boot`,
+//! `/srv`, `/run` (but the resolver), `/tmp`, `/var/tmp`, the system's logs and core dumps
+//! ([`HIDDEN`]), the prefix (but this app's dirs) and most of `/dev` (no sound devices); an
+//! app process writes only what is bound back writable (its data dir, storage and cache),
+//! its own `/tmp` and `/dev/shm`, device nodes and its sockets; its `/etc` files
 //! that name the machine or the user are its own ([`identity`]). Audio and cameras come only
 //! through PipeWire connections the host process restricts to what the app's permissions
 //! allow ([`pipewire`]); the daemon's own socket and PulseAudio's stay hidden. The display
@@ -123,11 +125,13 @@ pub(crate) const APP_CACHE: &str = "host-cache";
 /// prefix: other users' homes, mounted disks, the runtime dirs and shared temporary files,
 /// and what the user's groups may read of the system's: its journal and logs (the `wheel`
 /// and `adm` groups), the core dumps of the user's crashed programs (readable by their
-/// owner) and mail.
-const HIDDEN: [&str; 10] = [
+/// owner) and mail; and what apps have no use for: the boot files and server data.
+const HIDDEN: [&str; 12] = [
     "/home",
     "/mnt",
     "/media",
+    "/boot",
+    "/srv",
     "/run/media",
     "/var/tmp",
     "/run",
@@ -507,7 +511,7 @@ impl Sandbox {
             let view = self.view(&setup, false, Vec::new());
             let result = mounts::unshare_user(libc::CLONE_NEWNS)
                 .and_then(|()| mounts::build(&view))
-                .and_then(|()| mounts::pivot(&view.root));
+                .and_then(|_| mounts::pivot(&view.root));
             if let Err(e) = result {
                 eprintln!("W/droiduin: Android paths not mapped (host root): {e}");
                 return host(&setup);
@@ -735,7 +739,7 @@ impl Sandbox {
         if unsafe { libc::sethostname(c"localhost".as_ptr(), 9) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        mounts::build(&view)?;
+        let sealed = mounts::build(&view)?;
         for doc in &self.docs {
             bind_doc(&view.root, &doc.src, &doc.dst, doc.write)?;
         }
@@ -749,7 +753,9 @@ impl Sandbox {
             drop(broker);
             let isolated = self.isolated_view();
             let internet = self.internet(setup);
-            return Ok(enter::run_init(&view.root, setup, internet, app, &isolated));
+            return Ok(enter::run_init(
+                &view.root, setup, internet, app, &isolated, &sealed,
+            ));
         }
         drop(app);
         self.status(Ok(()));

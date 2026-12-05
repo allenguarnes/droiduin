@@ -65,6 +65,10 @@
 # - with a compositor that has security contexts (a headless KWin, when installed), the app's
 #   display offers none of the privileged globals (input injection, screen capture, clipboard
 #   reads, window management) the compositor offers its other clients;
+# - sandboxed (storage Allow and app-only): nothing is writable but the app's own dirs, its
+#   storage, its /tmp and /dev/shm, the basic and GPU devices and its per-run sockets (a walk
+#   of every path from inside): not /, /dev, /data, the host's dirs or the empty mounts that
+#   hide them;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -350,6 +354,34 @@ for answer in private deny; do
     [ -f "$root/data/media/private/$pkg/Download/java.txt" ] ||
         { echo "FAIL: $answer: no app-only storage" >&2; fail=1; }
     [ -f "$ext" ] || { echo "FAIL: $answer: no $ext" >&2; fail=1; }
+done
+
+# What a sandboxed app may write, by every path it can reach (access(2), from inside): its
+# data dir, its storage, its app dir's cache and AOT training data, its own /tmp and
+# /dev/shm, the basic and GPU device nodes (and /dev/null over the host's su), and the
+# sockets of its per-run dir. Nothing of the host (/var, /run, the home) and none of the
+# view's own tmpfs mounts (/, /dev, /data, /data/app, the hidden dirs).
+allowed="/sdcard(/.*)?
+/storage/(emulated/0|self/primary)(/.*)?
+/data/data/$pkg
+/data/app/$pkg/(host-cache|aot\.aotconf)
+/tmp
+/dev/shm
+/dev/(null|zero|full|random|urandom|dri/.*|nvidia.*)
+(/usr)?/s?bin/su
+$rt/droiduin/[^/]*/[^/]*"
+for answer in allow private; do
+    printf '[app."%s"]\nstorage = "%s"\n' "$pkg" $answer > "$root/data/system/permissions.toml"
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$apk" \
+        --component .MainActivity --extra writable=1 > "$t/run-writable-$answer.log" 2>&1 ||
+        { echo "FAIL: writable run ($answer) exited nonzero:" >&2
+            cat "$t/run-writable-$answer.log" >&2; fail=1; }
+    grep -qx 'D/Sandbox: writable done' "$t/run-writable-$answer.log" ||
+        { echo "FAIL: writable probe ($answer) did not finish" >&2; fail=1; }
+    found=$(sed -n 's/^D\/Sandbox: writable \(\/.*\)/\1/p' "$t/run-writable-$answer.log" |
+        grep -vxE "$allowed" || true)
+    [ -z "$found" ] ||
+        { echo "FAIL: $answer: the app can write outside its own dirs:" >&2; echo "$found" >&2; fail=1; }
 done
 
 # "Open with" while the app runs: the second run hands the file to the running sandbox.
