@@ -496,6 +496,19 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Log.d(tag, "cwd " + e);
         }
+        // The empty path does not exist, as on Android: a recursive delete of it (an app's
+        // lookup that gave "") must find nothing to walk, also through android.system.Os.
+        File empty = new File("");
+        File[] under = empty.isDirectory() ? empty.listFiles() : null;
+        String os;
+        try {
+            android.system.Os.remove("");
+            os = "ok";
+        } catch (android.system.ErrnoException e) {
+            os = "E" + e.errno;
+        }
+        Log.d(tag, "emptypath exists=" + empty.exists() + " walked="
+                + (under == null ? 0 : under.length) + " delete=" + empty.delete() + " os=" + os);
         for (String file : new String[] {"/proc/self/mountinfo", "/proc/self/mounts",
                 "/proc/self/maps", "/proc/self/environ", "/proc/self/cmdline", "/etc/passwd"}) {
             try {

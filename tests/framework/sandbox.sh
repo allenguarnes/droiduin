@@ -53,6 +53,9 @@
 #   none of the user's name, home, the test's home or the prefix; unsandboxed, its
 #   environment (but DROIDUIN_ROOT, TMPDIR and the XDG dirs), working directory, user
 #   properties, mounts and map don't;
+# - the empty path is no file (its Leaks probe, sandboxed and unsandboxed): new File("") does
+#   not exist and lists nothing, so a recursive delete of it walks nothing, and
+#   Os.remove("") fails with ENOENT, as on Android (the JDK takes it for the working dir, /);
 # - escapes a malicious app's native code would try, in every sandboxed run: the kernel
 #   keyrings, perf events, setns, TIOCSTI and mounting (after making a user and mount
 #   namespace, which is allowed) fail (the syscall filter, also with Full access and
@@ -258,7 +261,8 @@ check "the app's data/system" "D/Leaks: system ls packages.list,permissions.toml
 D/Leaks: system package $pkg
 D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks.log")"
 leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log")"
-for want in 'cwd /' 'prop user.home=' 'prop user.dir=/' 'prop java.home=/apex/com.android.art' \
+emptypath='emptypath exists=false walked=0 delete=false os=E2'
+for want in 'cwd /' "$emptypath" 'prop user.home=' 'prop user.dir=/' 'prop java.home=/apex/com.android.art' \
     'prop java.class.path=/system/framework/framework.jar' \
     'android source=/system/framework/framework-res.apk public=/system/framework/framework-res.apk' \
     'home null'; do
@@ -446,6 +450,8 @@ grep -qx 'D/Leaks: java /proc/self/cmdline com\.example\.sandbox *' "$t/run-leak
     { echo "FAIL: unsandboxed leak probe: the command line is not the process name" >&2; fail=1; }
 grep -qx 'D/Leaks: cwd /' "$t/run-leaks-host.log" ||
     { echo "FAIL: unsandboxed leak probe: the working dir is not /" >&2; fail=1; }
+grep -qxF "D/Leaks: $emptypath" "$t/run-leaks-host.log" ||
+    { echo "FAIL: unsandboxed leak probe: the empty path is a file or lists one" >&2; fail=1; }
 
 got=$(DROIDUIN_NO_USERNS=1 run_app private)
 check "escapes, no namespaces" "D/Sandbox: escape keyctl=E1
