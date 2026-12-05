@@ -22,9 +22,10 @@
 //!   other apps' data stays hidden), with Android's `/data/user/0` link to `/data/data`, an
 //!   empty `/data/media` a sandboxed app can't enter (Android's belongs to `media_rw`: since
 //!   Android 11 an app reaches shared storage only through `/storage`),
-//!   and an empty, read-only `/data/local/tmp` of the app's own (Android's is the shell's,
-//!   which apps can't write but find: libc++'s `temp_directory_path` names it when `TMPDIR`
-//!   is unset);
+//!   and an empty, read-only `/data/local/tmp` of the app's own it can't list (Android's is
+//!   the shell's, which apps can't write but find: libc++'s `temp_directory_path` names it
+//!   when `TMPDIR` is unset); sandboxed, `/data` and the dirs in it that list the installed
+//!   apps can be passed through but not listed ([`View::unlisted`]), as on Android;
 //! - a read-only `/system` of the view's own: the prefix's `system/framework` (writable with
 //!   Full access), links to the host's shell and the few tools apps start by path
 //!   ([`SYSTEM_BIN`]), and what [`View::elsewhere`] puts there (the bundled fonts and their
@@ -93,9 +94,10 @@ pub(super) struct View {
     /// after the Android roots: the VM's JDK and framework at Android's paths, the desktop's
     /// settings under a neutral home, the app's `/etc/passwd`.
     pub elsewhere: Vec<(PathBuf, PathBuf)>,
-    /// Hidden directories made traversable only (mode 0111) and read-only once everything
-    /// under them is bound: their entries (`/home`'s: the users' names) can't be listed, as
-    /// an Android app can't list `/data`.
+    /// Directories made traversable only (mode 0111), and read-only where each is a mount,
+    /// once everything under them is bound: their entries (`/home`'s: the users' names;
+    /// `/data/data`'s: the installed apps) can't be listed, as an Android app can't list
+    /// `/data`.
     pub unlisted: Vec<PathBuf>,
 }
 
@@ -461,7 +463,8 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
     sealed_tmpfs(&root.join("data/media"), c"mode=0000")?;
     // A sandboxed view's prefix is a tmpfs without it.
     super::paths::user_link(&root.join("data"))?;
-    sealed_tmpfs(&root.join("data/local/tmp"), c"mode=0771")?;
+    // Mode 0111: Android's (0771, of `shell`) an app passes through but can't list.
+    sealed_tmpfs(&root.join("data/local/tmp"), c"mode=0111")?;
     if view.sandboxed {
         // `/data` binds the hidden prefix's `data`, with its `data/app` under it.
         sealed.extend([own(root.join("data"))?, own(root.join("data/app"))?]);
@@ -476,19 +479,31 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
     system_bin(&root.join("system/bin"))?;
     // Read-only as Android's; the framework bound in keeps its own flags.
     remount_ro(&root.join("system"))?;
-    for dir in &view.unlisted {
-        let dst = at(root, dir);
-        if dst.is_dir() {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&dst, fs::Permissions::from_mode(0o111))?;
-            let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
-            mount(
-                None,
-                &dst,
-                None,
-                flags | libc::MS_NOSUID | libc::MS_NODEV,
-                None,
-            )?;
+    let unlisted: Vec<PathBuf> = (view.unlisted.iter())
+        .map(|dir| at(root, dir))
+        .filter(|dst| dst.symlink_metadata().is_ok_and(|m| m.is_dir()))
+        .collect();
+    // All first: a mount made read-only next holds some (`/data/data` in `/data`).
+    for dst in &unlisted {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(dst, fs::Permissions::from_mode(0o111))?;
+    }
+    for dst in &unlisted {
+        // A dir in a mount (`/data/data`) is sealed with it.
+        if !mount_of(dst)?.1 {
+            continue;
+        }
+        let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
+        match mount(
+            None,
+            dst,
+            None,
+            flags | libc::MS_NOSUID | libc::MS_NODEV,
+            None,
+        ) {
+            // Not a mount after all (a kernel without `STATX_ATTR_MOUNT_ROOT`).
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
+            r => r?,
         }
     }
     // Each is still the mount made for it: covered, `seal` would make what covers it

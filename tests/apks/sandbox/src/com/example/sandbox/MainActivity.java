@@ -30,7 +30,8 @@ import java.nio.charset.StandardCharsets;
  * mounts and every path it may write (access(2) W_OK, links not followed, {@code /proc}
  * skipped): a writable path once, not its writable children on the same file system. With
  * the {@code readable} extra it only logs what it reads of the machine's {@code /proc} files
- * the {@code proc} extra names and of the boot id, and every path it may read (access(2) R_OK, links not followed, {@code /proc} skipped; under
+ * the {@code proc} extra names and of the boot id, which {@code /data} dirs it can list, and
+ * every path it may read (access(2) R_OK, links not followed, {@code /proc} skipped; under
  * the trees of programs and of its own data only to the depth {@link #READ_DEPTH} gives),
  * after its cgroup.
  */
@@ -71,6 +72,7 @@ public class MainActivity extends Activity {
         }
         if (getIntent().getStringExtra("readable") != null) {
             proc(getIntent().getStringExtra("proc"));
+            dataDirs();
             readable();
             finish();
             return;
@@ -690,7 +692,8 @@ public class MainActivity extends Activity {
         Log.d(TAG, "output write=" + nativeWrite(out, "out") + " other="
                 + nativeRead(prefix + "/data/data/com.example.other/o.txt") + " access="
                 + nativeRead(prefix + "/data/system/permission_access.toml") + " apps="
-                + nativeList(prefix + "/data/app")));
+                + nativeList(prefix + "/data/app") + " ghost="
+                + nativeList(prefix + "/data/app/com.example.ghost"));
     }
 
     private static void writable() {
@@ -764,6 +767,26 @@ public class MainActivity extends Activity {
         String boot = "/proc/sys/kernel/random/boot_id";
         Log.d(TAG, "proc boot_id=" + nativeRead(boot).trim() + " write="
                 + nativeWrite(boot, "x"));
+    }
+
+    /**
+     * Which {@code /data} dirs native code can list (Android's modes let an app pass through
+     * them only), that its own data dir still works by both its paths, and that another
+     * app's can't be opened.
+     */
+    private static void dataDirs() {
+        StringBuilder b = new StringBuilder("datadirs");
+        for (String d : new String[] {"/data", "/data/data", "/data/user", "/data/user/0",
+                "/data/app", "/data/local", "/data/local/tmp"}) {
+            b.append(' ').append(d).append('=').append(nativeList(d));
+        }
+        for (String d : new String[] {"/data/data/com.example.sandbox",
+                "/data/user/0/com.example.sandbox"}) {
+            String n = nativeList(d);
+            b.append(" own=").append(n.matches("[0-9]+") ? "ok" : n);
+        }
+        b.append(" other=").append(nativeList("/data/data/com.example.other"));
+        Log.d(TAG, b.toString());
     }
 
     /** Trees logged only this deep ({@link #readable}): programs, and the app's own data. */

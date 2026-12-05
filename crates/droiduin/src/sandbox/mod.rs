@@ -139,6 +139,20 @@ const HIDDEN: [&str; 8] = [
     "/run",
 ];
 
+/// Dirs a sandboxed app may pass through but not list ([`mounts::View::unlisted`]): `/home`
+/// (its entries name the machine's users), and of `/data` those whose entries name the
+/// installed apps, as Android's modes keep an app from listing them (AOSP init.rc and vold:
+/// `/data`, `/data/data`, `/data/app` and `/data/user/0` are 0771 and `/data/user` 0511, of
+/// `system`; `/data/local` 0751 of `root`). Those the view lacks are skipped.
+const UNLISTED: [&str; 6] = [
+    "/home",
+    "/data",
+    "/data/data",
+    "/data/user",
+    "/data/app",
+    "/data/local",
+];
+
 /// Moves what `package` stored as its own shared-storage dirs ([`OWN_DIRS`]) in its
 /// host-library cache `cache` ([`APP_CACHE`]) into the prefix's shared storage `media`
 /// (`data/media/0`), where Android keeps them.
@@ -643,7 +657,7 @@ impl Sandbox {
             storage: self.storage(),
             elsewhere: self.elsewhere(setup, sandboxed, &home),
             unlisted: match sandboxed {
-                true => vec![PathBuf::from("/home")],
+                true => UNLISTED.map(PathBuf::from).into(),
                 false => Vec::new(),
             },
         }

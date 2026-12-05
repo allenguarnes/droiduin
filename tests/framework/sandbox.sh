@@ -80,7 +80,9 @@
 #   is the app's own; of /proc, what names the machine (the kernel's command line and
 #   modules, disks, devices, sound cards, the GPUs' UUIDs and the monitors' EDIDs NVIDIA's
 #   driver lists) reads empty, and the boot id is a stand-in, not the host's, that can't be
-#   written;
+#   written; /data, /data/data, /data/user(/0), /data/app, /data/local and /data/local/tmp
+#   can't be listed (as Android's modes keep an app from it), while the app's own data dir
+#   works by both its paths and another app's can't be opened;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -421,7 +423,8 @@ target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
     --extra "prefix=$root" > "$t/run-output.log" 2>&1 ||
     { echo "FAIL: output run exited nonzero:" >&2; cat "$t/run-output.log" >&2; fail=1; }
 rmdir "$root/data/app/com.example.ghost"
-check "output path beside the prefix" "D/Sandbox: output write=ok other=E2 access=E2 apps=1" \
+check "output path beside the prefix" \
+    "D/Sandbox: output write=ok other=E2 access=E2 apps=E13 ghost=E2" \
     "$(grep '^D/Sandbox: output ' "$t/run-output.log" || true)"
 [ "$(cat "$out" 2>&1)" = out ] || { echo "FAIL: the output path was not written" >&2; fail=1; }
 found=$(sed -n 's/^D\/Sandbox: writable \(\/.*\)/\1/p' "$t/run-output.log" |
@@ -498,6 +501,9 @@ for answer in allow private; do
     *-*-*-*-*" write=E30") ;;
     *) echo "FAIL: $answer: the boot id is no stand-in, or writable: $boot" >&2; fail=1 ;;
     esac
+    check "$answer: /data dirs" "D/Sandbox: datadirs /data=E13 /data/data=E13 /data/user=E13 \
+/data/user/0=E13 /data/app=E13 /data/local=E13 /data/local/tmp=E13 own=ok own=ok other=E2" \
+        "$(grep '^D/Sandbox: datadirs ' "$t/run-readable-$answer.log" || true)"
     grep -qx 'D/Sandbox: readable cgroup 0::/' "$t/run-readable-$answer.log" ||
         { echo "FAIL: $answer: the app's cgroup names the host's:" >&2
             grep 'readable cgroup' "$t/run-readable-$answer.log" >&2; fail=1; }
