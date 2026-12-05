@@ -71,7 +71,8 @@
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
 # through the app's handler into the framework's default one; a third kills its own process.
-# A fourth follows the network in a network namespace of the test's own: offline, a dummy
+# A fourth follows the network in a network namespace of the test's own (no Wi-Fi, so
+# getDhcpInfo is all zeros): offline, a dummy
 # Ethernet link with a default route, a second address, the link down.
 # Then the device identity: Droiduin's own, a phone profile chosen in permissions.toml, and a
 # change of it stopping the running app.
@@ -155,7 +156,7 @@ D/System: override wrapper=true base=false created=true again=IllegalState
 D/System: transitions feature=true return=Fade reenter=Slide auto=3 sequential
 D/System: transitionXml count=5 ordering=1 duration=250 fade=2 delay=10 clip=true target=true edge=3 reparent=false arc=45.0 scene=true,true,true same=true
 D/System: jobs schedule=true pending=(job:7/com.example.system/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
-D/System: wifi scans=0 scan=false ssid=<unknown ssid> mac=02:00:00:00:00:00 5ghz=false locks=true,false,under,false
+D/System: wifi scans=0 scan=false ssid=<unknown ssid> mac=02:00:00:00:00:00 5ghz=false locks=true,false,under,false dhcpIp=true
 D/System: bluetooth same=true feature=true le=false enabled=false state=10 enable=false discovery=false,false bonded=0 address=02:00:00:00:00:00 scanner=null valid=true,false device=00:11:22:AA:BB:CC,null,10 socket=IOException parcel=true gatt=0
 D/System: accounts all=0 byType=0 authenticators=1 same=true updates=0
 D/System: trust chain=1,true same=true user=false auth=UNKNOWN rejected
@@ -397,7 +398,7 @@ DROIDUIN_ROOT=$root NET_LOG=$net NET_RESOLV=$root/resolv.conf NET_APK=$apk \
 '
 code=$?
 set -e
-want='D/System: net initial active=null info=null wifi=false ethernet=false mobile=null all=0 radio=false,1 conn=DISCONNECTED,-1,<unknown ssid>,null,02:00:00:00:00:00 set=false
+want='D/System: net initial active=null info=null wifi=false ethernet=false mobile=null all=0 radio=false,1 conn=DISCONNECTED,-1,<unknown ssid>,null,02:00:00:00:00:00 set=false dhcp=ipaddr 0.0.0.0 gateway 0.0.0.0 netmask 0.0.0.0 dns1 0.0.0.0 dns2 0.0.0.0 DHCP server 0.0.0.0 lease 0 seconds
 D/System: net ready sticky=android.net.conn.CONNECTIVITY_CHANGE
 D/System: net broadcast connected=false type=9 none=true initial=true
 D/System: net available 100 active=true type=ETHERNET metered=false

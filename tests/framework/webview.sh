@@ -75,6 +75,9 @@
 #    CookieManager calls made meanwhile still apply in call order, each seen by the next
 #    (set then get, removeAllCookies then hasCookies, a removeAllCookies callback after it);
 #    a URL without a scheme (as apps pass them) means http, and setCookie's callback says true.
+#    The scripts run (MainActivity -> Scripts) turns JavaScript on after evaluateJavascript has
+#    brought up the browser (the page's script runs), then off for a reload (it does not, and
+#    the page's <noscript> shows).
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -1015,6 +1018,28 @@ if grep -q -e 'no answer to a cookie request' -e 'Exception' -e 'FATAL' "$log"; 
     fail "a cookie request timed out or an exception was logged" "$log"
 fi
 echo "ok: webview cookie order (helper started 4 s late)"
+
+# JavaScript turned on and off on a live WebView (MainActivity -> Scripts): evaluateJavascript
+# first, while JavaScript is still off, then on and a load: the page's inline script runs;
+# then off and a reload: it does not, the page's <noscript> box shows, and evaluateJavascript
+# answers "null" as Android's does with JavaScript off.
+log=$root/scripts.log
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: scripts done$" 60000
+wait 300
+expect-pixel 640 360 #ff0000 0
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    -J-Dwebtest.mode=scripts "$apk" || fail "wl-inject failed (scripts)" "$log"
+check "$log" "evaluateJavascript with JavaScript off" '^D/WebTest: scripts early null$'
+check "$log" "JavaScript turned on after the browser exists" '^D/WebTest: scripts first title=script$'
+check "$log" "JavaScript turned off, then a reload" '^D/WebTest: scripts reload title=noscript$'
+check "$log" "evaluateJavascript after turning it off" '^D/WebTest: scripts late null$'
+echo "ok: webview JavaScript setting on a live WebView"
 
 # Touchpad scrolling (MainActivity.scroll): a two-finger swipe of 300 px scrolls the page, and
 # Chromium's own touchpad fling carries it on after the fingers lift. The second run stalls the

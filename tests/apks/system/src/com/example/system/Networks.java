@@ -42,7 +42,8 @@ final class Networks {
                 + " radio=" + wifi.isWifiEnabled() + "," + wifi.getWifiState()
                 + " conn=" + info.getSupplicantState() + "," + info.getNetworkId() + ","
                 + info.getSSID() + "," + info.getBSSID() + "," + info.getMacAddress()
-                + " set=" + wifi.setWifiEnabled(true));
+                + " set=" + wifi.setWifiEnabled(true)
+                + " dhcp=" + wifi.getDhcpInfo());
 
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override

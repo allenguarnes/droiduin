@@ -1411,7 +1411,9 @@ public class MainActivity extends Activity {
         Log.d(TAG, "wifi scans=" + wifi.getScanResults().size() + " scan=" + wifi.startScan()
                 + " ssid=" + wifi.getConnectionInfo().getSSID()
                 + " mac=" + wifi.getConnectionInfo().getMacAddress()
-                + " 5ghz=" + wifi.is5GHzBandSupported() + " locks=" + wifiLocks(wifi));
+                + " 5ghz=" + wifi.is5GHzBandSupported() + " locks=" + wifiLocks(wifi)
+                + " dhcpIp=" + (wifi.getDhcpInfo().ipAddress
+                        == wifi.getConnectionInfo().getIpAddress()));
     }
 
     /**
