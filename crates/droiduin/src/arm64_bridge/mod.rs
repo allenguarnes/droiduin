@@ -246,6 +246,11 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 /// Library files whose `Java_*` functions were handed out.
 static BOUND: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// Library files [`load`] was asked for: their `JNI_OnLoad` runs on the first, as ART's
+/// `LoadNativeLibrary` runs it for a library no `loadLibrary` loaded before, one already
+/// loaded as another's dependency included.
+static LOADED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
 /// A library loaded by [`load`].
 pub(crate) struct Loaded {
     /// The `Java_*` exports of the library files not seen before (the library's and its
@@ -328,8 +333,15 @@ pub(crate) fn load(vm: *mut JavaVM, path: &Path) -> Result<Loaded, String> {
         let addr = unsafe { (api.symbol)(handle, name.as_ptr()) } as usize;
         (addr != 0).then_some(addr)
     };
+    let first_load = {
+        let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+        let first = !loaded.iter().any(|p| p == path);
+        if first {
+            loaded.push(path.to_owned());
+        }
+        first
+    };
     let mut bound = BOUND.lock().unwrap_or_else(|e| e.into_inner());
-    let first_load = !bound.contains(&path.to_owned());
     let mut natives = Vec::new();
     // The library, then the dependencies beside it, breadth-first.
     let mut files = vec![path.to_owned()];

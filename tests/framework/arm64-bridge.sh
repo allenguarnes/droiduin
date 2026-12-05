@@ -5,7 +5,8 @@
 # names (ints, a string through GetStringUTFChars/NewStringUTF and the libc proxy, a byte
 # array, an instance method with doubles and a float), a Java method called back through
 # CallStaticIntMethod (varargs: the bridge asks for the method's shorty), a method JNI_OnLoad
-# registers with RegisterNatives after FindClass of the app's class, a guest thread attaching
+# registers with RegisterNatives after FindClass of the app's class (and one a dependency's
+# JNI_OnLoad registers when the app loads it by name later), a guest thread attaching
 # to the VM, and 100000 calls in a loop; signal handlers next to the JVM's (a guest SIGSEGV
 # handler that recovers from the library's own fault with siglongjmp stays installed while the
 # JVM takes its null-check faults, from Java and from guest callbacks with every signal blocked,
@@ -113,7 +114,7 @@ out=$(droiduin install --framework target/framework "$apk" 2>&1) ||
     fail "the arm64 library was not extracted" "$out"
 want='D/Arm64: add 42 describe aarch64 code greets java (4)
 D/Arm64: checksum 115397260940329 scale 8.0
-D/Arm64: callback 42 registered 1099511627779 thread 42
+D/Arm64: callback 42 registered 1099511627779 thread 42 dep 7
 D/Arm64: loop 5000050000
 D/Arm64: signals installed 1 recovered 1 jvm 1000 blocked 1000 gc 64 recovered 1 restored 1
 D/Arm64: usr1 2 pipe 1 handler java 3
