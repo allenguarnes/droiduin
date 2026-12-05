@@ -213,6 +213,9 @@ const PROC: &[(&str, &str)] = &[
         "modules",
         "the kernel's modules: the machine's hardware drivers",
     ),
+    ("keys", "the user's kernel keyrings, by description"),
+    ("key-users", "the users holding keys, by uid"),
+    ("locks", "the host's file locks, by device and inode"),
     ("driver/nvidia/gpus/*/information", "a GPU's UUID"),
     ("driver/nvidia-uvm/gpus", "the GPUs, by their UUIDs"),
     (

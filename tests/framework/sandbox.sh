@@ -480,7 +480,8 @@ $d"; d=$(dirname "$d"); done
 # from inside, each reads empty.
 proc_paths=$(for p in /proc/cmdline /proc/bootconfig /proc/partitions /proc/diskstats \
     /proc/swaps /proc/scsi /proc/fs /proc/bus /proc/asound /proc/interrupts /proc/irq \
-    /proc/ioports /proc/acpi /proc/modules /proc/driver/nvidia/gpus/*/information \
+    /proc/ioports /proc/acpi /proc/modules /proc/keys /proc/key-users /proc/locks \
+    /proc/driver/nvidia/gpus/*/information \
     /proc/driver/nvidia-uvm/gpus /proc/driver/nvidia-modeset/dpys; do
     [ -e "$p" ] && echo "$p"; done | paste -sd, -)
 host_boot=$(cat /proc/sys/kernel/random/boot_id)
