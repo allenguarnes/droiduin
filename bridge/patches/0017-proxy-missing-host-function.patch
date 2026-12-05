@@ -1,0 +1,83 @@
+Reason: a guest call of a proxied function the host has no function for aborts naming the library and function ("libmediandk.so: AMediaDrm_createByUUID is not available"), where "Bad thunk call before <address>" named neither
+
+--- a/frameworks/libs/binary_translation/proxy_loader/proxy_library_builder.cc
++++ b/frameworks/libs/binary_translation/proxy_loader/proxy_library_builder.cc
+@@ -29,6 +29,9 @@
+ // endregion
+ 
+ #include <cstring>
++#include <mutex>
++#include <set>
++#include <string>
+ 
+ #include "berberis/base/checks.h"
+ #include "berberis/base/logging.h"
+@@ -76,6 +79,29 @@
+   LOG_ALWAYS_FATAL("Bad thunk call before %p", __builtin_return_address(0));
+ }
+ 
++// region droiduin - a proxied function the host has no function for: the guest's call aborts
++// naming it (callee: "library: symbol", made when the symbol was intercepted), as the NDK
++// forwarders do, where DoBadThunk could only give an address inside the trampoline.
++namespace {
++
++void DoMissingThunk(HostCode callee, ThreadState*) {
++  LOG_ALWAYS_FATAL("%s is not available", static_cast<const char*>(callee));
++}
++
++// Points the guest symbol at DoMissingThunk. A symbol is intercepted once per guest linker
++// namespace, so each name is kept once.
++void MakeMissingThunkCallable(GuestAddr guest_addr, const char* library, const char* name) {
++  static std::mutex lock;
++  static std::set<std::string> names;
++  std::lock_guard<std::mutex> guard(lock);
++  const std::string& callee = *names.insert(std::string(library) + ": " + name).first;
++  TRACE("proxy library \"%s\": no host function \"%s\"", library, name);
++  MakeTrampolineCallable(guest_addr, false, DoMissingThunk, callee.c_str(), name);
++}
++
++}  // namespace
++// endregion
++
+ void DoBadTrampoline(HostCode callee, ThreadState* state) {
+   CHECK(state);
+   const char* name = static_cast<const char*>(callee);
+@@ -295,6 +321,12 @@
+         thunk = HostSymbol(name);
+       }
+       if (!thunk) {
++        // region droiduin - no such host function: the call aborts naming it.
++        if (function.marshal_and_call != DoBadTrampoline) {
++          MakeMissingThunkCallable(guest_addr, library_name_, name);
++          return;
++        }
++        // endregion
+         // Assume no thunk needed, all work is done by trampoline.
+         thunk = reinterpret_cast<void*>(DoBadThunk);
+       }
+@@ -314,7 +346,10 @@
+             extra_thunk = HostSymbol(name);
+           }
+           if (!extra_thunk) {
+-            extra_thunk = reinterpret_cast<void*>(DoBadThunk);
++            // region droiduin
++            MakeMissingThunkCallable(guest_addr, library_name_, name);
++            return;
++            // endregion
+           }
+           MakeTrampolineCallable(guest_addr, false, extra->marshal_and_call, extra_thunk, name);
+           return;
+@@ -372,8 +407,11 @@
+     if (!thunk) {
+       thunk = HostSymbol(name);
+     }
+-    if (!thunk) {
+-      thunk = reinterpret_cast<void*>(DoBadThunk);
++    if (!thunk && extra->marshal_and_call != DoBadTrampoline) {
++      // region droiduin
++      MakeMissingThunkCallable(guest_addr, library_name_, name);
++      return;
++      // endregion
+     }
+     if (extra->marshal_and_call == DoBadTrampoline) {
+       // Already inside the arm64-only block: a bad extra entry degrades loudly.
