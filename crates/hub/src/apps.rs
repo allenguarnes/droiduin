@@ -1519,6 +1519,7 @@ impl AppsPage {
         }
         let default = perms.new_requests;
         let access = self.access.apps.get(&p.name);
+        let play_services = privacy::play_services_installed(&self.packages);
         let card = if app.declared.is_empty() {
             Card::new().child(ui::block(ui::muted(
                 "No permissions recorded yet. They appear once the app has run.",
@@ -1527,10 +1528,14 @@ impl AppsPage {
         } else {
             Card::new().children(app.declared.iter().map(|&group| {
                 let grant = app.grants.get(&group).copied();
-                let note = match (grant, access.and_then(|a| a.get(&group))) {
-                    (None, _) => Some(privacy::not_asked(group, default)),
-                    (_, Some(&ms)) => Some(privacy::last_access(group, ms)),
-                    _ => None,
+                let used = access
+                    .and_then(|a| a.get(&group))
+                    .map(|&ms| privacy::last_access(group, ms));
+                let play = privacy::play_services_note(perms, play_services, &p.name, group, grant);
+                let note = match (grant, used, play) {
+                    (None, _, _) => Some(privacy::not_asked(group, default)),
+                    (_, Some(used), Some(play)) => Some(format!("{used} {play}")),
+                    (_, used, play) => used.or(play.map(Into::into)),
                 };
                 Row::new(group.label())
                     .description_opt(note)
