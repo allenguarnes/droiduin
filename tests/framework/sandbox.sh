@@ -72,8 +72,9 @@
 # - sandboxed (storage Allow and app-only): nothing is writable but the app's own dirs, its
 #   storage, its /tmp and /dev/shm, the basic and GPU devices and its per-run sockets (a walk
 #   of every path from inside): not /, /dev, /data, the host's dirs or the empty mounts that
-#   hide them; with an output path the command line names in a folder that holds the prefix,
-#   that file is written and nothing else of the folder, and the prefix stays hidden;
+#   hide them (the one that lists the cpufreq policies too); with an output path the command
+#   line names in a folder that holds the prefix, that file is written and nothing else of
+#   the folder, and the prefix stays hidden;
 # - sandboxed (both storages): nothing is readable of /etc, /var, /opt and /sys but what apps
 #   use (no machine or user ids, package database, logs, services, firmware or hardware
 #   serials; a walk of every path from inside against an allowlist), and the view's cgroup

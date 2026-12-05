@@ -336,8 +336,8 @@ const ANDROID: [&str; 4] = ["data", "sdcard", "storage", "system"];
 /// Sandboxed, the hidden dirs, the paths bound back, what the covered system dirs show
 /// (`super::exposed`) and the prefix's own mounts are applied by depth ([`steps`]). Returns
 /// the view's own tmpfs mounts that each app process makes read-only ([`seal`]): the root,
-/// `/dev`, the hidden dirs (the covered ones too), the GPUs' covered connectors, `/data` and
-/// the prefix's `data/app`, so an
+/// `/dev`, the hidden dirs (the covered ones too), the GPUs' covered connectors, the cpufreq
+/// policies' dir ([`cpufreq_clusters`]), `/data` and the prefix's `data/app`, so an
 /// app writes nothing outside what the view binds back writable but its own `/tmp` and
 /// `/dev/shm`, as an Android app has no writable `/`, `/dev`, `/data` or host dirs. They stay
 /// writable in this namespace, where `run` binds packages installed later into `data/app`
@@ -425,7 +425,10 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
             sealed.push(own(made)?);
         }
     }
-    cpufreq_clusters(root);
+    let cpufreq = cpufreq_clusters(root);
+    if view.sandboxed {
+        sealed.extend(cpufreq.map(own).transpose()?);
+    }
     for dir in &view.packages {
         bind_package(root, dir)?;
     }
@@ -651,14 +654,17 @@ const CPUFREQ: &str = "sys/devices/system/cpu/cpufreq";
 /// [`CPUFREQ`] in the view at `root`, the first of each. A phone's kernel has one policy per
 /// cluster (a few); a desktop's has one per CPU, and native code sized for a phone's overruns
 /// its arrays on many (TikTok's `libzoin.so` keeps 16 on its stack, then aborts on 24).
-/// Failing, the app still starts, with a warning.
-fn cpufreq_clusters(root: &Path) {
-    if let Err(e) = cluster_policies(root) {
+/// Failing, the app still starts, with a warning. Returns the tmpfs mounted there, if any
+/// (also when a step after it failed), which a sandboxed app's processes seal ([`seal`]).
+fn cpufreq_clusters(root: &Path) -> Option<PathBuf> {
+    let mut made = None;
+    if let Err(e) = cluster_policies(root, &mut made) {
         eprintln!("W/droiduin: native code sees one cpufreq policy per CPU: {e}");
     }
+    made
 }
 
-fn cluster_policies(root: &Path) -> io::Result<()> {
+fn cluster_policies(root: &Path, made: &mut Option<PathBuf>) -> io::Result<()> {
     let host = Path::new("/").join(CPUFREQ);
     let Ok(entries) = fs::read_dir(&host) else {
         return Ok(());
@@ -681,6 +687,7 @@ fn cluster_policies(root: &Path) -> io::Result<()> {
         return Ok(());
     }
     tmpfs(&dst, c"mode=0755")?;
+    *made = Some(dst.clone());
     let mut clusters = Vec::new();
     for (_, policy) in policies {
         let max = fs::read_to_string(policy.join("cpuinfo_max_freq")).unwrap_or_default();
