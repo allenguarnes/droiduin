@@ -75,6 +75,21 @@ fail() {
     exit 1
 }
 
+# ---- every name the proxy libraries ask the host for resolves, except the listed known gaps ----
+# (bridge/proxy-gaps.txt): the host functions (NULL thunk) and variables of each proxy's
+# trampoline table; libc and libm are our own proxies (glibc_host/proxy_libc).
+api=$bridge/src/frameworks/libs/native_bridge_support/android_api
+mkdir -p target/framework-tests
+for lib in $(sed -n 's/^libberberis_proxy_\(.*\)_glibc$/\1/p' bridge/tools/targets.txt); do
+    case $lib in libc | libm) continue ;; esac
+    awk -v lib="$lib.so" '/kKnownVariables\[\]/ { v = 1 }
+        /^\{"/ && (v || /\(NULL\)\},$/) { split($0, f, "\""); print lib "\t" f[2] }' \
+        "$api/$lib/proxy/trampolines_arm64_to_x86_64-inl.h"
+done > target/framework-tests/arm64-proxied.tsv
+DROIDUIN_PROXIED=$PWD/target/framework-tests/arm64-proxied.tsv cargo test -q -p droiduin --bin droiduin \
+    arm64_bridge::tests::proxied_names_resolve -- --ignored > target/framework-tests/arm64-proxied.log 2>&1 ||
+    fail "the proxied names without a host function changed" "$(cat target/framework-tests/arm64-proxied.log)"
+
 # ---- off (the default): refused, bridge component or not, pointing at the switch ----
 if out=$(droiduin install --framework target/framework "$apk" 2>&1); then
     fail "an ARM-only app installed with ARM translation off" "$out"

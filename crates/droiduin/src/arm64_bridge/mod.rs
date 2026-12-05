@@ -589,6 +589,44 @@ fn intern_shorty(shorty: &str) -> *const c_char {
 mod tests {
     use super::*;
 
+    /// Every name the bridge's proxy libraries ask the host for (`$DROIDUIN_PROXIED`: lines of
+    /// `library<TAB>name`, which `tests/framework/arm64-bridge.sh` extracts from the proxies'
+    /// trampoline tables) resolves through [`host_symbol`], except the known gaps listed in
+    /// `bridge/proxy-gaps.txt`. A guest call of a gap aborts naming it; a new gap, or a listed
+    /// one that now resolves, fails here with the list to update.
+    #[test]
+    #[ignore = "reads $DROIDUIN_PROXIED; run through tests/framework/arm64-bridge.sh"]
+    fn proxied_names_resolve() {
+        let proxied = std::fs::read_to_string(
+            std::env::var("DROIDUIN_PROXIED").expect("set DROIDUIN_PROXIED"),
+        )
+        .unwrap();
+        let gaps_file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bridge/proxy-gaps.txt");
+        let listed = std::fs::read_to_string(gaps_file).unwrap();
+        let listed: BTreeSet<&str> = listed
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let mut gaps = BTreeSet::new();
+        for line in proxied.lines() {
+            let (library, name) = line.split_once('\t').unwrap();
+            let (library, name) = (CString::new(library).unwrap(), CString::new(name).unwrap());
+            // SAFETY: two C strings.
+            if unsafe { host_symbol(library.as_ptr(), name.as_ptr()) }.is_null() {
+                gaps.insert(line);
+            }
+        }
+        let new: Vec<_> = gaps.difference(&listed).collect();
+        let fixed: Vec<_> = listed.difference(&gaps).collect();
+        assert!(
+            new.is_empty() && fixed.is_empty(),
+            "{} proxied names resolve to nothing ({gaps_file}: {} listed)\nnew gaps: {new:#?}\n\
+             listed but resolved now: {fixed:#?}",
+            gaps.len(),
+            listed.len()
+        );
+    }
+
     #[test]
     fn shorty_of_descriptors() {
         assert_eq!(shorty("()V").as_deref(), Some("V"));
