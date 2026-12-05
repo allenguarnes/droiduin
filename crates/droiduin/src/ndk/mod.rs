@@ -80,7 +80,7 @@
 //! up (`FileDescriptor.descriptor`) resolve through [`jni_env`]'s patched function table,
 //! which also finds `allocateDirect`'s array-backed buffers ([`pinned_buffers`]).
 
-mod elf;
+pub(crate) mod elf;
 pub(crate) mod exec;
 pub(crate) mod jni_env;
 pub(crate) mod jni_names;
