@@ -3,7 +3,6 @@ package android.view;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.PixelFormat;
-import android.graphics.PorterDuff;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.util.AttributeSet;
@@ -194,13 +193,13 @@ public class SurfaceView extends View {
         super.dispatchDraw(canvas);
     }
 
-    /** Clears the view's rect in the window so the surface below shows through. */
+    /**
+     * Clears the view's rect in the window so the surface below shows through, also from
+     * inside a compositing layer (AOSP {@code clearSurfaceViewPort}).
+     */
     private void punchHole(Canvas canvas) {
         if (mNative != 0 && mDrawFinished && !mZOnTop) {
-            int save = canvas.save();
-            canvas.clipRect(0, 0, getWidth(), getHeight());
-            canvas.drawColor(0, PorterDuff.Mode.CLEAR);
-            canvas.restoreToCount(save);
+            canvas.punchHole(0f, 0f, getWidth(), getHeight(), 0f, 0f, getAlpha());
         }
     }
 

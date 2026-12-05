@@ -18,6 +18,10 @@ package droiduin.graphics;
  * CLIP_PATH           i clipOp, path
  * CLIP_RRECT          f l t r b radius; intersects an anti-aliased round rect, as hwui clips
  *                     a render node to a round-rect outline (SkCanvas::clipRRect)
+ * PUNCH_HOLE          f l t r b radiusX radiusY alpha; erases the round rect (alpha: how
+ *                     much) from the canvas and from what every compositing layer around it
+ *                     is drawn onto, down to the window: a SurfaceView's surface, below the
+ *                     window, shows through (hwui `Canvas::punchHole`)
  * DRAW_COLOR          i argb, i blendMode
  * DRAW_PAINT          -
  * DRAW_RECT / DRAW_OVAL       f l t r b
@@ -161,6 +165,7 @@ public final class Op {
     public static final int CONCAT_44 = 38;
     public static final int PROJECTION = 39;
     public static final int CLIP_RRECT = 40;
+    public static final int PUNCH_HOLE = 41;
 
     public static final int VERB_MOVE = 0;
     public static final int VERB_LINE = 1;
