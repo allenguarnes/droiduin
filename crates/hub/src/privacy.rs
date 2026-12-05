@@ -4,7 +4,9 @@
 //! `crate::sandbox`. The answer control ([`grant_choice`]), the notes beside it
 //! ([`not_asked`], [`last_access`]), each app's "Install other apps" row ([`install_apps`])
 //! and its VPN row ([`vpn`]) are shared with an app's page, whose "Background activity" row
-//! ([`background_activity`]) lives here with them.
+//! ([`background_activity`]) lives here with them. Google Play services' Location answer
+//! also decides what apps asking it for location get, so allowing it asks first and an
+//! allowed app's row says so ([`play_services_note`]).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -13,7 +15,7 @@ use gpui::{
     Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::{
-    ActiveTheme as _, Selectable as _, Sizable as _,
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonGroup},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -22,7 +24,7 @@ use gpui_component::{
     switch::Switch,
     v_flex,
 };
-use settings::{Grant, Group, NewRequests, Place};
+use settings::{Grant, Group, NewRequests, Permissions, Place};
 
 use crate::{
     prefs::Prefs,
@@ -55,8 +57,48 @@ const PLACES: [(&str, f64, f64); 10] = [
     ("Sydney", -33.8688, 151.2093),
 ];
 
+/// Google Play services (microG's GmsCore). Apps that ask it for location get what its own
+/// Location answer gives them, whatever theirs is.
+const PLAY_SERVICES: &str = prefix::microg::PACKAGES[0];
+
+/// Whether choosing `chosen` over `current` for `package`'s `group` asks first: allowing
+/// Google Play services the real location, which every app may then learn through it.
+fn asks_before(package: &str, group: Group, current: Option<Grant>, chosen: Grant) -> bool {
+    package == PLAY_SERVICES
+        && group == Group::Location
+        && chosen == Grant::Allow
+        && current != Some(Grant::Allow)
+}
+
+/// The note beside `package`'s answer `grant` for `group` when it allows the real location
+/// while Google Play services, installed (`play_services_installed`), is not allowed it: what
+/// the app asks Google Play services for comes from Google Play services' own answer.
+pub fn play_services_note(
+    perms: &Permissions,
+    play_services_installed: bool,
+    package: &str,
+    group: Group,
+    grant: Option<Grant>,
+) -> Option<&'static str> {
+    (group == Group::Location
+        && grant == Some(Grant::Allow)
+        && package != PLAY_SERVICES
+        && play_services_installed
+        && perms.grant(PLAY_SERVICES, Group::Location) != Some(Grant::Allow))
+    .then_some(
+        "This app may still see the stand-in place when it asks Google Play services. Google \
+         Play services has its own location setting.",
+    )
+}
+
+/// Whether Google Play services is among `installed`.
+pub fn play_services_installed(installed: &[prefix::packages::Package]) -> bool {
+    installed.iter().any(|p| p.name == PLAY_SERVICES)
+}
+
 /// The segmented control that sets `package`'s answer for `group`: the group's choices, the
-/// stored one selected (none while not asked).
+/// stored one selected (none while not asked). Allowing Google Play services location asks
+/// first ([`asks_before`]).
 pub fn grant_choice(
     prefs: &Entity<Prefs>,
     package: &str,
@@ -73,11 +115,36 @@ pub fn grant_choice(
         SharedString::from(format!("perm-{package}-{}", group.key())),
         choices.iter().map(|c| (c.key(), c.label())),
         choices.iter().position(|c| Some(*c) == selected),
-        move |i, _, cx| {
-            let grant = choices[i];
-            eprintln!("hub: {owned} {} = {}", group.key(), grant.key());
-            prefs.update(cx, |p, cx| {
-                p.edit_permissions(cx, |ps| ps.set_grant(&owned, group, Some(grant)))
+        move |i, window, cx| {
+            let chosen = choices[i];
+            let asks = asks_before(&owned, group, grant, chosen);
+            let (prefs, owned) = (prefs.clone(), owned.clone());
+            let set = move |cx: &mut App| {
+                eprintln!("hub: {owned} {} = {}", group.key(), chosen.key());
+                prefs.update(cx, |p, cx| {
+                    p.edit_permissions(cx, |ps| ps.set_grant(&owned, group, Some(chosen)))
+                });
+            };
+            if !asks {
+                return set(cx);
+            }
+            let set = std::rc::Rc::new(set);
+            window.open_alert_dialog(cx, move |alert, _, _| {
+                let set = set.clone();
+                alert
+                    .title("Give Google Play services your real location?")
+                    .description(
+                        "Apps get location from Google Play services too. If you allow this, \
+                         an app you set to Allow privately can still learn your real location \
+                         through it. Keep Allow privately to stay private: apps then get the \
+                         stand-in place from Google Play services.",
+                    )
+                    .confirm()
+                    .ok_text("Allow")
+                    .on_ok(move |_, _, cx| {
+                        set(cx);
+                        true
+                    })
             });
         },
     )
@@ -381,6 +448,7 @@ impl Render for PrivacyPage {
                 d.child(Label::new(e).text_sm().text_color(cx.theme().danger))
             });
 
+        let play_services = play_services_installed(&installed);
         let groups = Group::ALL.into_iter().filter_map(|group| {
             let apps: Vec<_> = perms
                 .apps
@@ -396,13 +464,15 @@ impl Render for PrivacyPage {
             let rows = apps.into_iter().map(|(pkg, app)| {
                 let grant = app.grants.get(&group).copied();
                 let name = label(pkg);
+                let note = match grant {
+                    None => Some(not_asked(group, perms.new_requests)),
+                    _ => {
+                        play_services_note(&perms, play_services, pkg, group, grant).map(Into::into)
+                    }
+                };
                 Row::new(name.clone())
                     .leading(AppIcon::new(pkg, &name, 32.))
-                    .description_opt(
-                        grant
-                            .is_none()
-                            .then(|| not_asked(group, perms.new_requests)),
-                    )
+                    .description_opt(note)
                     .control(grant_choice(&self.prefs, pkg, group, grant))
             });
             Some(
@@ -495,6 +565,45 @@ mod tests {
         for n in NewRequests::ALL {
             assert_eq!(NEW_REQUESTS.iter().filter(|(v, _)| *v == n).count(), 1);
         }
+    }
+
+    /// Allowing Google Play services location asks first; an app allowed location hears that
+    /// Google Play services may still give it the stand-in, until Google Play services is
+    /// allowed too.
+    #[test]
+    fn play_services_location_warns_both_ways() {
+        let loc = Group::Location;
+        assert!(asks_before(
+            PLAY_SERVICES,
+            loc,
+            Some(Grant::Private),
+            Grant::Allow
+        ));
+        assert!(asks_before(PLAY_SERVICES, loc, None, Grant::Allow));
+        assert!(!asks_before(
+            PLAY_SERVICES,
+            loc,
+            Some(Grant::Allow),
+            Grant::Allow
+        ));
+        assert!(!asks_before(PLAY_SERVICES, loc, None, Grant::Private));
+        assert!(!asks_before(
+            PLAY_SERVICES,
+            Group::Camera,
+            None,
+            Grant::Allow
+        ));
+        assert!(!asks_before("org.example.maps", loc, None, Grant::Allow));
+
+        let mut perms = Permissions::default();
+        let app = "org.example.maps";
+        let allow = Some(Grant::Allow);
+        assert!(play_services_note(&perms, true, app, loc, allow).is_some());
+        assert!(play_services_note(&perms, false, app, loc, allow).is_none());
+        assert!(play_services_note(&perms, true, app, loc, Some(Grant::Private)).is_none());
+        assert!(play_services_note(&perms, true, PLAY_SERVICES, loc, allow).is_none());
+        perms.set_grant(PLAY_SERVICES, loc, allow);
+        assert!(play_services_note(&perms, true, app, loc, allow).is_none());
     }
 
     #[test]

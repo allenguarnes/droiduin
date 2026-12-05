@@ -518,7 +518,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
      * The app's own answer ({@link Permissions}) for itself; for another package it sees, what
      * its uid holds as droiduin-system answers (that package's own check: Allow privately
      * grants too), as Android answers by the package's uid (microG checks its clients so); a
-     * package it doesn't see holds nothing. The system packages hold everything.
+     * package it doesn't see holds nothing. A system package holds what the system uid's
+     * packages request ({@link PackageRecord#systemRequests}), as AOSP answers by name from
+     * the uid's requested permissions.
      */
     @Override
     public int checkPermission(String permName, String packageName) {
@@ -530,7 +532,7 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
             return Permissions.check(permName, r.app().targetSdkVersion);
         }
         if (r.kind.system()) {
-            return PERMISSION_GRANTED;
+            return r.systemRequests().contains(permName) ? PERMISSION_GRANTED : PERMISSION_DENIED;
         }
         int uid = InstalledPackages.uid(packageName);
         return uid != android.os.Process.INVALID_UID && AmClient.checkPermission(permName, uid)
