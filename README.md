@@ -263,6 +263,10 @@ Droiduin stands on the work of many people and projects. Their licenses and requ
 
 Droiduin also downloads Chromium (CEF), microG, the Kokoro voices with ONNX Runtime, and Berberis for ARM translation on request; loads FFmpeg, PipeWire, Mesa and other libraries from your system; and is built and tested with Rust, the Android SDK, cage and more. **[docs/credits.md](docs/credits.md)** has the complete list.
 
+## Support
+
+If Droiduin has earned a spot on your desktop, you can back its development on [GitHub Sponsors](https://github.com/sponsors/allenguarnes) or [Buy Me a Coffee](https://buymeacoffee.com/allenguarnes). Trying apps and reporting what breaks helps just as much.
+
 ## License
 
 Droiduin is licensed under the [Apache License 2.0](LICENSE). It includes code derived from the Android Open Source Project and other permissively licensed projects; see [NOTICE](NOTICE).
