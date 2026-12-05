@@ -125,6 +125,18 @@ final class OsServices {
         Log.d(MainActivity.TAG, "osServices shm size=" + copy.getSize() + " shared=" + seen
                 + " readOnly=" + readOnly + " copy=" + copy.mapReadOnly().getInt(0));
         copy.close();
+        // Android's Bundle is an ArrayMap: removing keys while iterating keySet() never throws
+        // (apps do it, e.g. to strip extras); a removed slot reads as a null key.
+        android.os.Bundle strip = new android.os.Bundle();
+        strip.putInt("a", 1);
+        strip.putInt("b", 2);
+        strip.putInt("c", 3);
+        for (String key : strip.keySet()) {
+            if (!"b".equals(key)) {
+                strip.remove(key);
+            }
+        }
+        Log.d(MainActivity.TAG, "osServices bundle strip=" + new java.util.ArrayList<>(strip.keySet()));
         absent(context);
         logcat();
     }
