@@ -66,7 +66,9 @@
 //! `data/media/private/<pkg>`. The app's own dirs ([`OWN_DIRS`]: `Android/data/<pkg>`,
 //! `Android/obb/<pkg>`) stay in `data/media/0` in every mode, other apps' are hidden. Either
 //! storage gets Android's standard folders on first use, and where the Android paths are
-//! mapped the app is told those, not the prefix's ([`paths`]).
+//! mapped the app is told those, not the prefix's ([`paths`]). The view shows it only at
+//! Android's storage paths (`/storage/emulated/0`, `/sdcard`); `/data/media` is closed, as
+//! on Android 11 and later.
 //!
 //! Without unprivileged user namespaces (or with `DROIDUIN_NO_USERNS=1`, for tests) the app
 //! runs on the host with a warning, with no-new-privileges and the syscall filter (as with
@@ -778,16 +780,10 @@ impl Sandbox {
         let p = &self.prefix;
         let data = Path::new("data/data").join(&self.package);
         let app = Path::new("data/app").join(&self.package);
-        let mut hide: Vec<PathBuf> = [
-            "/sdcard",
-            "/storage",
-            "/data/media",
-            "/run",
-            "/tmp",
-            "/dev/shm",
-        ]
-        .map(PathBuf::from)
-        .into();
+        // (`/data/media` is closed already.)
+        let mut hide: Vec<PathBuf> = ["/sdcard", "/storage", "/run", "/tmp", "/dev/shm"]
+            .map(PathBuf::from)
+            .into();
         hide.push(p.join("data/media"));
         hide.push(self.run_dir.clone());
         hide.extend(

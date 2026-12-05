@@ -7,7 +7,9 @@
 # - Allow: Java and native code can't read the secret or see the home (none of /home is
 #   there but the paths the view binds, and /home can't be listed); /sdcard/Download is
 #   the mapped host folder (files land there); getExternalFilesDir works; getObbDir reads an
-#   expansion file in data/media/0 and other apps' OBB dirs are hidden; the opened file
+#   expansion file in data/media/0 and other apps' OBB dirs are hidden; /data/media can't
+#   be entered and another app's Android/data dir is out of reach (by /storage/emulated/0
+#   and by the prefix's path), as on Android 11+; the opened file
 #   reaches the app, also when the app already runs; su fails at once, run from Java
 #   (missing) or a shell (the host's su is covered); D-Bus through the proxy allows
 #   notifications, refuses another name, and the real bus socket is out of reach;
@@ -36,7 +38,8 @@
 #   old /system one) with the app's zone in it; temporary files (java.io.tmpdir,
 #   File.createTempFile, the TMPDIR a child shell sees) go to the app's cache dir, as
 #   without namespaces;
-# - Full access: nothing hidden but su, no proxy;
+# - Full access: nothing hidden but su, no proxy; at Android's paths, /data/media is still
+#   empty and other apps' Android/data dirs hidden (the prefix's path is the user's to reach);
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
 # - the desktop session's variables (toolkit, compositor, overlay switches) never reach the
@@ -121,7 +124,8 @@ run_app() {
         > "$root/data/system/permissions.toml"
     log=$(target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
         "$apk" --view "$t/home/doc.txt" --extra "secret=$t/home/secret.txt" \
-        --extra "home=$t/home" --extra "bus=$bus" ${shm:+--extra "shm=$shm"} 2>&1) || {
+        --extra "home=$t/home" --extra "bus=$bus" --extra "prefix=$root" \
+        ${shm:+--extra "shm=$shm"} 2>&1) || {
         echo "FAIL: droiduin run ($1) exited nonzero:" >&2
         echo "$log" >&2
         exit 1
@@ -191,6 +195,7 @@ D/Sandbox: extfiles write=ok native=x
 $android_paths
 $folders
 D/Sandbox: obb java=o os=o native=o others=1
+D/Sandbox: shared media=E13 media0=E13 data=1 other=E2 prefix=E2
 D/Sandbox: permission storage=$1
 D/Sandbox: raise camera=false
 D/Sandbox: su exec=missing sh=failed
@@ -201,6 +206,8 @@ D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.AccessDen
 ext=$root/data/media/0/Android/data/$pkg/files/ext.txt
 mkdir -p "$root/data/media/0/Android/obb/$pkg" "$root/data/media/0/Android/obb/com.example.other"
 printf o > "$root/data/media/0/Android/obb/$pkg/main.1.obb"
+mkdir -p "$root/data/media/0/Android/data/com.example.other"
+printf x > "$root/data/media/0/Android/data/com.example.other/o.txt"
 
 got=$(run_app allow)
 check "storage Allow" "$(sandboxed granted)" "$got"
@@ -408,6 +415,7 @@ D/Sandbox: extfiles write=ok native=x
 $android_paths
 $folders
 D/Sandbox: obb java=o os=o native=o others=1
+D/Sandbox: shared media=0 media0=E2 data=1 other=E2 prefix=x
 D/Sandbox: permission storage=granted
 D/Sandbox: raise camera=true
 D/Sandbox: su exec=missing sh=failed
