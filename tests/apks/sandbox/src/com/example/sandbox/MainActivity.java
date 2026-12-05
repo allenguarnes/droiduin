@@ -127,6 +127,14 @@ public class MainActivity extends Activity {
         Log.d(TAG, "obb java=" + javaRead(new File(getObbDir(), "main.1.obb").getPath())
                 + " os=" + osRead(obb) + " native=" + nativeRead(obb)
                 + " others=" + nativeList("/sdcard/Android/obb"));
+        // Shared storage as Android 11+ shows it: /data/media out of reach, and another app's
+        // Android/data dir hidden, by Android's paths and by the prefix's (the test's extra).
+        String prefix = getIntent().getStringExtra("prefix");
+        String other = "/Android/data/com.example.other/o.txt";
+        Log.d(TAG, "shared media=" + nativeList("/data/media") + " media0="
+                + nativeList("/data/media/0") + " data=" + nativeList("/sdcard/Android/data")
+                + " other=" + nativeRead("/storage/emulated/0" + other) + " prefix="
+                + (prefix == null ? "-" : nativeRead(prefix + "/data/media/0" + other)));
 
         Log.d(TAG, "permission storage=" + (checkSelfPermission(
                 "android.permission.READ_EXTERNAL_STORAGE") == 0 ? "granted" : "denied"));

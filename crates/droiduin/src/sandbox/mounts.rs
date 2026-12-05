@@ -15,12 +15,14 @@
 //! - the host's `su` programs covered ([`hide_su`]), sandboxed or not;
 //! - the host's cpufreq policies as a phone's kernel lists them, one per cluster
 //!   ([`cpufreq_clusters`]), sandboxed or not;
-//! - the app's shared storage ([`Storage`]) at `<prefix>/data/media/0`, which `/sdcard`,
-//!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` from the prefix (as
-//!   the view sees it, so other apps' data stays hidden), with Android's `/data/user/0` link
-//!   to `/data/data`, and an empty, read-only `/data/local/tmp` of the app's own (Android's is
-//!   the shell's, which apps can't write but find: libc++'s `temp_directory_path` names it
-//!   when `TMPDIR` is unset);
+//! - the app's shared storage ([`Storage`]) at `/storage/emulated/0`, which `/sdcard` and
+//!   `/storage/self/primary` show too, and `/data` from the prefix (as the view sees it, so
+//!   other apps' data stays hidden), with Android's `/data/user/0` link to `/data/data`, an
+//!   empty `/data/media` a sandboxed app can't enter (Android's belongs to `media_rw`: since
+//!   Android 11 an app reaches shared storage only through `/storage`),
+//!   and an empty, read-only `/data/local/tmp` of the app's own (Android's is the shell's,
+//!   which apps can't write but find: libc++'s `temp_directory_path` names it when `TMPDIR`
+//!   is unset);
 //! - a read-only `/system` of the view's own: the prefix's `system/framework` (writable with
 //!   Full access), links to the host's shell and the few tools apps start by path
 //!   ([`SYSTEM_BIN`]), and what [`View::elsewhere`] puts there (the bundled fonts and their
@@ -49,7 +51,7 @@ use std::{
 
 /// The app's shared storage (`/sdcard`).
 pub(super) struct Storage {
-    /// `<prefix>/data/media/0`, where the framework looks.
+    /// `<prefix>/data/media/0`, the prefix's shared storage, where the app's own dirs are.
     pub media0: PathBuf,
     /// The host directory shown there: `media0` itself (storage Allow) or the app's own.
     pub root: PathBuf,
@@ -218,6 +220,18 @@ pub(super) fn tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
         dst,
         Some(c"tmpfs"),
         libc::MS_NOSUID | libc::MS_NODEV,
+        Some(mode),
+    )
+}
+
+/// Covers `dst` (created when missing) with an empty, read-only tmpfs of `mode`.
+fn sealed(dst: &Path, mode: &CStr) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    mount(
+        Some(Path::new("tmpfs")),
+        dst,
+        Some(c"tmpfs"),
+        libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | libc::MS_RDONLY,
         Some(mode),
     )
 }
@@ -396,12 +410,12 @@ pub(super) fn build(view: &View) -> io::Result<()> {
         mount(None, &dst, None, libc::MS_SHARED, None)?;
     }
     hide_su(root)?;
-    storage(root, &view.storage)?;
+    let emulated = root.join("storage/emulated/0");
+    storage(root, &emulated, &view.storage)?;
 
-    let media = at(root, &view.storage.media0);
     let mut android = vec![(at(root, &view.prefix.join("data")), "data", true)];
-    for to in ["sdcard", "storage/emulated/0", "storage/self/primary"] {
-        android.push((media.clone(), to, true));
+    for to in ["sdcard", "storage/self/primary"] {
+        android.push((emulated.clone(), to, true));
     }
     let framework = view.prefix.join("system/framework");
     if framework.is_dir() {
@@ -417,17 +431,13 @@ pub(super) fn build(view: &View) -> io::Result<()> {
             false => bind_ro(&src, &dst)?,
         }
     }
+    // The prefix's `data/media` (every app's shared storage, and the app-only storages)
+    // that `/data` shows: empty, and mode 0, closed to a sandboxed app (it has no
+    // capabilities).
+    sealed(&root.join("data/media"), c"mode=0000")?;
     // A sandboxed view's prefix is a tmpfs without it.
     super::paths::user_link(&root.join("data"))?;
-    let local_tmp = root.join("data/local/tmp");
-    fs::create_dir_all(&local_tmp)?;
-    mount(
-        Some(Path::new("tmpfs")),
-        &local_tmp,
-        Some(c"tmpfs"),
-        libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | libc::MS_RDONLY,
-        Some(c"mode=0771"),
-    )?;
+    sealed(&root.join("data/local/tmp"), c"mode=0771")?;
     for (src, dst) in &view.elsewhere {
         if src.exists() {
             let dst = at(root, dst);
@@ -564,8 +574,8 @@ fn dev(dev: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Shows the app's storage at `media0` (see [`Storage`]).
-fn storage(root: &Path, s: &Storage) -> io::Result<()> {
+/// Shows the app's storage ([`Storage`]) at `media` in the view at `root`.
+fn storage(root: &Path, media: &Path, s: &Storage) -> io::Result<()> {
     fs::create_dir_all(&s.root)?;
     // The app's own dirs are staged first: what is mounted next may cover them.
     let stage = root.join(".stage");
@@ -578,9 +588,8 @@ fn storage(root: &Path, s: &Storage) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         bind(&src, dir)?;
     }
-    let media = at(root, &s.media0);
-    fs::create_dir_all(&media)?;
-    bind(&s.root, &media)?;
+    fs::create_dir_all(media)?;
+    bind(&s.root, media)?;
     if s.hide_others {
         for others in s.own.iter().filter_map(|rel| rel.parent()) {
             let others = media.join(others);
