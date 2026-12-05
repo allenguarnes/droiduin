@@ -18,7 +18,9 @@
 package android.security.net.config;
 
 import android.content.Context;
+import com.android.okhttp.internal.tls.OkHostnameVerifier;
 import java.security.Provider;
+import javax.net.ssl.HttpsURLConnection;
 
 /**
  * The provider of the app's {@code PKIX} trust manager factory: {@link RootTrustManager}s of
@@ -27,7 +29,10 @@ import java.security.Provider;
  * {@link #install}; Droiduin lists it in its {@code java.security} before every provider that
  * offers PKIX, as the JDK makes listed providers without making the whole list first (see
  * {@code droiduin.app.Launcher}), and {@link #install} makes the app's config the default one
- * and the process's {@link libcore.net.NetworkSecurityPolicy}.
+ * and the process's {@link libcore.net.NetworkSecurityPolicy}. It also makes Android's
+ * default hostname verifier (OkHttp's, libcore's {@code HttpsURLConnection}) the JDK's
+ * default: the JDK's own refuses every host, which apps that verify a session themselves
+ * (pinning libraries' handshake listeners) take for a spoofed server.
  */
 public final class NetworkSecurityConfigProvider extends Provider {
     private static final String PREFIX =
@@ -43,5 +48,6 @@ public final class NetworkSecurityConfigProvider extends Provider {
         ApplicationConfig config = new ApplicationConfig(new ManifestConfigSource(context));
         ApplicationConfig.setDefaultInstance(config);
         libcore.net.NetworkSecurityPolicy.setInstance(new ConfigNetworkSecurityPolicy(config));
+        HttpsURLConnection.setDefaultHostnameVerifier(OkHostnameVerifier.INSTANCE);
     }
 }
