@@ -329,7 +329,8 @@ const ANDROID: [&str; 4] = ["data", "sdcard", "storage", "system"];
 
 /// Builds `view` under `view.root` in the current mount namespace (see the module docs).
 ///
-/// Sandboxed, returns the view's own tmpfs mounts that each app process makes read-only
+/// Sandboxed, the hidden dirs, the paths bound back and the prefix's own mounts are applied by
+/// depth ([`steps`]). Returns the view's own tmpfs mounts that each app process makes read-only
 /// ([`seal`]): the root, `/dev`, the hidden dirs, `/data` and the prefix's `data/app`, so an
 /// app writes nothing outside what the view binds back writable but its own `/tmp` and
 /// `/dev/shm`, as an Android app has no writable `/`, `/dev`, `/data` or host dirs. They stay
@@ -377,40 +378,42 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
     if view.sandboxed {
         tmpfs(&root.join("tmp"), c"mode=1777")?;
         dev(&root.join("dev"))?;
-        sealed.extend([root.clone(), root.join("dev")]);
-        for hidden in &view.hide {
-            let dst = at(root, hidden);
-            if dst.is_dir() {
-                tmpfs(&dst, c"mode=0755")?;
-                // A hidden dir under this one is covered now (`/run/media` by `/run`).
-                sealed.retain(|s| !s.starts_with(&dst));
-                sealed.push(dst);
+        sealed.extend([own(root.clone())?, own(root.join("dev"))?]);
+        for step in steps(view) {
+            match step {
+                Step::Back(path, writable) => {
+                    if !path.exists() {
+                        continue;
+                    }
+                    let dst = at(root, path);
+                    mountpoint(path, &dst)?;
+                    match writable {
+                        true => bind(path, &dst)?,
+                        false => bind_ro(path, &dst)?,
+                    }
+                }
+                Step::Hide(path) => {
+                    // Hidden already when a shallower hide covers it (nothing bound back there),
+                    // or under another name (`/var/mail`, a link to `/var/spool/mail`).
+                    let dst = at(root, &path);
+                    if dst.is_dir() && !sealed.iter().any(|(s, _)| *s == dst) {
+                        tmpfs(&dst, c"mode=0755")?;
+                        sealed.push(own(dst)?);
+                    }
+                }
+                Step::Apps(path) => {
+                    let dst = at(root, &path);
+                    fs::create_dir_all(&dst)?;
+                    tmpfs(&dst, c"mode=0755")?;
+                    mount(None, &dst, None, libc::MS_SHARED, None)?;
+                    sealed.push(own(dst)?);
+                }
+                Step::System(path, src) => {
+                    let dst = at(root, &path);
+                    fs::create_dir_all(&dst)?;
+                    bind_ro(src, &dst)?;
+                }
             }
-        }
-        let apps = at(root, &view.prefix.join("data/app"));
-        fs::create_dir_all(&apps)?;
-        tmpfs(&apps, c"mode=0755")?;
-        mount(None, &apps, None, libc::MS_SHARED, None)?;
-        sealed.push(apps);
-        let mut back: Vec<(&PathBuf, bool)> = view.ro.iter().map(|p| (p, false)).collect();
-        back.extend(view.rw.iter().map(|p| (p, true)));
-        // Parents before children, so a child isn't covered by its parent's bind.
-        back.sort_by_key(|(p, _)| p.components().count());
-        for (path, writable) in back {
-            if !path.exists() {
-                continue;
-            }
-            let dst = at(root, path);
-            mountpoint(path, &dst)?;
-            match writable {
-                true => bind(path, &dst)?,
-                false => bind_ro(path, &dst)?,
-            }
-        }
-        if let Some(system) = &view.system {
-            let dst = at(root, &view.prefix.join("data/system"));
-            fs::create_dir_all(&dst)?;
-            bind_ro(system, &dst)?;
         }
     }
     for dir in &view.packages {
@@ -453,7 +456,7 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
     sealed_tmpfs(&root.join("data/local/tmp"), c"mode=0771")?;
     if view.sandboxed {
         // `/data` binds the hidden prefix's `data`, with its `data/app` under it.
-        sealed.extend([root.join("data"), root.join("data/app")]);
+        sealed.extend([own(root.join("data"))?, own(root.join("data/app"))?]);
     }
     for (src, dst) in &view.elsewhere {
         if src.exists() {
@@ -480,13 +483,125 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
             )?;
         }
     }
-    Ok(sealed)
+    // Each is still the mount made for it: covered, `seal` would make what covers it
+    // read-only (or fail), and leave the view's own writable under it.
+    for (path, id) in &sealed {
+        let (now, _) = mount_of(path)?;
+        if now != *id {
+            return Err(Error::other(format!(
+                "{}: the view's own mount is covered by {}",
+                path.display(),
+                describe_mount(now)
+            )));
+        }
+    }
+    Ok(sealed.into_iter().map(|(path, _)| path).collect())
+}
+
+/// What [`build`] mounts at a host path of a sandboxed view, besides its built dirs.
+enum Step<'a> {
+    /// A path bound back at its own path, read-write or not ([`View::ro`], [`View::rw`]).
+    Back(&'a Path, bool),
+    /// A host dir covered with an empty tmpfs ([`View::hide`]), by its canonical path: a
+    /// mount follows links, and the view's mount is then at the path they lead to.
+    Hide(PathBuf),
+    /// The prefix's `data/app`: the shared tmpfs of app dirs.
+    Apps(PathBuf),
+    /// The prefix's `data/system`: the app's view of it ([`View::system`]).
+    System(PathBuf, &'a Path),
+}
+
+/// `view`'s [`Step`]s in the one order that keeps each where it belongs: by depth, so a path
+/// bound back under a hidden dir lands on its tmpfs, and a hidden dir or the prefix's own
+/// mounts under a path bound back (an output path in a folder that holds the prefix) land on
+/// that bind; at one depth, binds first, so none covers a hide or the prefix's own mounts at
+/// its path.
+fn steps(view: &View) -> Vec<Step<'_>> {
+    let mut steps: Vec<Step> = (view.hide.iter())
+        .map(|p| Step::Hide(p.canonicalize().unwrap_or_else(|_| p.clone())))
+        .collect();
+    steps.extend(view.ro.iter().map(|p| Step::Back(p, false)));
+    steps.extend(view.rw.iter().map(|p| Step::Back(p, true)));
+    steps.push(Step::Apps(view.prefix.join("data/app")));
+    if let Some(system) = &view.system {
+        steps.push(Step::System(view.prefix.join("data/system"), system));
+    }
+    steps.sort_by_key(|step| match step {
+        Step::Back(p, _) => (p.components().count(), 0),
+        Step::Hide(p) | Step::Apps(p) | Step::System(p, _) => (p.components().count(), 1),
+    });
+    steps
+}
+
+/// `path` with the id of the mount it was made on, for [`build`]'s check.
+fn own(path: PathBuf) -> io::Result<(PathBuf, u64)> {
+    let (id, _) = mount_of(&path)?;
+    Ok((path, id))
+}
+
+/// The id of the mount `path` lies on, and whether `path` is that mount's root (`statx(2)`,
+/// Linux 5.8; before it, `(0, true)`: nothing to check).
+fn mount_of(path: &Path) -> io::Result<(u64, bool)> {
+    // SAFETY: statx(2) into a zeroed struct of the right type, with a NUL-terminated path.
+    let mut st: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    let r = unsafe {
+        libc::statx(
+            libc::AT_FDCWD,
+            c(path).as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+            libc::STATX_MNT_ID,
+            &mut st,
+        )
+    };
+    check(r, || format!("statx {}", path.display()))?;
+    let id = match st.stx_mask & libc::STATX_MNT_ID {
+        0 => 0,
+        _ => st.stx_mnt_id,
+    };
+    let root_attr = libc::STATX_ATTR_MOUNT_ROOT as u64;
+    let is_root = st.stx_attributes_mask & root_attr == 0 || st.stx_attributes & root_attr != 0;
+    Ok((id, is_root))
+}
+
+/// Mount `id` as `/proc/self/mountinfo` lists it: its file system, source, the dir of it
+/// mounted and where.
+fn describe_mount(id: u64) -> String {
+    let info = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let want = id.to_string();
+    let Some(line) = info.lines().find(|l| l.split(' ').next() == Some(&want)) else {
+        return format!("mount {id}");
+    };
+    let fields: Vec<&str> = line.split(' ').collect();
+    let after = fields
+        .iter()
+        .position(|f| *f == "-")
+        .map_or(&[][..], |i| &fields[i + 1..]);
+    format!(
+        "mount {id}: {} {} ({} of it) at {}",
+        after.first().unwrap_or(&"?"),
+        after.get(1).unwrap_or(&"?"),
+        fields.get(3).unwrap_or(&"?"),
+        fields.get(4).unwrap_or(&"?"),
+    )
 }
 
 /// Makes `mounts` ([`build`]'s) read-only in the current mount namespace, an app process's
-/// own, before it pivots; what is mounted on them keeps its own flags.
+/// own, before it pivots; what is mounted on them keeps its own flags. Each must be a mount
+/// of its own ([`build`] checks it is the one made for it): one that is not is a bug in
+/// [`build`], and fails here, naming the mount it lies on, rather than staying writable.
 pub(super) fn seal(mounts: &[PathBuf]) -> io::Result<()> {
-    mounts.iter().try_for_each(|m| remount_ro(m))
+    mounts.iter().try_for_each(|m| {
+        let (id, is_root) = mount_of(m)?;
+        if !is_root {
+            return Err(Error::other(format!(
+                "seal {}: not a mount of its own, it lies on {}",
+                m.display(),
+                describe_mount(id)
+            )));
+        }
+        remount_ro(m)
+    })
 }
 
 /// The host's cpufreq policies, relative to the root.

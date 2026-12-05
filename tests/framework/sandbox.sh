@@ -68,7 +68,8 @@
 # - sandboxed (storage Allow and app-only): nothing is writable but the app's own dirs, its
 #   storage, its /tmp and /dev/shm, the basic and GPU devices and its per-run sockets (a walk
 #   of every path from inside): not /, /dev, /data, the host's dirs or the empty mounts that
-#   hide them;
+#   hide them; with an output path the command line names in a folder that holds the prefix,
+#   that file is written and nothing else of the folder, and the prefix stays hidden;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -383,6 +384,27 @@ for answer in allow private; do
     [ -z "$found" ] ||
         { echo "FAIL: $answer: the app can write outside its own dirs:" >&2; echo "$found" >&2; fail=1; }
 done
+# An output path the command line names, in a folder that holds the prefix (as the end-to-end
+# scripts name their snapshots): the app writes that file only; the prefix stays hidden
+# (another app's data, the real data/system), data/app is the app's own shared one, and the
+# view's own mounts are sealed (the same walk, with that file allowed).
+out=$t/output.txt
+rm -f "$out"
+mkdir -p "$root/data/data/com.example.other" "$root/data/app/com.example.ghost"
+printf o > "$root/data/data/com.example.other/o.txt"
+printf 'x\n' > "$root/data/system/permission_access.toml"
+target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+    "-J-Dsandbox.output=$out" "$apk" --component .MainActivity --extra writable=1 \
+    --extra "prefix=$root" > "$t/run-output.log" 2>&1 ||
+    { echo "FAIL: output run exited nonzero:" >&2; cat "$t/run-output.log" >&2; fail=1; }
+rmdir "$root/data/app/com.example.ghost"
+check "output path beside the prefix" "D/Sandbox: output write=ok other=E2 access=E2 apps=1" \
+    "$(grep '^D/Sandbox: output ' "$t/run-output.log" || true)"
+[ "$(cat "$out" 2>&1)" = out ] || { echo "FAIL: the output path was not written" >&2; fail=1; }
+found=$(sed -n 's/^D\/Sandbox: writable \(\/.*\)/\1/p' "$t/run-output.log" |
+    grep -vxE "$allowed" | grep -vxF "$out" || true)
+[ -z "$found" ] ||
+    { echo "FAIL: output run: the app can write outside its own dirs:" >&2; echo "$found" >&2; fail=1; }
 
 # "Open with" while the app runs: the second run hands the file to the running sandbox.
 printf 'second-doc' > "$t/home/doc2.txt"

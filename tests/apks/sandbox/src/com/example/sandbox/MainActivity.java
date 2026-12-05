@@ -66,6 +66,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (getIntent().getStringExtra("writable") != null) {
+            output(getIntent().getStringExtra("prefix"));
             writable();
             finish();
             return;
@@ -644,6 +645,23 @@ public class MainActivity extends Activity {
         } catch (ReflectiveOperationException | RuntimeException e) {
             return e.getClass().getSimpleName();
         }
+    }
+
+    /**
+     * With {@code -Dsandbox.output=<path>} (an output path the command line names, in a folder
+     * that holds the prefix {@code prefix}): writes it, and tries what of the prefix it must not
+     * uncover: another app's data, the real data/system (the app's view lacks the access log)
+     * and data/app (the app's shared one holds its own dir only).
+     */
+    private static void output(String prefix) {
+        String out = System.getProperty("sandbox.output");
+        if (out == null) {
+            return;
+        }
+        Log.d(TAG, "output write=" + nativeWrite(out, "out") + " other="
+                + nativeRead(prefix + "/data/data/com.example.other/o.txt") + " access="
+                + nativeRead(prefix + "/data/system/permission_access.toml") + " apps="
+                + nativeList(prefix + "/data/app"));
     }
 
     private static void writable() {
