@@ -57,6 +57,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/content/pm/ChangedPackages.java     frameworks/base core/java/android/content/pm/ChangedPackages.java
   framework/src/android/hardware/DataSpace.java             frameworks/base core/java/android/hardware/DataSpace.java
   framework/src/android/net/Credentials.java                     frameworks/base core/java/android/net/Credentials.java
+  framework/src/android/net/DhcpInfo.java                        packages/modules/Connectivity framework/src/android/net/DhcpInfo.java
   framework/src/android/net/LocalServerSocket.java               frameworks/base core/java/android/net/LocalServerSocket.java
   framework/src/android/net/LocalSocket.java                     frameworks/base core/java/android/net/LocalSocket.java
   framework/src/android/net/LocalSocketAddress.java              frameworks/base core/java/android/net/LocalSocketAddress.java
