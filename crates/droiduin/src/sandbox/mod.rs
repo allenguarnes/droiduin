@@ -135,6 +135,56 @@ const HIDDEN: [&str; 10] = [
     "/var/mail",
 ];
 
+/// Moves what `package` stored as its own shared-storage dirs ([`OWN_DIRS`]) in its
+/// host-library cache `cache` ([`APP_CACHE`]) into the prefix's shared storage `media`
+/// (`data/media/0`), where Android keeps them.
+///
+/// Apps that scan their mount list for storage volumes took the cache's mount for one while
+/// the list showed it (`crate::proc_view` leaves it out now) and stored paths in it. Once
+/// moved, `cache/Android` links to `/storage/emulated/0/Android`, so those paths still lead
+/// to the files in the view: an app that missed its stored dir would take the volume for
+/// removed (Spotify then shuts down once and starts over on its volumes).
+fn adopt_shared_storage(cache: &Path, media: &Path, package: &str) -> io::Result<()> {
+    let dir = cache.join("Android");
+    if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    for own in OWN_DIRS.map(|d| Path::new(d).join(package)) {
+        merge_into(&cache.join(&own), &media.join(&own))?;
+    }
+    for kind in ["data", "obb"] {
+        _ = fs::remove_dir(dir.join(kind));
+    }
+    fs::remove_dir(&dir)?;
+    std::os::unix::fs::symlink("/storage/emulated/0/Android", &dir)
+}
+
+/// Moves `from` (missing: nothing) to `to`, into what is there already. `from` is what the
+/// app used: its entries replace those of the same name.
+fn merge_into(from: &Path, to: &Path) -> io::Result<()> {
+    let Ok(meta) = fs::symlink_metadata(from) else {
+        return Ok(());
+    };
+    match fs::symlink_metadata(to) {
+        Ok(have) if have.is_dir() && meta.is_dir() => {
+            for entry in fs::read_dir(from)? {
+                let entry = entry?;
+                merge_into(&entry.path(), &to.join(entry.file_name()))?;
+            }
+            return fs::remove_dir(from);
+        }
+        Ok(have) if have.is_dir() => fs::remove_dir_all(to)?,
+        Ok(_) if meta.is_dir() => fs::remove_file(to)?,
+        Ok(_) => {}
+        Err(_) => {
+            if let Some(dir) = to.parent() {
+                fs::create_dir_all(dir)?;
+            }
+        }
+    }
+    fs::rename(from, to)
+}
+
 /// Where a sandboxed app finds the host socket.
 pub(crate) const HOST_SOCKET_ENV: &str = "DROIDUIN_HOST_SOCKET";
 
@@ -543,6 +593,9 @@ impl Sandbox {
         let cache = app_dir.join(APP_CACHE);
         if let Err(e) = fs::create_dir_all(&cache) {
             eprintln!("W/droiduin: {}: {e}", cache.display());
+        }
+        if let Err(e) = adopt_shared_storage(&cache, &p.join("data/media/0"), &self.package) {
+            eprintln!("W/droiduin: {}: {e}", cache.join("Android").display());
         }
         rw.extend([cache, app_dir.join(crate::cds::TRAINING_DATA)]);
         // What read-only directories link to elsewhere (a --framework dir of symlinks, a CEF
@@ -1069,6 +1122,35 @@ mod tests {
         let long = "x".repeat(200);
         assert_eq!(ra.as_os_str().len(), run_dir(&a, &long).as_os_str().len());
         assert_eq!(attach_socket(&a, pkg), ra.with_extension("attach"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shared_storage_in_the_cache_moves_out_and_its_paths_lead_there() {
+        let dir = std::env::temp_dir().join(format!("droiduin-adopt-{}", std::process::id()));
+        let (cache, media) = (dir.join("host-cache"), dir.join("media"));
+        let from = cache.join("Android/data/a.b/files");
+        let to = media.join("Android/data/a.b/files");
+        fs::create_dir_all(from.join("c")).unwrap();
+        fs::create_dir_all(cache.join("nvidia")).unwrap();
+        fs::write(from.join("c/live"), "live").unwrap();
+        fs::write(from.join("both"), "in use").unwrap();
+        fs::create_dir_all(&to).unwrap();
+        fs::write(to.join("both"), "stale").unwrap();
+        fs::write(to.join("other"), "kept").unwrap();
+        fs::write(to.join("c"), "a file where the app had a dir").unwrap();
+        adopt_shared_storage(&cache, &media, "a.b").unwrap();
+        for (file, text) in [("c/live", "live"), ("both", "in use"), ("other", "kept")] {
+            assert_eq!(fs::read_to_string(to.join(file)).unwrap(), text);
+        }
+        // The old dir leads to where the view shows shared storage; the libraries' cache stays.
+        assert_eq!(
+            fs::read_link(cache.join("Android")).unwrap(),
+            Path::new("/storage/emulated/0/Android")
+        );
+        assert!(cache.join("nvidia").is_dir());
+        // Done once: nothing more to do.
+        adopt_shared_storage(&cache, &media, "a.b").unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 }
