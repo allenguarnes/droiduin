@@ -28,6 +28,18 @@
 //! Elevation shadows inside a kept layer use the light where the layer was when it was
 //! rendered, as hwui's.
 //!
+//! Holes (`PUNCH_HOLE`, a SurfaceView's): hwui punches a hole found in a layer's content into
+//! what the layer is drawn onto as well, before it draws the layer there
+//! (`RenderNodeDrawable::drawContent`, `TransformCanvas`), through every layer around it, so
+//! the surface below the window shows. Here the holes of a layer's content are collected
+//! while it replays ([`Holes`]: each hole's shape in the layer's px, cut to the bounds of the
+//! clip it was punched under; hwui replays the clips themselves, so a round clip rounds the
+//! hole there and not here), kept with the kept image, and punched into the canvas the layer
+//! is composited on, which collects them in turn when it is a layer's. A layer drawn in
+//! place learns of its holes only while it draws, too late for the canvas under it: the
+//! first frame of a layer with a hole leaves that canvas whole, and from the next one such a
+//! layer renders into an image first, every frame.
+//!
 //! With `-Ddroiduin.no_layer_cache=1` (`droiduin.graphics.Debug.KEEP_LAYERS`) the `LAYER` op
 //! says not to keep (slot 3), and every layer is drawn in place, as before caching.
 
@@ -39,8 +51,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use skia_safe::canvas::SaveLayerRec;
 use skia_safe::image::BitDepth;
 use skia_safe::{
-    Canvas, ColorSpace, FilterMode, IRect, Image, Matrix, MipmapMode, Paint, PictureRecorder, Rect,
-    SamplingOptions, TileMode, image_filters, images, surfaces,
+    BlendMode, Canvas, ColorSpace, FilterMode, IRect, Image, Matrix, MipmapMode, Paint, Path,
+    PathOp, PictureRecorder, Rect, SamplingOptions, TileMode, image_filters, images, surfaces,
 };
 
 use super::reader::R;
@@ -81,6 +93,28 @@ pub(super) struct Layer {
     pub(super) keep: bool,
 }
 
+/// A hole punched in a layer's content, in the layer's px.
+pub(super) struct Hole {
+    path: Path,
+    alpha: f32,
+}
+
+/// The holes punched in the layer whose content is replaying.
+#[derive(Default)]
+pub(super) struct Holes {
+    /// The replay canvas's device px to the layer's; `None` outside any layer.
+    to_layer: Option<Matrix>,
+    found: Vec<Hole>,
+}
+
+impl Holes {
+    /// Starts a frame: no layer is open.
+    pub(super) fn reset(&mut self) {
+        self.to_layer = None;
+        self.found.clear();
+    }
+}
+
 /// One node's kept layer.
 struct Kept {
     signature: u64,
@@ -88,6 +122,8 @@ struct Kept {
     software: bool,
     /// Rendered once the signature was seen on two frames.
     image: Option<Image>,
+    /// The holes of the image's content.
+    holes: Vec<Hole>,
     /// The root list that drew it last, and that frame's serial.
     owner: i32,
     drawn: u64,
@@ -104,6 +140,8 @@ pub(super) struct Layers {
     owner: i32,
     /// Signature traversal scratch: frame list, depth.
     stack: Vec<(usize, usize)>,
+    /// The lists whose layer content had holes when it last rendered, and that frame's serial.
+    holed: HashMap<i32, u64>,
 }
 
 impl Layers {
@@ -125,6 +163,7 @@ impl Layers {
             }
             keep
         });
+        self.holed.retain(|_, drawn| serial - *drawn <= STALE);
         while bytes > BUDGET {
             let oldest = self
                 .kept
@@ -191,19 +230,41 @@ impl Replayer {
         let image = match plan {
             Plan::Reuse(image) => {
                 REUSED.fetch_add(1, Ordering::Relaxed);
+                // The kept holes are lent to the punching, which may collect into another
+                // layer's.
+                let holes = match self.layers.kept.get_mut(&node.id) {
+                    Some(k) => std::mem::take(&mut k.holes),
+                    None => Vec::new(),
+                };
+                self.punch_holes(canvas, &holes);
+                if let Some(k) = self.layers.kept.get_mut(&node.id) {
+                    k.holes = holes;
+                }
                 image
             }
-            Plan::InPlace => {
+            Plan::InPlace if !self.layers.holed.contains_key(&node.id) => {
                 RENDERED.fetch_add(1, Ordering::Relaxed);
                 let bounds = Rect::from_wh(layer.width, layer.height);
+                let to_layer = canvas.local_to_device_as_3x3().invert();
                 save_effect_layer(canvas, &bounds, &layer.paint);
-                return self.run_nested(frame, node, canvas);
+                let (result, holes) =
+                    self.collecting_holes(to_layer, |r| r.run_nested(frame, node, canvas));
+                self.layers.note_holes(node.id, &holes);
+                return result;
             }
-            Plan::Render => {
+            Plan::InPlace | Plan::Render => {
                 RENDERED.fetch_add(1, Ordering::Relaxed);
-                let image = self.render_layer(frame, node, (w, h), layer.software, canvas)?;
-                if let Some(k) = self.layers.kept.get_mut(&node.id) {
+                let (image, holes) = self.collecting_holes(Some(Matrix::new_identity()), |r| {
+                    r.render_layer(frame, node, (w, h), layer.software, canvas)
+                });
+                let image = image?;
+                self.layers.note_holes(node.id, &holes);
+                self.punch_holes(canvas, &holes);
+                if matches!(plan, Plan::Render)
+                    && let Some(k) = self.layers.kept.get_mut(&node.id)
+                {
                     k.image = Some(image.clone());
+                    k.holes = holes;
                     self.layers.bytes += k.bytes();
                 }
                 image
@@ -211,6 +272,50 @@ impl Replayer {
         };
         composite(canvas, &image, &layer.paint, (w, h));
         Ok(())
+    }
+
+    /// `PUNCH_HOLE`: erases `hole` from `canvas` by `alpha` (hwui `SkiaCanvas::punchHole`) and,
+    /// while a layer's content replays, notes it for the canvas the layer is drawn onto.
+    pub(super) fn punch_hole(&mut self, canvas: &Canvas, hole: &Path, alpha: f32) {
+        let alpha = (alpha * self.alpha).clamp(0.0, 1.0);
+        let mut paint = Paint::default();
+        paint.set_alpha_f(alpha).set_blend_mode(BlendMode::DstOut);
+        canvas.draw_path(hole, &paint);
+        let (Some(to_layer), Some(clip)) = (self.holes.to_layer, canvas.device_clip_bounds())
+        else {
+            return;
+        };
+        let (clip, _) = to_layer.map_rect(Rect::from_irect(clip));
+        let hole =
+            hole.with_transform(&Matrix::concat(&to_layer, &canvas.local_to_device_as_3x3()));
+        if let Some(path) = hole.op(&Path::rect(clip, None), PathOp::Intersect)
+            && !path.is_empty()
+        {
+            self.holes.found.push(Hole { path, alpha });
+        }
+    }
+
+    /// Punches a layer's `holes` into `canvas`, in the layer's node context: before the layer
+    /// is composited there.
+    fn punch_holes(&mut self, canvas: &Canvas, holes: &[Hole]) {
+        for hole in holes {
+            self.punch_hole(canvas, &hole.path, hole.alpha);
+        }
+    }
+
+    /// Runs `content`, the replay of a layer's content on a canvas whose device px `to_layer`
+    /// maps to the layer's, and returns the holes it punched.
+    fn collecting_holes<T>(
+        &mut self,
+        to_layer: Option<Matrix>,
+        content: impl FnOnce(&mut Self) -> T,
+    ) -> (T, Vec<Hole>) {
+        let outer_map = std::mem::replace(&mut self.holes.to_layer, to_layer);
+        let outer = std::mem::take(&mut self.holes.found);
+        let result = content(self);
+        let found = std::mem::replace(&mut self.holes.found, outer);
+        self.holes.to_layer = outer_map;
+        (result, found)
     }
 
     /// Renders `node`'s content into a new `size` image: a picture-backed one the renderer
@@ -278,6 +383,15 @@ impl Replayer {
 }
 
 impl Layers {
+    /// Records whether the layer content of list `id`, just rendered, had `holes`.
+    fn note_holes(&mut self, id: i32, holes: &[Hole]) {
+        if holes.is_empty() {
+            self.holed.remove(&id);
+        } else {
+            self.holed.insert(id, self.serial);
+        }
+    }
+
     /// This frame's plan for the layer of list `id`, recording that the frame drew it.
     fn plan(&mut self, id: i32, signature: u64, size: (i32, i32), software: bool) -> Plan {
         let (owner, serial) = (self.owner, self.serial);
@@ -294,6 +408,7 @@ impl Layers {
                 }
                 self.bytes -= k.bytes();
                 k.image = None;
+                k.holes.clear();
                 k.signature = signature;
                 k.size = size;
                 k.software = software;
@@ -305,6 +420,7 @@ impl Layers {
                     size,
                     software,
                     image: None,
+                    holes: Vec::new(),
                     owner,
                     drawn: serial,
                 });

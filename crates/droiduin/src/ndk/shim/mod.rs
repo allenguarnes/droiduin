@@ -7,6 +7,7 @@
 //! [`android`], [`shared_memory`], [`hardware_buffer`], [`configuration`], [`bitmap`],
 //! [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`], [`choreographer`],
 //! [`trace`], [`sensor`], [`font`], [`surface_control`]; libsync, [`sync`]; [`egl`] (with [`buffer_texture`]);
+//! [`gles`];
 //! [`vulkan`]; [`opensles`] (also libOpenMAXAL); [`aaudio`]; [`media`]; the unwinder, [`unwind`]; ICU's libraries
 //! bind to the host's ICU only, [`icu`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
@@ -32,6 +33,7 @@ mod egl;
 mod exit;
 mod font;
 mod fortify;
+mod gles;
 pub(crate) mod go;
 mod hardware_buffer;
 mod icu;
@@ -272,6 +274,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| surface_texture::lookup(name))
         .or_else(|| sync::lookup(name))
         .or_else(|| egl::lookup(name))
+        .or_else(|| gles::lookup(name))
         .or_else(|| vulkan::lookup(name))
         .or_else(|| opensles::lookup(name))
         .or_else(|| aaudio::lookup(name))

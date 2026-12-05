@@ -1002,6 +1002,79 @@ fn effect_layers_draw_past_the_node() {
     }
 }
 
+#[test]
+fn holes_reach_the_canvas_under_their_layers() {
+    let _counts = LAYER_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    // A white window; a layer at x 16 drawing a second layer: red, a hole at (4,4)-(28,28)
+    // punched under a clip to the top half, then a small blue square inside the hole. As
+    // hwui, the hole goes through both layers to the window, where the clip let it, and
+    // spares what the layer draws after it.
+    let mut root = Ops::default();
+    root.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut outer = Ops::default();
+    outer.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut inner = filled(0xFFFF0000);
+    inner.op(op::SAVE, 0);
+    inner
+        .op(op::CLIP_RECT, 0)
+        .f(0.0)
+        .f(0.0)
+        .f(32.0)
+        .f(16.0)
+        .i(1);
+    inner.op(op::PUNCH_HOLE, 0).f(4.0).f(4.0).f(28.0).f(28.0);
+    inner.f(0.0).f(0.0).f(1.0);
+    inner.op(op::RESTORE, 0);
+    inner.paint(1, 0xFF0000FF, None);
+    inner.op(op::DRAW_RECT, 1).f(10.0).f(8.0).f(14.0).f(12.0);
+    let (moved, still) = (layer_prologue(16.0, 255), layer_prologue(0.0, 255));
+    for pass in ["in place", "rendered", "kept"] {
+        let (r, px) = render_frame(&[
+            List {
+                id: 40,
+                ..list(&root, &[1], &Ops::default())
+            },
+            List {
+                id: 41,
+                version: 1,
+                ..list(&outer, &[2], &moved)
+            },
+            List {
+                id: 42,
+                version: 1,
+                ..list(&inner, &[], &still)
+            },
+        ]);
+        assert_eq!(r, Ok(()));
+        let at = |x: usize, y: usize| px[y * 64 + x];
+        assert_eq!(at(4, 6), 0xFFFFFFFF, "{pass}: the window beside the layers");
+        assert_eq!(at(18, 6), 0xFFFF0000, "{pass}: the layer around the hole");
+        assert_eq!(at(28, 10), 0xFF0000FF, "{pass}: drawn after the hole");
+        assert_eq!(
+            at(32, 20),
+            0xFFFF0000,
+            "{pass}: the hole's part outside the clip"
+        );
+        // The first frame draws the layers in place and finds the hole too late.
+        if pass != "in place" {
+            assert_eq!(at(32, 6), 0, "{pass}: the hole, through to the window");
+        }
+    }
+}
+
+#[test]
+fn a_hole_outside_layers_erases_by_its_alpha() {
+    let mut o = Ops::default();
+    o.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    o.op(op::PUNCH_HOLE, 0).f(0.0).f(0.0).f(32.0).f(64.0);
+    o.f(0.0).f(0.0).f(0.5);
+    let (r, px) = render(&o.0);
+    assert_eq!(r, Ok(()));
+    assert!((0x7E..=0x81).contains(&(px[16 * 64 + 16] >> 24)));
+    assert_eq!(px[16 * 64 + 48], 0xFFFFFFFF);
+}
+
 /// Replays `ops` onto a 64x64 white surface as `target`; returns the ARGB pixels.
 fn render_on_white(ops: &[u8], images: &[Option<Image>], target: Target) -> Vec<u32> {
     let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();

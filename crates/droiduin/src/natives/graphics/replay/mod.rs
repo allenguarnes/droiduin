@@ -63,7 +63,7 @@ use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lat
 use skia_safe::vertices::{Builder as VerticesBuilder, BuilderFlags, VertexMode};
 use skia_safe::{
     BlendMode, BlurStyle, Canvas, ClipOp, Color, Color4f, ColorType, FilterMode, Font, Image,
-    ImageFilter, M44, Matrix, Paint, PaintStyle, Point, Point3, RRect, Rect, TileMode,
+    ImageFilter, M44, Matrix, Paint, PaintStyle, Path, Point, Point3, RRect, Rect, TileMode,
     image_filters,
 };
 
@@ -124,6 +124,7 @@ mod op {
     pub const CONCAT_44: u8 = 38;
     pub const PROJECTION: u8 = 39;
     pub const CLIP_RRECT: u8 = 40;
+    pub const PUNCH_HOLE: u8 = 41;
 }
 
 /// What a frame is replayed for.
@@ -230,6 +231,8 @@ struct Replayer {
     software: bool,
     /// Layers drawn in place, not kept (`Target::Dump`).
     dumping: bool,
+    /// The holes punched while a layer's content replays ([`layers`]).
+    holes: layers::Holes,
     /// The frame's backward projections.
     projection: Projection,
     /// Off-screen nodes culled in a row.
@@ -258,6 +261,7 @@ impl Default for Replayer {
             alphas: Vec::new(),
             software: false,
             dumping: false,
+            holes: layers::Holes::default(),
             projection: Projection::default(),
             cull: Cull::default(),
         }
@@ -313,6 +317,7 @@ pub(crate) fn replay_frame(
         r.alphas.clear();
         r.software = target == Target::Bitmap;
         r.dumping = target == Target::Dump;
+        r.holes.reset();
         r.projection.prepare(frame);
         r.cull.reset();
         if !r.dumping {
@@ -526,6 +531,12 @@ impl Replayer {
                     ClipOp::Intersect,
                     true,
                 );
+            }
+            op::PUNCH_HOLE => {
+                let r = rd.rect()?;
+                let (rx, ry, alpha) = (rd.f()?, rd.f()?, rd.f()?);
+                let hole = Path::rrect(RRect::new_rect_xy(r, rx, ry), None);
+                self.punch_hole(canvas, &hole, alpha);
             }
             op::CLIP_SHADER => {
                 let op = clip_op(rd)?;
