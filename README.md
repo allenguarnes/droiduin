@@ -29,6 +29,7 @@ Most ways to run Android apps on Linux run a whole Android phone inside your com
 - **opens in a normal window** you can resize, tile and move between workspaces;
 - **joins your desktop:** app menu, file types and links, notifications, media keys, input methods, screen readers, dark mode, accent color and font size;
 - **keeps your data to itself:** each app runs in a sandbox that hides your home folder, and permissions get an extra answer, **Allow privately**, which gives the app stand-in data instead of yours;
+- **sends nothing home:** Droiduin itself has **zero telemetry**, with no analytics, usage statistics, crash reporting or update checks. It goes online only to download what you ask for in the Hub (components, and the domain blocklists you subscribe to, refreshed daily) and for the link checks Android makes when an app is installed (App Links). What an app sends is up to the app, but the Hub can take an app's network access away or block the addresses and domains it reaches;
 - **looks as it does on a phone**, drawn with Android's own layout, text and drawing code, on your GPU;
 - **starts fast**, translated once at install and started from a ready-made snapshot;
 - **needs no root, no kernel modules and no system image**.
@@ -162,7 +163,7 @@ The full command and Hub reference, where Droiduin keeps things, and its logs: *
 2. **Turn on full logs** for the app: its page in the Hub, **Advanced**, **Full logs** (or run `droiduin run --log --verbose <package>`). They turn off by themselves after a day.
 3. **Reproduce the problem** and [open an issue](https://github.com/allenguarnes/droiduin/issues) with the app's name and version, your Linux distribution and desktop, and the app's log, `~/.droiduin/log/<package>.log`. If it crashed in native code, also attach `~/.droiduin/log/<package>.crash.txt`.
 
-Passwords, tokens and email names are blanked out of logs, but the crash report isn't filtered: read both before you share them. More in [Logs](docs/usage.md#logs).
+Logs and crash reports never leave your computer unless you attach them yourself. Passwords, tokens and email names are blanked out of logs, but the crash report isn't filtered: read both before you share them. More in [Logs](docs/usage.md#logs).
 
 ## How it works
 
