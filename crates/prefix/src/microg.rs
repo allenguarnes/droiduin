@@ -11,6 +11,14 @@
 /// GmsCore (Google Play services) and its Companion (the Play Store's package name).
 pub const PACKAGES: [&str; 2] = ["com.google.android.gms", "com.android.vending"];
 
+/// The question asked before Google Play services' own location answer becomes Allow: apps
+/// get location from it too, whatever their own answer is.
+pub const REAL_LOCATION_TITLE: &str = "Give Google Play services your real location?";
+pub const REAL_LOCATION_BODY: &str = "Apps get location from Google Play services too. If you \
+    allow this, an app you set to Allow privately can still learn your real location through it. \
+    Keep Allow privately to stay private: apps then get the stand-in place from Google Play \
+    services.";
+
 /// The installer `packages.list` records for a package the Components page installed. Not a
 /// package name (it has no dot), so no app can be it.
 pub const INSTALLER: &str = "droiduin-component";

@@ -132,13 +132,8 @@ pub fn grant_choice(
             window.open_alert_dialog(cx, move |alert, _, _| {
                 let set = set.clone();
                 alert
-                    .title("Give Google Play services your real location?")
-                    .description(
-                        "Apps get location from Google Play services too. If you allow this, \
-                         an app you set to Allow privately can still learn your real location \
-                         through it. Keep Allow privately to stay private: apps then get the \
-                         stand-in place from Google Play services.",
-                    )
+                    .title(prefix::microg::REAL_LOCATION_TITLE)
+                    .description(prefix::microg::REAL_LOCATION_BODY)
                     .confirm()
                     .ok_text("Allow")
                     .on_ok(move |_, _, cx| {

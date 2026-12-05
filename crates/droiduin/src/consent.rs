@@ -148,11 +148,9 @@ fn confirm_play_services(package: &str, group: Group, answer: Grant) -> io::Resu
     let labels = options.map(|g| answer_label(g).to_owned());
     Ok(show(
         "Google Play services: location",
-        "Give Google Play services your real location?",
+        prefix::microg::REAL_LOCATION_TITLE,
         "",
-        "Apps get location from Google Play services too. If you allow this, an app you set to \
-         Allow privately can still learn your real location through it. Keep Allow privately to \
-         stay private: apps then get the stand-in place from Google Play services.",
+        prefix::microg::REAL_LOCATION_BODY,
         &labels,
         None,
     )?
