@@ -31,7 +31,7 @@ use std::{
 
 use super::mounts::{at, bind, bind_ro, mount, mountpoint, read_only_tree, tmpfs};
 
-/// `/etc` entries shown (`*` ends a name prefix), and why.
+/// `/etc` entries shown (`*` ends the prefix of one component's name), and why.
 const ETC: &[(&str, &str)] = &[
     ("ld.so.cache", "the dynamic loader's library index"),
     (
@@ -124,7 +124,7 @@ const VAR: &[(&str, &str)] = &[
     ("lock", "a link into /run"),
 ];
 
-/// `/sys` entries shown whole, and why.
+/// `/sys` entries shown whole (`*` as in [`ETC`]), and why.
 const SYS: &[(&str, &str)] = &[
     (
         "devices/system/cpu",
@@ -136,6 +136,11 @@ const SYS: &[(&str, &str)] = &[
     (
         "firmware/acpi/platform_profile",
         "the power profile (PowerManager's power save)",
+    ),
+    (
+        "module/nvidia*/initstate",
+        "whether NVIDIA's kernel modules are loaded, which its EGL, Vulkan and CUDA libraries \
+         check before they open the GPU",
     ),
 ];
 
@@ -194,7 +199,7 @@ impl Shown {
 /// A covered dir that is itself a link shows nothing.
 pub(super) fn shown() -> Vec<Shown> {
     let (devices, links) = gpus(Path::new("/sys"));
-    let sys = (SYS.iter().map(|(p, _)| Path::new("/sys").join(p)))
+    let sys = (names("/sys", SYS).into_iter())
         .chain(devices)
         .chain(links)
         .collect();
@@ -216,20 +221,27 @@ pub(super) fn shown() -> Vec<Shown> {
     out
 }
 
-/// The host paths `table`'s entries name in `dir`: each itself, or with a trailing `*` those
-/// its prefix begins.
+/// The host paths `table`'s entries name in `dir`: each itself, or with a `*` ending one
+/// component, the entries of that component's dir its prefix begins (with the rest of the
+/// entry after each).
 fn names(dir: &str, table: &[(&str, &str)]) -> Vec<PathBuf> {
     let dir = Path::new(dir);
     let mut out = Vec::new();
     for (name, _) in table {
-        let Some(prefix) = name.strip_suffix('*') else {
+        let Some((head, rest)) = name.split_once('*') else {
             out.push(dir.join(name));
             continue;
         };
+        let (parent, prefix) = head.rsplit_once('/').unwrap_or(("", head));
+        let rest = rest.trim_start_matches('/');
+        let entries = fs::read_dir(dir.join(parent))
+            .into_iter()
+            .flatten()
+            .flatten();
         out.extend(
-            (fs::read_dir(dir).into_iter().flatten().flatten())
+            entries
                 .filter(|e| (e.file_name().as_encoded_bytes()).starts_with(prefix.as_bytes()))
-                .map(|e| e.path()),
+                .map(|e| e.path().join(rest)),
         );
     }
     out
@@ -369,9 +381,13 @@ pub(super) fn finish_sys(root: &Path) -> io::Result<Vec<PathBuf>> {
         return Ok(Vec::new());
     }
     let mut made = Vec::new();
+    // What the GPUs' serials are covered with, removed from here once bound.
+    let empty = dst.join(".empty");
+    fs::File::create(&empty)?;
     for device in gpus(host).0 {
-        made.extend(hide_gpu_ids(&at(root, &device))?);
+        made.extend(hide_gpu_ids(&at(root, &device), &empty)?);
     }
+    fs::remove_file(&empty)?;
     for (class, attributes, _) in ATTRIBUTES {
         let src = host.join("class").join(class);
         for entry in fs::read_dir(&src).into_iter().flatten().flatten() {
@@ -433,14 +449,15 @@ fn gpus(host: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (devices, links)
 }
 
-/// Covers a GPU's ids in its dir `dst` (in the view): its serials ([`GPU_SERIALS`]) and its
+/// Covers a GPU's ids in its dir `dst` (in the view): its serials ([`GPU_SERIALS`]) with the
+/// empty file `empty`, read-only (not `/dev/null`, which an app could write), and its
 /// connectors (`drm/card<n>/card<n>-*`: a monitor's EDID holds the monitor's serial).
 /// Returns the connectors' tmpfs mounts.
-fn hide_gpu_ids(dst: &Path) -> io::Result<Vec<PathBuf>> {
+fn hide_gpu_ids(dst: &Path, empty: &Path) -> io::Result<Vec<PathBuf>> {
     let mut made = Vec::new();
     for name in GPU_SERIALS {
         if dst.join(name).is_file() {
-            bind(Path::new("/dev/null"), &dst.join(name))?;
+            bind_ro(empty, &dst.join(name))?;
         }
     }
     for card in fs::read_dir(dst.join("drm"))
@@ -472,6 +489,37 @@ mod tests {
         let p = lexical(Path::new("/etc/ssl/certs/../../ca-certificates/./x"));
         assert_eq!(p, Path::new("/etc/ca-certificates/x"));
         assert_eq!(lexical(Path::new("/etc/../run/a")), Path::new("/run/a"));
+    }
+
+    /// A `*` ends the prefix of one component's name, at the top or further down.
+    #[test]
+    fn names_match_a_prefix() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("names-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        for dir in [
+            "module/nvidia",
+            "module/nvidia_uvm",
+            "module/other",
+            "java-25",
+        ] {
+            fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        let table = [("module/nvidia*/initstate", ""), ("java*", ""), ("x/y", "")];
+        let mut got: Vec<_> = names(base.to_str().unwrap(), &table)
+            .iter()
+            .map(|p| p.strip_prefix(&base).unwrap().to_owned())
+            .collect();
+        got.sort();
+        let want = [
+            "java-25",
+            "module/nvidia/initstate",
+            "module/nvidia_uvm/initstate",
+            "x/y",
+        ];
+        assert_eq!(got, want.map(PathBuf::from));
+        fs::remove_dir_all(&base).unwrap();
     }
 
     /// A link on the way to an entry is copied, never bound through: the way goes on from

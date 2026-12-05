@@ -444,6 +444,8 @@ gpu_path() { # gpu_path <path>: whether the path is a GPU's dir, in one or above
     done < "$t/gpus"
     return 1
 }
+# /sys/module: NVIDIA's EGL, Vulkan and CUDA libraries read whether its modules are loaded
+# (initstate) before they open the GPU; nothing else of the modules.
 # /opt: the first level of the library dirs the loader searches there.
 opt=$(cat /etc/ld.so.conf /etc/ld.so.conf.d/*.conf 2> /dev/null |
     sed -n 's|^\(/opt/[^/]*\).*|\1|p' | sed 's/[.]/\\./g' | paste -sd'|' -)
@@ -458,6 +460,7 @@ ${opt:+($opt)}
 /sys/(kernel(/mm(/(transparent_hugepage|hugepages)(/.*)?)?)?|firmware(/acpi(/platform_profile)?)?)
 /sys/(class|class/(net|drm|power_supply|rfkill)(/.*)?|dev|dev/char(/[0-9]+:[0-9]+)?)
 /sys/(bus|bus/pci|bus/pci/devices(/.*)?|fs|fs/cgroup(/.*)?)
+/sys/module(/nvidia[^/]*(/initstate)?)?
 /dev/(null|zero|full|random|urandom|dri(/.*)?|nvidia.*|shm(/.*)?|fd|stdin|stdout|stderr)
 /run/(user(/[0-9]+)?|systemd(/resolve(/io\.systemd\.Resolve|/[a-z-]*resolv\.conf)?)?)
 /run/(opengl-driver|current-system)(/.*)?

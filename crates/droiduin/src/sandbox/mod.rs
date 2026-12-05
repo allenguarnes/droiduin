@@ -32,11 +32,11 @@
 //!   is Android's boundary: the app's files and components are reached only through the
 //!   binder it was bound with. Without a sandbox it is only a process of its own.
 //!
-//! The view shows the host's dirs read-only and hides the home, `/mnt`, `/media`, `/boot`,
-//! `/srv`, `/run` (but the resolver), `/tmp` ([`HIDDEN`]), the prefix (but this app's dirs)
-//! and most of `/dev` (no sound devices); of `/etc`, `/var`, `/opt` and `/sys` it shows only
-//! what apps use ([`exposed`]: no machine or user ids, package database, logs, services,
-//! firmware or hardware serials), with a cgroup namespace of the app's own; an
+//! The view shows the host's dirs read-only and hides the home, `/root`, `/mnt`, `/media`,
+//! `/boot`, `/srv`, `/run` (but the resolver), `/tmp` ([`HIDDEN`]), the prefix (but this
+//! app's dirs) and most of `/dev` (no sound devices); of `/etc`, `/var`, `/opt` and `/sys`
+//! it shows only what apps use ([`exposed`]: no machine or user ids, package database, logs,
+//! services, firmware or hardware serials), with a cgroup namespace of the app's own; an
 //! app process writes only what is bound back writable (its data dir, storage and cache),
 //! its own `/tmp` and `/dev/shm`, device nodes and its sockets; its `/etc` files
 //! that name the machine or the user are its own ([`identity`]). Audio and cameras come only
@@ -125,11 +125,12 @@ pub(crate) const OWN_DIRS: [&str; 2] = ["Android/data", "Android/obb"];
 pub(crate) const APP_CACHE: &str = "host-cache";
 
 /// Host directories a sandboxed view covers with an empty tmpfs, besides the home and the
-/// prefix: other users' homes, mounted disks, the runtime dirs, and what apps have no use
-/// for: the boot files and server data. (`/etc`, `/var`, `/opt` and `/sys` keep only what
-/// apps use: `exposed`.)
-const HIDDEN: [&str; 7] = [
+/// prefix: other users' homes (root's too: some distros leave it readable), mounted disks,
+/// the runtime dirs, and what apps have no use for: the boot files and server data. (`/etc`,
+/// `/var`, `/opt` and `/sys` keep only what apps use: `exposed`.)
+const HIDDEN: [&str; 8] = [
     "/home",
+    "/root",
     "/mnt",
     "/media",
     "/boot",
