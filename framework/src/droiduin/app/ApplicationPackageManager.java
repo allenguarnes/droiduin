@@ -16,7 +16,7 @@ package droiduin.app;
  * "not declared". APK files are read with {@link #getPackageArchiveInfo}, and the app
  * installs packages through its {@link android.content.pm.PackageInstaller}. The app holds the
  * permissions its manifest requests that its runtime permissions grant ({@link Permissions})
- * and no other ({@link #checkPermission}). Its signer
+ * and no other; other packages what droiduin-system says ({@link #checkPermission}). Its signer
  * certificates come from the install ({@link PackageSigners}). Other queries
  * throw {@link droiduin.NotImplemented}.
  */
@@ -508,10 +508,27 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#canonicalToCurrentPackageNames(String[])");
     }
 
+    /**
+     * The app's own answer ({@link Permissions}) for itself; for another package it sees, what
+     * its uid holds as droiduin-system answers (that package's own check: Allow privately
+     * grants too), as Android answers by the package's uid (microG checks its clients so); a
+     * package it doesn't see holds nothing. The system packages hold everything.
+     */
     @Override
     public int checkPermission(String permName, String packageName) {
-        return mPackageName.equals(packageName)
-                ? Permissions.check(permName, app().targetSdkVersion) : PERMISSION_DENIED;
+        PackageRecord r = packageName != null ? record(packageName) : null;
+        if (r == null) {
+            return PERMISSION_DENIED;
+        }
+        if (r.kind == PackageRecord.Kind.SELF) {
+            return Permissions.check(permName, r.app().targetSdkVersion);
+        }
+        if (r.kind.system()) {
+            return PERMISSION_GRANTED;
+        }
+        int uid = InstalledPackages.uid(packageName);
+        return uid != android.os.Process.INVALID_UID && AmClient.checkPermission(permName, uid)
+                ? PERMISSION_GRANTED : PERMISSION_DENIED;
     }
 
     /** The app's stored signer certificates, read on first use. */
