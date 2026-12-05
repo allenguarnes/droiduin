@@ -10,7 +10,7 @@
 // and plain `getprop` lists them all; without the framework every property is unset and the
 // list empty (tests/framework/sandbox.sh checks it with the framework), and the JDK half
 // prints Android's output.
-//@runtime ProcessLauncher Logcat Getprop File
+//@runtime ProcessLauncher Logcat Getprop
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
