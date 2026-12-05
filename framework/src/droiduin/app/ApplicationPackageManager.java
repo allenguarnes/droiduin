@@ -376,11 +376,17 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     /**
      * The best of {@code filters} for {@code intent} (AOSP resolve order: priority, then
      * match quality) as a ResolveInfo without its component, or null if none matches. With
-     * {@code defaultOnly}, only filters with {@code CATEGORY_DEFAULT} count.
+     * {@code defaultOnly}, only filters with {@code CATEGORY_DEFAULT} count. An intent with no
+     * action, type or data scheme matches nothing: AOSP's IntentResolver.queryIntent looks
+     * filters up by those alone.
      */
     private static android.content.pm.ResolveInfo bestMatch(android.content.IntentFilter[] filters,
             android.content.Intent intent, boolean defaultOnly) {
         android.content.pm.ResolveInfo best = null;
+        if (intent.getAction() == null && intent.getType() == null
+                && intent.getScheme() == null) {
+            return null;
+        }
         for (android.content.IntentFilter f : filters) {
             boolean isDefault = f.hasCategory(android.content.Intent.CATEGORY_DEFAULT);
             if (defaultOnly && !isDefault) {
