@@ -31,6 +31,13 @@ final class HostBrowser {
     /** Its one activity. */
     static final String ACTIVITY = PACKAGE + ".BrowserActivity";
     static final String LABEL = "Browser";
+    /**
+     * What it requests, as a browser on Android does (AOSP Browser2's network permissions): it
+     * hands links to the desktop, so nothing more.
+     */
+    static final String[] PERMISSIONS = {
+        "android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE",
+    };
 
     private HostBrowser() {}
 

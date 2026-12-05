@@ -132,6 +132,34 @@ final class PackageRecord {
                 android.os.Environment.appDataDirectory(HostInputMethod.PACKAGE));
     }
 
+    /** What the system uid's packages request, read once ({@link #systemRequests}). */
+    private static java.util.Set<String> sSystemRequests;
+
+    /**
+     * The permissions the system uid's packages request: the platform manifest's
+     * (framework-res), the browser's ({@link HostBrowser#PERMISSIONS}) and the input
+     * method's ({@link HostInputMethod#PERMISSIONS}). AOSP grants a package by name what its
+     * uid requests, and a shared uid ({@code android.uid.system}) what any of its packages
+     * requests ({@code PermissionManagerServiceImpl.checkPermission}), so each system package
+     * holds these and no others. Read once, from any system package's record.
+     */
+    java.util.Set<String> systemRequests() {
+        synchronized (PackageRecord.class) {
+            if (sSystemRequests == null) {
+                java.util.HashSet<String> all = new java.util.HashSet<>();
+                try {
+                    all.addAll(ManifestInfo.requestedPermissions(resources.get()));
+                } catch (IllegalStateException e) {
+                    android.util.Log.w("PackageManager", "Cannot read framework-res: " + e);
+                }
+                java.util.Collections.addAll(all, HostBrowser.PERMISSIONS);
+                java.util.Collections.addAll(all, HostInputMethod.PERMISSIONS);
+                sSystemRequests = all;
+            }
+            return sSystemRequests;
+        }
+    }
+
     /**
      * The ApplicationInfo, shared (the app's is its context's), without meta-data: callers
      * copy it before changing it. Another package's native library dir is its app dir's

@@ -47,6 +47,14 @@ public final class HostInputMethod {
     /** Its id, as {@code InputMethodInfo.getId()} and the settings name it. */
     public static final String ID = PACKAGE + "/.HostInputMethod";
     static final String LABEL = "Desktop keyboard";
+    /**
+     * What it requests, as a keyboard on Android does (AOSP LatinIME's, without its account,
+     * contacts and storage ones, which only its sync and personal dictionary use).
+     */
+    static final String[] PERMISSIONS = {
+        "android.permission.VIBRATE", "android.permission.READ_USER_DICTIONARY",
+        "android.permission.WRITE_USER_DICTIONARY", "android.permission.RECEIVE_BOOT_COMPLETED",
+    };
     /** The meta-data key of an input method's XML (AOSP {@code InputMethod.SERVICE_META_DATA}). */
     private static final String META_DATA = "android.view.im";
     /** AOSP {@code Settings.Secure.INPUT_METHODS_SUBTYPE_HISTORY} (hidden). */
