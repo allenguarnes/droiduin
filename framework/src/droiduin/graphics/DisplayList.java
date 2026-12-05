@@ -54,6 +54,8 @@ public final class DisplayList {
     /** A bitmap canvas's own list: its bitmaps learn it reads them until the next reset. */
     private final boolean mBitmapCanvas;
     private boolean mRecording;
+    /** The recording punches holes ({@code Canvas.punchHole}). */
+    private boolean mHoles;
     private int mWidth;
     private int mHeight;
 
@@ -136,6 +138,7 @@ public final class DisplayList {
         }
         java.util.Arrays.fill(mObjects, 0, mObjectCount, null);
         mObjectCount = 0;
+        mHoles = false;
         java.util.Arrays.fill(mNodes, 0, mNodeCount, null);
         mNodeCount = 0;
         mGeneration++;
@@ -165,6 +168,16 @@ public final class DisplayList {
             throw new IllegalStateException("not recording");
         }
         mRecording = false;
+    }
+
+    /** Notes that the recording punches a hole ({@link Op#PUNCH_HOLE}). */
+    public void markHoles() {
+        mHoles = true;
+    }
+
+    /** Whether the recording punches holes. */
+    boolean hasHoles() {
+        return mHoles;
     }
 
     /** Recorded bytes. */

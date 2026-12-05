@@ -44,6 +44,10 @@
 //! color filter through an image filter tree (`RenderEffect`). `LAYER`, the last op of a node's
 //! prologue, draws the node through a compositing layer kept between frames ([`layers`]).
 //!
+//! `PUNCH_HOLE` erases a round rect (a SurfaceView's, hwui `SkiaCanvas::punchHole`); `HOLES`,
+//! first in a node's prologue, says the node's list punches holes, which a compositing layer
+//! around it punches into what it is drawn onto first ([`layers`]).
+//!
 //! Modules: `reader` (the record format), `paint` (paint, shader, filter and effect records),
 //! `nodes` (render nodes, reorder sections and shadows), `layers` (kept layers); the op
 //! dispatch is here.
@@ -63,7 +67,7 @@ use skia_safe::canvas::{PointMode, SaveLayerRec, SrcRectConstraint, lattice::Lat
 use skia_safe::vertices::{Builder as VerticesBuilder, BuilderFlags, VertexMode};
 use skia_safe::{
     BlendMode, BlurStyle, Canvas, ClipOp, Color, Color4f, ColorType, FilterMode, Font, Image,
-    ImageFilter, M44, Matrix, Paint, PaintStyle, Path, Point, Point3, RRect, Rect, TileMode,
+    ImageFilter, M44, Matrix, OwnedCanvas, Paint, PaintStyle, Point, Point3, RRect, Rect, TileMode,
     image_filters,
 };
 
@@ -125,6 +129,7 @@ mod op {
     pub const PROJECTION: u8 = 39;
     pub const CLIP_RRECT: u8 = 40;
     pub const PUNCH_HOLE: u8 = 41;
+    pub const HOLES: u8 = 42;
 }
 
 /// What a frame is replayed for.
@@ -231,8 +236,11 @@ struct Replayer {
     software: bool,
     /// Layers drawn in place, not kept (`Target::Dump`).
     dumping: bool,
-    /// The holes punched while a layer's content replays ([`layers`]).
-    holes: layers::Holes,
+    /// A layer's holes pre-pass ([`layers`]): draws go to `void`, every other op to the
+    /// canvas, so only the holes are drawn there.
+    punching: bool,
+    /// A canvas with no pixels, made once.
+    void: Option<OwnedCanvas<'static>>,
     /// The frame's backward projections.
     projection: Projection,
     /// Off-screen nodes culled in a row.
@@ -261,7 +269,8 @@ impl Default for Replayer {
             alphas: Vec::new(),
             software: false,
             dumping: false,
-            holes: layers::Holes::default(),
+            punching: false,
+            void: None,
             projection: Projection::default(),
             cull: Cull::default(),
         }
@@ -317,7 +326,7 @@ pub(crate) fn replay_frame(
         r.alphas.clear();
         r.software = target == Target::Bitmap;
         r.dumping = target == Target::Dump;
-        r.holes.reset();
+        r.punching = false;
         r.projection.prepare(frame);
         r.cull.reset();
         if !r.dumping {
@@ -436,6 +445,29 @@ impl Replayer {
         base: usize,
         initial: &M44,
     ) -> R<()> {
+        if self.punching && rd.buf.get(rd.pos).is_some_and(|&code| draws(code)) {
+            // hwui's `TransformCanvas` forwards matrices, clips and layers and drops draws.
+            let void = match self.void.take() {
+                Some(void) => void,
+                None => Canvas::new((1, 1), None).ok_or(Bad)?,
+            };
+            let result = self.op_on(rd, frame, list, &void, base, initial);
+            self.void = Some(void);
+            return result;
+        }
+        self.op_on(rd, frame, list, canvas, base, initial)
+    }
+
+    /// [`Self::op`] on `canvas`, whatever it draws.
+    fn op_on(
+        &mut self,
+        rd: &mut Reader,
+        frame: &[List],
+        list: &List,
+        canvas: &Canvas,
+        base: usize,
+        initial: &M44,
+    ) -> R<()> {
         let images = list.images;
         let header = rd.i()? as u32;
         let code = header as u8;
@@ -533,11 +565,17 @@ impl Replayer {
                 );
             }
             op::PUNCH_HOLE => {
+                // hwui `SkiaCanvas::punchHole`, and its `TransformCanvas` in a layer's holes
+                // pre-pass.
                 let r = rd.rect()?;
                 let (rx, ry, alpha) = (rd.f()?, rd.f()?, rd.f()?);
-                let hole = Path::rrect(RRect::new_rect_xy(r, rx, ry), None);
-                self.punch_hole(canvas, &hole, alpha);
+                let mut paint = Paint::default();
+                paint
+                    .set_alpha_f((alpha * self.alpha).clamp(0.0, 1.0))
+                    .set_blend_mode(BlendMode::DstOut);
+                canvas.draw_rrect(RRect::new_rect_xy(r, rx, ry), &paint);
             }
+            op::HOLES if self.in_prologue => {}
             op::CLIP_SHADER => {
                 let op = clip_op(rd)?;
                 // A shader Droiduin can't draw (a recycled bitmap's) leaves the clip as is.
@@ -954,6 +992,15 @@ fn read_layer_paint(rd: &mut Reader) -> R<Paint> {
     paint.set_color_filter(read_color_filter(rd)?);
     paint.set_image_filter(read_effect(rd, 0)?);
     Ok(paint)
+}
+
+/// Whether op `code` draws pixels (not a canvas state change, a node or a hole).
+fn draws(code: u8) -> bool {
+    matches!(
+        code,
+        op::DRAW_COLOR
+            ..=op::DRAW_IMAGE_LATTICE | op::DRAW_SHADOW | op::DRAW_VERTICES | op::DRAW_GLYPHS
+    ) && code != op::PAINT
 }
 
 /// Entry `i` of the object table; `Ok(None)` for a recycled bitmap.
