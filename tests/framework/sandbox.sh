@@ -72,12 +72,18 @@
 # - sandboxed (storage Allow and app-only): nothing is writable but the app's own dirs, its
 #   storage, its /tmp and /dev/shm, the basic and GPU devices and its per-run sockets (a walk
 #   of every path from inside): not /, /dev, /data, the host's dirs or the empty mounts that
-#   hide them; with an output path the command line names in a folder that holds the prefix,
-#   that file is written and nothing else of the folder, and the prefix stays hidden;
+#   hide them (the one that lists the cpufreq policies too); with an output path the command
+#   line names in a folder that holds the prefix, that file is written and nothing else of
+#   the folder, and the prefix stays hidden;
 # - sandboxed (both storages): nothing is readable of /etc, /var, /opt and /sys but what apps
 #   use (no machine or user ids, package database, logs, services, firmware or hardware
 #   serials; a walk of every path from inside against an allowlist), and the view's cgroup
-#   is the app's own;
+#   is the app's own; of /proc, what names the machine (the kernel's command line and
+#   modules, disks, devices, sound cards, the GPUs' UUIDs and the monitors' EDIDs NVIDIA's
+#   driver lists) reads empty, and the boot id is a stand-in, not the host's, that can't be
+#   written; /data, /data/data, /data/user(/0), /data/app, /data/local and /data/local/tmp
+#   can't be listed (as Android's modes keep an app from it), while the app's own data dir
+#   works by both its paths and another app's can't be opened;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -418,7 +424,8 @@ target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
     --extra "prefix=$root" > "$t/run-output.log" 2>&1 ||
     { echo "FAIL: output run exited nonzero:" >&2; cat "$t/run-output.log" >&2; fail=1; }
 rmdir "$root/data/app/com.example.ghost"
-check "output path beside the prefix" "D/Sandbox: output write=ok other=E2 access=E2 apps=1" \
+check "output path beside the prefix" \
+    "D/Sandbox: output write=ok other=E2 access=E2 apps=E13 ghost=E2" \
     "$(grep '^D/Sandbox: output ' "$t/run-output.log" || true)"
 [ "$(cat "$out" 2>&1)" = out ] || { echo "FAIL: the output path was not written" >&2; fail=1; }
 found=$(sed -n 's/^D\/Sandbox: writable \(\/.*\)/\1/p' "$t/run-output.log" |
@@ -469,14 +476,35 @@ $rt(/.*)?"
 d=$(dirname "$rt")
 while [ "${#d}" -gt 1 ]; do readable="$readable
 $d"; d=$(dirname "$d"); done
+# The machine's /proc files and dirs the view covers (exposed.rs's PROC), those this host has:
+# from inside, each reads empty.
+proc_paths=$(for p in /proc/cmdline /proc/bootconfig /proc/partitions /proc/diskstats \
+    /proc/swaps /proc/scsi /proc/fs /proc/bus /proc/asound /proc/interrupts /proc/irq \
+    /proc/ioports /proc/acpi /proc/modules /proc/driver/nvidia/gpus/*/information \
+    /proc/driver/nvidia-uvm/gpus /proc/driver/nvidia-modeset/dpys; do
+    [ -e "$p" ] && echo "$p"; done | paste -sd, -)
+host_boot=$(cat /proc/sys/kernel/random/boot_id)
 for answer in allow private; do
     printf '[app."%s"]\nstorage = "%s"\n' "$pkg" $answer > "$root/data/system/permissions.toml"
     target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$apk" \
-        --component .MainActivity --extra readable=1 > "$t/run-readable-$answer.log" 2>&1 ||
+        --component .MainActivity --extra readable=1 --extra "proc=$proc_paths" \
+        > "$t/run-readable-$answer.log" 2>&1 ||
         { echo "FAIL: readable run ($answer) exited nonzero:" >&2
             cat "$t/run-readable-$answer.log" >&2; fail=1; }
     grep -qx 'D/Sandbox: readable done' "$t/run-readable-$answer.log" ||
         { echo "FAIL: readable probe ($answer) did not finish" >&2; fail=1; }
+    check "$answer: the machine's /proc" \
+        "$(echo "$proc_paths" | tr , '\n' | sed 's|^|D/Sandbox: proc |; s|$|=0|')" \
+        "$(grep '^D/Sandbox: proc /' "$t/run-readable-$answer.log" || true)"
+    boot=$(sed -n 's/^D\/Sandbox: proc boot_id=//p' "$t/run-readable-$answer.log")
+    case $boot in
+    "$host_boot "*) echo "FAIL: $answer: the app reads the host's boot id" >&2; fail=1 ;;
+    *-*-*-*-*" write=E30") ;;
+    *) echo "FAIL: $answer: the boot id is no stand-in, or writable: $boot" >&2; fail=1 ;;
+    esac
+    check "$answer: /data dirs" "D/Sandbox: datadirs /data=E13 /data/data=E13 /data/user=E13 \
+/data/user/0=E13 /data/app=E13 /data/local=E13 /data/local/tmp=E13 own=ok own=ok other=E2" \
+        "$(grep '^D/Sandbox: datadirs ' "$t/run-readable-$answer.log" || true)"
     grep -qx 'D/Sandbox: readable cgroup 0::/' "$t/run-readable-$answer.log" ||
         { echo "FAIL: $answer: the app's cgroup names the host's:" >&2
             grep 'readable cgroup' "$t/run-readable-$answer.log" >&2; fail=1; }

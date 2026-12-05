@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{HOST_SOCKET_ENV, PROXIED, Setup, mounts, net, request_fd, syscalls};
+use super::{HOST_SOCKET_ENV, PROXIED, Setup, exposed, mounts, net, request_fd, syscalls};
 use crate::supervisor::{self, Isolation, Role};
 
 /// PID 1 of the app's namespace: see the module docs; `internet`: the app holds the
@@ -29,7 +29,9 @@ pub(super) fn run_init(
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
         libc::prctl(libc::PR_SET_DUMPABLE, 0);
     }
-    let entered = mounts::proc(root).and_then(|()| match net {
+    // One for all the app's processes, its isolated ones too.
+    let boot_id = exposed::boot_id().unwrap_or_default();
+    let entered = proc(root, &boot_id).and_then(|()| match net {
         Some(channel) => net::init(root, channel),
         None => Ok(()),
     });
@@ -44,7 +46,7 @@ pub(super) fn run_init(
         Isolation::Namespaces,
         setup.listener,
         |uid| match uid {
-            Some(uid) => enter_isolated(root, uid, isolated, sealed),
+            Some(uid) => enter_isolated(root, uid, isolated, sealed, &boot_id),
             None => enter_app(root, internet, sealed),
         },
     )
@@ -74,12 +76,13 @@ fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf]) -> io::Result<()> 
     syscalls::install()
 }
 
-/// An isolated process (isolated uid `uid`): see the module docs.
+/// An isolated process (isolated uid `uid`, the run's boot id `boot_id`): see the module docs.
 fn enter_isolated(
     root: &Path,
     uid: u32,
     view: &mounts::IsolatedView,
     sealed: &[PathBuf],
+    boot_id: &str,
 ) -> io::Result<()> {
     // Before the host socket is out of sight.
     let binder = request_fd(&["binder", &uid.to_string()])?;
@@ -98,7 +101,7 @@ fn enter_isolated(
     mounts::seal(sealed)?;
     mounts::isolate(root, view)?;
     // Its own PID namespace's: the app's processes are not in it.
-    mounts::proc(root)?;
+    proc(root, boot_id)?;
     mounts::pivot(root)?;
     // SAFETY: prctl(2) with integer arguments.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) };
@@ -112,6 +115,13 @@ fn enter_isolated(
     close_dir_fds();
     drop_capabilities()?;
     syscalls::install()
+}
+
+/// Mounts a fresh `/proc` in the view at `root`, with what names the machine covered and the
+/// run's boot id `boot_id` (`exposed::finish_proc`).
+fn proc(root: &Path, boot_id: &str) -> io::Result<()> {
+    mounts::proc(root)?;
+    exposed::finish_proc(root, boot_id)
 }
 
 /// Drops every capability the process holds in its user namespace (all of them, as the

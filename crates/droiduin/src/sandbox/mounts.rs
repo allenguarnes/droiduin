@@ -8,8 +8,9 @@
 //!   [`View::hide`] (the home, `/mnt`, `/media`, the runtime dir, the prefix, ...), `/etc`,
 //!   `/var`, `/opt` and `/sys` reduced to what apps use (`super::exposed`), a private
 //!   `/tmp`, a `/dev` with only the basic and GPU nodes, a fresh `/proc` (mounted from
-//!   inside the app's PID namespace), and [`View::ro`]/[`View::rw`] bound back at their own
-//!   paths; the prefix's `data/app` is a shared tmpfs holding the
+//!   inside the app's PID namespace, what names the machine covered: `super::exposed`),
+//!   and [`View::ro`]/[`View::rw`] bound back at their own paths; the prefix's `data/app`
+//!   is a shared tmpfs holding the
 //!   app's own app dir and, read-only, those of the packages it sees ([`View::packages`],
 //!   [`bind_package`]), so packages it installs later can be bound in from outside; the
 //!   prefix's `data/system` shows the app's own view of it ([`View::system`]);
@@ -21,9 +22,10 @@
 //!   other apps' data stays hidden), with Android's `/data/user/0` link to `/data/data`, an
 //!   empty `/data/media` a sandboxed app can't enter (Android's belongs to `media_rw`: since
 //!   Android 11 an app reaches shared storage only through `/storage`),
-//!   and an empty, read-only `/data/local/tmp` of the app's own (Android's is the shell's,
-//!   which apps can't write but find: libc++'s `temp_directory_path` names it when `TMPDIR`
-//!   is unset);
+//!   and an empty, read-only `/data/local/tmp` of the app's own it can't list (Android's is
+//!   the shell's, which apps can't write but find: libc++'s `temp_directory_path` names it
+//!   when `TMPDIR` is unset); sandboxed, `/data` and the dirs in it that list the installed
+//!   apps can be passed through but not listed ([`View::unlisted`]), as on Android;
 //! - a read-only `/system` of the view's own: the prefix's `system/framework` (writable with
 //!   Full access), links to the host's shell and the few tools apps start by path
 //!   ([`SYSTEM_BIN`]), and what [`View::elsewhere`] puts there (the bundled fonts and their
@@ -92,9 +94,10 @@ pub(super) struct View {
     /// after the Android roots: the VM's JDK and framework at Android's paths, the desktop's
     /// settings under a neutral home, the app's `/etc/passwd`.
     pub elsewhere: Vec<(PathBuf, PathBuf)>,
-    /// Hidden directories made traversable only (mode 0111) and read-only once everything
-    /// under them is bound: their entries (`/home`'s: the users' names) can't be listed, as
-    /// an Android app can't list `/data`.
+    /// Directories made traversable only (mode 0111), and read-only where each is a mount,
+    /// once everything under them is bound: their entries (`/home`'s: the users' names;
+    /// `/data/data`'s: the installed apps) can't be listed, as an Android app can't list
+    /// `/data`.
     pub unlisted: Vec<PathBuf>,
 }
 
@@ -226,7 +229,7 @@ pub(super) fn tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
 }
 
 /// Covers `dst` (created when missing) with an empty, read-only tmpfs of `mode`.
-fn sealed_tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
+pub(super) fn sealed_tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     mount(
         Some(Path::new("tmpfs")),
@@ -333,8 +336,8 @@ const ANDROID: [&str; 4] = ["data", "sdcard", "storage", "system"];
 /// Sandboxed, the hidden dirs, the paths bound back, what the covered system dirs show
 /// (`super::exposed`) and the prefix's own mounts are applied by depth ([`steps`]). Returns
 /// the view's own tmpfs mounts that each app process makes read-only ([`seal`]): the root,
-/// `/dev`, the hidden dirs (the covered ones too), the GPUs' covered connectors, `/data` and
-/// the prefix's `data/app`, so an
+/// `/dev`, the hidden dirs (the covered ones too), the GPUs' covered connectors, the cpufreq
+/// policies' dir ([`cpufreq_clusters`]), `/data` and the prefix's `data/app`, so an
 /// app writes nothing outside what the view binds back writable but its own `/tmp` and
 /// `/dev/shm`, as an Android app has no writable `/`, `/dev`, `/data` or host dirs. They stay
 /// writable in this namespace, where `run` binds packages installed later into `data/app`
@@ -422,7 +425,10 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
             sealed.push(own(made)?);
         }
     }
-    cpufreq_clusters(root);
+    let cpufreq = cpufreq_clusters(root);
+    if view.sandboxed {
+        sealed.extend(cpufreq.map(own).transpose()?);
+    }
     for dir in &view.packages {
         bind_package(root, dir)?;
     }
@@ -460,7 +466,8 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
     sealed_tmpfs(&root.join("data/media"), c"mode=0000")?;
     // A sandboxed view's prefix is a tmpfs without it.
     super::paths::user_link(&root.join("data"))?;
-    sealed_tmpfs(&root.join("data/local/tmp"), c"mode=0771")?;
+    // Mode 0111: Android's (0771, of `shell`) an app passes through but can't list.
+    sealed_tmpfs(&root.join("data/local/tmp"), c"mode=0111")?;
     if view.sandboxed {
         // `/data` binds the hidden prefix's `data`, with its `data/app` under it.
         sealed.extend([own(root.join("data"))?, own(root.join("data/app"))?]);
@@ -475,19 +482,31 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
     system_bin(&root.join("system/bin"))?;
     // Read-only as Android's; the framework bound in keeps its own flags.
     remount_ro(&root.join("system"))?;
-    for dir in &view.unlisted {
-        let dst = at(root, dir);
-        if dst.is_dir() {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&dst, fs::Permissions::from_mode(0o111))?;
-            let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
-            mount(
-                None,
-                &dst,
-                None,
-                flags | libc::MS_NOSUID | libc::MS_NODEV,
-                None,
-            )?;
+    let unlisted: Vec<PathBuf> = (view.unlisted.iter())
+        .map(|dir| at(root, dir))
+        .filter(|dst| dst.symlink_metadata().is_ok_and(|m| m.is_dir()))
+        .collect();
+    // All first: a mount made read-only next holds some (`/data/data` in `/data`).
+    for dst in &unlisted {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(dst, fs::Permissions::from_mode(0o111))?;
+    }
+    for dst in &unlisted {
+        // A dir in a mount (`/data/data`) is sealed with it.
+        if !mount_of(dst)?.1 {
+            continue;
+        }
+        let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
+        match mount(
+            None,
+            dst,
+            None,
+            flags | libc::MS_NOSUID | libc::MS_NODEV,
+            None,
+        ) {
+            // Not a mount after all (a kernel without `STATX_ATTR_MOUNT_ROOT`).
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
+            r => r?,
         }
     }
     // Each is still the mount made for it: covered, `seal` would make what covers it
@@ -635,14 +654,17 @@ const CPUFREQ: &str = "sys/devices/system/cpu/cpufreq";
 /// [`CPUFREQ`] in the view at `root`, the first of each. A phone's kernel has one policy per
 /// cluster (a few); a desktop's has one per CPU, and native code sized for a phone's overruns
 /// its arrays on many (TikTok's `libzoin.so` keeps 16 on its stack, then aborts on 24).
-/// Failing, the app still starts, with a warning.
-fn cpufreq_clusters(root: &Path) {
-    if let Err(e) = cluster_policies(root) {
+/// Failing, the app still starts, with a warning. Returns the tmpfs mounted there, if any
+/// (also when a step after it failed), which a sandboxed app's processes seal ([`seal`]).
+fn cpufreq_clusters(root: &Path) -> Option<PathBuf> {
+    let mut made = None;
+    if let Err(e) = cluster_policies(root, &mut made) {
         eprintln!("W/droiduin: native code sees one cpufreq policy per CPU: {e}");
     }
+    made
 }
 
-fn cluster_policies(root: &Path) -> io::Result<()> {
+fn cluster_policies(root: &Path, made: &mut Option<PathBuf>) -> io::Result<()> {
     let host = Path::new("/").join(CPUFREQ);
     let Ok(entries) = fs::read_dir(&host) else {
         return Ok(());
@@ -665,6 +687,7 @@ fn cluster_policies(root: &Path) -> io::Result<()> {
         return Ok(());
     }
     tmpfs(&dst, c"mode=0755")?;
+    *made = Some(dst.clone());
     let mut clusters = Vec::new();
     for (_, policy) in policies {
         let max = fs::read_to_string(policy.join("cpuinfo_max_freq")).unwrap_or_default();
