@@ -178,7 +178,27 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
      */
     public static void enableSlowWholeDocumentDraw() {
     }
+    /**
+     * As Android's WebView: with JavaScript off the script does not run (Blink's
+     * {@code V8ScriptRunner::CompileAndRunScript} skips it while scripts are disabled) and the
+     * callback gets the JSON {@code "null"}; the call still brings up the page's browser.
+     */
     public void evaluateJavascript(String p0, android.webkit.ValueCallback<java.lang.String> p1) {
+        if (!mSettings.getJavaScriptEnabled()) {
+            ensureCreated();
+            if (p1 != null) {
+                WebViewHost.post(() -> p1.onReceiveValue("null"));
+            }
+            return;
+        }
+        evaluate(p0, p1);
+    }
+
+    /**
+     * Runs {@code script} in the page whatever the JavaScript setting (the view's own queries,
+     * which Chromium answers natively on Android); the callback gets its result as JSON.
+     */
+    private void evaluate(String p0, android.webkit.ValueCallback<java.lang.String> p1) {
         if (!ensureCreated()) {
             if (p1 != null) {
                 // Chromium's answer for no result: the JSON "null", never a Java null.
@@ -979,7 +999,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             return;
         }
         mContentHeightAsked = android.os.SystemClock.uptimeMillis();
-        evaluateJavascript(CONTENT_HEIGHT_SCRIPT, value -> {
+        evaluate(CONTENT_HEIGHT_SCRIPT, value -> {
             int height;
             try {
                 height = (int) Double.parseDouble(value);
@@ -1348,7 +1368,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 + "!/^(button|submit|reset|checkbox|radio|image|file|hidden|range|color)$/i.test(e.type)));"
                 + "return [edit?1:0,a?a.href:null,a?a.textContent:null,img?img.src:null];})("
                 + (x / mDensity) + "," + (y / mDensity) + ")";
-        evaluateJavascript(script, value -> {
+        evaluate(script, value -> {
             try {
                 org.json.JSONArray hit = new org.json.JSONArray(value);
                 boolean edit = hit.optInt(0) != 0;
