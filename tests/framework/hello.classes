@@ -266,6 +266,8 @@ android.text.TextWatcher
 android.transition.Transition
 android.util.AndroidException
 android.util.AndroidRuntimeException
+android.util.ArrayMap
+android.util.ArrayMap$1
 android.util.AttributeSet
 android.util.ContainerHelpers
 android.util.DisplayMetrics
@@ -273,6 +275,7 @@ android.util.EmptyArray
 android.util.FloatProperty
 android.util.IntProperty
 android.util.Log
+android.util.MapCollections
 android.util.MathUtils
 android.util.NoSuchPropertyException
 android.util.PathParser
@@ -486,6 +489,7 @@ com.android.internal.widget.ScrollingTabContainerView
 com.android.internal.widget.ScrollingTabContainerView$TabView
 com.android.internal.widget.ToolbarWidgetWrapper
 com.android.internal.widget.ToolbarWidgetWrapper$1
+com.android.okhttp.internal.tls.OkHostnameVerifier
 com.android.org.conscrypt.OpenSSLProvider
 com.android.org.conscrypt.OpenSSLProvider$1
 com.android.org.conscrypt.OpenSSLProvider$Spi
@@ -513,9 +517,9 @@ droiduin.a11y.AtSpi
 droiduin.a11y.AtSpi$1
 droiduin.app.ActivityTask
 droiduin.app.ActivityTask$1
-droiduin.app.ActivityTask$14
 droiduin.app.ActivityTask$15
-droiduin.app.ActivityTask$15$1
+droiduin.app.ActivityTask$16
+droiduin.app.ActivityTask$16$1
 droiduin.app.ActivityTask$2
 droiduin.app.ActivityTask$3
 droiduin.app.ActivityTask$4
