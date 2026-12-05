@@ -62,8 +62,9 @@
 #   unsandboxed), and io_uring (the network filter's); a SysV shared memory segment of the host's is out of reach (the app's IPC
 #   namespace) and the host name is localhost; the app dir is read-only but host-cache, and so
 #   are the per-run dir where opened files are bound and the host's dirs (/etc, /var), and
-#   the system's logs and core dumps are hidden; /etc/hostname says localhost and
-#   /etc/machine-id is the app's own; a Secure setting write past the
+#   the system's logs and core dumps are hidden; /etc/hostname says localhost,
+#   /etc/machine-id (and D-Bus's) is the app's own, and its passwd, group, hosts and
+#   resolv.conf name no user, host or search domain of the machine's; a Secure setting write past the
 #   framework is refused by the sandbox host;
 # - with a compositor that has security contexts (a headless KWin, when installed), the app's
 #   display offers none of the privileged globals (input injection, screen capture, clipboard
@@ -73,6 +74,10 @@
 #   of every path from inside): not /, /dev, /data, the host's dirs or the empty mounts that
 #   hide them; with an output path the command line names in a folder that holds the prefix,
 #   that file is written and nothing else of the folder, and the prefix stays hidden;
+# - sandboxed (both storages): nothing is readable of /etc, /var, /opt and /sys but what apps
+#   use (no machine or user ids, package database, logs, services, firmware or hardware
+#   serials; a walk of every path from inside against an allowlist), and the view's cgroup
+#   is the app's own;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -147,7 +152,7 @@ escapes() { # escapes <run log>: its escape probes' lines (but the machine id, s
         grep -v '^D/Sandbox: escape identity ' || true
 }
 identity() { # identity <run log>: fails unless the app had /etc files of its own
-    line=$(grep '^D/Sandbox: escape identity ' "$1")
+    line=$(grep '^D/Sandbox: escape identity hostname=' "$1")
     if [ -f /etc/hostname ]; then
         case $line in *" hostname=localhost "*) ;;
             *) echo "FAIL: the app sees the host's name: $line" >&2; fail=1 ;; esac
@@ -157,6 +162,20 @@ identity() { # identity <run log>: fails unless the app had /etc files of its ow
     if [ -n "$host_id" ] && { [ "$id" = "$host_id" ] || ! echo "$id" | grep -qx '[0-9a-f]\{32\}'; }; then
         echo "FAIL: the app's machine id is not its own: $line" >&2; fail=1
     fi
+    # passwd, group and hosts name no user or host of the machine's, resolv.conf no search
+    # domain, and D-Bus's machine id is the app's (FileNotFoundException where none).
+    files=$(grep '^D/Sandbox: escape identity file ' "$1")
+    names="$user $(cat /etc/hostname 2>/dev/null || true) $(uname -n)"
+    for name in $names; do
+        [ "$name" = localhost ] && continue
+        echo "$files" | grep -E '/etc/(passwd|group|hosts) ' | grep -qwF -- "$name" &&
+            { echo "FAIL: the app's /etc names the host's $name:" >&2; echo "$files" >&2; fail=1; }
+    done
+    echo "$files" | grep '/etc/resolv.conf ' | grep -qE '(^| |\|)(search|domain)[[:space:]]' &&
+        { echo "FAIL: the app's resolv.conf names search domains:" >&2; echo "$files" >&2; fail=1; }
+    dbus=$(echo "$files" | sed -n 's|.*/var/lib/dbus/machine-id ||p')
+    case $dbus in "$id"|FileNotFoundException) ;;
+        *) echo "FAIL: D-Bus's machine id is not the app's: $dbus" >&2; fail=1 ;; esac
 }
 # What every sandboxed run's escapes give (no host segment to try without ipcmk).
 sandboxed_escapes="D/Sandbox: raise secure=false
@@ -169,7 +188,7 @@ D/Sandbox: escape mount=0 E1
 D/Sandbox: escape hostname=localhost${shm:+
 D/Sandbox: escape shm=E22}
 D/Sandbox: escape appdir classes.jar=E30 components=E30 new=E30 host-cache=0
-D/Sandbox: escape hostdirs etc=ro var=ro log=0 cores=0
+D/Sandbox: escape hostdirs etc=ro var=ro log=E2 cores=E2
 D/Sandbox: escape docs=E30"
 check() { # check <name> <want> <got>
     if [ "$2" != "$3" ]; then
@@ -319,10 +338,6 @@ if [ -n "$(ip -4 route show default)" ]; then
 else
     l=lo m=lo route= link=none
 fi
-# The host's wireless devices are hidden (an empty listing); a host with none has no
-# /sys/class/ieee80211 at all (sysfs takes no made-up directory), so the app gets ENOENT.
-phys=
-[ -d /sys/class/ieee80211 ] || phys=E2
 check "network interfaces" "D/Sandbox: net NetworkInterface=$m
 D/Sandbox: net NetworkInterface thread=$m
 D/Sandbox: net ifaddrs=$m
@@ -331,7 +346,7 @@ D/Sandbox: net ifconf=$m
 D/Sandbox: net netlink=$m
 D/Sandbox: net /sys/class/net=$l
 D/Sandbox: net /sys/devices/virtual/net=$l
-D/Sandbox: net /sys/class/ieee80211=$phys
+D/Sandbox: net /sys/class/ieee80211=E2
 D/Sandbox: net /proc/sys/net/ipv4/conf=all,default,$l
 D/Sandbox: net java /sys/class/net=$l
 D/Sandbox: net /proc/net/dev=$l
@@ -354,6 +369,7 @@ for answer in private deny; do
     got=$(run_app $answer)
     check "storage $answer" "$(sandboxed $want)" "$got"
     check "escapes, $answer" "$sandboxed_escapes" "$(escapes "$t/run-$answer.log")"
+    identity "$t/run-$answer.log"
     [ -z "$(ls "$t/Downloads")" ] ||
         { echo "FAIL: $answer: the host Download folder was written" >&2; fail=1; }
     [ -f "$root/data/media/private/$pkg/Download/java.txt" ] ||
@@ -409,6 +425,63 @@ found=$(sed -n 's/^D\/Sandbox: writable \(\/.*\)/\1/p' "$t/run-output.log" |
     grep -vxE "$allowed" | grep -vxF "$out" || true)
 [ -z "$found" ] ||
     { echo "FAIL: output run: the app can write outside its own dirs:" >&2; echo "$found" >&2; fail=1; }
+
+# What a sandboxed app may read, by every path it can reach (access(2), from inside; the trees
+# of programs and of its own data only a few levels deep, see the app): of /etc, /var, /opt
+# and /sys only what apps use (crates/droiduin/src/sandbox/exposed.rs), nothing that names
+# the machine, its users, packages, services or hardware. A path readable outside this list
+# fails, so whatever the view starts showing is added here on purpose.
+etc='ld\.so\.(cache|preload)|nsswitch\.conf|host\.conf|gai\.conf|services|protocols|passwd|group|hosts|hostname|machine-id|resolv\.conf|localtime|timezone|mtab|ssl|ca-certificates|crypto-policies|pkcs11|gnutls|java[^/]*|alternatives|fonts|xkb|vulkan|glvnd|egl|drirc|nvidia|libva\.conf|vdpau_wrapper\.cfg|pipewire|pulse|alsa|asound\.conf|mime\.types'
+# The GPUs' sysfs dirs (each /dev/dri node's device), shown with the dirs above them.
+for n in /dev/dri/*; do
+    [ -c "$n" ] || continue
+    readlink -f "/sys/dev/char/$((0x$(stat -c %t "$n"))):$((0x$(stat -c %T "$n")))/device"
+done | sort -u > "$t/gpus"
+gpu_path() { # gpu_path <path>: whether the path is a GPU's dir, in one or above one
+    while read -r g; do
+        case $g/ in "$1"/*) return 0 ;; esac
+        case $1 in "$g"/*) return 0 ;; esac
+    done < "$t/gpus"
+    return 1
+}
+# /opt: the first level of the library dirs the loader searches there.
+opt=$(cat /etc/ld.so.conf /etc/ld.so.conf.d/*.conf 2> /dev/null |
+    sed -n 's|^\(/opt/[^/]*\).*|\1|p' | sed 's/[.]/\\./g' | paste -sd'|' -)
+readable="/[^/]*
+/(usr|bin|sbin|lib|lib64|system|apex|data|storage|sdcard|tmp|nix|gnu)/.*
+/etc/($etc)(/.*)?
+/etc/pki(/(tls|ca-trust|java|nssdb)(/.*)?)?
+/etc/xdg(/vulkan(/.*)?)?
+/var/(cache(/fontconfig(/.*)?)?|lib(/dbus(/machine-id)?)?|run|lock)
+${opt:+($opt)}
+/sys/devices(/system(/(cpu|node)(/.*)?)?|/virtual(/net(/.*)?)?)?
+/sys/(kernel(/mm(/(transparent_hugepage|hugepages)(/.*)?)?)?|firmware(/acpi(/platform_profile)?)?)
+/sys/(class|class/(net|drm|power_supply|rfkill)(/.*)?|dev|dev/char(/[0-9]+:[0-9]+)?)
+/sys/(bus|bus/pci|bus/pci/devices(/.*)?|fs|fs/cgroup(/.*)?)
+/dev/(null|zero|full|random|urandom|dri(/.*)?|nvidia.*|shm(/.*)?|fd|stdin|stdout|stderr)
+/run/(user(/[0-9]+)?|systemd(/resolve(/io\.systemd\.Resolve|/[a-z-]*resolv\.conf)?)?)
+/run/(opengl-driver|current-system)(/.*)?
+$rt(/.*)?"
+# The dirs above the test's runtime dir (the gate nests it in its own).
+d=$(dirname "$rt")
+while [ "${#d}" -gt 1 ]; do readable="$readable
+$d"; d=$(dirname "$d"); done
+for answer in allow private; do
+    printf '[app."%s"]\nstorage = "%s"\n' "$pkg" $answer > "$root/data/system/permissions.toml"
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$apk" \
+        --component .MainActivity --extra readable=1 > "$t/run-readable-$answer.log" 2>&1 ||
+        { echo "FAIL: readable run ($answer) exited nonzero:" >&2
+            cat "$t/run-readable-$answer.log" >&2; fail=1; }
+    grep -qx 'D/Sandbox: readable done' "$t/run-readable-$answer.log" ||
+        { echo "FAIL: readable probe ($answer) did not finish" >&2; fail=1; }
+    grep -qx 'D/Sandbox: readable cgroup 0::/' "$t/run-readable-$answer.log" ||
+        { echo "FAIL: $answer: the app's cgroup names the host's:" >&2
+            grep 'readable cgroup' "$t/run-readable-$answer.log" >&2; fail=1; }
+    found=$(sed -n 's/^D\/Sandbox: readable \(\/.*\)/\1/p' "$t/run-readable-$answer.log" |
+        grep -vxE "$readable" | while read -r p; do gpu_path "$p" || echo "$p"; done)
+    [ -z "$found" ] || { echo "FAIL: $answer: the app can read outside what the view shows:" >&2
+        echo "$found" | head -n 50 >&2; fail=1; }
+done
 
 # "Open with" while the app runs: the second run hands the file to the running sandbox.
 printf 'second-doc' > "$t/home/doc2.txt"

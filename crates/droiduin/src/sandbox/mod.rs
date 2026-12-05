@@ -33,8 +33,10 @@
 //!   binder it was bound with. Without a sandbox it is only a process of its own.
 //!
 //! The view shows the host's dirs read-only and hides the home, `/mnt`, `/media`, `/boot`,
-//! `/srv`, `/run` (but the resolver), `/tmp`, `/var/tmp`, the system's logs and core dumps
-//! ([`HIDDEN`]), the prefix (but this app's dirs) and most of `/dev` (no sound devices); an
+//! `/srv`, `/run` (but the resolver), `/tmp` ([`HIDDEN`]), the prefix (but this app's dirs)
+//! and most of `/dev` (no sound devices); of `/etc`, `/var`, `/opt` and `/sys` it shows only
+//! what apps use ([`exposed`]: no machine or user ids, package database, logs, services,
+//! firmware or hardware serials), with a cgroup namespace of the app's own; an
 //! app process writes only what is bound back writable (its data dir, storage and cache),
 //! its own `/tmp` and `/dev/shm`, device nodes and its sockets; its `/etc` files
 //! that name the machine or the user are its own ([`identity`]). Audio and cameras come only
@@ -81,6 +83,7 @@
 
 pub(crate) mod confine;
 mod enter;
+mod exposed;
 mod host;
 mod identity;
 mod mounts;
@@ -122,23 +125,17 @@ pub(crate) const OWN_DIRS: [&str; 2] = ["Android/data", "Android/obb"];
 pub(crate) const APP_CACHE: &str = "host-cache";
 
 /// Host directories a sandboxed view covers with an empty tmpfs, besides the home and the
-/// prefix: other users' homes, mounted disks, the runtime dirs and shared temporary files,
-/// and what the user's groups may read of the system's: its journal and logs (the `wheel`
-/// and `adm` groups), the core dumps of the user's crashed programs (readable by their
-/// owner) and mail; and what apps have no use for: the boot files and server data.
-const HIDDEN: [&str; 12] = [
+/// prefix: other users' homes, mounted disks, the runtime dirs, and what apps have no use
+/// for: the boot files and server data. (`/etc`, `/var`, `/opt` and `/sys` keep only what
+/// apps use: `exposed`.)
+const HIDDEN: [&str; 7] = [
     "/home",
     "/mnt",
     "/media",
     "/boot",
     "/srv",
     "/run/media",
-    "/var/tmp",
     "/run",
-    "/var/log",
-    "/var/lib/systemd/coredump",
-    "/var/spool/mail",
-    "/var/mail",
 ];
 
 /// Moves what `package` stored as its own shared-storage dirs ([`OWN_DIRS`]) in its
@@ -586,7 +583,8 @@ impl Sandbox {
         ro.extend(system::client::wayland_socket(
             &system::client::display_env(),
         ));
-        ro.extend(["udev", "opengl-driver", "current-system"].map(|d| Path::new("/run").join(d)));
+        // NixOS's graphics drivers and system profile, which its library paths name.
+        ro.extend(["opengl-driver", "current-system"].map(|d| Path::new("/run").join(d)));
         // systemd-resolved's resolver socket (nss-resolve), for apps that may use the
         // network; not its directory, whose resolv.conf files name the search domains.
         if self.internet(setup) {
@@ -651,9 +649,11 @@ impl Sandbox {
     }
 
     /// The host dirs a sandboxed view hides ([`mounts::View::hide`]): [`HIDDEN`] (all of
-    /// /home: its entries name the machine's users), the home and the prefix.
+    /// /home: its entries name the machine's users), the dirs it shows only part of
+    /// ([`exposed::COVERED`]), the home and the prefix.
     fn hidden(&self, home: &Path) -> Vec<PathBuf> {
         let mut hide: Vec<PathBuf> = HIDDEN.map(PathBuf::from).into();
+        hide.extend(exposed::COVERED.map(PathBuf::from));
         hide.push(home.canonicalize().unwrap_or(home.to_owned()));
         hide.push(self.prefix.clone());
         hide
@@ -822,7 +822,11 @@ impl Sandbox {
         let view = self.view(setup, true, packages, outputs.paths.clone());
         fs::create_dir_all(&view.root)?;
         mounts::unshare_user(
-            libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS,
+            libc::CLONE_NEWNS
+                | libc::CLONE_NEWPID
+                | libc::CLONE_NEWIPC
+                | libc::CLONE_NEWUTS
+                | libc::CLONE_NEWCGROUP,
         )?;
         // Android's host name, not the machine's.
         // SAFETY: sethostname(2) with a buffer of the given length.

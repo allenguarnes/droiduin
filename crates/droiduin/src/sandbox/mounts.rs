@@ -5,10 +5,11 @@
 //! The view's root holds recursive binds of the host's top-level directories and copies of
 //! its top-level symlinks, minus the Android roots, then:
 //! - sandboxed: the host's directories read-only (their mounts too), tmpfs over
-//!   [`View::hide`] (the home, `/mnt`, `/media`, the runtime dir, the prefix, the system's
-//!   logs and core dumps, ...), a private `/tmp`, a `/dev` with only the basic and GPU nodes, a fresh
-//!   `/proc` (mounted from inside the app's PID namespace), and [`View::ro`]/[`View::rw`]
-//!   bound back at their own paths; the prefix's `data/app` is a shared tmpfs holding the
+//!   [`View::hide`] (the home, `/mnt`, `/media`, the runtime dir, the prefix, ...), `/etc`,
+//!   `/var`, `/opt` and `/sys` reduced to what apps use (`super::exposed`), a private
+//!   `/tmp`, a `/dev` with only the basic and GPU nodes, a fresh `/proc` (mounted from
+//!   inside the app's PID namespace), and [`View::ro`]/[`View::rw`] bound back at their own
+//!   paths; the prefix's `data/app` is a shared tmpfs holding the
 //!   app's own app dir and, read-only, those of the packages it sees ([`View::packages`],
 //!   [`bind_package`]), so packages it installs later can be bound in from outside; the
 //!   prefix's `data/system` shows the app's own view of it ([`View::system`]);
@@ -252,7 +253,7 @@ pub(super) fn mountpoint(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// `path` inside the view's root.
-fn at(root: &Path, path: &Path) -> PathBuf {
+pub(super) fn at(root: &Path, path: &Path) -> PathBuf {
     root.join(path.strip_prefix("/").unwrap_or(path))
 }
 
@@ -329,9 +330,11 @@ const ANDROID: [&str; 4] = ["data", "sdcard", "storage", "system"];
 
 /// Builds `view` under `view.root` in the current mount namespace (see the module docs).
 ///
-/// Sandboxed, the hidden dirs, the paths bound back and the prefix's own mounts are applied by
-/// depth ([`steps`]). Returns the view's own tmpfs mounts that each app process makes read-only
-/// ([`seal`]): the root, `/dev`, the hidden dirs, `/data` and the prefix's `data/app`, so an
+/// Sandboxed, the hidden dirs, the paths bound back, what the covered system dirs show
+/// (`super::exposed`) and the prefix's own mounts are applied by depth ([`steps`]). Returns
+/// the view's own tmpfs mounts that each app process makes read-only ([`seal`]): the root,
+/// `/dev`, the hidden dirs (the covered ones too), the GPUs' covered connectors, `/data` and
+/// the prefix's `data/app`, so an
 /// app writes nothing outside what the view binds back writable but its own `/tmp` and
 /// `/dev/shm`, as an Android app has no writable `/`, `/dev`, `/data` or host dirs. They stay
 /// writable in this namespace, where `run` binds packages installed later into `data/app`
@@ -373,7 +376,6 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
         }
         // Top-level files (a swap file) are left out.
     }
-    cpufreq_clusters(root);
     let mut sealed = Vec::new();
     if view.sandboxed {
         tmpfs(&root.join("tmp"), c"mode=1777")?;
@@ -413,9 +415,14 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
                     fs::create_dir_all(&dst)?;
                     bind_ro(src, &dst)?;
                 }
+                Step::Expose(shown) => super::exposed::show(root, &shown)?,
             }
         }
+        for made in super::exposed::finish_sys(root)? {
+            sealed.push(own(made)?);
+        }
     }
+    cpufreq_clusters(root);
     for dir in &view.packages {
         bind_package(root, dir)?;
     }
@@ -509,6 +516,8 @@ enum Step<'a> {
     Apps(PathBuf),
     /// The prefix's `data/system`: the app's view of it ([`View::system`]).
     System(PathBuf, &'a Path),
+    /// What the view shows of a dir the reduction covers (`super::exposed`).
+    Expose(super::exposed::Shown),
 }
 
 /// `view`'s [`Step`]s in the one order that keeps each where it belongs: by depth, so a path
@@ -526,8 +535,23 @@ fn steps(view: &View) -> Vec<Step<'_>> {
     if let Some(system) = &view.system {
         steps.push(Step::System(view.prefix.join("data/system"), system));
     }
+    // Never under a hidden dir but the covered dir itself: it would uncover part of it.
+    let hidden: Vec<PathBuf> = (steps.iter())
+        .filter_map(|s| match s {
+            Step::Hide(p) if !super::exposed::COVERED.iter().any(|c| p == Path::new(c)) => {
+                Some(p.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    steps.extend(
+        (super::exposed::shown().into_iter())
+            .filter(|s| !hidden.iter().any(|h| s.path().starts_with(h)))
+            .map(Step::Expose),
+    );
     steps.sort_by_key(|step| match step {
         Step::Back(p, _) => (p.components().count(), 0),
+        Step::Expose(s) => (s.path().components().count(), 0),
         Step::Hide(p) | Step::Apps(p) | Step::System(p, _) => (p.components().count(), 1),
     });
     steps
@@ -612,7 +636,7 @@ const CPUFREQ: &str = "sys/devices/system/cpu/cpufreq";
 /// cluster (a few); a desktop's has one per CPU, and native code sized for a phone's overruns
 /// its arrays on many (TikTok's `libzoin.so` keeps 16 on its stack, then aborts on 24).
 /// Failing, the app still starts, with a warning.
-pub(super) fn cpufreq_clusters(root: &Path) {
+fn cpufreq_clusters(root: &Path) {
     if let Err(e) = cluster_policies(root) {
         eprintln!("W/droiduin: native code sees one cpufreq policy per CPU: {e}");
     }
