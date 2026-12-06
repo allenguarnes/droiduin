@@ -43,13 +43,24 @@
 //! mount namespace) keeps the app's native code from peeling a tmpfs off to reveal what is
 //! under it.
 //!
-//! Spec: mount_namespaces(7), user_namespaces(7), pivot_root(2).
+//! Leaving the mount table ([`leave_table`]): the kernel tells a process the mounts of its
+//! mount namespace that lie under its root (`/proc/<pid>/mountinfo`, `mounts`, `mountstats`,
+//! `listmount(2)`, `statmount(2)`), each bind with its source's path in its file system,
+//! which names the user's home and the prefix whatever the path it is bound at. So a
+//! sandboxed process keeps the view as its root but is a member of another mount namespace,
+//! which holds nothing under that root: its list is empty, for it and the programs it
+//! starts, read by any means. What Java and native code of the app read as their mounts is
+//! `crate::proc_view`'s list, kept from before. Such a process can create no user namespace
+//! (user_namespaces(7): `EPERM` when the root is not the mount namespace's), as an Android
+//! app can't.
+//!
+//! Spec: mount_namespaces(7), user_namespaces(7), pivot_root(2), setns(2), chroot(2).
 
 use std::{
     ffi::{CStr, CString},
     fs,
     io::{self, Error},
-    os::unix::ffi::OsStrExt,
+    os::{fd::AsRawFd as _, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
 };
 
@@ -894,4 +905,40 @@ pub(super) fn pivot(root: &Path) -> io::Result<()> {
 /// Seals the current mounts (see the module docs). Single-threaded callers only.
 pub(super) fn lock() -> io::Result<()> {
     unshare_user(libc::CLONE_NEWNS)
+}
+
+/// Moves the process out of the view's mount namespace while the view stays its root (see
+/// the module docs). Single-threaded callers that hold `CAP_SYS_ADMIN` and `CAP_SYS_CHROOT`
+/// over the current mount namespace only; the working directory is then `/`.
+///
+/// The process ends in the namespace it was in, emptied: a tmpfs it can't reach, holding
+/// the file of a new copy of the view (which keeps that copy alive, and receiving what is
+/// bound into the view later, for as long as a process is in the emptied one). The copy must
+/// be the younger of the two: a mount namespace takes only the files of namespaces made
+/// after it (mount_namespaces(7)).
+pub(super) fn leave_table() -> io::Result<()> {
+    let namespace = || fs::File::open("/proc/self/ns/mnt");
+    let emptied = namespace()?;
+    // SAFETY: unshare(2) of the mount namespace; single-threaded.
+    check(unsafe { libc::unshare(libc::CLONE_NEWNS) }, || {
+        "unshare".into()
+    })?;
+    let (view, root) = (namespace()?, fs::File::open("/")?);
+    // SAFETY: setns(2) with a descriptor of a mount namespace, open for the call.
+    check(
+        unsafe { libc::setns(emptied.as_raw_fd(), libc::CLONE_NEWNS) },
+        || "setns".into(),
+    )?;
+    let stage = Path::new("/tmp");
+    tmpfs(stage, c"mode=0700")?;
+    let held = stage.join("view");
+    fs::File::create(&held)?;
+    let file = PathBuf::from(format!("/proc/self/fd/{}", view.as_raw_fd()));
+    mount(Some(&file), &held, None, libc::MS_BIND, None)?;
+    pivot(stage)?;
+    // SAFETY: fchdir(2) to the view's root, open for the call, then chroot(2) to it.
+    check(unsafe { libc::fchdir(root.as_raw_fd()) }, || {
+        "fchdir".into()
+    })?;
+    check(unsafe { libc::chroot(c".".as_ptr()) }, || "chroot".into())
 }

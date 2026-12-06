@@ -331,7 +331,7 @@ fn supported() -> bool {
     (number(), number()) >= (5, 9)
 }
 
-fn seqpacket() -> io::Result<(OwnedFd, OwnedFd)> {
+pub(crate) fn seqpacket() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(socketpair(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
@@ -352,7 +352,7 @@ fn socket(domain: libc::c_int, kind: libc::c_int, protocol: libc::c_int) -> io::
 
 /// Sends one message with `fds` on `socket` (without descriptors a plain send, which an app
 /// process's filter lets run; `sendmsg()` goes to the broker).
-fn send(socket: &OwnedFd, msg: &[u8], fds: &[BorrowedFd]) -> io::Result<()> {
+pub(crate) fn send(socket: &OwnedFd, msg: &[u8], fds: &[BorrowedFd]) -> io::Result<()> {
     if fds.is_empty() {
         rustix::net::send(socket, msg, SendFlags::NOSIGNAL)?;
         return Ok(());
@@ -374,7 +374,7 @@ fn send(socket: &OwnedFd, msg: &[u8], fds: &[BorrowedFd]) -> io::Result<()> {
 /// Receives one message and its descriptors from `socket` (empty at the end), whole: its
 /// length is peeked first (`MSG_TRUNC` gives a `SOCK_SEQPACKET` message's real length; a
 /// peek without control space takes no descriptors).
-fn receive(socket: &OwnedFd) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
+pub(crate) fn receive(socket: &OwnedFd) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
     let len = loop {
         match rustix::net::recv(
             socket,

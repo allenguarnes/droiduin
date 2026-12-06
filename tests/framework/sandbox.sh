@@ -52,17 +52,20 @@
 #   /home hold
 #   none of the user's name, home, the test's home or the prefix, nor do the command line,
 #   environment, cgroup and status of its processes as the kernel gives them to a child
-#   program, and its /proc has no PID 1 (the supervisor, whose command line and mounts are
-#   the host's), as an Android app's has none; unsandboxed, its
+#   program, its /proc has no PID 1 (the supervisor, whose command line and mounts are
+#   the host's), as an Android app's has none, and the kernel lists its processes no mounts
+#   (their /proc files and listmount(2); Java and native code still read Android's list);
+#   unsandboxed, its
 #   environment (but DROIDUIN_ROOT, TMPDIR and the XDG dirs), working directory, user
 #   properties, mounts and map don't;
 # - the empty path is no file (its Leaks probe, sandboxed and unsandboxed): new File("") does
 #   not exist and lists nothing, so a recursive delete of it walks nothing, and
 #   Os.remove("") fails with ENOENT, as on Android (the JDK takes it for the working dir, /);
 # - escapes a malicious app's native code would try, in every sandboxed run: the kernel
-#   keyrings, perf events, setns, TIOCSTI and mounting (after making a user and mount
-#   namespace, which is allowed) fail (the syscall filter, also with Full access and
-#   unsandboxed), and io_uring (the network filter's); a SysV shared memory segment of the host's is out of reach (the app's IPC
+#   keyrings, perf events, setns, TIOCSTI and mounting fail (the syscall filter, also with
+#   Full access and unsandboxed, where making a user and mount namespace first is allowed;
+#   a sandboxed process can make none: it left its mount table), and io_uring (the network
+#   filter's); a SysV shared memory segment of the host's is out of reach (the app's IPC
 #   namespace) and the host name is localhost; the app dir is read-only but host-cache, and so
 #   are the per-run dir where opened files are bound and the host's dirs (/etc, /var), and
 #   the system's logs and core dumps are hidden; /etc/hostname says localhost,
@@ -196,7 +199,7 @@ D/Sandbox: escape io_uring=E38
 D/Sandbox: escape perf=E1
 D/Sandbox: escape setns=E1
 D/Sandbox: escape tiocsti=E1
-D/Sandbox: escape mount=0 E1
+D/Sandbox: escape mount=E1 E1
 D/Sandbox: escape hostname=localhost${shm:+
 D/Sandbox: escape shm=E22}
 D/Sandbox: escape appdir classes.jar=E30 components=E30 new=E30 host-cache=0
@@ -296,10 +299,20 @@ session_env "$t/run-leaks.log"
 check "the app's data/system" "D/Leaks: system ls packages.list,permissions.toml,queryable
 D/Leaks: system package $pkg
 D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks.log")"
-# (The kernel's own mounts, map, exe and fd links of the app's processes, read past the app's
-# libc, still name the prefix: the view binds it at its own path.)
+# (The kernel's own map and exe link of the app's processes, read past the app's libc, still
+# name the droiduin binary, and their fd links the file this run's output goes to: a launch
+# from the desktop writes to a pipe.)
 leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log" |
-    grep -vE '^D/Leaks: raw [^ ]*/(maps|mountinfo|mounts|mountstats|exe|fd) ')"
+    grep -vE '^D/Leaks: raw [^ ]*/(maps|exe) ' | sed "/^D\/Leaks: raw [^ ]*\/fd /s| $t/run-leaks.log||g")"
+grep -qE '^D/Leaks: raw [0-9]+/fd .*/data/(data|user/0)/com\.example\.sandbox/\.droiduin_launch\.lock ' "$t/run-leaks.log" ||
+    { echo "FAIL: the app's instance lock is not open at its Android path" >&2; fail=1; }
+# The kernel lists the app's processes no mounts (their sources would name the prefix): their
+# /proc files, read by a child program, are empty, and listmount(2) finds none (E38: a kernel
+# before 6.8, without it).
+found=$(grep -E '^D/Leaks: raw [^ ]*/(mountinfo|mounts|mountstats) .' "$t/run-leaks.log" | head -3)
+[ -z "$found" ] || { echo "FAIL: the kernel lists the app's mounts:" >&2; echo "$found" >&2; fail=1; }
+grep -qE '^D/Leaks: native mounts (0|E38) E[0-9]+$' "$t/run-leaks.log" ||
+    { echo "FAIL: listmount/statmount: $(grep '^D/Leaks: native mounts' "$t/run-leaks.log")" >&2; fail=1; }
 # The supervisor (PID 1: its command line and mounts are the host's) is not in the app's /proc.
 found=$(grep -E -e '^D/Leaks: raw 1/[a-z]+ .' -e '^D/Leaks: raw pids (.* )?1( |$)' "$t/run-leaks.log" | head -3)
 [ -z "$found" ] || { echo "FAIL: the app's /proc shows PID 1:" >&2; echo "$found" >&2; fail=1; }
@@ -316,6 +329,7 @@ done
 for want in 'prop user\.name=u0_a[0-9]*' 'app source=/data/app/com\.example\.sandbox/base\.apk .*' \
     'stream /proc/self/maps .* /apex/com\.android\.art/lib/server/libjvm\.so' \
     'native /proc/self/maps .* /data/app/com\.example\.sandbox/.*' \
+    'native /proc/self/mountinfo [0-9]* [0-9]* [^ ]* / / .*' \
     'java /proc/self/mountinfo .* / /data .*' 'java /proc/self/mounts .* /system/framework .*' \
     'java /proc/self/mounts .* /storage/emulated/0 .*' 'java /etc/passwd u0_a[0-9]*:x:.*' 'java /proc/self/cmdline com\.example\.sandbox *'; do
     grep -qx "D/Leaks: $want" "$t/run-leaks.log" ||

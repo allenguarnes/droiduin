@@ -443,6 +443,14 @@ pub fn run(args: &[String]) -> Result<()> {
         framework: &framework,
     };
     opts.splice(0..0, cds.opts.iter().map(|o| in_vm.option(o)));
+    let mut primary = primary;
+    if entered == sandbox::Entered::Sandboxed
+        && let Err(e) = primary.reopen(&sandbox::paths::android_path(&data_dir), APP_INSTANCE)
+    {
+        // Entering the sandbox closed the host's (`sandbox`): a later launch then can't
+        // tell that this process is ending.
+        eprintln!("W/droiduin: the instance lock is not open in the sandbox: {e}");
+    }
     let primary = process_setup(role, primary, &processes, &mut opts, &mut intent)?;
     // Android's: an empty home, and the name bionic gives the app's (or isolated) uid.
     let vm_uid = supervisor::isolated().map_or(uid.unwrap_or(packages::FIRST_UID - 1), |i| i.uid);
@@ -545,6 +553,8 @@ pub fn run(args: &[String]) -> Result<()> {
         ),
         _ => {}
     }
+    // The environment is final here: its helpers' too.
+    crate::webview::launcher::environment();
     // Threads only from here: entering the sandbox needs a single-threaded process.
     let settings = live_settings::start(&prefix.root);
     if !headless {

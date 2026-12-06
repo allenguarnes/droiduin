@@ -1,0 +1,331 @@
+//! Starting the `droiduin-webview` helper ([`Helper`]), and the launcher that starts it for
+//! a sandboxed app process.
+//!
+//! A sandboxed app process leaves its mount table as it enters the sandbox
+//! (`crate::sandbox`), and the kernel lets no process whose root is not its mount
+//! namespace's create a user namespace, nor the programs it starts (user_namespaces(7),
+//! `EPERM`): Chromium's sandbox, which is made of them, could not start under it. So each
+//! such process forks a launcher as it enters ([`fork`]): a twin that enters the same
+//! sandbox but keeps its mount table, in a user namespace of its own, where the app can
+//! neither trace it nor read its `/proc` files (nor its helpers'), and serves the app
+//! process's requests on a `SOCK_SEQPACKET` pair until that process is gone ([`serve`]).
+//!
+//! What it starts is not the app's to choose, or the app would have it read the mount table
+//! on its behalf: only the helper beside this binary, with the prefix's CEF, in the app
+//! process's environment as it was before its VM started ([`environment`]: the first
+//! message, sent before any of the app's code runs) and with the variables of
+//! [`VARIABLES`], which name data, never code. The messages after it are requests
+//! ([`Helper::encode`]), each answered with the helper's pid or `error: <why>`. A process
+//! without a launcher (no sandbox, Full access) starts the helper itself.
+
+use std::{
+    env,
+    ffi::{OsStr, OsString},
+    io,
+    os::{
+        fd::{AsFd as _, AsRawFd as _, OwnedFd, RawFd},
+        unix::{
+            ffi::{OsStrExt as _, OsStringExt as _},
+            process::CommandExt as _,
+        },
+    },
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::OnceLock,
+};
+
+use super::{camera, helper_binary, pulse};
+use crate::sandbox::net::{receive, send, seqpacket};
+
+/// The variables a request may set for the helper.
+const VARIABLES: [&str; 6] = [
+    "DROIDUIN_WEBVIEW_PACKAGE",
+    ::webview::bridge::ENV,
+    ::webview::PROXY_ENV,
+    ::webview::PROXY_BYPASS_ENV,
+    ::webview::GPU_ENV,
+    "DROIDUIN_FONTS_DIR",
+];
+
+/// This process's end of its launcher's socket.
+static LAUNCHER: OnceLock<OwnedFd> = OnceLock::new();
+
+/// Forks this process's launcher (see the module docs). Returns its end of the socket in the
+/// launcher, which finishes entering the sandbox and then calls [`serve`], and `None` in the
+/// app process. Single-threaded callers only.
+pub(crate) fn fork() -> io::Result<Option<OwnedFd>> {
+    let (ours, theirs) = seqpacket()?;
+    // SAFETY: fork(2) in a single-threaded process.
+    match unsafe { libc::fork() } {
+        -1 => Err(io::Error::last_os_error()),
+        0 => Ok(Some(theirs)),
+        _ => {
+            let _ = LAUNCHER.set(ours);
+            Ok(None)
+        }
+    }
+}
+
+/// Sends the launcher this process's environment, the one its helpers get. Called once,
+/// before the process starts its VM.
+pub(crate) fn environment() {
+    let Some(launcher) = LAUNCHER.get() else {
+        return;
+    };
+    let mut block = Vec::new();
+    for (name, value) in env::vars_os() {
+        block.extend_from_slice(name.as_bytes());
+        block.push(b'=');
+        block.extend_from_slice(value.as_bytes());
+        block.push(0);
+    }
+    if let Err(e) = send(launcher, &block, &[]) {
+        eprintln!("W/droiduin: no WebView in this process: its launcher is gone: {e}");
+    }
+}
+
+/// The launcher: see the module docs.
+pub(crate) fn serve(socket: OwnedFd) -> ! {
+    // Named by the environment the launcher starts with: the app's own names no prefix.
+    let prefix = prefix::Prefix::from_env().map_err(|e| e.to_string());
+    let mut configured = false;
+    loop {
+        let (message, fds) = match receive(&socket) {
+            Ok((message, fds)) if !message.is_empty() => (message, fds),
+            // SAFETY: ends this process, a fork, without the app process's exit handlers.
+            _ => unsafe { libc::_exit(0) },
+        };
+        if !configured {
+            configured = true;
+            // SAFETY: the process is single-threaded until its first helper starts.
+            unsafe { set_environment(&message) };
+            continue;
+        }
+        let started = Helper::decode(&message, fds)
+            .and_then(|helper| helper.spawn(prefix.as_ref().map_err(String::clone)?));
+        let reply = match started {
+            Ok(started) => {
+                let pid = started.child.id().to_string();
+                std::thread::spawn(|| started.wait());
+                pid
+            }
+            Err(e) => format!("error: {e}"),
+        };
+        let _ = send(&socket, reply.as_bytes(), &[]);
+    }
+}
+
+/// Replaces the environment with `block` ([`environment`]'s).
+///
+/// # Safety
+/// No other thread may read or write the environment.
+unsafe fn set_environment(block: &[u8]) {
+    for (name, _) in env::vars_os() {
+        // SAFETY: the caller's.
+        unsafe { env::remove_var(name) };
+    }
+    for entry in block.split(|&b| b == 0) {
+        if let Some(at) = entry.iter().position(|&b| b == b'=').filter(|&at| at > 0) {
+            let (name, value) = (&entry[..at], &entry[at + 1..]);
+            // SAFETY: the caller's.
+            unsafe { env::set_var(OsStr::from_bytes(name), OsStr::from_bytes(value)) };
+        }
+    }
+}
+
+/// A helper to start.
+pub(super) struct Helper {
+    /// Where its profile goes.
+    pub data_dir: PathBuf,
+    /// What its environment adds, of [`VARIABLES`].
+    pub vars: Vec<(&'static str, OsString)>,
+    /// Its end of the connection.
+    pub socket: OwnedFd,
+    /// The audio endpoint's dir and cookie (`pulse`), when there is one.
+    pub pulse: Option<(OwnedFd, PathBuf)>,
+    /// The camera file (`camera`), when there is one.
+    pub camera: Option<OwnedFd>,
+}
+
+/// A helper this process started. What it reaches through this process (the camera file)
+/// stays open until it is waited for.
+pub(super) struct Started {
+    child: Child,
+    _helper: Helper,
+}
+
+impl Started {
+    /// Waits for the helper to exit, and logs how it did.
+    pub(super) fn wait(mut self) {
+        let status = self.child.wait();
+        eprintln!("webview: droiduin-webview exited: {status:?}");
+    }
+}
+
+impl Helper {
+    /// Starts it, through this process's launcher when it has one. Returns the helper's pid,
+    /// and the helper to wait for when this process started it itself.
+    pub(super) fn start(self) -> Result<(u32, Option<Started>), String> {
+        let Some(launcher) = LAUNCHER.get() else {
+            let prefix = prefix::Prefix::from_env().map_err(|e| e.to_string())?;
+            let started = self.spawn(&prefix)?;
+            return Ok((started.child.id(), Some(started)));
+        };
+        let mut fds = vec![self.socket.as_fd()];
+        fds.extend(self.pulse.iter().map(|(dir, _)| dir.as_fd()));
+        fds.extend(self.camera.iter().map(|camera| camera.as_fd()));
+        let (reply, _) = send(launcher, &self.encode(), &fds)
+            .and_then(|()| receive(launcher))
+            .map_err(|e| format!("the WebView launcher is gone: {e}"))?;
+        let reply = String::from_utf8_lossy(&reply);
+        match reply.parse() {
+            Ok(pid) => Ok((pid, None)),
+            Err(_) => Err(reply.trim_start_matches("error: ").to_owned()),
+        }
+    }
+
+    /// A request: the data dir, the cookie (empty: no audio endpoint), `camera` (empty: no
+    /// camera file), then the variables as `NAME=value`, NUL-separated; the descriptors go
+    /// with it: the socket, the endpoint's dir, the camera file.
+    fn encode(&self) -> Vec<u8> {
+        let cookie = self.pulse.as_ref().map(|(_, cookie)| cookie.as_os_str());
+        let mut out = self.data_dir.as_os_str().as_bytes().to_vec();
+        out.push(0);
+        out.extend_from_slice(cookie.unwrap_or_default().as_bytes());
+        out.push(0);
+        out.extend_from_slice(self.camera.as_ref().map_or(b"", |_| b"camera".as_slice()));
+        for (name, value) in &self.vars {
+            out.push(0);
+            out.extend_from_slice(name.as_bytes());
+            out.push(b'=');
+            out.extend_from_slice(value.as_bytes());
+        }
+        out
+    }
+
+    /// The helper of request `message` and its descriptors; refuses variables outside
+    /// [`VARIABLES`].
+    fn decode(message: &[u8], fds: Vec<OwnedFd>) -> Result<Helper, String> {
+        let mut fields = message.split(|&b| b == 0);
+        let mut path = || fields.next().map(|f| PathBuf::from(OsStr::from_bytes(f)));
+        let (Some(data_dir), Some(cookie), Some(camera)) = (path(), path(), path()) else {
+            return Err("bad request".into());
+        };
+        let mut fds = fds.into_iter();
+        let socket = fds.next().ok_or("no socket")?;
+        let pulse = match cookie.as_os_str().is_empty() {
+            true => None,
+            false => Some((fds.next().ok_or("no audio endpoint")?, cookie)),
+        };
+        let camera = match camera.as_os_str().is_empty() {
+            true => None,
+            false => Some(fds.next().ok_or("no camera file")?),
+        };
+        let vars = fields
+            .map(|field| {
+                let at = field.iter().position(|&b| b == b'=').unwrap_or(field.len());
+                let name = VARIABLES.iter().find(|v| v.as_bytes() == &field[..at]);
+                let value = field.get(at + 1..).unwrap_or_default();
+                Some((*name?, OsString::from_vec(value.to_vec())))
+            })
+            .collect::<Option<_>>()
+            .ok_or("a variable the helper does not take")?;
+        Ok(Helper {
+            data_dir,
+            vars,
+            socket,
+            pulse,
+            camera,
+        })
+    }
+
+    /// Starts it as a child of this process, with `prefix`'s CEF. It inherits the socket and
+    /// the endpoint's dir and loses `WAYLAND_DISPLAY`/`DISPLAY`.
+    fn spawn(self, prefix: &prefix::Prefix) -> Result<Started, String> {
+        let helper = helper_binary().ok_or("droiduin-webview is not installed next to droiduin")?;
+        let cef = prefix
+            .cef()
+            .current_dir()
+            .ok_or("the WebView component (CEF) is not installed")?;
+        let mut command = Command::new(&helper);
+        command
+            .arg("--fd")
+            .arg(self.socket.as_raw_fd().to_string())
+            .arg("--data-dir")
+            .arg(&self.data_dir)
+            .env("DROIDUIN_CEF_DIR", &cef)
+            .envs(self.vars.iter().map(|(name, value)| (name, value)))
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("DISPLAY")
+            .stdin(Stdio::null());
+        let mut inherited: Vec<RawFd> = vec![self.socket.as_raw_fd()];
+        match &self.pulse {
+            Some((dir, cookie)) => {
+                command.envs(pulse::env(dir.as_raw_fd(), cookie));
+                inherited.push(dir.as_raw_fd());
+            }
+            // Without the endpoint pages play and record nothing; never the desktop's
+            // sound server.
+            None => {
+                command.env("PULSE_SERVER", "unix:/dev/null");
+            }
+        }
+        let camera = self.camera.as_ref();
+        if let Some(link) = camera.and_then(|c| camera::link(&self.data_dir, c)) {
+            command.env(::webview::CAMERA_ENV, link);
+        }
+        // SAFETY: only async-signal-safe fcntls between fork and exec, on descriptors this
+        // process keeps open.
+        unsafe {
+            command.pre_exec(move || {
+                for &fd in &inherited {
+                    rustix::io::fcntl_setfd(
+                        rustix::fd::BorrowedFd::borrow_raw(fd),
+                        rustix::io::FdFlags::empty(),
+                    )?;
+                }
+                Ok(())
+            });
+        }
+        let child = command
+            .spawn()
+            .map_err(|e| format!("{}: {e}", helper.display()))?;
+        Ok(Started {
+            child,
+            _helper: self,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn helper() -> Helper {
+        let (socket, dir) = seqpacket().unwrap();
+        Helper {
+            data_dir: "/data/user/0/a.b/app_webview".into(),
+            vars: vec![("DROIDUIN_WEBVIEW_PACKAGE", "a.b".into())],
+            socket,
+            pulse: Some((dir, "/data/user/0/a.b/app_webview/cookie".into())),
+            camera: None,
+        }
+    }
+
+    #[test]
+    fn a_request_names_only_the_helpers_variables() {
+        let sent = helper();
+        let got = helper();
+        let decoded = Helper::decode(&sent.encode(), vec![got.socket, got.pulse.unwrap().0]);
+        let decoded = decoded.unwrap();
+        assert_eq!(decoded.data_dir, sent.data_dir);
+        assert_eq!(decoded.vars, sent.vars);
+        assert_eq!(decoded.pulse.unwrap().1, sent.pulse.as_ref().unwrap().1);
+
+        let mut request = sent.encode();
+        request.extend_from_slice(b"\0LD_PRELOAD=/data/user/0/a.b/lib.so");
+        let got = helper();
+        let refused = Helper::decode(&request, vec![got.socket, got.pulse.unwrap().0]);
+        assert!(refused.is_err());
+    }
+}

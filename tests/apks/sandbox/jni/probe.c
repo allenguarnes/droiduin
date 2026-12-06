@@ -417,6 +417,27 @@ static const char *mount_probe(void) {
     return out;
 }
 
+// The kernel's list of this process's mounts, past its /proc files: listmount(2) from the
+// namespace's root, then statmount(2) of the mount "/" is on, by its id (statx(2)):
+// "<mounts listed> <statmount>" (E38 on kernels before 6.8).
+static const char *mounts_probe(void) {
+    static char r[64];
+    unsigned long long ids[64], stx[32] = {0}, st[64];
+    // struct mnt_id_req (24 bytes): size, mnt_id (LSMT_ROOT), param.
+    unsigned long long list[3] = {24, ~0ULL, 0};
+    const char *a = ret(syscall(458, list, ids, 64, 0));
+    int n = 0;
+    while (*a) r[n++] = *a++;
+    r[n++] = ' ';
+    // STATX_MNT_ID_UNIQUE; stx_mnt_id is at byte 144. Then STATMOUNT_MNT_BASIC.
+    syscall(332, -100, "/", 0, 0x4000, stx);
+    unsigned long long one[3] = {24, stx[18], 2};
+    const char *b = ret(syscall(457, one, st, sizeof st, 0));
+    while (*b) r[n++] = *b++;
+    r[n] = 0;
+    return r;
+}
+
 // The Wayland globals the app's display offers that only trusted clients should get, by
 // connecting to WAYLAND_DISPLAY and listing the registry: "<n globals> <names of those>".
 static const char *wayland_probe(void) {
@@ -495,6 +516,8 @@ jstring Java_com_example_sandbox_MainActivity_nativeEscape(JNIEnv *env, jclass c
         r = ret(syscall(16, 0, 0x5412, &ch)); // ioctl(0, TIOCSTI)
     } else if (!strcmp(w, "mount")) {
         r = mount_probe();
+    } else if (!strcmp(w, "mounts")) {
+        r = mounts_probe();
     } else if (!strcmp(w, "shm")) {
         int id = 0;
         for (const char *p = x; *p >= '0' && *p <= '9'; p++) id = id * 10 + *p - '0';

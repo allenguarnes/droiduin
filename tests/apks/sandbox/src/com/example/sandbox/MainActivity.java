@@ -554,6 +554,7 @@ public class MainActivity extends Activity {
                 Log.d(tag, "native " + file + " " + line);
             }
         }
+        Log.d(tag, "native mounts " + nativeEscape("mounts", ""));
         android.content.pm.ApplicationInfo ai = getApplicationInfo();
         Log.d(tag, "app source=" + ai.sourceDir + " public=" + ai.publicSourceDir + " data="
                 + ai.dataDir + " lib=" + ai.nativeLibraryDir + " code=" + getPackageCodePath());

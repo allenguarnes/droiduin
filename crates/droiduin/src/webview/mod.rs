@@ -8,7 +8,8 @@
 //! `X-Requested-With` header) and the HTTP proxy the user set (`settings::proxy`, read when
 //! the helper starts: a change applies from the app's next start) and loses
 //! `WAYLAND_DISPLAY`/`DISPLAY`; it exits when this process
-//! closes the socket (exit included) or dies. It is spawned by its reader thread, which lives
+//! closes the socket (exit included) or dies. A sandboxed process has its launcher start it
+//! ([`launcher`]); else it is spawned by its reader thread, which lives
 //! as long as the helper: the helper's `PR_SET_PDEATHSIG` fires when the *thread* that forked
 //! it ends, so spawning it from an app thread (an OkHttp worker reading cookies) killed it
 //! when that thread retired. When it exits, `WebViewHost` restarts it on next use.
@@ -43,6 +44,7 @@
 
 mod camera;
 pub mod frames;
+pub(crate) mod launcher;
 mod pulse;
 
 pub(crate) use camera::capture;
@@ -50,15 +52,8 @@ pub(crate) use pulse::Microphone;
 
 use std::{
     collections::HashMap,
-    os::{
-        fd::AsRawFd,
-        unix::{
-            net::{UnixDatagram, UnixStream},
-            process::CommandExt as _,
-        },
-    },
+    os::unix::net::{UnixDatagram, UnixStream},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -141,12 +136,6 @@ pub fn start(
     if connection.is_some() {
         return Ok(());
     }
-    let helper = helper_binary().ok_or("droiduin-webview is not installed next to droiduin")?;
-    let cef = prefix::Prefix::from_env()
-        .map_err(|e| e.to_string())?
-        .cef()
-        .current_dir()
-        .ok_or("the WebView component (CEF) is not installed")?;
     std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
     // Without the bridge socket pages still work; only addJavascriptInterface does not.
     let bridge_path = BRIDGE_PATH.get_or_init(|| {
@@ -158,23 +147,10 @@ pub fn start(
         Some(path)
     });
     let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
-    let fd = theirs.as_raw_fd();
-    let mut command = Command::new(&helper);
-    command
-        .arg("--fd")
-        .arg(fd.to_string())
-        .arg("--data-dir")
-        .arg(data_dir)
-        .env("DROIDUIN_CEF_DIR", &cef)
-        .env("DROIDUIN_WEBVIEW_PACKAGE", package)
-        .env_remove("WAYLAND_DISPLAY")
-        .env_remove("DISPLAY")
-        .stdin(Stdio::null());
+    let mut vars: Vec<(&str, std::ffi::OsString)> =
+        vec![("DROIDUIN_WEBVIEW_PACKAGE", package.into())];
     if let Some(path) = bridge_path {
-        command.env(bridge::ENV, path);
-    }
-    if let Some(camera) = camera::file(data_dir) {
-        command.env(::webview::CAMERA_ENV, camera);
+        vars.push((bridge::ENV, path.into()));
     }
     // Without the endpoint pages play and record nothing; never the desktop's sound server.
     let pulse = PULSE.get_or_init(|| {
@@ -182,15 +158,9 @@ pub fn start(
             .inspect_err(|e| eprintln!("webview: no page audio: {}: {e}", data_dir.display()))
             .ok()
     });
-    let pulse_dir = match pulse {
-        Some(pulse) => {
-            command.envs(pulse.env());
-            Some(pulse.dir_fd())
-        }
-        None => {
-            command.env("PULSE_SERVER", "unix:/dev/null");
-            None
-        }
+    let pulse = match pulse {
+        Some(pulse) => Some(pulse.dir_and_cookie().map_err(|e| e.to_string())?),
+        None => None,
     };
     let proxy = crate::live_settings::with(|s| {
         let p = &s.permissions.proxy;
@@ -198,9 +168,8 @@ pub fn start(
         Some((server.to_string(), p.http_bypass.join(",")))
     });
     if let Some((server, bypass)) = proxy.flatten() {
-        command
-            .env(::webview::PROXY_ENV, server)
-            .env(::webview::PROXY_BYPASS_ENV, bypass);
+        vars.push((::webview::PROXY_ENV, server.into()));
+        vars.push((::webview::PROXY_BYPASS_ENV, bypass.into()));
     }
     // Pages draw WebGL and WebGPU on the GPU unless the app was told to render without it
     // (`DROIDUIN_RENDERER`, else the renderer setting, as the render thread reads them).
@@ -208,44 +177,45 @@ pub fn start(
         .ok()
         .or_else(|| crate::live_settings::renderer().map(str::to_owned));
     if renderer.as_deref() == Some("raster") {
-        command.env(::webview::GPU_ENV, "0");
+        vars.push((::webview::GPU_ENV, "0".into()));
     }
     // Pages get the app's fonts, as Android's WebView gets the system's.
     if let Some(fonts) = crate::natives::graphics::text::fonts_dir() {
-        command.env("DROIDUIN_FONTS_DIR", fonts);
+        vars.push(("DROIDUIN_FONTS_DIR", fonts.into()));
     }
-    // SAFETY: only async-signal-safe fcntls between fork and exec, on descriptors this
-    // process keeps open.
-    unsafe {
-        command.pre_exec(move || {
-            for fd in std::iter::once(fd).chain(pulse_dir) {
-                rustix::io::fcntl_setfd(
-                    rustix::fd::BorrowedFd::borrow_raw(fd),
-                    rustix::io::FdFlags::empty(),
-                )?;
-            }
-            Ok(())
-        });
-    }
+    let helper = launcher::Helper {
+        data_dir: data_dir.to_owned(),
+        vars,
+        socket: theirs.into(),
+        pulse,
+        camera: camera::descriptor(),
+    };
     let (releases, helper_releases) = UnixDatagram::pair().map_err(|e| e.to_string())?;
     let releases = Arc::new(frames::Releases::new(releases).map_err(|e| e.to_string())?);
     let reader = ours.try_clone().map_err(|e| e.to_string())?;
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-    // The reader thread forks the helper (see the module comment) and reports how that went.
+    // The reader thread starts the helper (see the module comment) and reports how that went.
     let (spawned, spawn_result) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("webview-events".into())
         .spawn(move || {
-            let child = match command.spawn() {
-                Ok(child) => child,
+            let started = match helper.start() {
+                Ok((pid, started)) => {
+                    _ = spawned.send(Ok(pid));
+                    started
+                }
                 Err(e) => {
-                    _ = spawned.send(Err(format!("{}: {e}", helper.display())));
+                    _ = spawned.send(Err(e));
                     return;
                 }
             };
-            drop(theirs);
-            _ = spawned.send(Ok(child.id()));
-            read_loop(Receiver::new(reader), child, releases, generation, deliver);
+            read_loop(
+                Receiver::new(reader),
+                started,
+                releases,
+                generation,
+                deliver,
+            );
         })
         .map_err(|e| e.to_string())?;
     let pid = spawn_result
@@ -382,7 +352,7 @@ pub fn has_cookies() -> bool {
 
 fn read_loop(
     mut rx: Receiver,
-    mut child: std::process::Child,
+    started: Option<launcher::Started>,
     releases: Arc<frames::Releases>,
     generation: u64,
     deliver: fn(Event),
@@ -441,8 +411,10 @@ fn read_loop(
             .unwrap()
             .retain(|_, (asked, _)| *asked != generation);
     }
-    let status = child.wait();
-    eprintln!("webview: droiduin-webview exited: {status:?}");
+    // (A launcher's helper is the launcher's to wait for.)
+    if let Some(started) = started {
+        started.wait();
+    }
     deliver(Event::Ready {
         error: "droiduin-webview exited".into(),
     });

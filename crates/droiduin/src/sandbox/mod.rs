@@ -19,13 +19,23 @@
 //!   the app's processes (`crate::supervisor`), which never pivots and is not dumpable (an
 //!   app process could otherwise trace it, and it still sees the host).
 //! - each app process (the main one is PID 2): pivots into the view (working dir `/`), seals
-//!   it, becomes dumpable again, leaves the terminal's session, sets no-new-privileges,
-//!   closes inherited directory descriptors, drops its capabilities, installs the syscall
+//!   it, becomes dumpable again, forks its WebView launcher, leaves its mount table (the
+//!   view stays its root, but the kernel lists it no mounts, which would name the host's
+//!   paths: `mounts::leave_table`), leaves the terminal's session, sets no-new-privileges,
+//!   closes inherited directory descriptors and points those of the host's files (the
+//!   prefix's lock files) at `/dev/null`, drops its capabilities, installs the syscall
 //!   filter ([`syscalls`]), and returns to `run` to start its VM.
+//! - each app process's WebView launcher (`crate::webview::launcher`): a fork that enters
+//!   the sandbox the same way but keeps its mount table, in a user namespace of its own (the
+//!   app can't trace it or read its `/proc` files), and starts the process's WebView helper
+//!   when asked: a process that left its mount table can't create the user namespaces
+//!   Chromium's sandbox is made of.
 //! - an isolated service's process (`android:isolatedProcess`; PID 1 of PID, network and IPC
 //!   namespaces of its own, `crate::supervisor`) first gets its broker connection from the
 //!   host process (`binder <uid>`, the isolated uid droiduin-system gave it), then does what
-//!   an app process does in a view without the app's data dir (an empty one in its place),
+//!   an app process does (without a WebView launcher: a WebView there would run without
+//!   Chromium's sandbox and load no remote page) in a view without the app's data dir (an
+//!   empty one in its place),
 //!   shared storage, the per-run and runtime dirs (the host socket, bus proxies, display
 //!   sockets) and the app's `/tmp` and `/dev/shm`, with the app dir read-only and its own
 //!   `/proc`; it has no network (`lo` alone, down) and never meets the network broker. That
