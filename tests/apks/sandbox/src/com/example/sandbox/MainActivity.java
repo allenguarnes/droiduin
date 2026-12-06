@@ -595,7 +595,43 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Log.d(tag, "raw " + e);
         }
+        fileStores(tag);
         Log.d(tag, "done");
+    }
+
+    /**
+     * The JDK's file stores (as desugared {@code j$.nio.file}, commons-io and microG ask for
+     * them): of the app's dirs, shared storage and {@code /}, each with whether its sizes are
+     * {@link android.os.StatFs}'s of the same path, and the list of them all.
+     */
+    private void fileStores(String tag) {
+        File ext = getExternalFilesDir(null);
+        for (File dir : new File[] {getFilesDir(), getCacheDir(), ext,
+                new File("/storage/emulated/0"), new File("/")}) {
+            try {
+                java.nio.file.FileStore s = java.nio.file.Files.getFileStore(dir.toPath());
+                android.os.StatFs fs = new android.os.StatFs(dir.getPath());
+                // Free space moves while the probe runs: the same within a MiB.
+                boolean same = s.getTotalSpace() == fs.getTotalBytes()
+                        && Math.abs(s.getUsableSpace() - fs.getAvailableBytes()) < (1 << 20)
+                        && Math.abs(s.getUnallocatedSpace() - fs.getFreeBytes()) < (1 << 20);
+                Log.d(tag, "store " + dir + " name=" + s.name() + " type=" + s.type()
+                        + " total=" + s.getTotalSpace() + " statfs=" + same + " " + s);
+            } catch (Exception e) {
+                Log.d(tag, "store " + dir + " " + e);
+            }
+        }
+        int n = 0;
+        try {
+            for (java.nio.file.FileStore s
+                    : java.nio.file.FileSystems.getDefault().getFileStores()) {
+                Log.d(tag, "stores " + s + " " + s.type());
+                n++;
+            }
+            Log.d(tag, "stores count " + n);
+        } catch (Exception e) {
+            Log.d(tag, "stores " + e);
+        }
     }
 
     /**

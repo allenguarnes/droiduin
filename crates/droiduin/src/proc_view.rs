@@ -85,6 +85,12 @@ pub(crate) fn keep_mounts() -> io::Result<()> {
     Ok(())
 }
 
+/// Whether this process's views of its mounts were kept ([`keep_mounts`]): it is sandboxed,
+/// and its paths are the view's, not the host's.
+pub(crate) fn mounts_kept() -> bool {
+    KEPT.get().is_some()
+}
+
 /// A descriptor on a copy of the view of `path` (which [`own_file`] took for `file`),
 /// positioned at its start; `None` when it cannot be made (the caller then opens the
 /// kernel's file).
