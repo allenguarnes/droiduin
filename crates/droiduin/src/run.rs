@@ -356,6 +356,14 @@ pub fn run(args: &[String]) -> Result<()> {
     if let Some(opt) = raised_heap(&prefix, &manifest.package) {
         vm_args.opts.insert(0, opt);
     }
+    // An app that uses the arm64 bridge (below) has its heap above the bridge's window; it
+    // shapes the cache too.
+    let bridge = crate::arm64_bridge::for_app(&app_dir);
+    if bridge.is_some() {
+        vm_args
+            .opts
+            .insert(0, crate::arm64_bridge::HEAP_BASE.to_owned());
+    }
     // The first process this run starts (`aot-cache live`, below, then the sandbox's).
     if let Some(scope) = scope {
         scope.finish();
@@ -485,7 +493,6 @@ pub fn run(args: &[String]) -> Result<()> {
     // An app that uses the arm64 bridge may load arm64 libraries; when all its native code
     // runs through it, its process is an arm64 app's (`Build.CPU_ABI`, `os.arch`,
     // `ApplicationInfo.primaryCpuAbi`), as ART's native bridge makes it.
-    let bridge = crate::arm64_bridge::for_app(&app_dir);
     let bridged = bridge.is_some();
     if bridged {
         crate::arm64_bridge::enable();
