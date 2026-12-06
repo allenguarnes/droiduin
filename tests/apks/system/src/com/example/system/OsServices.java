@@ -140,6 +140,7 @@ final class OsServices {
         absent(context);
         logcat();
         pm(context);
+        shell(context);
     }
 
     /** The authenticator this app declares; never bound here. */
@@ -332,6 +333,23 @@ final class OsServices {
         String installErr = readAll(install.getErrorStream()).trim().replace('\n', '|');
         Log.d(MainActivity.TAG, "osServices pm path=" + self + " none=" + none + " list=" + list
                 + " third=" + third + " install=" + install.waitFor() + "," + installErr);
+    }
+
+    /**
+     * Android's tools run by a shell, as apps and SDKs start them ({@code sh -c "..."}): getprop
+     * (the SDK level), logcat (the app's own line) and pm (its own path).
+     */
+    static void shell(Context context) throws Exception {
+        Runtime rt = Runtime.getRuntime();
+        String sdk = output(rt.exec(new String[] {"sh", "-c", "getprop ro.build.version.sdk"}));
+        Log.i("SysShell", "line");
+        String log = output(new ProcessBuilder("/system/bin/sh", "-c",
+                "logcat -d -v tag -s 'SysShell:I'").start());
+        String path = output(rt.exec(new String[] {"/system/bin/sh", "-c",
+                "pm path \"" + context.getPackageName() + "\""}));
+        Log.d(MainActivity.TAG, "osServices shell getprop="
+                + sdk.equals(android.os.Build.VERSION.SDK_INT + "|0") + " logcat=" + log
+                + " pm=" + path);
     }
 
     /** A process's output, its lines joined with {@code |}, then its exit status. */

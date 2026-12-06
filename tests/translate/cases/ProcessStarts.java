@@ -12,6 +12,8 @@
 // prints Android's output. `pm` runs in the app's VM too: without the framework it sees no
 // package (`pm path` exits 1, the list is empty), an unknown option of `pm list packages`
 // prints its error, and any other command, which needs the shell's permissions, exits 255.
+// A shell whose script is one such command of plain words runs it in the VM as well (the
+// real shell would not find it); other scripts ($X above) run in the real shell.
 //@runtime ProcessLauncher Logcat Getprop Pm FinishedProcess
 import java.io.BufferedReader;
 import java.io.File;
@@ -124,6 +126,10 @@ public class ProcessStarts {
                     new String[] {"/system/bin/pm", "list", "packages", "-3", "-f"}));
             tool("pm option", "Error: Unknown option: -x; exit 255",
                     () -> rt.exec("pm list packages -x"));
+            tool("sh getprop", "dflt; exit 0", () -> rt.exec(
+                    new String[] {"sh", "-c", "getprop ro.droiduin.unset dflt"}));
+            tool("sh pm", " exit 1", () -> new ProcessBuilder("/system/bin/sh", "-c",
+                    "pm path 'com.example.none'").start());
             tool("pm install", " exit 255", () -> new ProcessBuilder("pm", "install", "a.apk")
                     .start());
         } finally {
