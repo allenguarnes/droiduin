@@ -18,9 +18,11 @@ mod word_breaker;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::OnceLock;
 
 use jni::objects::{
-    JByteArray, JCharArray, JClass, JFloatArray, JIntArray, JObject, JString, ReleaseMode,
+    JByteArray, JCharArray, JClass, JFieldID, JFloatArray, JIntArray, JObject, JString, JValue,
+    ReleaseMode,
 };
 use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong};
 use jni::{JNIEnv, NativeMethod};
@@ -91,6 +93,16 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             m!("nInfo", "(I)[I", face_info),
             m!("nFile", "(I)Ljava/lang/String;", face_file),
             m!("nData", "(I)[B", face_data),
+            m!(
+                "nGlyphBounds",
+                "(IIFFFILandroid/graphics/RectF;)F",
+                glyph_bounds
+            ),
+            m!(
+                "nMetrics",
+                "(IFFFILandroid/graphics/Paint$FontMetrics;)V",
+                font_metrics
+            ),
         ],
     )?;
     env.register_native_methods(
@@ -426,6 +438,123 @@ extern "system" fn face_data<'l>(env: JNIEnv<'l>, _: JClass<'l>, id: jint) -> jb
     fonts::face_data(id)
         .and_then(|b| env.byte_array_from_slice(&b).ok())
         .map_or(std::ptr::null_mut(), |a| a.into_raw())
+}
+
+/// Sets float fields `names` of `class` on `obj` to `values`, field ids looked up once into
+/// `ids`; `obj` null sets nothing.
+fn set_floats<const N: usize>(
+    env: &mut JNIEnv,
+    ids: &OnceLock<[JFieldID; N]>,
+    class: &str,
+    names: [&str; N],
+    obj: &JObject,
+    values: [f32; N],
+) {
+    if obj.is_null() {
+        return;
+    }
+    let ids = match ids.get() {
+        Some(ids) => ids,
+        None => {
+            let Ok(c) = env.find_class(class) else {
+                return;
+            };
+            let mut found = Vec::with_capacity(N);
+            for name in names {
+                let Ok(id) = env.get_field_id(&c, name, "F") else {
+                    return;
+                };
+                found.push(id);
+            }
+            let _ = env.delete_local_ref(c);
+            let Ok(found) = found.try_into() else {
+                return;
+            };
+            ids.get_or_init(|| found)
+        }
+    };
+    for (&id, v) in ids.iter().zip(values) {
+        if env.set_field_unchecked(obj, id, JValue::Float(v)).is_err() {
+            return;
+        }
+    }
+}
+
+/// `Font.nGlyphBounds(face, glyph, size, scaleX, skewX, flags, out)`: glyph `glyph` of face
+/// `face` at the paint's font settings, as hwui's `Font_getGlyphBounds` measures it: its ink
+/// bounds into the `RectF` `out` (when not null) and its advance returned. The glyph id is
+/// truncated to 16 bits as there.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn glyph_bounds<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    face: jint,
+    glyph: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    out: JObject<'l>,
+) -> jfloat {
+    static RECT: OnceLock<[JFieldID; 4]> = OnceLock::new();
+    let key = FontKey {
+        typeface: face,
+        size,
+        scale_x,
+        skew_x,
+        flags,
+    };
+    let Some(font) = font(key) else {
+        throw(&mut env, IAE, "unknown typeface");
+        return 0.0;
+    };
+    let (mut width, mut b) = ([0.0], [Rect::default()]);
+    fonts::widths_bounds(&font, &[glyph as u16], Some(&mut width), &mut b);
+    let b = b[0];
+    set_floats(
+        &mut env,
+        &RECT,
+        "android/graphics/RectF",
+        ["left", "top", "right", "bottom"],
+        &out,
+        [b.left, b.top, b.right, b.bottom],
+    );
+    width[0]
+}
+
+/// `Font.nMetrics(face, size, scaleX, skewX, flags, out)`: the metrics of face `face` at the
+/// paint's font settings into the `Paint.FontMetrics` `out` (when not null), as hwui's
+/// `Font_getFontMetrics` gives them.
+extern "system" fn font_metrics<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    face: jint,
+    size: jfloat,
+    scale_x: jfloat,
+    skew_x: jfloat,
+    flags: jint,
+    out: JObject<'l>,
+) {
+    static METRICS: OnceLock<[JFieldID; 5]> = OnceLock::new();
+    let key = FontKey {
+        typeface: face,
+        size,
+        scale_x,
+        skew_x,
+        flags,
+    };
+    let Some(font) = font(key) else {
+        return throw(&mut env, IAE, "unknown typeface");
+    };
+    let (_, m) = font.metrics();
+    set_floats(
+        &mut env,
+        &METRICS,
+        "android/graphics/Paint$FontMetrics",
+        ["top", "ascent", "descent", "bottom", "leading"],
+        &out,
+        [m.top, m.ascent, m.descent, m.bottom, m.leading],
+    );
 }
 
 /// `SystemFonts.nFonts()`: the face ids of the system font set.
