@@ -45,6 +45,9 @@ public class Paint {
     private static final int HIDDEN_DEFAULT_FLAGS =
             DEV_KERN_TEXT_FLAG | EMBEDDED_BITMAP_TEXT_FLAG | FILTER_BITMAP_FLAG;
 
+    /** The text natives' flag bit for {@link #HINTING_OFF} (Android keeps it in the SkFont). */
+    private static final int HINTING_OFF_TEXT = 0x10000;
+
     /** Both run edge flags: measureText and getTextWidths measure a whole line (AOSP). */
     private static final int WHOLE_LINE = TEXT_RUN_FLAG_LEFT_EDGE | TEXT_RUN_FLAG_RIGHT_EDGE;
 
@@ -509,11 +512,12 @@ public class Paint {
     }
 
     /**
-     * The flags the text natives and the paint record get: {@link #HINTING_OFF} measures as
-     * linear text, as Skia's unhinted fonts do on Android.
+     * The flags the text natives and the paint record get, {@link #HINTING_OFF} as
+     * {@link #HINTING_OFF_TEXT}: unhinted advances, as Skia's unhinted fonts measure on Android,
+     * at the size truncated as for hinted text (hwui's MinikinUtils truncates unless linear).
      */
     private int textFlags() {
-        return mHinting == HINTING_OFF ? mFlags | LINEAR_TEXT_FLAG : mFlags;
+        return mHinting == HINTING_OFF ? mFlags | HINTING_OFF_TEXT : mFlags;
     }
 
     /**
