@@ -33,7 +33,11 @@
 #   storage has Android's standard folders (Download, DCIM, ...);
 #   /system is read-only and has /system/bin/sh, cat, ps and the plain file tools (they
 #   run), the bundled fonts in /system/fonts and /system/etc/fonts.xml (it parses, and every font it names is there);
-#   plain getprop lists the properties sorted, as [name]: [value] lines; native code reads
+#   plain getprop lists the properties sorted, as [name]: [value] lines, getprop NAME (by
+#   name or /system/bin path) prints what native code reads of it and getprop NAME DEFAULT
+#   the default for an unset one; Os.sysconf's CPU
+#   counts are those native code's sysconf gives, also while the thread's affinity mask
+#   (which the JDK's count follows) is one CPU; native code reads
 #   the VM's time zone and locale as persist.sys.timezone and persist.sys.locale, finds an
 #   empty, read-only /data/local/tmp, and Android's tzdata file (at its module path and the
 #   old /system one) with the app's zone in it; temporary files (java.io.tmpdir,
@@ -235,10 +239,14 @@ D/Sandbox: tmp prop=$d/cache env=$d/cache file=$d/cache"
 folders="D/Sandbox: folders Alarms,Android,Audiobooks,DCIM,Documents,Download,Movies,Music,\
 Notifications,Pictures,Podcasts,Recordings,Ringtones"
 # Android's /system where the paths are mapped: the shell and tools by path, the bundled fonts
-# and their fonts.xml (every font it names there), read-only; plain getprop's sorted list.
+# and their fonts.xml (every font it names there), read-only; plain getprop's sorted list,
+# getprop NAME and NAME DEFAULT;
+# Java's and native code's CPU counts.
 system="D/Sandbox: system sh=ok cat=ok ps=ok tools=ok fonts=true,true fontsxml=sans-serif files=ok \
 write=E30,E30
 D/Sandbox: getprop sorted [ro.boot.verifiedbootstate]: [green] [ro.secure]: [1]
+D/Sandbox: getprop name same default=fallback
+D/Sandbox: cpus same
 D/Sandbox: native time tz=same locale=same tmp=true,E30 tzdata=TZif/tzdata,TZif/tzdata"
 sandboxed() { # sandboxed <storage permission>
     echo "D/Sandbox: secret java=FileNotFoundException native=E2

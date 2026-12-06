@@ -446,8 +446,9 @@ public final class Os {
     public static long sysconf(int p0) {
         return switch (p0) {
             case OsConstants._SC_PAGESIZE -> PAGE_SIZE;
+            // libc's, as the app's native code reads them (not the JDK's narrowed count).
             case OsConstants._SC_NPROCESSORS_CONF, OsConstants._SC_NPROCESSORS_ONLN ->
-                    Runtime.getRuntime().availableProcessors();
+                    nSysconf(p0);
             case OsConstants._SC_CLK_TCK -> 100;
             case OsConstants._SC_PHYS_PAGES -> memPages("MemTotal:");
             case OsConstants._SC_AVPHYS_PAGES -> memPages("MemAvailable:");
@@ -667,6 +668,7 @@ public final class Os {
             throws ErrnoException;
     private static native void nKill(int pid, int signal) throws ErrnoException;
     private static native int nUmask(int mask);
+    private static native long nSysconf(int name);
     private static native int nPoll(java.io.FileDescriptor[] fds, short[] events,
             short[] revents, int timeoutMs)
             throws ErrnoException;

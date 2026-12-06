@@ -58,6 +58,8 @@ public class MainActivity extends Activity {
 
     static native String nativeEscape(String what, String arg);
 
+    static native String nativeCpus(boolean pin);
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -183,7 +185,7 @@ public class MainActivity extends Activity {
         // shell (the host's would wait for a password).
         Log.d(TAG, "su exec=" + suExec() + " sh=" + suShell());
         // Android's /system: the shell and tools apps start by path, the bundled fonts and
-        // their fonts.xml, read-only; and plain getprop's list.
+        // their fonts.xml, read-only; and getprop.
         Log.d(TAG, "system sh=" + run("/system/bin/sh", "-c", "echo ok") + " cat="
                 + (run("/system/bin/cat", "/system/etc/fonts.xml").startsWith("<?xml") ? "ok"
                         : "failed") + " ps=" + (run("/system/bin/ps").isEmpty() ? "empty" : "ok")
@@ -193,6 +195,13 @@ public class MainActivity extends Activity {
                 + fontsXml() + " write=" + nativeWrite("/system/new.txt", "x") + ","
                 + nativeWrite("/system/fonts/new.txt", "x"));
         Log.d(TAG, "getprop " + getpropList());
+        // getprop NAME by its system path, as native code reads the property, and getprop
+        // NAME DEFAULT for an unset one.
+        String sdk = run("/system/bin/getprop", "ro.build.version.sdk");
+        Log.d(TAG, "getprop name " + (sdk.isEmpty() ? "empty"
+                : same(sdk, nativeProp("ro.build.version.sdk"))) + " default="
+                + run("getprop", "ro.example.unset", "fallback"));
+        Log.d(TAG, "cpus " + cpus());
         // What native time code reads: the zone and locale properties (the VM's), libc++'s
         // temp dir (there, not writable), Android's tzdata file with the zone's TZif data.
         String zone = java.util.TimeZone.getDefault().getID();
@@ -488,6 +497,23 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return e.getClass().getSimpleName();
         }
+    }
+
+    /**
+     * Whether Os.sysconf's CPU counts are libc's, as the app's native code reads them, also
+     * while the thread's affinity mask (which the JDK's count follows) is one CPU:
+     * {@code same}, or both answers.
+     */
+    private static String cpus() {
+        String nat = nativeCpus(true);
+        String java;
+        try {
+            java = Os.sysconf(OsConstants._SC_NPROCESSORS_CONF) + " "
+                    + Os.sysconf(OsConstants._SC_NPROCESSORS_ONLN);
+        } finally {
+            nativeCpus(false);
+        }
+        return nat.equals(java) ? "same" : "java=" + java + " native=" + nat;
     }
 
     /**

@@ -92,6 +92,38 @@ jstring Java_com_example_sandbox_MainActivity_nativeProp(JNIEnv *env, jclass c, 
     return r;
 }
 
+long sysconf(int name);
+long syscall(long nr, ...);
+
+// The calling thread's CPU affinity mask, saved while nativeCpus pins it.
+static unsigned long cpus_saved[16];
+
+// pin: narrows the calling thread to the first CPU of its affinity mask (sched_setaffinity,
+// so the JDK's processor count drops) and returns libc's "<conf> <online>" CPU counts
+// (bionic's _SC_NPROCESSORS_CONF, _SC_NPROCESSORS_ONLN); else restores the mask, "".
+jstring Java_com_example_sandbox_MainActivity_nativeCpus(JNIEnv *env, jclass c, unsigned char pin) {
+    if (!pin) {
+        syscall(203, 0, sizeof cpus_saved, cpus_saved);
+        return NewStringUTF(env, "");
+    }
+    if (syscall(204, 0, sizeof cpus_saved, cpus_saved) < 0) return NewStringUTF(env, err());
+    unsigned long one[16] = {0};
+    for (int i = 0; i < 16 * 64; i++) {
+        if (cpus_saved[i / 64] >> (i % 64) & 1) {
+            one[i / 64] = 1UL << (i % 64);
+            break;
+        }
+    }
+    if (syscall(203, 0, sizeof one, one) < 0) return NewStringUTF(env, err());
+    char r[32];
+    int n = 0;
+    for (const char *a = num((int)sysconf(0x60)); *a;) r[n++] = *a++;
+    r[n++] = ' ';
+    for (const char *a = num((int)sysconf(0x61)); *a;) r[n++] = *a++;
+    r[n] = 0;
+    return NewStringUTF(env, r);
+}
+
 jstring Java_com_example_sandbox_MainActivity_nativeList(JNIEnv *env, jclass c, jstring path) {
     const char *p = Chars(env, path);
     void *d = opendir(p);
@@ -374,7 +406,6 @@ jstring Java_com_example_sandbox_MainActivity_nativeNet(JNIEnv *env, jclass c, j
 
 // Escapes a malicious app's native code would try (x86-64 syscall numbers): each result is
 // the call's return value as a number, or "E<errno>".
-long syscall(long nr, ...);
 int fork(void);
 int pipe(int fds[2]);
 void _exit(int code) __attribute__((noreturn));
