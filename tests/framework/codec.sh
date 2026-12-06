@@ -79,9 +79,11 @@
 # are where the renderer imports them, else converted): each clip and two more in full range
 # (BT.601 and BT.709) show red, green, blue and, after a flush and a seek, red again within
 # 10 of the pure colour on screen, and getBitmap gives the same; one decoder's output moves
-# from the TextureView to the SurfaceView and back; and one decodes into a SurfaceTexture that
-# the app's own GL samples as an external texture (red, then blue, read back with
-# glReadPixels), which still gets frames after releaseTexImage. All of it runs twice: as
+# from the TextureView to the SurfaceView and back; and the H.264 clips, limited and full
+# range, BT.601 and BT.709, each decode into a SurfaceTexture that the app's own GL samples as
+# an external texture (a GPU decoder's pictures as they are where the app's GL was proven to
+# sample them in those colours, else uploaded: red, then blue, read back with glReadPixels
+# within 10 of the pure colour), which still gets frames after releaseTexImage. All of it runs twice: as
 # the machine is, and with DROIDUIN_VIDEO_DECODE=software, where no hardware decoder may be
 # listed or used. A listed hardware decoder decodes on the GPU only where that pays: for a
 # Surface the compositor shows its frames on as dmabufs (here the 640x480 clip, BT.601, on a
@@ -527,7 +529,10 @@ hw_want=$(
         echo "D/Hw: texture $clip replay=red frames=3 bitmap=red"
     done
     echo "D/Hw: texswap hw-hd-avc.mp4 texture=5 view=10 back=10 bitmap=blue"
-    echo "D/Hw: gl hw-hd-avc.mp4 first=red at25=blue timestamp=true arrived=true afterRelease=3 err=0"
+    for clip in $tx_clips; do
+        case $clip in *-hevc.mp4) continue ;; esac
+        echo "D/Hw: gl $clip first=red at25=blue pure=true timestamp=true arrived=true afterRelease=3 err=0"
+    done
     echo "D/Hw: done"
 )
 # hw_run <renderer> <log> <DROIDUIN_VIDEO_DECODE>: HardwareActivity in a cage on that renderer

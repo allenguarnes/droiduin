@@ -374,7 +374,7 @@ fn table_hash() -> String {
     (
         hwdec::CODECS,
         hwdec::FAMILIES.map(hwdec::accel),
-        hwdec::ROLES.map(hwdec::Role::word),
+        hwdec::Role::WORDS,
         hwdec::LADDER,
     )
         .hash(&mut h);

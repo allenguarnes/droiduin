@@ -19,7 +19,7 @@ const STANDARD_BT601_525: i32 = 4;
 const STANDARD_BT2020: i32 = 6;
 const STANDARD_BT2020_CONSTANT: i32 = 7;
 const STANDARD_FILM: i32 = 9;
-const RANGE_FULL: i32 = 1;
+pub(crate) const RANGE_FULL: i32 = 1;
 const RANGE_LIMITED: i32 = 2;
 const TRANSFER_SDR_VIDEO: i32 = 3;
 

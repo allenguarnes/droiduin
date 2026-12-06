@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use skia_safe::{ConditionallySend, Image, YUVColorSpace, gpu::DirectContext};
 
-use super::{Importer, Planes, yuv_space};
+use super::{Importer, Planes, egl::Shared, yuv_space};
 use crate::display::Subsurface;
 use crate::display::dmabuf::{Hold, Key, Picture, Plane};
 use crate::ffmpeg::hwdec::Renderer;
@@ -47,7 +47,8 @@ const MAX_ENTRIES: usize = 128;
 pub(crate) type Read =
     unsafe fn(owner: *mut c_void, standard: i32, range: i32, dst: &mut [u8]) -> bool;
 
-/// A decoded picture in GPU memory whose buffer the render thread has imported.
+/// A decoded picture in GPU memory whose buffer the render thread has imported, or an app's
+/// EGL display has ([`Frame::sampled_as`]).
 pub(crate) struct Frame {
     key: Key,
     size: (u32, u32),
@@ -56,6 +57,8 @@ pub(crate) struct Frame {
     /// The decoder's frame: its picture buffer is not decoded into while this lives.
     owner: Hold,
     read: Read,
+    /// The picture's buffer as an image an app's GLES samples as RGB.
+    external: Option<Arc<Shared>>,
 }
 
 // SAFETY: the owner is only freed (from any thread, per `Hold`) or read ([`Frame::read`],
@@ -82,7 +85,20 @@ impl Frame {
             range,
             owner,
             read,
+            external: None,
         }
+    }
+
+    /// This frame, for an app's GLES to sample as `image` (its buffer whole, converting to
+    /// RGB as the frame's standard and range say) instead of the window renderer.
+    pub(crate) fn sampled_as(mut self, image: Arc<Shared>) -> Frame {
+        self.external = Some(image);
+        self
+    }
+
+    /// The image an app's GLES samples the picture as.
+    pub(crate) fn external(&self) -> Option<&Shared> {
+        self.external.as_deref()
     }
 
     pub(crate) fn size(&self) -> (u32, u32) {

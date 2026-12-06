@@ -4,7 +4,8 @@
 //! Nothing is taken from driver tables or from what other devices do: a size is claimed only
 //! when a stream of that size came out right, and a frame counts as drawn by the window
 //! renderer's Vulkan or GL only when that API, on a context without a window, imported one
-//! and drew it in the colours of its converted download ([`draws`]).
+//! and drew it in the colours of its converted download ([`draws`]); as sampled by an app's
+//! GLES only when an external texture of one gave those colours ([`samples`]).
 //!
 //! The streams (`streams/`, made by `streams/regen.sh`) are flat grey, so even the 8K ones
 //! are small: a key frame and seven pictures that repeat it, decoded [`GROUPS`] times over.
@@ -22,7 +23,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use skia_safe::{ImageInfo, gpu::DirectContext, image::CachingHint};
+use skia_safe::{
+    AlphaType, ColorType, ImageInfo,
+    gpu::{DirectContext, SurfaceOrigin, images},
+    image::CachingHint,
+};
 
 use super::{
     super::{
@@ -31,7 +36,7 @@ use super::{
         encoders::Family,
         to_bgra::{Matrix, i420_to_bgra},
     },
-    CODECS, Class, FAMILIES, LADDER, Proven, Renderer, Role, accel,
+    CODECS, Class, FAMILIES, Imports, LADDER, Proven, Renderer, Role, accel,
     frames::Dmabuf,
 };
 use crate::display::{
@@ -389,14 +394,87 @@ fn draws(renderer: Renderer, map: &Dmabuf, i420: &[u8]) -> Result<(), String> {
     }
 }
 
-/// Which of this GPU's renderer APIs draw `family`'s frames of `codec` as they are:
-/// `(Vulkan, GL)`. A refusal is logged, for whoever wonders why video is decoded in software.
-fn imports(codec: &'static Codec, family: Family) -> (bool, bool) {
+/// The colours a picture sampled whole is checked in, MediaFormat standards: BT.601, BT.709
+/// and BT.2020, each in limited and in full range.
+const STANDARDS: [i32; 3] = [0, 1, 6];
+
+/// Whether GLES on this GPU samples the picture `map` describes whole, as an external
+/// texture, in the colours the converting path converts its download `i420` to: pictures in
+/// limited range, and those in full range; else what failed.
+fn samples(map: &Dmabuf, i420: &[u8]) -> Result<(bool, bool), String> {
+    let (w, h) = (usize::from(LADDER[0].0), usize::from(LADDER[0].1));
+    let planes: [Plane; 2] = std::array::from_fn(|i| {
+        let p = map.planes()[i];
+        Plane {
+            fd: p.fd,
+            offset: p.offset,
+            stride: p.pitch,
+        }
+    });
+    let mut gl = import::egl::Offscreen::new()?;
+    let display = gl.display();
+    let info = ImageInfo::new_n32_premul((w as i32, h as i32), None);
+    let (mut got, mut want) = (vec![0u8; w * h * 4], vec![0u8; w * h * 4]);
+    let mut right = [true; 2];
+    for (range, right) in right.iter_mut().enumerate() {
+        for standard in STANDARDS {
+            let picture = Picture {
+                format: map.format,
+                modifier: map.modifier,
+                size: (w as i32, h as i32),
+                planes: &planes,
+                standard,
+                range: range as i32,
+            };
+            // SAFETY: the offscreen context is current on this thread.
+            let external = unsafe { gl.importer().external(display, &picture) }?;
+            // The import bound a texture behind Skia's back.
+            gl.skia().reset(None);
+            let image = images::borrow_texture_from(
+                gl.skia(),
+                &external.texture(),
+                SurfaceOrigin::TopLeft,
+                ColorType::RGBA8888,
+                AlphaType::Opaque,
+                None,
+            );
+            let read = image.is_some_and(|image| {
+                image.read_pixels_with_context(
+                    gl.skia(),
+                    &info,
+                    &mut got,
+                    w * 4,
+                    (0, 0),
+                    CachingHint::Disallow,
+                )
+            });
+            let _ = gl.skia().flush_submit_and_sync_cpu();
+            // SAFETY: as above; the image is gone.
+            unsafe { gl.importer().destroy_external(display, external) };
+            if !read {
+                return Err("the external texture can't be read back".into());
+            }
+            i420_to_bgra(
+                Matrix::for_color(standard, range as i32),
+                i420,
+                (w, h),
+                &mut want,
+                (w, h),
+            );
+            *right &= same_picture(&got, &want, w, h);
+        }
+    }
+    Ok((right[0], right[1]))
+}
+
+/// What on this GPU draws `family`'s frames of `codec` as they are. A refusal is logged, for
+/// whoever wonders why video is decoded in software.
+fn imports(codec: &'static Codec, family: Family) -> Imports {
     let Some((mut d, i420)) = first_picture(codec, family) else {
-        return (false, false);
+        return Imports::default();
     };
     let Some(map) = d.take_hardware(0).and_then(|frame| d.map(&frame)) else {
-        return (false, false);
+        return Imports::default();
     };
     let proven = [Renderer::Vulkan, Renderer::Gl].map(|renderer| {
         draws(renderer, &map, &i420)
@@ -408,8 +486,36 @@ fn imports(codec: &'static Codec, family: Family) -> (bool, bool) {
             })
             .is_ok()
     });
+    let (external, external_full) = match samples(&map, &i420) {
+        Ok((true, true)) => (true, true),
+        Ok((limited, full)) => {
+            eprintln!(
+                "I/droiduin: media codecs: {} frames in {} are sampled by an app's GLES in \
+                 other colours",
+                accel(family),
+                match (limited, full) {
+                    (true, false) => "full range",
+                    (false, true) => "limited range",
+                    _ => "any range",
+                }
+            );
+            (limited, full)
+        }
+        Err(why) => {
+            eprintln!(
+                "I/droiduin: media codecs: {} frames are not sampled by an app's GLES: {why}",
+                accel(family)
+            );
+            (false, false)
+        }
+    };
     d.unmap();
-    (proven[0], proven[1])
+    Imports {
+        vulkan: proven[0],
+        gl: proven[1],
+        external,
+        external_full,
+    }
 }
 
 /// The APIs to decode `codec` with, of those that decode it: for display the first in
@@ -417,10 +523,7 @@ fn imports(codec: &'static Codec, family: Family) -> (bool, bool) {
 /// keeps the answer per family: it is the driver's, the same for every codec); for buffers
 /// the one that reads the textured stream back fastest, if faster than the software decoder
 /// does. One entry where both are one API.
-fn choose(
-    codec: &'static Codec,
-    imported: &mut [Option<(bool, bool)>; FAMILIES.len()],
-) -> Vec<Proven> {
+fn choose(codec: &'static Codec, imported: &mut [Option<Imports>; FAMILIES.len()]) -> Vec<Proven> {
     let stream = textured(codec.short);
     let software = stream.and_then(|s| read_rate(codec, None, s));
     let mut display: Option<(Family, Role, Vec<Class>)> = None;
@@ -438,8 +541,8 @@ fn choose(
             buffers = Some((rate, family, classes.clone()));
         }
         if export && display.is_none() {
-            let (vulkan, gl) = *imported.get_or_insert_with(|| imports(codec, family));
-            display = Some((family, Role::display(vulkan, gl), classes));
+            let imports = *imported.get_or_insert_with(|| imports(codec, family));
+            display = Some((family, Role::display(imports), classes));
         }
     }
     let entry = |family, role, classes| Proven {
@@ -831,6 +934,10 @@ mod tests {
                     let drawn = draws(renderer, &map, &want);
                     println!("{name}: {renderer:?}: {drawn:?}");
                 }
+                println!(
+                    "{name}: an external texture (limited, full range): {:?}",
+                    samples(&map, &want)
+                );
                 d.unmap();
                 println!("{name}: {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
             }
