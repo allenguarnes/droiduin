@@ -78,7 +78,7 @@ fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf]) -> io::Result<()> 
         libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
     }
     net::enter(internet)?;
-    close_dir_fds();
+    close_host_fds();
     drop_capabilities()?;
     syscalls::install()?;
     match launcher {
@@ -125,7 +125,7 @@ fn enter_isolated(
         libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
     }
     net::leave()?;
-    close_dir_fds();
+    close_host_fds();
     drop_capabilities()?;
     syscalls::install()
 }
@@ -170,9 +170,13 @@ pub(in crate::sandbox) fn drop_capabilities() -> io::Result<()> {
     }
 }
 
-/// Closes inherited descriptors of directories: one opened on the host's tree would lead
-/// out of the view.
-fn close_dir_fds() {
+/// Takes the host's files from the descriptors the process inherited (but its standard
+/// ones): closes those of directories, as one opened on the host's tree would lead out of
+/// the view, and points those of files at `/dev/null`, as their links in `/proc/<pid>/fd`
+/// name the host's paths (the prefix's lock files, which the waiting `run` holds for the
+/// app; a file the process needs it opens again in the view, as `run` does the instance
+/// lock). Their owners in this process still close a descriptor of theirs.
+fn close_host_fds() {
     let fds: Vec<i32> = fs::read_dir("/proc/self/fd")
         .map(|d| {
             d.flatten()
@@ -183,9 +187,21 @@ fn close_dir_fds() {
     for fd in fds.into_iter().filter(|&fd| fd > 2) {
         // SAFETY: fstat(2) into a zeroed stat; a closed fd just fails.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+            continue;
+        }
+        match st.st_mode & libc::S_IFMT {
             // SAFETY: closing a descriptor nothing in this process uses yet.
-            unsafe { libc::close(fd) };
+            libc::S_IFDIR => drop(unsafe { libc::close(fd) }),
+            // (A memfd is a file of no path.)
+            libc::S_IFREG if !is_memfd(fd) => supervisor::close_in_place(fd),
+            _ => {}
         }
     }
+}
+
+/// Whether descriptor `fd` is of a memfd.
+fn is_memfd(fd: i32) -> bool {
+    fs::read_link(format!("/proc/self/fd/{fd}"))
+        .is_ok_and(|link| link.as_os_str().as_encoded_bytes().starts_with(b"/memfd:"))
 }

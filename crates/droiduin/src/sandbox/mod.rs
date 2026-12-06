@@ -22,7 +22,8 @@
 //!   it, becomes dumpable again, forks its WebView launcher, leaves its mount table (the
 //!   view stays its root, but the kernel lists it no mounts, which would name the host's
 //!   paths: `mounts::leave_table`), leaves the terminal's session, sets no-new-privileges,
-//!   closes inherited directory descriptors, drops its capabilities, installs the syscall
+//!   closes inherited directory descriptors and points those of the host's files (the
+//!   prefix's lock files) at `/dev/null`, drops its capabilities, installs the syscall
 //!   filter ([`syscalls`]), and returns to `run` to start its VM.
 //! - each app process's WebView launcher (`crate::webview::launcher`): a fork that enters
 //!   the sandbox the same way but keeps its mount table, in a user namespace of its own (the

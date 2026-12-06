@@ -299,10 +299,13 @@ session_env "$t/run-leaks.log"
 check "the app's data/system" "D/Leaks: system ls packages.list,permissions.toml,queryable
 D/Leaks: system package $pkg
 D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks.log")"
-# (The kernel's own map, exe and fd links of the app's processes, read past the app's libc,
-# still name the droiduin binary and the files the launcher opened on the host.)
+# (The kernel's own map and exe link of the app's processes, read past the app's libc, still
+# name the droiduin binary, and their fd links the file this run's output goes to: a launch
+# from the desktop writes to a pipe.)
 leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log" |
-    grep -vE '^D/Leaks: raw [^ ]*/(maps|exe|fd) ')"
+    grep -vE '^D/Leaks: raw [^ ]*/(maps|exe) ' | sed "/^D\/Leaks: raw [^ ]*\/fd /s| $t/run-leaks.log||g")"
+grep -qE '^D/Leaks: raw [0-9]+/fd .*/data/(data|user/0)/com\.example\.sandbox/\.droiduin_launch\.lock ' "$t/run-leaks.log" ||
+    { echo "FAIL: the app's instance lock is not open at its Android path" >&2; fail=1; }
 # The kernel lists the app's processes no mounts (their sources would name the prefix): their
 # /proc files, read by a child program, are empty, and listmount(2) finds none (E38: a kernel
 # before 6.8, without it).
