@@ -514,6 +514,39 @@ static const char *cpu_probe(void) {
     return out;
 }
 
+int getsockname(int fd, void *addr, unsigned *len);
+int getpeername(int fd, void *addr, unsigned *len);
+
+// The Unix socket addresses of every descriptor this process holds (its own name and its
+// peer's: a socket a host process bound or connected names the path it used there), as
+// "<fd>:<name>><peer>" entries, an abstract name with a leading @: "-" for none.
+static const char *socknames_probe(void) {
+    names_n = 0; names[0] = 0;
+    for (int fd = 0; fd < 1024; fd++) {
+        char e[260];
+        int n = 0;
+        for (const char *p = num(fd); *p; ) e[n++] = *p++;
+        e[n++] = ':';
+        int unix_socket = 0;
+        for (int peer = 0; peer < 2; peer++) {
+            struct { unsigned short family; char path[108]; } a = { 0 };
+            unsigned len = sizeof a;
+            int r = peer ? getpeername(fd, &a, &len) : getsockname(fd, &a, &len);
+            if (peer) e[n++] = '>';
+            if (r == 0 && a.family == 1) unix_socket = 1;
+            if (r == 0 && a.family == 1 && len > 2) {
+                int from = 0;
+                if (!a.path[0]) { e[n++] = '@'; from = 1; }
+                for (int i = from; i < (int)len - 2 && i < 108 && a.path[i]; i++) e[n++] = a.path[i];
+            } else {
+                e[n++] = '-';
+            }
+        }
+        if (unix_socket) add(e, n);
+    }
+    return names_n ? names : "-";
+}
+
 jstring Java_com_example_sandbox_MainActivity_nativeEscape(JNIEnv *env, jclass c, jstring what,
                                                           jstring arg) {
     const char *w = Chars(env, what), *x = Chars(env, arg);
@@ -560,6 +593,8 @@ jstring Java_com_example_sandbox_MainActivity_nativeEscape(JNIEnv *env, jclass c
         r = wayland_probe();
     } else if (!strcmp(w, "cpu")) {
         r = cpu_probe();
+    } else if (!strcmp(w, "socknames")) {
+        r = socknames_probe();
     }
     jstring s = NewStringUTF(env, r);
     Release(env, what, w);

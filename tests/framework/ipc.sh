@@ -44,7 +44,8 @@
 # manifest receiver (result code and data back) whose PONG reaches A's runtime receiver;
 # queries ipc-c's provider (which sees A as its calling package; its read permission held,
 # its signature write permission not: insert refused), resolves it by authority through the
-# PackageManager, and reads a file from it; reaches a provider disabled in ipc-c's manifest
+# PackageManager, and reads a file from it (the descriptor ipc-c opened names, read raw
+# from A's /proc, only its Android path); reaches a provider disabled in ipc-c's manifest
 # only while ipc-c has enabled it at runtime (resolved through the PackageManager, created
 # in the running ipc-c on demand; Meta's apps enable theirs so); reaches a non-exported
 # provider only for the URI ipc-c granted; has ipc-c send A's PendingIntent (to a receiver
@@ -260,7 +261,7 @@ D/IpcA: late before unresolved, no answer
 D/IpcA: late enabled resolved com.example.ipc.c.LateProvider, late from c for com.example.ipc.a
 D/IpcA: late default unresolved, no answer
 D/IpcA: insert refused
-D/IpcA: file file from c
+D/IpcA: file file from c at /data/data/com.example.ipc.c/files/note.txt
 D/IpcA: files before grant refused
 D/IpcA: granted secret
 D/IpcA: grant after revoking b true

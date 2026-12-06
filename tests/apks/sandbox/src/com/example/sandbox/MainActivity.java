@@ -622,6 +622,21 @@ public class MainActivity extends Activity {
         }
         String[] home = new File("/home").list();
         Log.d(tag, "home " + (home == null ? "null" : String.join(",", home)));
+        // Descriptors host processes hand the app (the sandbox host's answers), held open for
+        // the probes below: their links and socket names must not name the host's paths.
+        Uri doc = getIntent().getData();
+        if (doc != null) {
+            try {
+                HELD.add(new FileInputStream(doc.getPath()));
+                Log.d(tag, "doc " + doc.getPath());
+            } catch (Exception e) {
+                Log.d(tag, "doc " + e);
+            }
+        }
+        for (String request : new String[] {"binder", "speech"}) {
+            Log.d(tag, "hostfd " + request + " " + hostFd(request));
+        }
+        Log.d(tag, "native socknames " + nativeEscape("socknames", ""));
         // The kernel's own files, read by a child program (past the app's libc and the VM):
         // the supervisor's (PID 1), the child's, this process's and its threads'.
         try {
@@ -742,6 +757,32 @@ public class MainActivity extends Activity {
             + "done\n"
             + "for f in sys/kernel/hostname sys/kernel/domainname sys/kernel/core_pattern "
             + "sys/kernel/osrelease version; do echo \"$f $(cat /proc/$f 2>&1)\"; done\n";
+
+    /** Descriptors (and streams) the leak probe holds open while it reads their links. */
+    private static final java.util.List<Object> HELD = new java.util.ArrayList<>();
+
+    /**
+     * Asks the sandbox host for a descriptor the way the framework's natives do (each string
+     * ended by a NUL, then the end of the stream): its reply and how many descriptors came.
+     */
+    private static String hostFd(String request) {
+        try (android.net.LocalSocket s = new android.net.LocalSocket()) {
+            s.connect(new android.net.LocalSocketAddress(System.getenv("DROIDUIN_HOST_SOCKET"),
+                    android.net.LocalSocketAddress.Namespace.FILESYSTEM));
+            s.getOutputStream().write((request + "\0").getBytes(StandardCharsets.UTF_8));
+            s.shutdownOutput();
+            byte[] b = new byte[512];
+            int n = s.getInputStream().read(b);
+            java.io.FileDescriptor[] fds = s.getAncillaryFileDescriptors();
+            if (fds != null) {
+                HELD.addAll(java.util.Arrays.asList(fds));
+            }
+            return new String(b, 0, Math.max(n, 0), StandardCharsets.UTF_8) + " fds="
+                    + (fds == null ? 0 : fds.length);
+        } catch (Exception e) {
+            return e.toString();
+        }
+    }
 
     private static String javaRead(String path) {
         try (FileInputStream in = new FileInputStream(path)) {

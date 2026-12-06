@@ -51,9 +51,10 @@
 #   and java.home), working directory, command line, mounts and memory map (read from Java and
 #   native code; the mounts are Android's, shared storage only as /storage/emulated/0 and
 #   nothing in /data/app, so apps that scan them for storage find Android's volume), its
-#   descriptors (a run's output to a file reaches it as a pipe), its own and the android
-#   package's paths, its class loader, /etc/passwd and
-#   /home hold
+#   descriptors (a run's output to a file reaches it as a pipe; the opened document, at its
+#   per-run path; what the sandbox host hands it: sockets) and the Unix socket names of
+#   both ends of each, its own and the android package's paths, its class loader,
+#   /etc/passwd and /home hold
 #   none of the user's name, home, the test's home or the prefix, nor do the command line,
 #   environment, cgroup and status of its processes as the kernel gives them to a child
 #   program, its /proc has no PID 1 (the supervisor, whose command line and mounts are
@@ -118,7 +119,7 @@ unset WAYLAND_DISPLAY DISPLAY
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -f target/framework/fonts/fonts.xml ] || sh framework/fonts/build.sh > /dev/null
 sh tests/apks/sandbox/build.sh > /dev/null
-sh tests/build.sh -p droiduin
+sh tests/build.sh -p droiduin -p system
 sh tests/build.sh -p dbus-lite --example fake_notifications
 
 t=$PWD/target/framework-tests/sandbox
@@ -291,7 +292,7 @@ leak_run() { # leak_run <log>: the Leaks probe, with a desktop session's variabl
     env QT_QPA_PLATFORM=wayland HYPRLAND_INSTANCE_SIGNATURE=test KDE_FULL_SESSION=true \
         XDG_SESSION_DESKTOP=test MANGOHUD=1 \
         target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$pkg" \
-        --component .MainActivity --extra leaks=1 > "$1" 2>&1 ||
+        --component .MainActivity --view "$t/home/doc.txt" --extra leaks=1 > "$1" 2>&1 ||
         { echo "FAIL: leak probe exited nonzero:" >&2; cat "$1" >&2; fail=1; }
     grep -qx 'D/Leaks: done' "$1" || { echo "FAIL: leak probe did not finish" >&2; fail=1; }
 }
@@ -325,6 +326,15 @@ D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks
 leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log" | grep -vE '^D/Leaks: raw [^ ]*/(maps|exe) ')"
 grep -qE '^D/Leaks: raw [0-9]+/fd .*/data/(data|user/0)/com\.example\.sandbox/\.droiduin_launch\.lock ' "$t/run-leaks.log" ||
     { echo "FAIL: the app's instance lock is not open at its Android path" >&2; fail=1; }
+# Descriptors from host processes, held while the probe reads them (the leak check above
+# covers their links and Unix socket names): the opened document, at its per-run path; the
+# sandbox host's answers (a broker connection; the speech helper's, when it is built).
+grep -qE '^D/Leaks: raw [0-9]+/fd .* /[^ ]*/docs/[0-9]+/doc\.txt ' "$t/run-leaks.log" ||
+    { echo "FAIL: the opened document is not open at its per-run path" >&2; fail=1; }
+grep -qxF 'D/Leaks: hostfd binder ok fds=1' "$t/run-leaks.log" ||
+    { echo "FAIL: no broker connection from the sandbox host: $(grep '^D/Leaks: hostfd' "$t/run-leaks.log")" >&2; fail=1; }
+grep -qE '^D/Leaks: native socknames ([0-9]+:[^,]*,)*[0-9]+:[^,]*$' "$t/run-leaks.log" ||
+    { echo "FAIL: no Unix socket names: $(grep '^D/Leaks: native socknames' "$t/run-leaks.log")" >&2; fail=1; }
 # The kernel lists the app's processes no mounts (their sources would name the prefix): their
 # /proc files, read by a child program, are empty, and listmount(2) finds none (E38: a kernel
 # before 6.8, without it).
