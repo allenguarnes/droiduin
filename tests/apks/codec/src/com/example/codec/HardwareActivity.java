@@ -2,6 +2,7 @@ package com.example.codec;
 
 import android.app.Activity;
 import android.content.res.AssetFileDescriptor;
+import android.graphics.SurfaceTexture;
 import android.media.Image;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
@@ -18,6 +19,7 @@ import android.widget.LinearLayout;
 
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Video decoders as an app sees them, hardware or software, over the {@code hw-*} fixtures
@@ -76,12 +78,14 @@ public class HardwareActivity extends Activity {
                     }
                 }
                 adaptive();
+                longRun("hw-sd-avc.mp4");
                 awaitSurface(mView);
                 for (String asset : assets) {
                     if (asset.startsWith("hw-")) {
                         surface(asset);
                     }
                 }
+                swap("hw-sd-avc.mp4");
             } catch (Throwable t) {
                 Log.e(TAG, "failed", t);
             } finally {
@@ -310,7 +314,8 @@ public class HardwareActivity extends Activity {
             c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
             return false;
         }
-        c.queueInputBuffer(i, 0, n, ex.getSampleTime(), 0);
+        // The sync flag is the key frame flag, as players pass it on.
+        c.queueInputBuffer(i, 0, n, ex.getSampleTime(), ex.getSampleFlags());
         ex.advance();
         return true;
     }
@@ -406,6 +411,76 @@ public class HardwareActivity extends Activity {
     }
 
     /**
+     * Decodes {@code asset} to ByteBuffers five times over with one decoder, as a transcode
+     * of a long video does (a decoder that reads frames back moves to the GPU only once it
+     * has decoded for a while, where the machine reads back faster than software decodes):
+     * its frames, and the colours of the last pass.
+     */
+    private void longRun(String asset) throws Exception {
+        MediaExtractor ex = extractor(asset);
+        MediaFormat f = format(ex);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, null, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        MediaFormat out = c.getOutputFormat();
+        final int passes = 5;
+        int pass = 1;
+        long offsetUs = 0;
+        long lastUs = 0;
+        boolean inEos = false;
+        boolean outEos = false;
+        int frames = 0;
+        String first = "?";
+        String at25 = "?";
+        long deadline = SystemClock.uptimeMillis() + 30_000;
+        while (!outEos && SystemClock.uptimeMillis() < deadline) {
+            int i = inEos ? -1 : c.dequeueInputBuffer(TIMEOUT_US);
+            if (i >= 0) {
+                ByteBuffer in = c.getInputBuffer(i);
+                int n = ex.readSampleData(in, 0);
+                if (n < 0 && pass < passes) {
+                    pass++;
+                    offsetUs = lastUs + 100_000;
+                    ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                    n = ex.readSampleData(in, 0);
+                }
+                if (n < 0) {
+                    c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                    inEos = true;
+                } else {
+                    lastUs = offsetUs + ex.getSampleTime();
+                    c.queueInputBuffer(i, 0, n, lastUs, ex.getSampleFlags());
+                    ex.advance();
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                out = c.getOutputFormat();
+            } else if (o >= 0) {
+                if (info.size > 0) {
+                    int inPass = frames % 40;
+                    if (frames >= 160 && (inPass == 0 || inPass == 25)) {
+                        String color = color(c.getOutputImage(o), out);
+                        if (inPass == 0) {
+                            first = color;
+                        } else {
+                            at25 = color;
+                        }
+                    }
+                    frames++;
+                }
+                outEos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                c.releaseOutputBuffer(o, false);
+            }
+        }
+        Log.d(TAG, "long " + asset + " frames=" + frames + " last pass first=" + first
+                + " at25=" + at25 + " eos=" + outEos);
+        c.release();
+        ex.release();
+    }
+
+    /**
      * One decoder, two streams: the first two seconds of the 640x480 fixture, then the
      * 1280x720 one from its codec config on, as a player switching quality does.
      */
@@ -493,6 +568,35 @@ public class HardwareActivity extends Activity {
         Log.d("HwInfo", "surface " + asset + " codec=" + c.getName());
         c.release();
         ex.release();
+    }
+
+    /**
+     * Decodes {@code asset} to the SurfaceView, then with setOutputSurface to a
+     * SurfaceTexture, whose consumer reads pixels (a decoder on the GPU hands over to software
+     * at a key frame there), then to the SurfaceView again: frames keep arriving at each.
+     */
+    private void swap(String asset) throws Exception {
+        MediaExtractor ex = extractor(asset);
+        MediaFormat f = format(ex);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, mView.getHolder().getSurface(), null, 0);
+        c.start();
+        int view = show(c, ex, 5);
+        SurfaceTexture texture = new SurfaceTexture(0);
+        AtomicInteger arrived = new AtomicInteger();
+        texture.setOnFrameAvailableListener(t -> arrived.incrementAndGet());
+        Surface other = new Surface(texture);
+        c.setOutputSurface(other);
+        int read = show(c, ex, 25);
+        SystemClock.sleep(HOLD_MS);
+        c.setOutputSurface(mView.getHolder().getSurface());
+        int back = show(c, ex, 5);
+        Log.d(TAG, "swap " + asset + " view=" + view + " texture=" + read + " arrived="
+                + (arrived.get() > 0) + " back=" + back);
+        c.release();
+        ex.release();
+        other.release();
+        texture.release();
     }
 
     /** Decodes and renders the next {@code count} frames; how many came out. */

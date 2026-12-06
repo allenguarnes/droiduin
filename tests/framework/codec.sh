@@ -69,13 +69,18 @@
 # hardware one is listed only where this machine's probe decoded with it, before the software
 # one); 640x480 and 1280x720 H.264 and 1280x720 HEVC (when the ffmpeg CLI has libx265) decode
 # to ByteBuffers with the right colours in the Image planes; one decoder takes a 640x480
-# stream and then a 1280x720 one; and each decodes to a SurfaceView showing the right colour
+# stream and then a 1280x720 one; one decodes the 640x480 stream five times over to
+# ByteBuffers (a long run, which moves to the GPU where that reads back faster than software
+# decodes); each decodes to a SurfaceView showing the right colour
 # on screen (read from the compositor) for a red frame, a blue one and, after a flush and a
-# seek, the first again. All of it runs twice: as the machine is, and with
-# DROIDUIN_VIDEO_DECODE=software, where no hardware decoder may be listed or used. Which
-# decoding API ran and how its frames reached the compositor (as dmabufs, or downloaded and
-# converted, and why) is printed, not compared: a machine without a GPU decoder, or a cage
-# without a GPU renderer, passes on the fallbacks.
+# seek, the first again; and one decoder's output moves with setOutputSurface from the
+# SurfaceView to a SurfaceTexture and back, frames arriving at each. All of it runs twice: as
+# the machine is, and with DROIDUIN_VIDEO_DECODE=software, where no hardware decoder may be
+# listed or used. A listed hardware decoder decodes on the GPU only where that pays: for a
+# Surface the compositor shows its frames on as dmabufs (here the 640x480 clip, BT.601, on a
+# GPU cage), and for buffers where the probe measured reading them back faster than software;
+# else in software. Which ran and why is printed, not compared: a machine without a GPU
+# decoder, or a cage without a GPU renderer, passes on the fallbacks.
 # The encoder probe runs once per prefix and machine configuration: the first run probes and
 # caches the result (data/system/media_codecs.toml), and a second run, which only lists the
 # encoders, reads the cache and lists the same ones. The first-query times of both are printed.
@@ -477,11 +482,13 @@ hw_want=$(
         echo "D/Hw: buffer $clip size=$size frames=40 first=red at25=blue eos=true"
     done
     echo "D/Hw: adaptive sizes=640x480,1280x720 frames=60 last=white eos=true"
+    echo "D/Hw: long hw-sd-avc.mp4 frames=200 last pass first=red at25=blue eos=true"
     for clip in $hw_clips; do
         echo "D/Hw: surface $clip shown=red frames=5"
         echo "D/Hw: surface $clip shown=blue frames=25"
         echo "D/Hw: surface $clip replay=red frames=3"
     done
+    echo "D/Hw: swap hw-sd-avc.mp4 view=5 texture=25 arrived=true back=5"
     echo "D/Hw: done"
 )
 # hw_run <renderer> <log> <DROIDUIN_VIDEO_DECODE>: HardwareActivity in a cage on that renderer
