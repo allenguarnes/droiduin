@@ -21,6 +21,16 @@ use std::{
 /// up and it has no Full access): the hub tells it from a crash by it.
 pub const NOT_STARTED: &str = "Not started:";
 
+/// Why a run refused to start the app, from its reason: what follows [`NOT_STARTED`] (the
+/// cause, then the way out), as a sentence; `None` when the reason is a crash's.
+pub fn not_started(reason: &str) -> Option<String> {
+    let mut why = reason.strip_prefix(NOT_STARTED)?.trim_start().chars();
+    Some(match why.next() {
+        Some(first) => first.to_uppercase().chain(why).collect(),
+        None => String::new(),
+    })
+}
+
 /// Signals that stop an app on purpose (the session ending, Ctrl+C): not crashes.
 const STOP_SIGNALS: [i32; 3] = [1, 2, 15];
 
@@ -257,6 +267,15 @@ mod tests {
             logged: true,
         };
         assert_eq!(why.summary(), "java.lang.Error: x");
+    }
+
+    #[test]
+    fn refused_starts_are_told_by_their_reason() {
+        assert_eq!(
+            not_started("Not started: its sandbox could not be set up (x).").as_deref(),
+            Some("Its sandbox could not be set up (x).")
+        );
+        assert_eq!(not_started("java.lang.Error: Not started: x"), None);
     }
 
     #[test]

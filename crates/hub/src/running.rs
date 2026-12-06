@@ -53,7 +53,7 @@ pub enum State {
     Stopped,
     Launching,
     Running,
-    /// Its last run crashed.
+    /// Its last run crashed, or refused to start it ([`Crash::not_started`]).
     Crashed(Crash),
 }
 
@@ -64,6 +64,39 @@ pub struct Crash {
     pub why: SharedString,
     /// What the app's log file holds of the run.
     pub log: RunLog,
+}
+
+impl Crash {
+    /// Why the run didn't start the app, when it refused to rather than crash (its sandbox
+    /// could not be set up, and it has no Full access: no code of it ran): the cause and the
+    /// way out, as a sentence (`prefix::last_exit::not_started`).
+    pub fn not_started(&self) -> Option<String> {
+        last_exit::not_started(&self.why)
+    }
+
+    /// The state in a word or two, for the badge and the tag.
+    pub fn label(&self) -> &'static str {
+        match self.not_started() {
+            Some(_) => "Didn't start",
+            None => "Crashed",
+        }
+    }
+
+    /// The state as a sentence, for the card that says why.
+    pub fn title(&self) -> &'static str {
+        match self.not_started() {
+            Some(_) => "The app didn't start",
+            None => "The app crashed",
+        }
+    }
+
+    /// The state and why, in a line: `Crashed: <why>`, `Didn't start. <why>`.
+    pub fn summary(&self) -> String {
+        match self.not_started() {
+            Some(why) => format!("Didn't start. {why}"),
+            None => format!("Crashed: {}", self.why),
+        }
+    }
 }
 
 /// Whether the app's log file is its last run's.
@@ -186,6 +219,9 @@ impl Runs {
             State::Stopped => eprintln!("hub: {package} stopped"),
             State::Launching => eprintln!("hub: {package} launching"),
             State::Running => eprintln!("hub: {package} running"),
+            State::Crashed(crash) if crash.not_started().is_some() => {
+                eprintln!("hub: {package} didn't start: {}", crash.why)
+            }
             State::Crashed(Crash { why, log }) => match log {
                 RunLog::Kept => eprintln!("hub: {package} crashed: {why}"),
                 RunLog::NotKept => eprintln!("hub: {package} crashed, no log kept: {why}"),
@@ -419,6 +455,32 @@ mod tests {
         );
         assert_eq!(state(&exit(0, false)), State::Stopped);
         assert_eq!(state(&exit(143, false)), State::Stopped);
+    }
+
+    #[test]
+    fn a_refused_start_is_not_a_crash() {
+        let refused = Crash {
+            why: "Not started: its sandbox could not be set up (x).".into(),
+            log: RunLog::Kept,
+        };
+        assert_eq!(
+            refused.not_started().as_deref(),
+            Some("Its sandbox could not be set up (x).")
+        );
+        assert_eq!(refused.label(), "Didn't start");
+        assert_eq!(refused.title(), "The app didn't start");
+        assert_eq!(
+            refused.summary(),
+            "Didn't start. Its sandbox could not be set up (x)."
+        );
+        let crashed = Crash {
+            why: "java.lang.Error: x".into(),
+            log: RunLog::Kept,
+        };
+        assert_eq!(crashed.not_started(), None);
+        assert_eq!(crashed.label(), "Crashed");
+        assert_eq!(crashed.title(), "The app crashed");
+        assert_eq!(crashed.summary(), "Crashed: java.lang.Error: x");
     }
 
     #[test]

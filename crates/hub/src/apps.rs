@@ -13,12 +13,14 @@
 //!
 //! Each app shows whether it runs (`running`): its Launch button reads "Launching…" until
 //! its window is up, then "Show" (a launch of a running app brings it forward); a badge on its
-//! icon in the list and the grid (a tag on its page) says Running or Crashed, and a crashed
-//! app's page says why, with its log (or that it didn't start: its sandbox could not be set
-//! up, `prefix::last_exit::NOT_STARTED`); a run that kept no log (started from a terminal without
-//! `--log`, or ended before starting it) says so instead of offering an earlier run's log, and
-//! how to keep one. A running (or
-//! launching) app's page has Force stop, which after a confirmation ends all its processes
+//! icon in the list and the grid (a tag on its page) says Running, Crashed, or Didn't start
+//! when its last run refused to start it (its sandbox could not be set up:
+//! `running::Crash::not_started`). A crashed app's page says why, with its log; one that
+//! didn't start says why, with a button that scrolls its page to its Full access switch
+//! (Special access) instead of a log, which holds only the refusal; a run that kept no log
+//! (started from a terminal without `--log`, or ended before starting it) says so instead of
+//! offering an earlier run's log, and how to keep one. A running (or launching) app's page
+//! has Force stop, which after a confirmation ends all its processes
 //! (`droiduin stop`), even when it hangs; the app then counts as stopped, not crashed. An
 //! app that crashed out of Java heap points to its memory limit.
 //!
@@ -43,8 +45,8 @@ use std::{
 
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, PathPromptOptions, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
@@ -64,7 +66,7 @@ use gpui_component::{
 use gpui_kit_assets::IconName as Lucide;
 
 use prefix::{
-    Prefix, last_exit, microg,
+    Prefix, microg,
     native_code::NativeCode,
     packages::{self, Package},
 };
@@ -169,6 +171,10 @@ pub struct AppsPage {
     /// The open app's data in each of its stores, once read, per group with a store of
     /// Droiduin's own it uses.
     stores: Option<(String, Vec<(settings::Group, store_move::Stores)>)>,
+    /// The open app's page scrolls with it, and to its Special access section once this is
+    /// set (the card of a start that was refused).
+    page_scroll: ScrollHandle,
+    reveal_access: Rc<Cell<bool>>,
 }
 
 /// How wide an app's card is in the grid view.
@@ -261,6 +267,8 @@ impl AppsPage {
             uninstalling: None,
             released: Vec::new(),
             stores: None,
+            page_scroll: ScrollHandle::new(),
+            reveal_access: Rc::default(),
             window_size,
             ram_mb: settings::heap::ram_mb(),
             listed: RefCell::default(),
@@ -293,6 +301,8 @@ impl AppsPage {
     fn open(&mut self, package: &str, cx: &mut Context<Self>) {
         eprintln!("hub: app page {package}");
         self.selected = Some(package.to_owned());
+        self.page_scroll = ScrollHandle::new();
+        self.reveal_access.set(false);
         self.access = settings::AccessLog::load(&settings::access_log_path(&self.prefix.root))
             .unwrap_or_default();
         self.languages = crate::language::supported(&self.prefix.app_dir(package));
@@ -848,7 +858,8 @@ impl AppsPage {
 
     /// `p`'s icon at `size` px with its run state on the corner, as the list and the grid
     /// show it: a green badge with a play mark while it runs, a red one with "!" when it
-    /// crashed. Its tooltip, accessible name and description say which (and why it crashed).
+    /// crashed, an amber one when its last run refused to start it. Its tooltip, accessible
+    /// name and description say which (and why).
     fn state_icon(&self, p: &Package, size: f32, cx: &App) -> gpui::Div {
         let theme = cx.theme();
         let badge = match self.runs.state(&p.name) {
@@ -859,13 +870,19 @@ impl AppsPage {
                 SharedString::from("Running"),
                 None,
             )),
-            State::Crashed(Crash { why, .. }) => Some((
-                theme.danger,
-                theme.danger_foreground,
-                div().font_bold().child("!").into_any_element(),
-                SharedString::from("Crashed"),
-                Some(why),
-            )),
+            State::Crashed(crash) => {
+                let ((bg, fg), why) = match crash.not_started() {
+                    Some(why) => ((theme.warning, theme.warning_foreground), why.into()),
+                    None => ((theme.danger, theme.danger_foreground), crash.why.clone()),
+                };
+                Some((
+                    bg,
+                    fg,
+                    div().font_bold().child("!").into_any_element(),
+                    SharedString::from(crash.label()),
+                    Some((SharedString::from(short(&crash.summary(), 140)), why)),
+                ))
+            }
             _ => None,
         };
         let ring = theme.background;
@@ -874,10 +891,7 @@ impl AppsPage {
             .flex_shrink_0()
             .child(AppIcon::new(&p.name, &p.label, size))
             .when_some(badge, |d, (bg, fg, mark, name, why)| {
-                let tip: SharedString = match &why {
-                    Some(why) => format!("Crashed: {}", short(why, 120)).into(),
-                    None => name.clone(),
-                };
+                let tip = why.as_ref().map_or(name.clone(), |(tip, _)| tip.clone());
                 d.child(
                     div()
                         .id(SharedString::from(format!("state-{}", p.name)))
@@ -897,7 +911,7 @@ impl AppsPage {
                         .child(mark)
                         .role(gpui::accesskit::Role::Image)
                         .aria_label(name)
-                        .when_some(why, |d, why| d.aria_description(why))
+                        .when_some(why, |d, (_, why)| d.aria_description(why))
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
                 )
             })
@@ -919,51 +933,77 @@ impl AppsPage {
             .unwrap_or(NativeCode::None)
     }
 
-    /// The tag after an app's name on its page: Running or Crashed.
+    /// The tag after an app's name on its page: Running, Crashed or Didn't start.
     fn state_tag(&self, p: &Package) -> Option<Tag> {
         match self.runs.state(&p.name) {
             State::Running => Some(Tag::success().small().child("Running")),
-            State::Crashed(_) => Some(Tag::danger().small().child("Crashed")),
+            State::Crashed(crash) => Some(
+                match crash.not_started() {
+                    Some(_) => Tag::warning(),
+                    None => Tag::danger(),
+                }
+                .small()
+                .child(crash.label()),
+            ),
             _ => None,
         }
     }
 
     /// Why `p`'s last run crashed, with buttons to see its log when the log file is that
-    /// run's.
+    /// run's; or why it didn't start, with a button to its Full access switch (the log
+    /// then holds only that refusal).
     fn crash_card(&self, p: &Package, cx: &mut Context<Self>) -> Option<Card> {
         let State::Crashed(crash) = self.runs.state(&p.name) else {
             return None;
         };
+        let refused = crash.not_started().is_some();
         let log = self.prefix.log_file(&p.name);
-        let has_log = crash.log == RunLog::Kept && log.is_file();
+        let has_log = !refused && crash.log == RunLog::Kept && log.is_file();
         let shown = p.clone();
-        let buttons = h_flex().gap_2().when(has_log, |d| {
-            d.child(
-                Button::new("crash-log")
-                    .label("View log")
-                    .small()
-                    .outline()
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_crash_log(&shown, cx))),
-            )
-            .child(
-                Button::new("crash-log-open")
-                    .icon(Icon::new(Lucide::ExternalLink))
-                    .small()
-                    .ghost()
-                    .accessibility_label("Open the log file")
-                    .tooltip("Open the log file")
-                    .on_click(move |_, _, cx| cx.open_with_system(&log)),
-            )
-        });
+        let buttons = h_flex()
+            .gap_2()
+            .when(refused, |d| {
+                d.child(
+                    Button::new("show-full-access")
+                        .label("Show Full access")
+                        .small()
+                        .outline()
+                        .on_click(cx.listener(|this, _, window, _| {
+                            eprintln!("hub: apps: showing Full access");
+                            this.reveal_access.set(true);
+                            window.refresh();
+                        })),
+                )
+            })
+            .when(has_log, |d| {
+                d.child(
+                    Button::new("crash-log")
+                        .label("View log")
+                        .small()
+                        .outline()
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.show_crash_log(&shown, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("crash-log-open")
+                        .icon(Icon::new(Lucide::ExternalLink))
+                        .small()
+                        .ghost()
+                        .accessibility_label("Open the log file")
+                        .tooltip("Open the log file")
+                        .on_click(move |_, _, cx| cx.open_with_system(&log)),
+                )
+            });
         Some(
             Card::new().child(
-                Row::new(match crash.why.starts_with(last_exit::NOT_STARTED) {
-                    true => "The app didn't start",
-                    false => "The app crashed",
-                })
-                .leading(Icon::new(Lucide::TriangleAlert).text_color(cx.theme().danger))
-                .description(crash_note(&crash, &p.name))
-                .control(buttons),
+                Row::new(crash.title())
+                    .leading(Icon::new(Lucide::TriangleAlert).text_color(match refused {
+                        true => cx.theme().warning,
+                        false => cx.theme().danger,
+                    }))
+                    .description(crash_note(&crash, &p.name))
+                    .control(buttons),
             ),
         )
     }
@@ -1248,6 +1288,7 @@ impl AppsPage {
             SharedString::from(format!("app-page-{}", p.name)),
             p.label.clone(),
         )
+        .scroll(&self.page_scroll)
         .back(
             Button::new("back")
                 .icon(Icon::new(Lucide::ArrowLeft))
@@ -1303,6 +1344,13 @@ impl AppsPage {
             });
             page.child(
                 ui::section("Special access", "Access beyond the usual permissions.", cx)
+                    .relative()
+                    .when(self.reveal_access.get(), |d| {
+                        d.child(ui::reveal(
+                            self.page_scroll.clone(),
+                            self.reveal_access.clone(),
+                        ))
+                    })
                     .children(sandbox::status_note(&self.prefix))
                     .child(
                         Card::new()
@@ -1813,6 +1861,9 @@ fn short(text: &str, max: usize) -> String {
 /// that it kept none and how to keep one; when the app ran out of Java heap, where to raise
 /// its memory limit.
 fn crash_note(crash: &Crash, package: &str) -> SharedString {
+    if let Some(why) = crash.not_started() {
+        return why.into();
+    }
     let why = &crash.why;
     match crash.log {
         RunLog::NotKept => format!(
@@ -1901,6 +1952,18 @@ mod tests {
             crash_note(&crash("no launcher activity", RunLog::NotStarted), "a.b"),
             "no launcher activity. It ended before starting its log."
         );
+    }
+
+    #[test]
+    fn refused_starts_say_why_whatever_their_log() {
+        let why = "Not started: its sandbox could not be set up on this system (x). Turn on \
+                   Full access.";
+        for log in [RunLog::Kept, RunLog::NotKept, RunLog::NotStarted] {
+            assert_eq!(
+                crash_note(&crash(why, log), "a.b"),
+                "Its sandbox could not be set up on this system (x). Turn on Full access."
+            );
+        }
     }
 
     #[test]
