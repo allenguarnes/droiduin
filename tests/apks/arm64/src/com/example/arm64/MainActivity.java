@@ -15,7 +15,14 @@ public class MainActivity extends Activity {
         System.loadLibrary("arm64test");
         // Already loaded as libarm64test.so's dependency: its JNI_OnLoad runs now.
         System.loadLibrary("arm64dep");
+        System.loadLibrary("arm64cxx");
     }
+
+    /** C++ exceptions thrown and caught in guest code, after a call into Java (arm64cxx.cc). */
+    static native String exceptions();
+
+    /** Ends the process from guest code: abort (0), {@code _exit(7)} (1), {@code exit(9)}. */
+    static native void end(int how);
 
     /** Short-form {@code Java_} names. */
     static native int add(int a, int b);
@@ -96,6 +103,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        String end = System.getProperty("arm64.end");
+        if (end != null) {
+            end(Integer.parseInt(end));
+        }
         Log.d(TAG, "add " + add(40, 2) + " describe " + describe("java"));
         byte[] data = new byte[1000];
         for (int i = 0; i < data.length; i++) {
@@ -136,6 +147,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "usr1 " + usr1() + " pipe " + pipe() + " handler java " + (warm + segvJava()));
         Log.d(TAG, "log " + (logGuest() > 0) + " asset " + asset(getAssets()) + " looper " + looper()
                 + " " + gles());
+        Log.d(TAG, "exceptions " + exceptions());
         android.content.pm.ApplicationInfo info = getApplicationInfo();
         String primary;
         try {
