@@ -32,7 +32,9 @@ final class NativeCodec {
             long ptsUs, int flags);
     /**
      * The next output event: FRAME {pts, size}; FORMAT {rate, channels, 0} or {width,
-     * height, 1}, its frame following; AGAIN; END.
+     * height, 1, color-standard, color-range, color-transfer of the stream (0: unspecified),
+     * the same as a Surface's defaults for its size}, its frame following; AGAIN; END. Fills
+     * as much of {@code out} as it holds.
      */
     static native int nReceive(long codec, long[] out);
     /** Writes the held frame into a direct buffer; returns its size. */
@@ -75,10 +77,12 @@ final class NativeCodec {
     static native void nToArgb(java.nio.ByteBuffer i420, int width, int height, int[] argb);
     /**
      * Draws an I420 frame into native surface {@code surface} (a reference the caller holds):
-     * a SurfaceTexture's at the frame's size, others stretched to their buffer size. Whether
-     * it was stored or shown.
+     * a SurfaceTexture's at the frame's size, others stretched to their buffer size, converted
+     * with the matrix of MediaFormat {@code standard} and {@code range} (0: unspecified, BT.601
+     * limited range). Whether it was stored or shown.
      */
-    static native boolean nRender(java.nio.ByteBuffer i420, int width, int height, long surface);
+    static native boolean nRender(java.nio.ByteBuffer i420, int width, int height, long surface,
+            int standard, int range);
 
     /** Opens a {@code NativeAudio.nMedia} handle (consumed); throws IOException. */
     static native long nExtractorOpen(long media) throws java.io.IOException;

@@ -24,7 +24,7 @@ use crate::ffmpeg::{
     codec::{self, Decoder, Format, Params, Received},
     fdk,
     format::{Demuxer, Seek},
-    to_bgra::i420_to_bgra,
+    to_bgra::{Matrix, i420_to_bgra, surface_default},
 };
 
 const CLASS: &str = "android/media/NativeCodec";
@@ -80,7 +80,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native(
                 "nRender",
-                "(Ljava/nio/ByteBuffer;IIJ)Z",
+                "(Ljava/nio/ByteBuffer;IIJII)Z",
                 render as *mut c_void,
             ),
             native("nExtractorOpen", "(J)J", extractor_open as *mut c_void),
@@ -272,24 +272,38 @@ const AGAIN: jint = 2;
 const END: jint = 3;
 
 /// The next output event. FRAME: out = {pts µs, size}; FORMAT: out = {rate, channels, 0} for
-/// audio or {width, height, 1} for video (the frame follows as FRAME). Throws CodecException.
+/// audio or {width, height, 1, the stream's color-standard, color-range, color-transfer (0:
+/// unspecified), and the Surface defaults for its size} for video (the frame follows as
+/// FRAME); as much as `out` holds. Throws CodecException.
 extern "system" fn receive(mut env: JNIEnv, _: JClass, handle: jlong, out: JLongArray) -> jint {
-    let (code, values) = match decoder(handle).receive() {
-        Ok(Received::Frame { pts_us, size }) => (FRAME, [pts_us, size as jlong, 0]),
+    let d = decoder(handle);
+    let mut values = [0; 9];
+    let code = match d.receive() {
+        Ok(Received::Frame { pts_us, size }) => {
+            values[..2].copy_from_slice(&[pts_us, size as jlong]);
+            FRAME
+        }
         Ok(Received::Format(Format::Audio { rate, channels })) => {
-            (FORMAT, [rate.into(), channels.into(), 0])
+            values[..2].copy_from_slice(&[rate.into(), channels.into()]);
+            FORMAT
         }
         Ok(Received::Format(Format::Video { width, height })) => {
-            (FORMAT, [width.into(), height.into(), 1])
+            values[..3].copy_from_slice(&[width.into(), height.into(), 1]);
+            let (coded, default) = (d.color(), surface_default(width, height));
+            for (v, c) in values[3..].iter_mut().zip(coded.into_iter().chain(default)) {
+                *v = c.into();
+            }
+            FORMAT
         }
-        Ok(Received::Format(Format::None)) | Ok(Received::Again) => (AGAIN, [0; 3]),
-        Ok(Received::End) => (END, [0; 3]),
+        Ok(Received::Format(Format::None)) | Ok(Received::Again) => AGAIN,
+        Ok(Received::End) => END,
         Err(e) => {
             throw(&mut env, CODEC_EXCEPTION, &e);
             return END;
         }
     };
-    let _ = env.set_long_array_region(&out, 0, &values);
+    let len = env.get_array_length(&out).map_or(0, |n| n.max(0) as usize);
+    let _ = env.set_long_array_region(&out, 0, &values[..len.min(values.len())]);
     code
 }
 
@@ -368,7 +382,9 @@ extern "system" fn unmap_buffer(_: JNIEnv, _: JClass, addr: jlong, size: jint) {
     unsafe { libc::munmap(addr as *mut c_void, size.max(1) as usize) };
 }
 
-/// An I420 direct buffer to ARGB pixels (MediaMetadataRetriever's frames as Bitmaps).
+/// An I420 direct buffer to ARGB pixels (MediaMetadataRetriever's frames as Bitmaps), as
+/// BT.601 limited range: what AOSP's `ColorConverter` uses for 8-bit frames of unspecified
+/// colour.
 extern "system" fn to_argb(
     mut env: JNIEnv,
     _: JClass,
@@ -399,7 +415,7 @@ extern "system" fn to_argb(
         // SAFETY: the ints viewed as bytes; BGRA bytes are 0xAARRGGBB little-endian ints.
         let bytes =
             unsafe { std::slice::from_raw_parts_mut(px.as_mut_ptr().cast::<u8>(), w * h * 4) };
-        i420_to_bgra(src, w, h, bytes, w, h);
+        i420_to_bgra(Matrix::BT601_LIMITED, src, (w, h), bytes, (w, h));
     }
 }
 
@@ -407,8 +423,9 @@ extern "system" fn to_argb(
 /// the caller holds) at the frame's own size, as Android's codecs set their buffers' size:
 /// a SurfaceTexture's consumer and, for any other surface, the compositor scale it to the
 /// view. Where the compositor can't (no `wp_viewport`, or headless), the frame is stretched
-/// to the surface's buffer size here. One pass, straight into the surface's buffer. Whether
-/// the frame was stored or shown.
+/// to the surface's buffer size here. One pass, straight into the surface's buffer, with the
+/// matrix of MediaFormat `standard` and `range` ([`Matrix::for_color`]). Whether the frame was
+/// stored or shown.
 extern "system" fn render(
     env: JNIEnv,
     _: JClass,
@@ -416,6 +433,8 @@ extern "system" fn render(
     w: jint,
     h: jint,
     surface: jlong,
+    standard: jint,
+    range: jint,
 ) -> jboolean {
     let (w, h) = (w.max(0) as usize, h.max(0) as usize);
     let (Ok(p), Ok(cap)) = (
@@ -432,17 +451,18 @@ extern "system" fn render(
     }
     // SAFETY: a codec output buffer of at least one I420 frame, not written while rendered.
     let src = unsafe { std::slice::from_raw_parts(p, cap) };
+    let m = Matrix::for_color(standard, range);
     if sub.is_texture() {
         let mut stored = false;
         sub.store_frame(w as i32, h as i32, |dst| {
-            i420_to_bgra(src, w, h, dst, w, h);
+            i420_to_bgra(m, src, (w, h), dst, (w, h));
             stored = true;
             true
         });
         return stored.into();
     }
     let posted = sub.post_pixels(Some((w as i32, h as i32)), |dst, (dw, dh)| {
-        i420_to_bgra(src, w, h, dst, dw as usize, dh as usize);
+        i420_to_bgra(m, src, (w, h), dst, (dw as usize, dh as usize));
     });
     match posted {
         Ok(shown) => shown.into(),
