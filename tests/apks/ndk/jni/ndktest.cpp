@@ -1669,6 +1669,26 @@ extern "C" void Java_com_example_ndk_MainActivity_crash(JNIEnv *env, jclass, uns
     else ndk_fault();
 }
 
+// getauxval as bionic's: the kernel's auxv (glibc's says AT_HWCAP 2 on x86_64), 0 and
+// ENOENT for an absent type, and an AT_EXECFN naming the app process, never a host path.
+extern "C" unsigned long getauxval(unsigned long type);
+static int auxv_matches(unsigned long type) {
+    unsigned long e[2];
+    int fd = open("/proc/self/auxv", 0);
+    int same = 0;
+    for (long off = 0; fd >= 0 && pread(fd, e, sizeof e, off) == (long)sizeof e && e[0]; off += sizeof e)
+        if (e[0] == type) { same = getauxval(type) == e[1]; break; }
+    if (fd >= 0) close(fd);
+    return same;
+}
+static void auxv_check() {
+    *__errno() = 0;
+    unsigned long absent = getauxval(0x7fff);
+    int enoent = *__errno() == 2;
+    __android_log_print(3, "NdkNative", "auxv hwcap kernel %d hwcap2 kernel %d absent %lu enoent %d execfn %s",
+                        auxv_matches(16), auxv_matches(26), absent, enoent, (const char *)getauxval(31));
+}
+
 extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {
     the_vm = vm;
     JNIEnv *env;
@@ -1683,6 +1703,7 @@ extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {
     static const JNINativeMethod crit[] = {{"mix", "(JJIDJJJ)J", (void *)critical_mix}};
     if (!critical || RegisterNatives(env, critical, crit, 1) != 0) return -1;
     __android_log_print(3, "NdkNative", "JNI_OnLoad found %s", "MainActivity");
+    auxv_check();
     // ART's GetVersion is JNI_VERSION_1_6, which Play's PairIP returns from its JNI_OnLoad
     // (HotSpot's own would fail the load).
     return GetVersion(env);

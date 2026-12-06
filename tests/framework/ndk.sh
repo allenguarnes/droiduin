@@ -108,6 +108,7 @@ sh tests/build.sh -p droiduin -p system -p wl-inject
 root=target/framework-tests/ndk
 rm -rf "$root"
 want='D/NdkNative: JNI_OnLoad found MainActivity
+D/NdkNative: auxv hwcap kernel 1 hwcap2 kernel 1 absent 0 enoent 1 execfn /system/bin/app_process64
 D/Ndk: hello from native, java
 D/Ndk: twice 42 6
 D/Ndk: add 42
@@ -146,7 +147,7 @@ D/Ndk: stderr pipe got [stderr text]
 D/Ndk: go tls found 1 thread 1
 D/Ndk: unwind backtrace level3 level2 level1 raise 5 cleanup 1
 D/Ndk: missing true
-D/Ndk: process exec argc 3 pb args init 1 env pb dep found ld unset status 7'
+D/Ndk: process exec argc 3 pb args init 1 env pb dep found ld unset execfn argv0 status 7'
 window='D/Ndk: window 300x200 posted 3 yv12 stride 160 center #c2185b'
 gl='D/Ndk: gl read #2e7d32 swapped 1 error 0x0 pbuffer flushed 1'
 
@@ -365,7 +366,7 @@ status=0
 ldpath=$root/data/data/com.example.ndk/files/ldpath
 out=$(NDK_EXEC=yes DROIDUIN_LD_LIBRARY_PATH=/nowhere::$ldpath target/debug/droiduin exec-native \
     "$exe" one two 2>&1) || status=$?
-if [ "$out" != "exec argc 3 one two init 1 env yes dep found ld unset" ] || [ "$status" != 7 ]; then
+if [ "$out" != "exec argc 3 one two init 1 env yes dep found ld unset execfn argv0" ] || [ "$status" != 7 ]; then
     echo "FAIL: exec-native: status $status, output: $out" >&2
     exit 1
 fi
