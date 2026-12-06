@@ -1,8 +1,8 @@
-//! The encoder probe's results ([`encoders::probe`]) kept in the prefix
-//! (`data/system/media_codecs.toml`), so a machine probes once per configuration instead of
-//! once per process: trying every candidate costs from tens of milliseconds to over a second
-//! (VA-API device setup alone is ~300 ms where the driver can't encode; NVENC's and Vulkan's
-//! first open, ~0.5 s each).
+//! The codec probes' results ([`encoders::probe`], and the hardware decoders of
+//! [`hwdec::probe`]) kept in the prefix (`data/system/media_codecs.toml`), so a machine probes
+//! once per configuration instead of once per process: trying every candidate costs from tens
+//! of milliseconds to over a second (VA-API device setup alone is ~300 ms where the driver
+//! can't encode; NVENC's and Vulkan's first open, ~0.5 s each).
 //!
 //! The file records a [`Key`] of everything that can change the answer: Droiduin's version and
 //! encoder table, each FFmpeg library's version, path and mtime, the VA-API setup (render
@@ -20,9 +20,10 @@
 //! the helper outside the sandbox, then reads the result. The host never takes a list from
 //! the app, so one app can't change the codecs another one sees. `droiduin setup` runs the
 //! helper too. When the helper fails, the app probes software encoders only, in-process: they
-//! touch no driver.
+//! touch no driver; it then has no hardware decoders.
 //!
-//! Decoders need no cache: `codec::available` only looks them up, without opening any.
+//! Software decoders need no cache: `codec::available` only looks them up, without opening
+//! any.
 
 use std::{
     collections::hash_map::DefaultHasher,
@@ -33,6 +34,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::OnceLock,
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
@@ -41,7 +43,17 @@ use prefix::Prefix;
 use super::{
     api::{self, Api},
     encoders::{self, BACKENDS, Backend},
+    hwdec::{self, Proven},
 };
+
+/// What the probes found on this machine.
+#[derive(Default)]
+pub(crate) struct Probed {
+    /// The encoders that open, in [`BACKENDS`] order.
+    pub(crate) encoders: Vec<&'static Backend>,
+    /// The hardware decoders that decode, one per codec at most.
+    pub(crate) decoders: Vec<Proven>,
+}
 
 /// What the probe's answer depends on: `(name, value)` pairs, compared whole.
 #[derive(PartialEq, Eq, Debug)]
@@ -93,15 +105,23 @@ impl Key {
     }
 }
 
-/// How long a helper may take before its parent kills it: the probe's own limit, plus room to
+/// How long a helper may take before its parent kills it: the probes' own limits, plus room to
 /// start, load FFmpeg and write the cache.
-pub(crate) const HELPER_LIMIT: Duration =
-    encoders::PROBE_LIMIT.saturating_add(Duration::from_secs(10));
+pub(crate) const HELPER_LIMIT: Duration = encoders::PROBE_LIMIT
+    .saturating_add(hwdec::probe::LIMIT)
+    .saturating_add(Duration::from_secs(10));
 
-/// The encoders that open here: from the cache when it is current, else probed by a helper
-/// process (which rewrites the cache), else the software ones probed here. Logs which, with
-/// the time it took.
-pub(super) fn encoders(api: &'static Api) -> Vec<&'static Backend> {
+/// What the probes found here (`None` without FFmpeg), worked out once per process, the first
+/// time an encoder list or a video decoder asks.
+pub(crate) fn probed() -> Option<&'static Probed> {
+    static PROBED: OnceLock<Option<Probed>> = OnceLock::new();
+    PROBED.get_or_init(|| api::api().map(load)).as_ref()
+}
+
+/// The codecs that work here: from the cache when it is current, else probed by a helper
+/// process (which rewrites the cache), else the software encoders probed here. Logs which,
+/// with the time it took.
+fn load(api: &'static Api) -> Probed {
     let t0 = Instant::now();
     let key = Key::of(api);
     let prefix = Prefix::from_env().ok();
@@ -110,7 +130,9 @@ pub(super) fn encoders(api: &'static Api) -> Vec<&'static Backend> {
     let log = |how: &str| {
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         if crate::run::verbose() {
-            eprintln!("I/droiduin: media codecs: encoders {how} ({ms:.1} ms)");
+            eprintln!(
+                "I/droiduin: media codecs: encoders and hardware decoders {how} ({ms:.1} ms)"
+            );
         }
     };
     if let Some(list) = cached() {
@@ -139,9 +161,12 @@ pub(super) fn encoders(api: &'static Api) -> Vec<&'static Backend> {
         },
         Err(e) => eprintln!("W/droiduin: media codecs: {by} didn't probe: {e}"),
     }
-    let list = encoders::probe(api, false);
+    let encoders = encoders::probe(api, false);
     log("probed here, software only");
-    list
+    Probed {
+        encoders,
+        decoders: Vec::new(),
+    }
 }
 
 /// Runs `droiduin media-codecs` for the prefix at `root` and waits for it, killing it after
@@ -214,65 +239,107 @@ fn refresh(prefix: &Prefix) -> io::Result<()> {
         // This process only probes: the failures FFmpeg reports are the expected answers.
         // SAFETY: sets a global level; AV_LOG_QUIET.
         unsafe { (api.av_log_set_level)(-8) };
-        write(&path, &key, &encoders::probe(api, true))?;
+        // Encoders first, then decoders: one hardware runtime at a time (`encoders::probe`).
+        let encoders = encoders::probe(api, true);
+        let decoders = hwdec::probe::run(api);
+        write(&path, &key, &Probed { encoders, decoders })?;
     }
     Ok(())
 }
 
-const HEADER: &str = "# The media encoders that open on this machine, as Droiduin probed them.\n\
-                      # Probed again when a [key] value changes.\n";
+const HEADER: &str = "# The media encoders that open and the hardware video decoders that decode on\n\
+                      # this machine, as Droiduin probed them. Probed again when a [key] value changes.\n";
 
-fn text(key: &Key, list: &[&Backend]) -> String {
+/// The file up to the probe's answers: the header and the key.
+fn head(key: &Key) -> String {
     let mut s = String::from(HEADER);
     s.push_str("\n[key]\n");
     for (name, value) in &key.0 {
         let _ = writeln!(s, "{name} = {}", quote(value));
     }
-    s.push_str("\n[probe]\nencoders = [");
-    for (i, b) in list.iter().enumerate() {
-        if i > 0 {
-            s.push_str(", ");
-        }
-        s.push_str(&quote(&b.ffmpeg.to_string_lossy()));
-    }
-    s.push_str("]\n");
+    s.push_str("\n[probe]\n");
     s
 }
 
-/// The cached list at `path` when its key is `key`; `None` when missing, stale or corrupt.
-fn read(path: &Path, key: &Key) -> Option<Vec<&'static Backend>> {
-    let text = fs::read_to_string(path).ok()?;
-    let probe = text.strip_prefix(self::text(key, &[]).strip_suffix("encoders = []\n")?)?;
-    let names = probe.strip_prefix("encoders = [")?.strip_suffix("]\n")?;
-    let names: Vec<&CStr> = match names {
+fn text(key: &Key, probed: &Probed) -> String {
+    let mut s = head(key);
+    let mut list = |name: &str, items: &mut dyn Iterator<Item = String>| {
+        let _ = write!(s, "{name} = [");
+        for (i, item) in items.enumerate() {
+            if i > 0 {
+                s.push_str(", ");
+            }
+            s.push_str(&quote(&item));
+        }
+        s.push_str("]\n");
+    };
+    list(
+        "encoders",
+        &mut probed
+            .encoders
+            .iter()
+            .map(|b| b.ffmpeg.to_string_lossy().into_owned()),
+    );
+    list("decoders", &mut probed.decoders.iter().map(Proven::to_text));
+    s
+}
+
+/// The items of the `name = ["a", "b"]` line `text` starts with, and what follows the line.
+/// The items we write hold no quotes, commas or escapes.
+fn list<'a>(text: &'a str, name: &str) -> Option<(Vec<&'a str>, &'a str)> {
+    let (line, rest) = text.split_once('\n')?;
+    let items = line
+        .strip_prefix(name)?
+        .strip_prefix(" = [")?
+        .strip_suffix(']')?;
+    let items = match items {
         "" => Vec::new(),
-        names => names
+        items => items
             .split(", ")
-            .map(|n| {
-                let name = n.strip_prefix('"')?.strip_suffix('"')?;
-                BACKENDS
-                    .iter()
-                    .map(|b| b.ffmpeg)
-                    .find(|f| f.to_bytes() == name.as_bytes())
-            })
+            .map(|i| i.strip_prefix('"')?.strip_suffix('"'))
             .collect::<Option<_>>()?,
     };
-    // In table order, as the probe returns them.
-    Some(
-        BACKENDS
+    Some((items, rest))
+}
+
+/// The cached answers at `path` when its key is `key`; `None` when missing, stale or corrupt.
+fn read(path: &Path, key: &Key) -> Option<Probed> {
+    let text = fs::read_to_string(path).ok()?;
+    let probe = text.strip_prefix(head(key).as_str())?;
+    let (names, probe) = list(probe, "encoders")?;
+    let (decoders, rest) = list(probe, "decoders")?;
+    if !rest.is_empty() {
+        return None;
+    }
+    let names: Vec<&CStr> = names
+        .into_iter()
+        .map(|name| {
+            BACKENDS
+                .iter()
+                .map(|b| b.ffmpeg)
+                .find(|f| f.to_bytes() == name.as_bytes())
+        })
+        .collect::<Option<_>>()?;
+    Some(Probed {
+        // In table order, as the probe returns them.
+        encoders: BACKENDS
             .iter()
             .filter(|b| names.contains(&b.ffmpeg))
             .collect(),
-    )
+        decoders: decoders
+            .into_iter()
+            .map(Proven::from_text)
+            .collect::<Option<_>>()?,
+    })
 }
 
 /// Writes the cache under a temporary name and renames it, so readers never see half a file.
-fn write(path: &Path, key: &Key, list: &[&Backend]) -> io::Result<()> {
+fn write(path: &Path, key: &Key, probed: &Probed) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension(format!("toml.{}.tmp", std::process::id()));
-    fs::write(&tmp, text(key, list))
+    fs::write(&tmp, text(key, probed))
         .and_then(|()| fs::rename(&tmp, path))
         .inspect_err(|_| {
             let _ = fs::remove_file(&tmp);
@@ -297,12 +364,20 @@ fn quote(s: &str) -> String {
     out
 }
 
-/// Fingerprint of the encoder table, which changes between builds of one version.
+/// Fingerprint of the encoder table and of what the decoder probe tries, which change
+/// between builds of one version.
 fn table_hash() -> String {
     let mut h = DefaultHasher::new();
     for b in BACKENDS {
         (b.mime, b.ffmpeg, format!("{:?}", b.family), b.modes).hash(&mut h);
     }
+    (
+        hwdec::CODECS,
+        hwdec::FAMILIES.map(hwdec::accel),
+        hwdec::ROLES.map(hwdec::Role::word),
+        hwdec::LADDER,
+    )
+        .hash(&mut h);
     format!("{:016x}", h.finish())
 }
 
@@ -455,9 +530,17 @@ mod tests {
             .unwrap()
     }
 
-    fn some() -> Vec<&'static Backend> {
-        // Not in table order on purpose: `read` returns table order.
-        vec![backend("libx265"), backend("libx264")]
+    fn some() -> Probed {
+        Probed {
+            // Not in table order on purpose: `read` returns table order.
+            encoders: vec![backend("libx265"), backend("libx264")],
+            decoders: [
+                "h264 vaapi dmabuf 1920x1080=900",
+                "av1 nvdec buffers 1920x1080=700 3840x2160=200",
+            ]
+            .map(|d| Proven::from_text(d).unwrap())
+            .into(),
+        }
     }
 
     #[test]
@@ -466,11 +549,13 @@ mod tests {
         write(&path, &key("62.1.100 /l 5"), &some()).unwrap();
         let got = read(&path, &key("62.1.100 /l 5")).unwrap();
         assert_eq!(
-            got.iter().map(|b| b.ffmpeg).collect::<Vec<_>>(),
+            got.encoders.iter().map(|b| b.ffmpeg).collect::<Vec<_>>(),
             [c"libx264", c"libx265"]
         );
-        write(&path, &key("x"), &[]).unwrap();
-        assert_eq!(read(&path, &key("x")).unwrap().len(), 0);
+        assert_eq!(got.decoders, some().decoders);
+        write(&path, &key("x"), &Probed::default()).unwrap();
+        let none = read(&path, &key("x")).unwrap();
+        assert!(none.encoders.is_empty() && none.decoders.is_empty());
     }
 
     #[test]
@@ -572,6 +657,12 @@ mod tests {
             good[..good.len() - 5].to_owned(),
             good.replace("libx264", "libx999"),
             good.replace("encoders = [", "encoders = ("),
+            good.replace("h264 vaapi", "h264 opengl"),
+            good.replace("vaapi dmabuf", "vaapi maybe"),
+            good.replace("decoders = [", "decoder = ["),
+            // A cache from before hardware decoders were probed.
+            good[..good.find("decoders").unwrap()].to_owned(),
+            format!("{good}more = []\n"),
         ] {
             fs::write(&path, &bad).unwrap();
             assert!(read(&path, &k).is_none(), "{bad:?}");

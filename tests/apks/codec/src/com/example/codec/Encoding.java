@@ -297,17 +297,18 @@ final class Encoding {
     /** Every listed encoder configures and starts; capabilities answer. */
     private void list() {
         MediaCodecInfo[] infos = new MediaCodecList(MediaCodecList.ALL_CODECS).getCodecInfos();
-        // Hardware encoders are flagged, come before every other codec, and claim no tiny frames.
+        // Hardware codecs (encoders, then the decoders HardwareActivity checks) are flagged
+        // and come before every software one; hardware encoders claim no tiny frames.
         boolean hw = true;
         boolean softwareSeen = false;
         for (MediaCodecInfo info : infos) {
             boolean named = info.getName().matches("c2\\.droiduin\\.\\w+\\."
-                    + "(nvenc|vulkan|vaapi|qsv)\\.encoder");
+                    + "((nvenc|vulkan|vaapi|qsv)\\.encoder|(vaapi|nvdec)\\.decoder)");
             hw &= named == info.isHardwareAccelerated() && named == info.isVendor()
                     && named != info.isSoftwareOnly() && !(named && softwareSeen);
             softwareSeen |= !named;
             String mime = info.getSupportedTypes()[0];
-            if (named && mime.startsWith("video/")) {
+            if (named && info.isEncoder() && mime.startsWith("video/")) {
                 MediaCodecInfo.VideoCapabilities v =
                         info.getCapabilitiesForType(mime).getVideoCapabilities();
                 hw &= v.getSupportedWidths().getLower() >= 160 && !v.isSizeSupported(64, 64)

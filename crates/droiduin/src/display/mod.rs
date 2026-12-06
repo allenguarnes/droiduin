@@ -72,6 +72,7 @@ mod capture;
 mod clipboard;
 mod cursor;
 pub mod demo;
+pub mod dmabuf;
 mod event;
 mod fold;
 mod foreign;
