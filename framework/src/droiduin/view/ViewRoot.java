@@ -253,7 +253,10 @@ public final class ViewRoot extends android.view.ViewRootImpl {
                 invalidate();
             }
         } else {
-            scheduleTraversals();
+            // AOSP redraws the whole window on its new surface: a sub-window's surface holds
+            // the empty frame it drew while stopped, so a traversal without a draw would
+            // leave it invisible (yet dimming and taking input).
+            invalidate();
         }
     }
 

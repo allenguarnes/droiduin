@@ -15,6 +15,8 @@
         <activity android:name=".DialogActivity" android:label="Dialog"
             android:theme="@android:style/Theme.Material.Light.Dialog" />
         <activity android:name=".TranslucentActivity" android:theme="@style/Translucent" />
+        <activity android:name=".CoverActivity" />
+        <activity android:name=".CoverActivity$Translucent" android:theme="@style/Translucent" />
         <service android:name=".BoundService" />
     </application>
 </manifest>

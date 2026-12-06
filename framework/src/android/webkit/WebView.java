@@ -447,11 +447,13 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void onResume() {
         setPaused(false);
     }
+    /** Obsolete in AOSP: true, as its old implementation defaulted to. */
     @Deprecated public boolean overlayHorizontalScrollbar() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#overlayHorizontalScrollbar()");
+        return true;
     }
+    /** Obsolete in AOSP: false, as its old implementation defaulted to. */
     @Deprecated public boolean overlayVerticalScrollbar() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#overlayVerticalScrollbar()");
+        return false;
     }
     public boolean pageDown(boolean p0) {
         throw new droiduin.NotImplemented("android.webkit.WebView#pageDown(boolean)");
@@ -578,8 +580,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void setFindListener(android.webkit.WebView.FindListener p0) {
         mFindListener = p0;
     }
+    /** No effect, as in AOSP. */
     @Deprecated public void setHorizontalScrollbarOverlay(boolean p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#setHorizontalScrollbarOverlay(boolean)");
     }
     @Deprecated public void setHttpAuthUsernamePassword(String p0, String p1, String p2, String p3) {
         WebViewDatabase.getInstance(getContext()).setHttpAuthUsernamePassword(p0, p1, p2, p3);
@@ -612,8 +614,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void setTextClassifier(android.view.textclassifier.TextClassifier p0) {
         throw new droiduin.NotImplemented("android.webkit.WebView#setTextClassifier(android.view.textclassifier.TextClassifier)");
     }
+    /** No effect, as in AOSP. */
     @Deprecated public void setVerticalScrollbarOverlay(boolean p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#setVerticalScrollbarOverlay(boolean)");
     }
     public void setWebChromeClient(android.webkit.WebChromeClient p0) {
         mChromeClient = p0;
