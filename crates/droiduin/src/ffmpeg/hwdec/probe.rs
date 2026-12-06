@@ -26,7 +26,7 @@ use super::{
         codec::{self, Codec, Decoder, FLAG_EOS, FLAG_KEY, Received, i420_size},
         encoders::Family,
     },
-    CODECS, Class, FAMILIES, LADDER, Proven, accel,
+    CODECS, Class, FAMILIES, LADDER, Proven, Role, accel,
 };
 
 /// How long the whole probe may take (normally 1-3 s: a few hundred ms per API to start, then
@@ -84,11 +84,47 @@ fn is_grey(picture: &[u8], w: usize, h: usize) -> bool {
     near(y, w, h, 126) && near(u, cw, ch, 128) && near(v, cw, ch, 128)
 }
 
-/// Decodes `stream` (pictures of `width`x`height`) with `family`: the frames per second
-/// decoded, or `None` when it fails, decodes in software, or gives other pictures.
+/// The textured 1080p stream of a codec (by its short name): pictures that cost a software
+/// decoder what real video does.
+fn textured(short: &str) -> Option<&'static [u8]> {
+    Some(match short {
+        "avc" => include_bytes!("streams/avc_textured.bin"),
+        "hevc" => include_bytes!("streams/hevc_textured.bin"),
+        "vp9" => include_bytes!("streams/vp9_textured.bin"),
+        "av1" => include_bytes!("streams/av1_textured.bin"),
+        _ => return None,
+    })
+}
+
+/// Decodes `stream` (flat grey pictures of `width`x`height`) with `family`: the frames per
+/// second decoded, or `None` when it fails, decodes in software, or gives other pictures.
 fn decode(codec: &'static Codec, family: Family, stream: &[u8], size: (u16, u16)) -> Option<u32> {
+    let d = Decoder::hardware_only(codec, family).ok()?;
+    timed(d, stream, size, Some(accel(family)), false)
+}
+
+/// The frames per second decoding the codec's textured stream with every picture read back
+/// as I420, with `family` or in software: what an app that reads buffers gets.
+fn read_rate(codec: &'static Codec, family: Option<Family>, stream: &[u8]) -> Option<u32> {
+    let d = match family {
+        Some(f) => Decoder::hardware_only(codec, f),
+        None => Decoder::software(codec, codec::Params::default(), Vec::new()),
+    }
+    .ok()?;
+    timed(d, stream, LADDER[0], family.map(accel), true)
+}
+
+/// Decodes `stream` (pictures of `size`) [`GROUPS`] times with `d`: the frames per second,
+/// or `None` when it fails or decoded with another API than `api`. With `read` every picture
+/// is read back; else only the first, which must be the flat streams' grey.
+fn timed(
+    mut d: Decoder,
+    stream: &[u8],
+    size: (u16, u16),
+    api: Option<&str>,
+    read: bool,
+) -> Option<u32> {
     let (w, h) = (usize::from(size.0), usize::from(size.1));
-    let mut d = Decoder::hardware_only(codec, family).ok()?;
     let mut picture = vec![0u8; i420_size(w, h)];
     let (mut frames, mut first, mut last) = (0u32, None, Instant::now());
     // Takes what is ready; `Ok(true)` at the end of the stream.
@@ -104,10 +140,12 @@ fn decode(codec: &'static Codec, family: Family, stream: &[u8], size: (u16, u16)
                         if size != picture.len() || d.copy(&mut picture)? != size {
                             return Err("another size".into());
                         }
-                        if !is_grey(&picture, w, h) {
+                        if !read && !is_grey(&picture, w, h) {
                             return Err("wrong pictures".into());
                         }
                         first = Some(Instant::now());
+                    } else if read {
+                        d.copy(&mut picture)?;
                     } else {
                         d.release();
                     }
@@ -145,16 +183,19 @@ fn decode(codec: &'static Codec, family: Family, stream: &[u8], size: (u16, u16)
         std::thread::sleep(Duration::from_micros(200));
     }
     let sent = (GROUPS * units(stream).count()) as u32;
-    if !ended || frames != sent || d.accel() != Some(accel(family)) {
+    if !ended || frames != sent || d.accel() != api {
         return None;
     }
     let elapsed = last.duration_since(first?).as_secs_f64();
     Some(((f64::from(frames - 1) / elapsed.max(1e-6)) as u32).max(1))
 }
 
-/// The sizes `family` decodes `codec` at, with their rates; `None` when not even the first.
-fn prove(codec: &'static Codec, family: Family) -> Option<Proven> {
-    let streams = streams(codec.short)?;
+/// The sizes `family` decodes `codec` at, with their rates (empty when not even the first),
+/// and whether its frames export as dmabufs.
+fn prove(codec: &'static Codec, family: Family) -> (Vec<Class>, bool) {
+    let Some(streams) = streams(codec.short) else {
+        return (Vec::new(), false);
+    };
     let mut classes = Vec::new();
     for ((width, height), stream) in LADDER.into_iter().zip(streams) {
         match decode(codec, family, stream, (width, height)) {
@@ -162,12 +203,8 @@ fn prove(codec: &'static Codec, family: Family) -> Option<Proven> {
             None => break,
         }
     }
-    (!classes.is_empty()).then(|| Proven {
-        codec,
-        family,
-        export: exports(codec, family, streams[0]),
-        classes,
-    })
+    let export = !classes.is_empty() && exports(codec, family, streams[0]);
+    (classes, export)
 }
 
 /// Whether `family`'s frames of `stream` map to dmabufs a compositor can import: the first
@@ -201,18 +238,44 @@ fn exports(codec: &'static Codec, family: Family, stream: &[u8]) -> bool {
     false
 }
 
-/// The API to decode `codec` with: of those that decode it, in [`FAMILIES`] order, the first
-/// whose frames export, else the first.
-fn choose(codec: &'static Codec) -> Option<Proven> {
-    let mut first = None;
+/// The APIs to decode `codec` with, of those that decode it: for display the first in
+/// [`FAMILIES`] order whose frames export; for buffers the one that reads the textured stream
+/// back fastest, if faster than the software decoder does. One entry where both are one API.
+fn choose(codec: &'static Codec) -> Vec<Proven> {
+    let stream = textured(codec.short);
+    let software = stream.and_then(|s| read_rate(codec, None, s));
+    let mut display: Option<(Family, Vec<Class>)> = None;
+    let mut buffers: Option<(u32, Family, Vec<Class>)> = None;
     for family in FAMILIES {
-        match prove(codec, family) {
-            Some(p) if p.export => return Some(p),
-            Some(p) => first = first.or(Some(p)),
-            None => {}
+        let (classes, export) = prove(codec, family);
+        if classes.is_empty() {
+            continue;
+        }
+        let rate = stream.and_then(|s| read_rate(codec, Some(family), s));
+        if let (Some(rate), Some(software)) = (rate, software)
+            && rate > software
+            && buffers.as_ref().is_none_or(|(best, ..)| rate > *best)
+        {
+            buffers = Some((rate, family, classes.clone()));
+        }
+        if export && display.is_none() {
+            display = Some((family, classes));
         }
     }
-    first
+    let entry = |family, role, classes| Proven {
+        codec,
+        family,
+        role,
+        classes,
+    };
+    match (display, buffers) {
+        (Some((d, classes)), Some((_, b, _))) if d == b => vec![entry(d, Role::Both, classes)],
+        (display, buffers) => display
+            .map(|(f, c)| entry(f, Role::Display, c))
+            .into_iter()
+            .chain(buffers.map(|(_, f, c)| entry(f, Role::Buffers, c)))
+            .collect(),
+    }
 }
 
 /// The hardware decoders that work here, in [`codec::CODECS`] order; codecs not answered
@@ -233,7 +296,7 @@ pub(in super::super) fn run(api: &'static Api) -> Vec<Proven> {
                     let present = unsafe {
                         !(api.avcodec_find_decoder_by_name)(codec.ffmpeg.as_ptr()).is_null()
                     };
-                    let found = present.then(|| choose(codec)).flatten();
+                    let found = if present { choose(codec) } else { Vec::new() };
                     if tx.send(found).is_err() {
                         return;
                     }
@@ -360,17 +423,71 @@ mod tests {
         {
             for family in FAMILIES {
                 let t0 = Instant::now();
-                let proven = prove(codec, family);
+                let (classes, export) = prove(codec, family);
                 let ms = t0.elapsed().as_secs_f64() * 1000.0;
-                let text = proven.map_or("-".to_owned(), |p| p.to_text());
-                println!("{} {}: {text} ({ms:.0} ms)", codec.short, accel(family));
+                println!(
+                    "{} {}: {classes:?} export={export} ({ms:.0} ms)",
+                    codec.short,
+                    accel(family)
+                );
             }
+            // The textured stream read back: what decides who decodes for buffers.
+            let stream = textured(codec.short).unwrap();
+            let rates: Vec<String> = [None]
+                .into_iter()
+                .chain(FAMILIES.map(Some))
+                .map(|f| {
+                    let name = f.map_or("software", accel);
+                    format!("{name}={:?}", read_rate(codec, f, stream))
+                })
+                .collect();
+            println!(
+                "{} read back, frames per second: {}",
+                codec.short,
+                rates.join(" ")
+            );
         }
         let t0 = Instant::now();
         let found = run(api);
         println!("probe: {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
         for p in found {
             println!("  {}", p.to_text());
+        }
+    }
+
+    /// What a hardware decoder adds to the process's memory, and what comes back once the
+    /// device closes after its last decoder. Run as the test above, one API per process:
+    /// `DROIDUIN_DECODE_API=vaapi`.
+    #[test]
+    #[ignore]
+    fn device_memory() {
+        if crate::ffmpeg::api::api().is_none() {
+            println!("skip: no FFmpeg");
+            return;
+        }
+        let rss = || {
+            let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+            let pages: u64 = statm
+                .split(' ')
+                .nth(1)
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(0);
+            pages * 4096 / (1 << 20)
+        };
+        let want = std::env::var("DROIDUIN_DECODE_API").unwrap_or_default();
+        let avc = codec::CODECS.iter().find(|c| c.short == "avc").unwrap();
+        let stream = textured("avc").unwrap();
+        for family in FAMILIES.into_iter().filter(|&f| accel(f) == want) {
+            let before = rss();
+            for round in 0..2 {
+                let rate = read_rate(avc, Some(family), stream);
+                println!("{want} round {round}: {rate:?} fps, rss {} MB", rss());
+            }
+            std::thread::sleep(Duration::from_secs(12));
+            println!(
+                "{want}: rss {before} MB before, {} MB after the device closed",
+                rss()
+            );
         }
     }
 

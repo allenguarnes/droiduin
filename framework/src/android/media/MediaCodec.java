@@ -36,12 +36,18 @@ public final class MediaCodec {
     // ByteBuffers fed to FFmpeg as-is; each output (PCM or I420 for decoders, packets for
     // encoders) is written straight into a direct output buffer. Buffers (NativeCodec.buffer)
     // are made when first used, take memory only for the pages touched, and give it back when
-    // the codec stops; an app that kept one reads zeros. A video decoder is a hardware one
-    // (MediaCodecList) where the machine's probe proved one, else FFmpeg's software decoder.
-    // With a Surface it keeps each frame as decoded (mHoldFrames) and renders a GPU frame by
-    // handing it to the compositor as dmabufs where the Surface is a compositor's that takes
-    // them; any other frame or Surface gets it converted to BGRA straight into the native
-    // surface's buffer. An
+    // the codec stops; an app that kept one reads zeros. A hardware video decoder
+    // (MediaCodecList) decodes on the GPU where that pays (natives/codec.rs): configured with
+    // a Surface the compositor shows its frames on as they are (dmabufs), or with no Surface
+    // where the machine reads frames back faster than software decodes them (then from a key
+    // frame after its first frames, which software decodes). With any other
+    // output (a SurfaceTexture, an ImageReader, headless) it decodes in software, as FFmpeg's
+    // software decoder does, because downloading GPU frames costs more than that.
+    // With a Surface a decoder keeps each frame as decoded (mHoldFrames) and renders a GPU
+    // frame by handing it to the compositor; any other frame or Surface gets it converted to
+    // BGRA straight into the native surface's buffer. setOutputSurface keeps the decoder: a
+    // GPU one whose new Surface can't show its frames converts them until software takes over
+    // at the next key frame, a software one stays software. An
     // encoder's input Surface is a SurfaceTexture's: every frame produced into it (EGL swap,
     // Canvas post, camera frame) reaches onInputFrame synchronously on the producing thread,
     // which encodes it at its eglPresentationTimeANDROID time.
@@ -255,10 +261,21 @@ public final class MediaCodec {
             }
             int rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE, 0);
             int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT, 0);
-            mRef.handle = NativeCodec.nCreate(mMime, mInfo.isHardwareAccelerated(), rate,
-                    channels, floatPcm, csd.toArray(new byte[0][]));
             mWidth = format.getInteger(MediaFormat.KEY_WIDTH, 0);
             mHeight = format.getInteger(MediaFormat.KEY_HEIGHT, 0);
+            // A hardware decoder decodes on the GPU only for a Surface that shows its frames
+            // as they are (the native side decides and logs); else in software.
+            long shown = mVideo && surface != null ? surface.retainNative() : 0;
+            try {
+                mRef.handle = NativeCodec.nCreate(mMime, mInfo.isHardwareAccelerated(), rate,
+                        channels, floatPcm, csd.toArray(new byte[0][]), shown, mWidth, mHeight,
+                        format.getInteger(MediaFormat.KEY_COLOR_STANDARD, 0),
+                        format.getInteger(MediaFormat.KEY_COLOR_RANGE, 0));
+            } finally {
+                if (shown != 0) {
+                    droiduin.display.Subsurface.release(shown);
+                }
+            }
             int size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0);
             if (size <= 0) {
                 // Codec2's software video decoders: a frame compresses at least 2:1.

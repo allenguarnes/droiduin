@@ -33,16 +33,20 @@ final class NativeCodec {
     static native boolean nXheAac();
 
     /**
-     * A decoder, with {@code hardware} on the GPU where the machine has a proven decoder for
-     * the type (it continues in software if that fails for the stream); throws
-     * IllegalArgumentException.
+     * A decoder. With {@code hardware} it decodes on the GPU where the machine has a proven
+     * decoder for the type and that pays for its output: {@code surface} (a native surface's
+     * handle) shows its pictures as they are, which the format's {@code width}, {@code height}
+     * and colour {@code standard} and {@code range} (0: unset) decide with the compositor, or
+     * there is none (0) and the machine reads frames back faster than software decodes. Else,
+     * and if the GPU fails for the stream, in software. Throws IllegalArgumentException.
      */
     static native long nCreate(String mime, boolean hardware, int rate, int channels,
-            boolean floatPcm, byte[][] csd);
+            boolean floatPcm, byte[][] csd, long surface, int width, int height, int standard,
+            int range);
 
     /** A software decoder (single frames: thumbnails, MediaMetadataRetriever). */
     static long nCreate(String mime, int rate, int channels, boolean floatPcm, byte[][] csd) {
-        return nCreate(mime, false, rate, channels, floatPcm, csd);
+        return nCreate(mime, false, rate, channels, floatPcm, csd, 0, 0, 0, 0, 0);
     }
     /** Sends input from a direct buffer; false when the decoder is full. */
     static native boolean nQueue(long codec, java.nio.ByteBuffer buf, int offset, int size,

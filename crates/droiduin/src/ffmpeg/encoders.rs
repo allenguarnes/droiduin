@@ -13,7 +13,7 @@
 
 use std::{
     ffi::CStr,
-    sync::{Arc, Mutex, OnceLock, mpsc},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -240,47 +240,191 @@ pub(crate) const BACKENDS: &[Backend] = &[
     ),
 ];
 
-/// The hardware device (`AVBufferRef *`) of `family`, made once per process and shared by its
-/// encoders (which upload frames to it) and hardware decoders (`hwdec`); `None` when the
-/// family needs none or there is none. VA-API and QSV (which runs over VA-API on Linux) need a
-/// DRM render node. NVIDIA's is a CUDA device: NVENC takes system-memory frames and needs
-/// none, NVDEC decodes into it.
-pub(crate) fn hw_device(family: Family) -> Option<Ptr> {
-    static DEVICES: [OnceLock<Option<usize>>; 4] = [const { OnceLock::new() }; 4];
-    let (slot, name) = match family {
+/// One family's hardware device.
+enum Device {
+    Unopened,
+    /// It did not open: not tried again in this process.
+    Failed,
+    Open {
+        /// `AVBufferRef *`, our reference.
+        ptr: usize,
+        /// An encoder has it: kept for the process.
+        kept: bool,
+        /// Decoders using it now ([`DeviceUse`]).
+        users: usize,
+        /// When the last decoder let go of it.
+        idle_since: Instant,
+        /// A thread is waiting to release it.
+        watched: bool,
+    },
+}
+
+/// How long a device no decoder uses stays open: the next video of a feed, or a replay,
+/// starts on it without the driver's start-up (hundreds of ms), and one that is not coming
+/// gives the driver's memory back (over 100 MB of a process with NVIDIA's).
+const DEVICE_IDLE: Duration = Duration::from_secs(10);
+
+static DEVICES: Mutex<[Device; 4]> = Mutex::new([const { Device::Unopened }; 4]);
+
+fn device_slot(family: Family) -> Option<(usize, &'static CStr)> {
+    Some(match family {
         Family::Vaapi => (0, c"vaapi"),
         Family::Vulkan => (1, c"vulkan"),
         Family::Qsv => (2, c"qsv"),
         Family::Nvenc => (3, c"cuda"),
         _ => return None,
-    };
-    let dev = DEVICES[slot].get_or_init(|| {
-        let api = api::api()?;
-        let has_node = std::fs::read_dir("/dev/dri").is_ok_and(|d| {
-            d.flatten()
-                .any(|e| e.file_name().to_string_lossy().starts_with("renderD"))
-        });
-        if matches!(family, Family::Vaapi | Family::Qsv) && !has_node {
+    })
+}
+
+/// Opens `family`'s device, FFmpeg's `name`.
+fn open_device(family: Family, name: &CStr) -> Option<usize> {
+    let api = api::api()?;
+    let has_node = std::fs::read_dir("/dev/dri").is_ok_and(|d| {
+        d.flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("renderD"))
+    });
+    if matches!(family, Family::Vaapi | Family::Qsv) && !has_node {
+        return None;
+    }
+    // SAFETY: a plain lookup and device creation; the reference is ours.
+    unsafe {
+        let kind = (api.av_hwdevice_find_type_by_name)(name.as_ptr());
+        if kind <= 0 {
             return None;
         }
-        // SAFETY: a plain lookup and device creation; the reference lives for the process.
-        unsafe {
-            let kind = (api.av_hwdevice_find_type_by_name)(name.as_ptr());
-            if kind <= 0 {
-                return None;
-            }
-            let mut dev = std::ptr::null_mut();
-            let ret = (api.av_hwdevice_ctx_create)(
-                &mut dev,
-                kind,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                0,
-            );
-            (ret >= 0 && !dev.is_null()).then_some(dev as usize)
+        let mut dev = std::ptr::null_mut();
+        let ret =
+            (api.av_hwdevice_ctx_create)(&mut dev, kind, std::ptr::null(), std::ptr::null_mut(), 0);
+        (ret >= 0 && !dev.is_null()).then_some(dev as usize)
+    }
+}
+
+/// `family`'s device in `devices`, opened if it was not, as (`AVBufferRef *`, kept, users).
+fn opened(devices: &mut [Device; 4], family: Family) -> Option<(usize, &mut bool, &mut usize)> {
+    let (slot, name) = device_slot(family)?;
+    if matches!(devices[slot], Device::Unopened) {
+        devices[slot] = match open_device(family, name) {
+            Some(ptr) => Device::Open {
+                ptr,
+                kept: false,
+                users: 0,
+                idle_since: Instant::now(),
+                watched: false,
+            },
+            None => Device::Failed,
+        };
+    }
+    match &mut devices[slot] {
+        Device::Open {
+            ptr, kept, users, ..
+        } => Some((*ptr, kept, users)),
+        _ => None,
+    }
+}
+
+/// The hardware device (`AVBufferRef *`) of `family` for an encoder (which uploads frames to
+/// it), one per process shared with its hardware decoders (`hwdec`, [`use_device`]) and kept
+/// until the process ends; `None` when the family needs none or there is none. VA-API and QSV
+/// (which runs over VA-API on Linux) need a DRM render node. NVIDIA's is a CUDA device: NVENC
+/// takes system-memory frames and needs none, NVDEC decodes into it.
+pub(crate) fn hw_device(family: Family) -> Option<Ptr> {
+    let mut devices = DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+    let (ptr, kept, _) = opened(&mut devices, family)?;
+    *kept = true;
+    Some(ptr as Ptr)
+}
+
+/// A decoder's use of its family's device: the device stays open while there is one, and
+/// [`DEVICE_IDLE`] longer.
+pub(crate) struct DeviceUse {
+    slot: usize,
+    ptr: usize,
+}
+
+// SAFETY: the device reference is only read; FFmpeg's buffer references are thread-safe.
+unsafe impl Send for DeviceUse {}
+
+impl DeviceUse {
+    /// The device (`AVBufferRef *`, not the caller's to free).
+    pub(crate) fn device(&self) -> Ptr {
+        self.ptr as Ptr
+    }
+}
+
+/// `family`'s device for a decoder, opened when no encoder or other decoder has it open.
+pub(crate) fn use_device(family: Family) -> Option<DeviceUse> {
+    let (slot, _) = device_slot(family)?;
+    let mut devices = DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+    let (ptr, _, users) = opened(&mut devices, family)?;
+    *users += 1;
+    Some(DeviceUse { slot, ptr })
+}
+
+impl Drop for DeviceUse {
+    fn drop(&mut self) {
+        let mut devices = DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+        let Device::Open {
+            kept,
+            users,
+            idle_since,
+            watched,
+            ..
+        } = &mut devices[self.slot]
+        else {
+            return;
+        };
+        *users = users.saturating_sub(1);
+        if *users > 0 || *kept {
+            return;
         }
-    });
-    dev.map(|d| d as Ptr)
+        *idle_since = Instant::now();
+        if *watched {
+            return;
+        }
+        let slot = self.slot;
+        *watched = std::thread::Builder::new()
+            .name("codec-device-idle".into())
+            .spawn(move || release_idle(slot))
+            .is_ok();
+    }
+}
+
+/// Releases the device of `slot` once no decoder has used it for [`DEVICE_IDLE`]; gives up
+/// when one uses it again or an encoder keeps it.
+fn release_idle(slot: usize) {
+    let mut wait = DEVICE_IDLE;
+    loop {
+        std::thread::sleep(wait);
+        let mut devices = DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+        let Device::Open {
+            ptr,
+            kept,
+            users,
+            idle_since,
+            watched,
+        } = &mut devices[slot]
+        else {
+            return;
+        };
+        if *kept || *users > 0 {
+            *watched = false;
+            return;
+        }
+        let idle = idle_since.elapsed();
+        if idle < DEVICE_IDLE {
+            wait = DEVICE_IDLE - idle;
+            continue;
+        }
+        let mut device = *ptr as Ptr;
+        devices[slot] = Device::Unopened;
+        drop(devices);
+        if let Some(api) = api::api() {
+            // SAFETY: our reference, taken out of the table above; frames and contexts that
+            // still use the device hold their own.
+            unsafe { (api.av_buffer_unref)(&mut device) };
+        }
+        return;
+    }
 }
 
 /// A small configuration of `backend`'s type, to see whether it works.

@@ -374,6 +374,7 @@ fn table_hash() -> String {
     (
         hwdec::CODECS,
         hwdec::FAMILIES.map(hwdec::accel),
+        hwdec::ROLES.map(hwdec::Role::word),
         hwdec::LADDER,
     )
         .hash(&mut h);
@@ -535,7 +536,7 @@ mod tests {
             encoders: vec![backend("libx265"), backend("libx264")],
             decoders: [
                 "h264 vaapi dmabuf 1920x1080=900",
-                "av1 nvdec copy 1920x1080=700 3840x2160=200",
+                "av1 nvdec buffers 1920x1080=700 3840x2160=200",
             ]
             .map(|d| Proven::from_text(d).unwrap())
             .into(),

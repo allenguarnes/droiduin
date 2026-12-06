@@ -683,6 +683,46 @@ impl Subsurface {
         Ok(true)
     }
 
+    /// What a dmabuf picture of MediaFormat `standard` and `range` needs of this surface and
+    /// its compositor, or why it can't be shown as it is.
+    fn dmabuf_target(
+        &self,
+        standard: i32,
+        range: i32,
+    ) -> Result<(&Wl, &'static dmabuf::Globals, dmabuf::Tag), &'static str> {
+        if self.texture {
+            return Err("the Surface's consumer reads pixels");
+        }
+        let Some(wl) = &self.wl else {
+            return Err("the surface is not on a compositor");
+        };
+        // The picture has its own size: without a viewport the surface would take it.
+        if wl.viewport.is_none() {
+            return Err("the compositor has no wp_viewporter");
+        }
+        let Some(globals) = dmabuf::globals(&wl.conn, &wl.wake) else {
+            return Err("the compositor has no zwp_linux_dmabuf_v1");
+        };
+        let Some(tag) = globals.tag(standard, range) else {
+            return Err("the compositor can't be told this colour matrix");
+        };
+        Ok((wl, globals, tag))
+    }
+
+    /// Whether a decoder's pictures of DRM `format`, MediaFormat `standard` and `range` can be
+    /// shown here as dmabufs ([`post_dmabuf`](Self::post_dmabuf)), as far as that is known
+    /// before one exists (its modifier is the driver's choice); else why not.
+    pub fn takes_dmabuf(&self, format: u32, standard: i32, range: i32) -> Result<(), &'static str> {
+        let (_, globals, _) = self.dmabuf_target(standard, range)?;
+        if !globals.takes_format(format) {
+            return Err("the compositor takes no buffer of this format");
+        }
+        if self.lock().events.dma.refused {
+            return Err("the compositor refused such a buffer");
+        }
+        Ok(())
+    }
+
     /// Shows a GPU picture as it is, as a stream ([`Pacing::Mailbox`]): its dmabufs become a
     /// `wl_buffer` the compositor converts and scales to the view. `hold` owns the picture's
     /// memory and is released once the compositor lets go of the buffer. A surface or
@@ -692,22 +732,13 @@ impl Subsurface {
         if self.dead.load(Ordering::Acquire) {
             return Posted::Dropped;
         }
-        let Some(wl) = &self.wl else {
-            return Posted::Unsupported(hold, "the surface is not on a compositor");
-        };
-        // The picture has its own size: without a viewport the surface would take it.
-        if wl.viewport.is_none() {
-            return Posted::Unsupported(hold, "the compositor has no wp_viewporter");
-        }
-        let Some(globals) = dmabuf::globals(&wl.conn, &wl.wake) else {
-            return Posted::Unsupported(hold, "the compositor has no zwp_linux_dmabuf_v1");
+        let (wl, globals, tag) = match self.dmabuf_target(picture.standard, picture.range) {
+            Ok(target) => target,
+            Err(why) => return Posted::Unsupported(hold, why),
         };
         if !globals.takes(picture.format, picture.modifier) {
             return Posted::Unsupported(hold, "the compositor takes no buffer of this layout");
         }
-        let Some(tag) = globals.tag(picture.standard, picture.range) else {
-            return Posted::Unsupported(hold, "the compositor can't be told this colour matrix");
-        };
         let Some(key) = dmabuf::Key::of(picture) else {
             return Posted::Unsupported(hold, "not a two-plane picture");
         };

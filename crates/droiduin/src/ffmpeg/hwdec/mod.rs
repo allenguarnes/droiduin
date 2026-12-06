@@ -3,11 +3,18 @@
 //!
 //! - Which decoders exist is proven per host, never assumed: `probe.rs` decodes small streams
 //!   with each API and keeps, per codec, the first that gives right pictures and whose frames
-//!   a compositor can show as they are (else the first that gives right pictures), with the
-//!   picture sizes it reached and how fast ([`Proven`]). The answer lives in the prefix's
-//!   codec cache (`encoder_cache.rs`), probed by the helper process with the encoders.
+//!   a compositor can show as they are, and the one that reads frames back fastest if that
+//!   beats the software decoder ([`Role`]), with the picture sizes each reached and how fast
+//!   ([`Proven`]). The answer lives in the prefix's codec cache (`encoder_cache.rs`), probed
+//!   by the helper process with the encoders.
+//! - A decoder decodes on the GPU only where that pays (`natives/codec.rs` decides when it
+//!   is made): for a Surface the compositor shows its frames on, with the API that exports
+//!   them, and for output read as buffers with the API that reads back faster than software.
+//!   Every other output (a SurfaceTexture, an ImageReader, a compositor that can't take or
+//!   colour the frames) is decoded in software, which costs less than a download per frame.
 //! - A decoder (`codec.rs`) opens the proven API on the device its encoders share
-//!   ([`encoders::hw_device`]); nothing is opened before the first decoder decodes. A decoder
+//!   ([`encoders::use_device`]); nothing is opened before the first hardware decoder decodes,
+//!   and the device closes a while after the last one is gone unless an encoder has it. A decoder
 //!   whose hardware context fails here continues in software ([`Open`] is only where to
 //!   start).
 //! - `frames.rs`: a decoded hardware frame as dmabufs for the compositor, or downloaded.
@@ -16,10 +23,11 @@
 //! `DROIDUIN_VIDEO_DECODE=software` turns hardware decoding off ([`forced_software`]): no
 //! hardware decoder is listed or opened.
 //!
-//! The order of [`FAMILIES`]: VA-API first (Mesa's and Intel's drivers; on NVIDIA a
-//! third-party wrapper over NVDEC), whose frames are dmabufs already; NVDEC last, since its
-//! frames can't leave CUDA except by a download. The order decides between APIs that are
-//! equal otherwise: one whose frames export as dmabufs goes before one whose frames don't.
+//! The order of [`FAMILIES`]: VA-API first (Mesa's and Intel's drivers; on NVIDIA
+//! nvidia-vaapi-driver, a third-party wrapper over NVDEC that may not be installed), whose
+//! frames are dmabufs already; then NVDEC, whose frames can't leave CUDA except by a download
+//! (which it does faster than the wrapper). The order decides which of two APIs that both
+//! export shows frames.
 //!
 //! Vulkan Video is not among them. It decodes all four codecs in the probe's process, but
 //! inside an app's process creating FFmpeg's Vulkan device crashed in the Vulkan loader (a
@@ -86,27 +94,61 @@ impl Class {
     }
 }
 
+/// What a proven decoder is used for. Decoding on the GPU pays where the frames stay there,
+/// or where reading them back still beats decoding in software; an API that does neither for
+/// a codec is not kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// Its frames map to dmabufs a compositor can import (`frames::map`): for a Surface the
+    /// compositor shows them on.
+    Display,
+    /// Reading its frames back was measured faster than the software decoder (the probe's
+    /// textured stream): for output read as buffers.
+    Buffers,
+    /// Both of these.
+    Both,
+}
+
+/// Every role, for the cache's words.
+pub(crate) const ROLES: [Role; 3] = [Role::Display, Role::Buffers, Role::Both];
+
+impl Role {
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Role::Display => "dmabuf",
+            Role::Buffers => "buffers",
+            Role::Both => "dmabuf+buffers",
+        }
+    }
+
+    pub(crate) fn shows(self) -> bool {
+        self != Role::Buffers
+    }
+
+    pub(crate) fn reads(self) -> bool {
+        self != Role::Display
+    }
+}
+
 /// A hardware decoder proven on this host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Proven {
     pub(crate) codec: &'static Codec,
     pub(crate) family: Family,
-    /// Its frames map to dmabufs a compositor can import (`frames::map`); else they reach a
-    /// Surface through a download.
-    pub(crate) export: bool,
+    pub(crate) role: Role,
     /// The sizes decoded, ascending; never empty.
     pub(crate) classes: Vec<Class>,
 }
 
 impl Proven {
     /// The cache's line for this decoder: `h264 vaapi dmabuf 1920x1080=812 3840x2160=240`
-    /// (`copy` for frames that don't export).
+    /// (the third word is its [`Role`]).
     pub(crate) fn to_text(&self) -> String {
-        let export = if self.export { "dmabuf" } else { "copy" };
         let mut s = format!(
-            "{} {} {export}",
+            "{} {} {}",
             self.codec.ffmpeg_name(),
-            accel(self.family)
+            accel(self.family),
+            self.role.word()
         );
         for c in &self.classes {
             let _ = write!(s, " {}x{}={}", c.width, c.height, c.fps);
@@ -123,11 +165,8 @@ impl Proven {
             .find(|c| c.ffmpeg_name() == name && CODECS.contains(&name))?;
         let api = words.next()?;
         let family = FAMILIES.into_iter().find(|&f| accel(f) == api)?;
-        let export = match words.next()? {
-            "dmabuf" => true,
-            "copy" => false,
-            _ => return None,
-        };
+        let word = words.next()?;
+        let role = ROLES.into_iter().find(|r| r.word() == word)?;
         let classes = words
             .map(|w| {
                 let (size, fps) = w.split_once('=')?;
@@ -146,7 +185,7 @@ impl Proven {
         (!classes.is_empty() && ascending).then_some(Proven {
             codec,
             family,
-            export,
+            role,
             classes,
         })
     }
@@ -161,8 +200,10 @@ fn software_value(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.eq_ignore_ascii_case("software"))
 }
 
-/// The hardware decoders proven on this host, from the prefix's cache (probed when stale);
-/// none without FFmpeg or with hardware decoding turned off.
+/// The hardware decoders this host uses, from the prefix's cache (probed when stale): per
+/// codec the one for a compositor's Surface and the one for output read as buffers, which may
+/// be one decoder, two, or either alone. None without FFmpeg or with hardware decoding turned
+/// off.
 pub(crate) fn available() -> &'static [Proven] {
     if forced_software() {
         return &[];
@@ -170,9 +211,27 @@ pub(crate) fn available() -> &'static [Proven] {
     encoder_cache::probed().map_or(&[], |p| &p.decoders)
 }
 
-/// The proven hardware decoder for FFmpeg codec `name`.
-pub(crate) fn for_codec(name: &str) -> Option<&'static Proven> {
-    available().iter().find(|p| p.codec.ffmpeg_name() == name)
+/// The decoder for FFmpeg codec `name` whose frames a compositor shows as they are.
+pub(crate) fn for_display(name: &str) -> Option<&'static Proven> {
+    available()
+        .iter()
+        .find(|p| p.codec.ffmpeg_name() == name && p.role.shows())
+}
+
+/// The decoder for FFmpeg codec `name` whose frames are read back faster than software
+/// decodes them.
+pub(crate) fn for_buffers(name: &str) -> Option<&'static Proven> {
+    available()
+        .iter()
+        .find(|p| p.codec.ffmpeg_name() == name && p.role.reads())
+}
+
+/// The hardware decoders as apps see them: one per codec, the one for display where there are
+/// two (its API names the codec; which API an instance decodes with follows its output).
+pub(crate) fn listed() -> impl Iterator<Item = &'static Proven> {
+    CODECS
+        .iter()
+        .filter_map(|name| for_display(name).or_else(|| for_buffers(name)))
 }
 
 /// What a codec context needs to decode FFmpeg codec `name` with `family`.
@@ -180,8 +239,8 @@ pub(crate) struct Open {
     /// FFmpeg's own decoder of the codec, which takes the hwaccel (`avcodec_find_decoder`
     /// may give another: libdav1d for AV1).
     pub(crate) av_codec: Ptr,
-    /// The family's shared device (`AVBufferRef *`, not ours to free).
-    pub(crate) device: Ptr,
+    /// The family's shared device, open while this lives.
+    pub(crate) device: encoders::DeviceUse,
     /// The pixel format of its frames.
     pub(crate) format: c_int,
 }
@@ -202,7 +261,7 @@ impl Open {
         }
         Some(Open {
             av_codec,
-            device: encoders::hw_device(family)?,
+            device: encoders::use_device(family)?,
             format,
         })
     }
@@ -219,7 +278,11 @@ mod tests {
                 .find(|c| c.ffmpeg_name() == name)
                 .unwrap(),
             family,
-            export: family == Family::Vaapi,
+            role: if family == Family::Vaapi {
+                Role::Display
+            } else {
+                Role::Buffers
+            },
             classes: classes
                 .iter()
                 .map(|&(width, height, fps)| Class { width, height, fps })
@@ -234,7 +297,10 @@ mod tests {
             Family::Nvenc,
             &[(1920, 1080, 812), (3840, 2160, 240)],
         );
-        assert_eq!(p.to_text(), "hevc nvdec copy 1920x1080=812 3840x2160=240");
+        assert_eq!(
+            p.to_text(),
+            "hevc nvdec buffers 1920x1080=812 3840x2160=240"
+        );
         let v = proven("vp9", Family::Vaapi, &[(1920, 1080, 500)]);
         assert_eq!(v.to_text(), "vp9 vaapi dmabuf 1920x1080=500");
         assert_eq!(Proven::from_text(&v.to_text()), Some(v));
@@ -243,17 +309,18 @@ mod tests {
             "",
             "hevc",
             "hevc nvdec",
-            "hevc nvdec copy",
+            "hevc nvdec buffers",
+            "hevc nvdec copy 1920x1080=812",
             "hevc vaapi 1920x1080=812",
             "hevc vaapi fast 1920x1080=812",
-            "hevc vulkan copy 1920x1080=812",
-            "hevc nvenc copy 1920x1080=812",
-            "aac vaapi copy 1920x1080=812",
-            "theora vaapi copy 1920x1080=812",
-            "hevc vaapi copy 1920x1080",
-            "hevc vaapi copy 1920x1081=5",
-            "hevc vaapi copy 3840x2160=5 1920x1080=9",
-            "hevc vaapi copy 1920x1080=fast",
+            "hevc vulkan buffers 1920x1080=812",
+            "hevc nvenc buffers 1920x1080=812",
+            "aac vaapi buffers 1920x1080=812",
+            "theora vaapi buffers 1920x1080=812",
+            "hevc vaapi buffers 1920x1080",
+            "hevc vaapi buffers 1920x1081=5",
+            "hevc vaapi buffers 3840x2160=5 1920x1080=9",
+            "hevc vaapi buffers 1920x1080=fast",
         ] {
             assert_eq!(Proven::from_text(bad), None, "{bad:?}");
         }

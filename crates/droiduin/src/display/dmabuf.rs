@@ -168,6 +168,11 @@ impl Globals {
         self.formats.contains(&(format, modifier))
     }
 
+    /// Whether `format` is taken with any modifier.
+    pub(super) fn takes_format(&self, format: u32) -> bool {
+        self.formats.iter().any(|&(f, _)| f == format)
+    }
+
     /// How to tell the compositor the colour of a picture of MediaFormat `standard` and
     /// `range`; `None` when it would show other colours.
     pub(super) fn tag(&self, standard: i32, range: i32) -> Option<Tag> {

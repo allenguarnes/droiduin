@@ -34,6 +34,7 @@ use crate::{
     },
     ffmpeg::{
         codec::{self, Decoder, Format, HardwareFrame, Params, Received},
+        encoders::Family,
         fdk,
         format::{Demuxer, Seek},
         hwdec,
@@ -68,7 +69,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nXheAac", "()Z", xhe_aac as *mut c_void),
             native(
                 "nCreate",
-                "(Ljava/lang/String;ZIIZ[[B)J",
+                "(Ljava/lang/String;ZIIZ[[BJIIII)J",
                 create as *mut c_void,
             ),
             native(
@@ -168,7 +169,7 @@ extern "system" fn codecs(mut env: JNIEnv, _: JClass) -> jobjectArray {
 /// rate), ascending. Java names them `c2.droiduin.<short>.<api>.decoder`.
 extern "system" fn hardware_decoders(mut env: JNIEnv, _: JClass) -> jobjectArray {
     let mut list = Vec::new();
-    for p in hwdec::available() {
+    for p in hwdec::listed() {
         let sizes: Vec<String> = p
             .classes
             .iter()
@@ -249,8 +250,44 @@ fn decoder<'a>(handle: jlong) -> &'a mut Decoder {
     unsafe { &mut *(handle as *mut Decoder) }
 }
 
-/// A decoder for `mime` with `csd` buffers, on the GPU with `hardware` where the host has a
-/// proven decoder for it; throws IllegalArgumentException.
+/// How a hardware decoder of FFmpeg codec `name` decodes for output `surface` (0: read as
+/// buffers): the API and whether its frames go to the compositor as they are, or why in
+/// software. Decoding on the GPU pays only where the frames stay there (a Surface the
+/// compositor shows them on as dmabufs: pictures of `width` x `height` with MediaFormat
+/// `standard` and `range`, 0 for the Surface's default) or where the host reads them back
+/// faster than software decodes; any other consumer would need a download per frame that
+/// costs more than software decoding.
+fn hardware_path(
+    name: &str,
+    surface: jlong,
+    width: jint,
+    height: jint,
+    standard: jint,
+    range: jint,
+) -> Result<(Family, bool), &'static str> {
+    let Some(sub) = subsurface(surface) else {
+        return hwdec::for_buffers(name)
+            .map(|p| (p.family, false))
+            .ok_or("its output is read as buffers, which software decodes faster here");
+    };
+    let proven = hwdec::for_display(name)
+        .ok_or("this GPU's decoder has no frames a compositor can show as they are")?;
+    let default = surface_default(width, height);
+    let pick = |given: jint, default: i32| if given != 0 { given } else { default };
+    sub.takes_dmabuf(
+        hwdec::frames::NV12,
+        pick(standard, default[0]),
+        pick(range, default[1]),
+    )?;
+    Ok((proven.family, true))
+}
+
+/// A decoder for `mime` with `csd` buffers. With `hardware` (the app has the hardware decoder
+/// of the type) it decodes on the GPU where that pays for its output ([`hardware_path`]:
+/// `surface` is a native surface's handle, 0 for none; `width`, `height`, `standard` and
+/// `range` are the format's, 0 when unset), else in software, saying why once. Throws
+/// IllegalArgumentException.
+#[allow(clippy::too_many_arguments)]
 extern "system" fn create(
     mut env: JNIEnv,
     _: JClass,
@@ -260,6 +297,11 @@ extern "system" fn create(
     channels: jint,
     float: jboolean,
     csd: JObjectArray,
+    surface: jlong,
+    width: jint,
+    height: jint,
+    standard: jint,
+    range: jint,
 ) -> jlong {
     let result = (|| -> Result<Decoder, String> {
         let mime: String = env.get_string(&mime).map_err(|e| e.to_string())?.into();
@@ -273,7 +315,17 @@ extern "system" fn create(
             channels,
             float: float != 0,
         };
-        Decoder::new(codec, params, buffers, hardware != 0)
+        let name = codec.ffmpeg_name();
+        let listed = hardware != 0 && hwdec::listed().any(|p| p.codec.ffmpeg_name() == name);
+        let hardware = listed
+            .then(|| hardware_path(name, surface, width, height, standard, range))
+            .and_then(|path| {
+                path.map_err(|why| {
+                    eprintln!("I/droiduin: MediaCodec: {name} decodes in software: {why}");
+                })
+                .ok()
+            });
+        Decoder::new(codec, params, buffers, hardware)
     })();
     match result {
         Ok(d) => Box::into_raw(Box::new(d)) as jlong,
@@ -501,7 +553,6 @@ extern "system" fn render_slot(
         return 0;
     };
     if d.direct()
-        && !sub.is_headless()
         && let Some(frame) = d.take_hardware(slot)
     {
         match present(d, &sub, frame, standard, range) {
