@@ -28,7 +28,7 @@
 //!   when `TMPDIR` is unset); sandboxed, `/data` and the dirs in it that list the installed
 //!   apps can be passed through but not listed ([`View::unlisted`]), as on Android;
 //! - a read-only `/system` of the view's own: the prefix's `system/framework` (writable with
-//!   Full access), links to the host's shell and the few tools apps start by path
+//!   Full access), links to the host's shell and the plain tools apps start by path
 //!   ([`SYSTEM_BIN`]), and what [`View::elsewhere`] puts there (the bundled fonts and their
 //!   `fonts.xml` at `/system/fonts` and `/system/etc/fonts.xml`, the time zone database at
 //!   `/system/usr/share/zoneinfo/tzdata`);
@@ -315,10 +315,15 @@ fn hide_su(root: &Path) -> io::Result<()> {
 }
 
 /// The programs of Android's `/system/bin` that apps start by path and the host has: the
-/// shell (ConnectBot's local shell, AnkiDroid, Fossify File Manager), `cat` and `ps`. Not
-/// `su`, `which` or `busybox`, which a phone without root lacks, nor Android's own tools
-/// (`getprop` and `logcat` run in the app's VM, `droiduin.runtime.ProcessLauncher`).
-const SYSTEM_BIN: [&str; 3] = ["sh", "cat", "ps"];
+/// shell (ConnectBot's local shell, AnkiDroid, Fossify File Manager), `cat`, `ps`, and
+/// toybox's plain file tools, which take the same common options on the host (file managers
+/// and cleanup code run `rm -rf`, `chmod 755`, `ls`...). Not `su`, `which` or `busybox`,
+/// which a phone without root lacks; not tools whose output names the host (`id`, `df`,
+/// `mount`); nor Android's own tools (`getprop` and `logcat` run in the app's VM from Java,
+/// `droiduin.runtime.ProcessLauncher`; `pm`, `am` and `cmd` have no counterpart).
+const SYSTEM_BIN: [&str; 12] = [
+    "sh", "cat", "ps", "ls", "rm", "cp", "mv", "mkdir", "rmdir", "chmod", "ln", "touch",
+];
 
 /// Makes `bin` (the view's `/system/bin`) with links to the host's [`SYSTEM_BIN`] programs,
 /// where it has them: the ones the app already reaches by name through `PATH`, which the

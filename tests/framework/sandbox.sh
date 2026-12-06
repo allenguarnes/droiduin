@@ -30,8 +30,8 @@
 # - in every run with namespaces (sandboxed or Full access), the app is told Android's paths
 #   (/storage/emulated/0, /data/user/0/<pkg>, ...), never the prefix's, and they work; shared
 #   storage has Android's standard folders (Download, DCIM, ...);
-#   /system is read-only and has /system/bin/sh, cat and ps (they run), the bundled fonts in
-#   /system/fonts and /system/etc/fonts.xml (it parses, and every font it names is there);
+#   /system is read-only and has /system/bin/sh, cat, ps and the plain file tools (they
+#   run), the bundled fonts in /system/fonts and /system/etc/fonts.xml (it parses, and every font it names is there);
 #   plain getprop lists the properties sorted, as [name]: [value] lines; native code reads
 #   the VM's time zone and locale as persist.sys.timezone and persist.sys.locale, finds an
 #   empty, read-only /data/local/tmp, and Android's tzdata file (at its module path and the
@@ -227,7 +227,7 @@ folders="D/Sandbox: folders Alarms,Android,Audiobooks,DCIM,Documents,Download,Mo
 Notifications,Pictures,Podcasts,Recordings,Ringtones"
 # Android's /system where the paths are mapped: the shell and tools by path, the bundled fonts
 # and their fonts.xml (every font it names there), read-only; plain getprop's sorted list.
-system="D/Sandbox: system sh=ok cat=ok ps=ok fonts=true,true fontsxml=sans-serif files=ok \
+system="D/Sandbox: system sh=ok cat=ok ps=ok tools=ok fonts=true,true fontsxml=sans-serif files=ok \
 write=E30,E30
 D/Sandbox: getprop sorted [ro.boot.verifiedbootstate]: [green] [ro.secure]: [1]
 D/Sandbox: native time tz=same locale=same tmp=true,E30 tzdata=TZif/tzdata,TZif/tzdata"

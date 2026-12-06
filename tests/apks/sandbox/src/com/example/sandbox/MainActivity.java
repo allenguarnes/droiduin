@@ -176,6 +176,7 @@ public class MainActivity extends Activity {
         Log.d(TAG, "system sh=" + run("/system/bin/sh", "-c", "echo ok") + " cat="
                 + (run("/system/bin/cat", "/system/etc/fonts.xml").startsWith("<?xml") ? "ok"
                         : "failed") + " ps=" + (run("/system/bin/ps").isEmpty() ? "empty" : "ok")
+                + " tools=" + systemTools()
                 + " fonts=" + new File("/system/fonts/Roboto-Regular.ttf").isFile() + ","
                 + new File("/system/fonts/NotoSansCJK-Regular.ttc").isFile() + " fontsxml="
                 + fontsXml() + " write=" + nativeWrite("/system/new.txt", "x") + ","
@@ -420,6 +421,37 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return e.getClass().getSimpleName();
         }
+    }
+
+    /**
+     * Toybox's plain file tools by their /system/bin paths, in the app's cache dir: touch,
+     * mkdir, cp, mv, ln -s, chmod, ls, rm -r and rmdir; "ok" or the first that failed.
+     */
+    private String systemTools() {
+        File dir = new File(getCacheDir(), "tools");
+        String d = dir.getPath();
+        String[][] steps = {
+            {"mkdir", "-p", d + "/sub"}, {"touch", d + "/a"}, {"cp", d + "/a", d + "/b"},
+            {"mv", d + "/b", d + "/sub/c"}, {"ln", "-s", "a", d + "/link"},
+            {"chmod", "600", d + "/a"}, {"rm", "-r", d + "/sub"}, {"rm", d + "/link"},
+            {"rmdir", d + "/empty"},
+        };
+        new File(dir, "empty").mkdirs();
+        for (String[] step : steps) {
+            String[] command = step.clone();
+            command[0] = "/system/bin/" + step[0];
+            try {
+                if (new ProcessBuilder(command).start().waitFor() != 0) return step[0];
+            } catch (Exception e) {
+                return step[0] + ":" + e.getClass().getSimpleName();
+            }
+        }
+        String listed = run("/system/bin/ls", d);
+        boolean modes = new File(d, "a").canRead() && !new File(d, "a").canExecute();
+        String result = listed.equals("a") && modes && !new File(d, "sub").exists()
+                && !new File(d, "empty").exists() ? "ok" : "ls=" + listed;
+        run("/system/bin/rm", "-rf", d);
+        return new File(d).exists() ? "rm -rf" : result;
     }
 
     /**
