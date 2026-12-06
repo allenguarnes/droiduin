@@ -1,8 +1,7 @@
 # Builds the release packages (packaging/build.sh, in ubuntu:24.04 for its glibc 2.39
-# baseline) and ARM translation's component archive (bridge/; the Hub's Download fetches it
-# from this release), and uploads them with SHA256SUMS to a draft GitHub Release, which a
-# maintainer checks and publishes. Runs on a v* tag push, or by hand (the draft is then named
-# after packaging/versions.sh's version, on the commit it ran for).
+# baseline) and uploads them with SHA256SUMS to a draft GitHub Release, which a maintainer
+# checks and publishes. Runs on a v* tag push, or by hand (the draft is then named after
+# packaging/versions.sh's version, on the commit it ran for).
 name: Release
 
 on:
@@ -40,8 +39,7 @@ jobs:
             /var/cache/droiduin-pkg
             /opt/droiduin-build/cargo/registry
             target/aosp
-            target/bridge/dl
-          key: release-${{ hashFiles('packaging/versions.sh', 'Cargo.lock', 'bridge/build.sh') }}
+          key: release-${{ hashFiles('packaging/versions.sh', 'Cargo.lock') }}
           restore-keys: release-
       - name: Build dependencies
         run: sh packaging/deps.sh
@@ -57,7 +55,6 @@ jobs:
             target/pkg/out/*.deb
             target/pkg/out/*.pkg.tar.zst
             target/pkg/out/*-linux.tar.zst
-            target/pkg/out/droiduin-arm64-bridge-*.tar.zst
       - name: Upload to a draft release
         env:
           GH_TOKEN: ${{ github.token }}
