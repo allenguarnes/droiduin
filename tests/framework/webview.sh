@@ -238,6 +238,24 @@ f.src = '/frame';
 document.body.appendChild(f);
 fetch('http://127.0.0.1:HTTP_PORT/cors').then(function(x) { return x.text() })
     .then(function(t) { r('cors ' + t) }, function(e) { r('cors failed ' + e) });
+// Same-origin requests, a cross-origin image (no-cors) and a sandboxed frame's fetch of its
+// own server (from an opaque origin: cross-origin, in CORS mode).
+var so = new XMLHttpRequest();
+so.open('GET', '/so-xhr');
+so.onloadend = function() { r('same-origin xhr ' + so.status) };
+so.send();
+fetch('/so-fetch').then(function(x) { r('same-origin fetch ' + x.status) },
+    function(e) { r('same-origin fetch failed ' + e) });
+[['same-origin', '/so-img'], ['cross-origin', 'http://127.0.0.1:HTTP_PORT/xo-img']].forEach(function(i) {
+    var img = new Image();
+    img.onload = function() { r(i[0] + ' image ' + img.naturalWidth) };
+    img.onerror = function() { r(i[0] + ' image failed') };
+    img.src = i[1];
+});
+var s = document.createElement('iframe');
+s.sandbox = 'allow-scripts';
+s.src = '/sbx';
+document.body.appendChild(s);
 var x = new XMLHttpRequest();
 x.open('GET', '/fail?k=s3cr3t');
 x.onloadend = function() { r('xhr ' + x.status) };
@@ -254,6 +272,9 @@ r('ready');
 </script></body></html>"""
 HTTP = 0
 TLS = 0
+# A 1x1 GIF.
+GIF = (b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00"
+       b",\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;")
 
 # The sign-in run's pages (MainActivity.SignIn): start (TLS, 127.0.0.1), consent (plain,
 # localhost: another site), frame (TLS, inside consent: a cross-site frame).
@@ -353,9 +374,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         log.write(self.requestline + "\n" + str(self.headers))
         self.reply(403, b"")
 
-    def reply(self, status, body, headers={}):
+    def reply(self, status, body, headers={}, kind="text/html"):
         self.send_response(status)
-        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         for k, v in headers.items():
             self.send_header(k, v)
@@ -380,6 +401,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, ID.replace("HTTP_PORT", str(HTTP)).encode())
         if self.path == "/worker":
             return self.reply(200, b"ok")
+        if self.path in ("/so-xhr", "/so-fetch"):
+            return self.reply(200, b"ok")
+        if self.path in ("/so-img", "/xo-img"):
+            return self.reply(200, GIF, kind="image/gif")
+        if self.path == "/sbx":
+            return self.reply(200, b"<script>fetch('/sbx-fetch').then(function(x) { return x.text() })"
+                b".then(function(t) { console.log('identity sandboxed fetch ' + t) },"
+                b" function(e) { console.log('identity sandboxed fetch failed ' + e) })</script>")
+        if self.path == "/sbx-fetch":
+            return self.reply(200, b"ok", {"Access-Control-Allow-Origin": "*"})
         if self.path == "/frame":
             return self.reply(200, b"<script>console.log('identity frame chrome ' + typeof window.chrome)</script>")
         if self.path.startswith("/fail?"):
@@ -679,8 +710,8 @@ echo "ok: webview sweep (find, dialogs, storage, messages, zoom, hit test, POST,
 # What a page sees of the WebView (MainActivity.Identity), as on Android: the user agent with
 # Android WebView's client hints (navigator.userAgentData, in a worker too, and Sec-CH-UA*) in
 # the first document and on every request from the first navigation on (a worker's too), no
-# window.chrome (in a subframe too) and no extension scripts, X-Requested-With on navigations
-# only (on a fetch it would make a preflight the server may refuse),
+# window.chrome (in a subframe too) and no extension scripts, X-Requested-With where CORS never
+# checks it (on a cross-origin fetch it would make a preflight the server may refuse),
 # and no browser sign-in headers; then an HttpOnly Secure cookie set by a button's response,
 # read back with getCookie in onPageFinished as apps that sign in through a WebView do, after
 # the page's pushState and fragment change (doUpdateVisitedHistory, onPageFinished for the
@@ -719,6 +750,11 @@ if grep -q '^D/WebTest: identity extension console' "$log"; then
     fail "an extension's script ran in the page" "$log"
 fi
 check "$log" "cross-origin fetch" '^D/WebTest: identity cors ok$'
+check "$log" "same-origin XHR" '^D/WebTest: identity same-origin xhr 200$'
+check "$log" "same-origin fetch" '^D/WebTest: identity same-origin fetch 200$'
+check "$log" "same-origin image" '^D/WebTest: identity same-origin image 1$'
+check "$log" "cross-origin image" '^D/WebTest: identity cross-origin image 1$'
+check "$log" "sandboxed frame's fetch" '^D/WebTest: identity sandboxed fetch ok$'
 check "$root/server.log" "Sec-CH-UA" '^sec-ch-ua: .*"Android WebView";v="[0-9]*"'
 check "$root/server.log" "Sec-CH-UA-Mobile" '^sec-ch-ua-mobile: ?1$'
 check "$root/server.log" "Sec-CH-UA-Platform" '^sec-ch-ua-platform: "Android"$'
@@ -733,12 +769,15 @@ bad=$(awk -v ua="$ua" '/^(GET|POST|OPTIONS) /{r=$1" "$2}
     /^User-Agent: /{ if (substr($0, 13) != ua) print r }
     /^sec-ch-ua-platform: /{ if ($2 != "\"Android\"") print r }' "$root/server.log" | sort -u | tr '\n' ',')
 [ -z "$bad" ] || fail "requests without Android WebView's identity: $bad" "$log"
-# Which requests carried X-Requested-With: the navigations only (a same-origin request
-# that redirects to another origin would need a preflight for it), and Chromium's own
-# favicon request, when it makes one.
+# Which requests carried X-Requested-With: the navigations (a sandboxed frame's too) and the
+# same-origin image, and Chromium's own favicon request, when it makes one; not the
+# cross-origin image (CEF does not tell no-cors from a crossorigin one), the cross-origin
+# fetch, the sandboxed frame's fetch (from an opaque origin), nor same-origin XHR and fetch
+# (one that redirects to another origin would need a preflight for it: the sign-in run's).
 sent=$(awk '/^(GET|POST|OPTIONS) /{r=$1" "$2} /^X-Requested-With: /{print r, $2}' "$root/server.log" |
     grep -v '^GET /favicon.ico ' | sort -u | tr '\n' ',')
-want="GET /agreed com.example.webview,GET /frame com.example.webview,GET /id com.example.webview,"
+want="GET /agreed com.example.webview,GET /frame com.example.webview,GET /id com.example.webview,\
+GET /sbx com.example.webview,GET /so-img com.example.webview,"
 [ "$sent" = "$want" ] ||
     fail "X-Requested-With went with: $sent" "$log"
 if grep -q -e '^OPTIONS' -e '^X-Chrome-' "$root/server.log"; then
@@ -1114,12 +1153,12 @@ repaint() {
         -J-Dwebtest.mode=repaint "$apk"
 }
 repaint pixman || fail "repaints (pixman)" "$root/repaint-pixman.log"
-grep -h -e '^droiduin: renderer' -e '^D/WebTest: perf' "$root/repaint-pixman.log" | sed 's/^/  /'
+grep -h -e '^I/droiduin: renderer' -e '^D/WebTest: perf' "$root/repaint-pixman.log" | sed 's/^/  /'
 echo "ok: webview repaints (pixman)"
 if ! ls /dev/dri/renderD* > /dev/null 2>&1; then
     echo "skip: webview repaints on a GPU cage (no render node)"
 elif repaint gles2; then
-    grep -h -e '^droiduin: renderer' -e '^D/WebTest: perf' "$root/repaint-gles2.log" | sed 's/^/  /'
+    grep -h -e '^I/droiduin: renderer' -e '^D/WebTest: perf' "$root/repaint-gles2.log" | sed 's/^/  /'
     echo "ok: webview repaints (GPU cage)"
 elif ! grep -q 'WebTest' "$root/repaint-gles2.log"; then
     # The app never started: cage (or its GPU renderer) did not come up.

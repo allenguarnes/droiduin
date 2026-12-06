@@ -508,12 +508,12 @@ STEPS
         --script "$root/steps-hardware" -- env DROIDUIN_ROOT="$root/prefix" \
         target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
         -J-Ddroiduin.native_stats=1 -J-Dgl.hardware=1 "$apk"; then
-        grep -q '^droiduin: renderer \(Vulkan\|Gl\) ' "$live" || fail "GPU cage: no GPU renderer" "$live"
+        grep -q '^I/droiduin: renderer \(Vulkan\|Gl\) ' "$live" || fail "GPU cage: no GPU renderer" "$live"
         grep -q '^D/Gl: hardware HARDWARE copy #e91e63 #3f51b5$' "$live" ||
             fail "HARDWARE bitmap copy read back" "$live"
         # 1000x1000 N32: 4 MB in a texture, none on the CPU.
         grep -q 'gpu bitmaps 4M' "$live" || fail "HARDWARE bitmap not on the GPU" "$live"
-        hardware_result="HARDWARE bitmap on $(grep -o '^droiduin: renderer [A-Za-z]*' "$live" | tail -n 1 | cut -d' ' -f3)"
+        hardware_result="HARDWARE bitmap on $(grep -o '^I/droiduin: renderer [A-Za-z]*' "$live" | tail -n 1 | cut -d' ' -f3)"
         cat "$live" >> "$log"
     elif ! grep -q '^D/Gl: ' "$live"; then
         hardware_result="HARDWARE bitmap skipped (cage did not start)"
@@ -532,12 +532,12 @@ STEPS
         VK_LOADER_VENDOR_ID_FILTER=0xffff target/debug/droiduin run \
         --framework target/framework -J-Ddroiduin.density=1 -J-Dgl.hardware=1 "$apk"; then
         fail "no-Vulkan fallback" "$live"
-    elif grep -q '^droiduin: renderer Vulkan on ' "$live"; then
+    elif grep -q '^I/droiduin: renderer Vulkan on ' "$live"; then
         novk_result="no-Vulkan fallback skipped (loader ignores VK_LOADER_VENDOR_ID_FILTER)"
     else
-        grep -q '^droiduin: renderer Vulkan unavailable: no GPU can present to Wayland$' "$live" ||
+        grep -q '^W/droiduin: renderer Vulkan unavailable: no GPU can present to Wayland$' "$live" ||
             fail "no-Vulkan run: Vulkan not refused" "$live"
-        grep -q '^droiduin: renderer Gl on ' "$live" || fail "no-Vulkan run: no GL fallback" "$live"
+        grep -q '^I/droiduin: renderer Gl on ' "$live" || fail "no-Vulkan run: no GL fallback" "$live"
         novk_result="no presentable Vulkan GPU falls back to GL"
         cat "$live" >> "$log"
     fi

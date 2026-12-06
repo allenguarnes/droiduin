@@ -43,7 +43,7 @@ pub fn run(args: &[String]) -> Result<()> {
     // The user's force stop: implicit broadcasts no longer start it until it is used again
     // (`prefix::stopped`), as Android's.
     if let Err(e) = prefix::stopped::set(&prefix, package, true) {
-        eprintln!("droiduin: warning: {package} not marked stopped: {e}");
+        eprintln!("W/droiduin: {package} not marked stopped: {e}");
     }
     match result {
         Some(how) => println!("{package} {how}"),
@@ -59,7 +59,7 @@ pub fn run(args: &[String]) -> Result<()> {
 pub(crate) fn force_stop(prefix: &Prefix, package: &str) -> Result<Option<&'static str>> {
     let ended = end(prefix, package)?;
     if let Err(e) = crate::broker::force_stopped(prefix, package) {
-        eprintln!("droiduin: warning: {package}'s alarms may stay: {e}");
+        eprintln!("W/droiduin: {package}'s alarms may stay: {e}");
     }
     Ok(ended)
 }
@@ -84,10 +84,10 @@ pub(crate) fn end(prefix: &Prefix, package: &str) -> Result<Option<&'static str>
             if gone(&dir, wait, holder) {
                 return Ok(Some("stopped"));
             }
-            eprintln!("droiduin: {package} is still running; killing it");
+            eprintln!("W/droiduin: {package} is still running; killing it");
         }
-        Ok(reply) => eprintln!("droiduin: {package} did not take the stop ({reply}); killing it"),
-        Err(e) => eprintln!("droiduin: {package} does not answer ({e}); killing it"),
+        Ok(reply) => eprintln!("W/droiduin: {package} did not take the stop ({reply}); killing it"),
+        Err(e) => eprintln!("W/droiduin: {package} does not answer ({e}); killing it"),
     }
     let Some(pid) = holder.or_else(|| instance::holder(&dir, APP_INSTANCE)) else {
         if gone(&dir, Duration::ZERO, None) {

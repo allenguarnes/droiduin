@@ -705,11 +705,11 @@ impl Ctx {
                 match drawn {
                     Ok(drawn) => break drawn,
                     Err(e) if next == kinds.len() => {
-                        eprintln!("droiduin: raster render failed: {e}");
+                        eprintln!("E/droiduin: raster render failed: {e}");
                         break true;
                     }
                     Err(e) => {
-                        eprintln!("droiduin: render failed ({e}); trying the next renderer");
+                        eprintln!("W/droiduin: render failed ({e}); trying the next renderer");
                         if let Some(context) = backend.gpu() {
                             hardware::detach(context);
                         }
@@ -803,11 +803,11 @@ impl Ctx {
             .ok()
             .or_else(|| crate::live_settings::renderer().map(str::to_owned));
         let kinds = order(env.as_deref(), self.gpu_buffers).unwrap_or_else(|()| {
-            eprintln!("droiduin: unknown DROIDUIN_RENDERER={env:?}; using auto");
+            eprintln!("W/droiduin: unknown DROIDUIN_RENDERER={env:?}; using auto");
             order(None, self.gpu_buffers).unwrap()
         });
         if !self.gpu_buffers && kinds == [Kind::Raster] && env.as_deref() != Some("raster") {
-            eprintln!("droiduin: compositor takes no dmabufs; skipping GPU renderers");
+            eprintln!("I/droiduin: compositor takes no dmabufs; skipping GPU renderers");
         }
         kinds
     }
@@ -868,10 +868,10 @@ impl Ctx {
                     // Else dropped here, while the connection is still open.
                     return;
                 }
-                eprintln!("droiduin: renderer Raster on wl_shm (no GPU renderer)");
+                eprintln!("I/droiduin: renderer Raster on wl_shm (no GPU renderer)");
             });
         if let Err(e) = spawned {
-            eprintln!("droiduin: no GPU renderer: {e}");
+            eprintln!("W/droiduin: no GPU renderer: {e}");
         }
     }
 
@@ -1052,7 +1052,7 @@ impl Trace {
             let _ = writeln!(out, "r {start} {took} {acquire} {draw} {present}");
         }
         if let Err(e) = std::fs::write(&self.path, out) {
-            eprintln!("droiduin: framestats: {e}");
+            eprintln!("W/droiduin: framestats: {e}");
         }
     }
 }
@@ -1076,13 +1076,13 @@ fn made_or_log(
     match made {
         Ok((backend, device)) => {
             eprintln!(
-                "droiduin: renderer {kind:?} on {device} (init {:.1} ms)",
+                "I/droiduin: renderer {kind:?} on {device} (init {:.1} ms)",
                 start.elapsed().as_secs_f64() * 1e3
             );
             Some(backend)
         }
         Err(e) => {
-            eprintln!("droiduin: renderer {kind:?} unavailable: {e}");
+            eprintln!("W/droiduin: renderer {kind:?} unavailable: {e}");
             None
         }
     }

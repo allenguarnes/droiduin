@@ -434,7 +434,7 @@ impl JvmClassInfo {
             .and_then(|()| fs::rename(&tmp, path));
         if let Err(e) = result {
             let _ = fs::remove_file(&tmp);
-            eprintln!("droiduin: cannot write {}: {e}", path.display());
+            eprintln!("W/droiduin: cannot write {}: {e}", path.display());
         } else if new {
             prune_stale(path, "classinfo2-");
         }
@@ -451,7 +451,7 @@ impl JvmClassInfo {
                 || match find_libjvm().and_then(|lib| create_vm(&lib, &self.vm_opts)) {
                     Ok(vm) => Some(vm),
                     Err(e) => {
-                        eprintln!("droiduin: no JVM for class lookups, assuming classes: {e}");
+                        eprintln!("W/droiduin: no JVM for class lookups, assuming classes: {e}");
                         None
                     }
                 },

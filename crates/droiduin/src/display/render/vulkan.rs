@@ -463,7 +463,7 @@ impl Window {
         if self.swapchain.is_null() {
             if crate::run::verbose() {
                 eprintln!(
-                    "droiduin: vulkan swapchain {color_type:?} {}, {count} images, incremental present {}",
+                    "I/droiduin: vulkan swapchain {color_type:?} {}, {count} images, incremental present {}",
                     if mode == vk::PresentModeKHR::MAILBOX {
                         "MAILBOX"
                     } else {
