@@ -43,7 +43,7 @@ for lib in log android jnigraphics EGL GLESv2 OpenSLES OpenMAXAL aaudio mediandk
     $cc -x c /dev/null -Wl,-soname,lib$lib.so -o "$out/stubs/lib$lib.so"
 done
 # An executable's link needs its libc imports defined (a library's may stay undefined).
-echo 'void __libc_init(void) {} void printf(void) {} void getenv(void) {}' |
+echo 'void __libc_init(void) {} void printf(void) {} void getenv(void) {} void getauxval(void) {} void strcmp(void) {}' |
     $cc -x c - -Wl,-soname,libc.so -o "$out/stubs/libc.so"
 # ELF TLS (no emulated TLS): general dynamic in ndktest.cpp, TLS descriptors in tlsdesc.c.
 clang --target=x86_64-linux-android24 -fPIC -c -fno-emulated-tls -mtls-dialect=gnu2 -O1 -o "$out/tlsdesc.o" jni/tlsdesc.c
