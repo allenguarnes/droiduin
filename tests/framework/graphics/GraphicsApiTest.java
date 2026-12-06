@@ -84,6 +84,7 @@ public class GraphicsApiTest {
         movie();
         glyphs();
         glyphBounds();
+        textAdvances();
         animatedImage();
         exifOrientation();
         decodedColorSpaces();
@@ -459,7 +460,7 @@ public class GraphicsApiTest {
      * Font.getGlyphBounds and getMetrics of a shaped font: per glyph id, the advance and ink
      * bounds Paint gives for the character (getRunAdvance, getTextBounds) at two sizes, with
      * scale X, skew and fake bold; the paint's typeface ignored; AOSP's argument handling; the
-     * cost of a call.
+     * cost of a call. {@link #textAdvances} derives the advances themselves.
      */
     static void glyphBounds() {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -476,18 +477,13 @@ public class GraphicsApiTest {
                 p.setFakeBoldText(style[2] != 0);
                 for (int i = 0; i < 3; i++) {
                     float adv = f.getGlyphBounds(g.getGlyphId(i), p, b);
-                    // FreeType's hinted advance: the unhinted one (linear text's) rounded in
-                    // 26.6 at the scaled size, whatever the skew.
-                    p.setLinearText(true);
-                    float linear = p.getRunAdvance(text, i, i + 1, i, i + 1, false, i + 1);
-                    float linearAdv = f.getGlyphBounds(g.getGlyphId(i), p, null);
-                    p.setLinearText(false);
-                    float hinted = Math.floorDiv(Math.round(linear * 64) + 32, 64);
+                    // The same Skia advance minikin lays a one-glyph run out with (whole sizes:
+                    // the same layout size), through HarfBuzz's 24.8 fixed point.
+                    float run = p.getRunAdvance(text, i, i + 1, i, i + 1, false, i + 1);
                     p.getTextBounds(text, i, i + 1, want);
                     check("glyph bounds " + size + Arrays.toString(style) + " " + text.charAt(i)
-                            + " " + adv + " " + linearAdv + " " + b + " / " + linear + " "
-                            + want, adv == hinted && Math.abs(linearAdv - linear) < 1e-3f
-                            && b.left == want.left && b.top == want.top
+                            + " " + adv + " " + b + " / " + run + " " + want,
+                            run == hbFixed(adv) && b.left == want.left && b.top == want.top
                             && b.right == want.right && b.bottom == want.bottom);
                 }
             }
@@ -503,9 +499,14 @@ public class GraphicsApiTest {
         check("glyph scaleX " + plain + " " + upright + " / " + wide + " " + b,
                 Math.abs(wide - 2 * plain) <= 1 && b.width() > 1.8f * upright.width());
         p.setTextScaleX(1);
+        p.setLinearText(true);
+        float unhinted = f.getGlyphBounds(h, p, null);
+        p.setLinearText(false);
         p.setTextSkewX(-0.5f);
         float skewed = f.getGlyphBounds(h, p, b);
-        check("glyph skew " + skewed + " " + b + " / " + upright, skewed == plain && b.left == upright.left
+        // Skew turns Skia's hinting off: the unhinted advance.
+        check("glyph skew " + skewed + " " + b + " / " + upright + " " + unhinted,
+                skewed == unhinted && skewed != plain && b.left == upright.left
                 && b.right > upright.right + 5 && Math.abs(b.top - upright.top) <= 1);
         p.setTextSkewX(0);
         p.setTypeface(Typeface.MONOSPACE);
@@ -543,6 +544,108 @@ public class GraphicsApiTest {
                         + (sum > 0));
             }
         }
+    }
+
+    /** minikin's HBFloatToFixed and back (HbUtils.h): 24.8 fixed point, truncated. */
+    static float hbFixed(float v) {
+        return (int) (v * 256) / 256f;
+    }
+
+    /**
+     * Android's run advance of one Roboto glyph advancing {@code units} of its 2048-unit em
+     * (hmtx), AOSP @ android-15.0.0_r36:
+     * <ol>
+     * <li>minikin lays out at the paint's size, truncated unless linear text (hwui
+     * MinikinUtils.cpp 41-42);
+     * <li>Skia sizes FreeType at the text matrix scale {@code size × scaleX}, in 26.6 truncated
+     * (SkScalerContext.cpp computeMatrices, kFull; SkFontHost_FreeType.cpp 1035-1037);
+     * <li>hinting is off for skewed text (isAxisAligned, 711-715, 840-844), HINTING_OFF and
+     * linear text, which measure FreeType's linearHoriAdvance, {@code FT_MulDiv(units,
+     * x_scale, 64)} in 16.16, times the remaining matrix's x scale, {@code a × (1 / a)} when
+     * skewed (computeMatrices 961-964) and 1 otherwise (958-964, 1371-1374);
+     * <li>hinted, FreeType loads TrueType at the integer ppem Roboto's head flags ask for
+     * (ttobjs.c 1416-1428; ppem = 26.6 size rounded, ftobjs.c 3353-3364) and rounds the
+     * advance, {@code FT_PIX_ROUND(FT_MulFix(units, x_scale))} (ftobjs.c 889);
+     * <li>minikin hands it to HarfBuzz in 24.8 fixed point, truncated (LayoutCore.cpp 71-94).
+     * </ol>
+     * Subpixel positioning and fake bold leave it alone.
+     */
+    static float androidAdvance(int units, float size, float scaleX, float skewX, boolean linear,
+            boolean hintingOff) {
+        float layout = linear ? size : (int) size;
+        float a = layout * scaleX;
+        int p64 = (int) (a * 64);
+        if (skewX != 0 || linear || hintingOff) {
+            long xScale = (p64 * 65536L + 1024) / 2048;  // FT_DivFix(p64, upem)
+            long lin = (units * xScale + 32) / 64;  // FT_MulDiv(units, x_scale, 64)
+            return hbFixed(lin / 65536f * (skewX != 0 ? a * (1 / a) : 1));
+        }
+        long ppem = (p64 + 32) >> 6;
+        long xScale = (ppem * 64 * 65536L + 1024) / 2048;
+        long adv = (units * xScale + 0x8000) >> 16;  // FT_MulFix
+        return hbFixed(((adv + 32) & ~63) / 64f);
+    }
+
+    /**
+     * Text advances under scale X, skew, fake bold, linear text, subpixel positioning and
+     * HINTING_OFF at two whole sizes and a fractional one, against {@link #androidAdvance} for
+     * Roboto's 'n' (1131 units) and 'H' (1461): getRunAdvance per glyph and of "nH" (no
+     * kerning between them), getTextWidths, measureText (the sum's ceiling) and, at whole sizes,
+     * Font.getGlyphBounds (Skia's advance, before HarfBuzz's fixed point).
+     */
+    static void textAdvances() {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        PositionedGlyphs shaped = TextRunShaper.shapeTextRun("nH", 0, 2, 0, 2, 0, 0, false, p);
+        Font f = shaped.getFont(0);
+        int nGlyph = shaped.getGlyphId(0);
+        int[] units = {1131, 1461};
+        float[] widths = new float[2];
+        int cases = 0;
+        for (float size : new float[] {20, 37, 13.7f}) {
+            for (float scaleX : new float[] {1, 0.5f, 2, 1.3f}) {
+                for (float skewX : new float[] {0, -0.25f, 0.5f}) {
+                    for (int flags : new int[] {0, Paint.LINEAR_TEXT_FLAG,
+                            Paint.SUBPIXEL_TEXT_FLAG, Paint.FAKE_BOLD_TEXT_FLAG,
+                            Paint.LINEAR_TEXT_FLAG | Paint.SUBPIXEL_TEXT_FLAG, -1}) {
+                        boolean hintingOff = flags == -1;
+                        p.setFlags(Paint.ANTI_ALIAS_FLAG | (hintingOff ? 0 : flags));
+                        p.setHinting(hintingOff ? Paint.HINTING_OFF : Paint.HINTING_ON);
+                        p.setTextSize(size);
+                        p.setTextScaleX(scaleX);
+                        p.setTextSkewX(skewX);
+                        boolean linear = (flags & Paint.LINEAR_TEXT_FLAG) != 0 && !hintingOff;
+                        float n = androidAdvance(units[0], size, scaleX, skewX, linear,
+                                hintingOff);
+                        float h = androidAdvance(units[1], size, scaleX, skewX, linear,
+                                hintingOff);
+                        p.getTextWidths("nH", widths);
+                        float runN = p.getRunAdvance("n", 0, 1, 0, 1, false, 1);
+                        float runH = p.getRunAdvance("H", 0, 1, 0, 1, false, 1);
+                        float runNH = p.getRunAdvance("nH", 0, 2, 0, 2, false, 2);
+                        boolean ok = runN == n && runH == h && runNH == n + h
+                                && widths[0] == n && widths[1] == h
+                                && p.measureText("nH") == (float) Math.ceil(n + h);
+                        if (size == (int) size) {
+                            // Skia's own advance, rounded or not, before the 24.8 conversion.
+                            ok &= hbFixed(f.getGlyphBounds(nGlyph, p, null)) == n;
+                        }
+                        check("advance " + size + " x" + scaleX + " skew " + skewX + " flags "
+                                + flags + ": " + runN + " " + runH + " " + runNH + " "
+                                + Arrays.toString(widths) + " / " + n + " " + h, ok);
+                        cases++;
+                    }
+                }
+            }
+        }
+        p.setFlags(Paint.ANTI_ALIAS_FLAG);
+        p.setHinting(Paint.HINTING_ON);
+        p.setTextSkewX(0);
+        // A single glyph's run at scale X carries no shaping residue (was 6.005 for 'g').
+        p.setTextSize(8);
+        p.setTextScaleX(1.3f);
+        float g = p.getRunAdvance("g", 0, 1, 0, 1, false, 1);
+        check("advance residue " + g, g == (int) g);
+        System.out.println("text advances: " + cases + " cases");
     }
 
     /**
