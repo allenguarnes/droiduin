@@ -600,12 +600,13 @@ public class MainActivity extends Activity {
 
     /**
      * Prints what the kernel's /proc says of PID 1, the shell itself, its parent (the app
-     * process) and one of the parent's threads, each line with the file's name first; a file
-     * that can't be read prints nothing.
+     * process), one of the parent's threads and every process /proc lists (none may be the
+     * WebView launcher, whose mount table is the view's), each line with the file's name
+     * first; a file that can't be read prints nothing.
      */
     private static final String RAW_PROC = "echo pids $(ls /proc | grep '^[0-9]' | tr '\\n' ' ')\n"
             + "thread=$(ls /proc/$PPID/task | tail -n 1)\n"
-            + "for p in 1 self $PPID $PPID/task/$thread; do\n"
+            + "for p in 1 self $PPID $PPID/task/$thread $(ls /proc | grep '^[0-9]'); do\n"
             + "  for f in cmdline environ maps mountinfo mounts mountstats cgroup status; do\n"
             + "    tr '\\0' ' ' < /proc/$p/$f 2>/dev/null | sed \"s|^|$p/$f |\"; echo\n"
             + "  done\n"

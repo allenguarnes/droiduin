@@ -9,6 +9,9 @@
 //! sandbox but keeps its mount table, in a user namespace of its own, where the app can
 //! neither trace it nor read its `/proc` files (nor its helpers'), and serves the app
 //! process's requests on a `SOCK_SEQPACKET` pair until that process is gone ([`serve`]).
+//! Hiding its `/proc` files takes both the user namespace and the sandbox's `/proc` showing
+//! a process only what it could trace (`sandbox::mounts::proc`): `mountinfo` has no check of
+//! its own.
 //!
 //! What it starts is not the app's to choose, or the app would have it read the mount table
 //! on its behalf: only the helper beside this binary, with the prefix's CEF, in the app
@@ -81,6 +84,10 @@ pub(crate) fn environment() {
     }
     if let Err(e) = send(launcher, &block, &[]) {
         eprintln!("W/droiduin: no WebView in this process: its launcher is gone: {e}");
+        // The launcher takes its first message as its environment: it must never be one the
+        // app's code sends. This ends it.
+        // SAFETY: shutdown(2) on a socket this process owns.
+        unsafe { libc::shutdown(launcher.as_raw_fd(), libc::SHUT_RDWR) };
     }
 }
 
@@ -136,15 +143,15 @@ unsafe fn set_environment(block: &[u8]) {
 /// A helper to start.
 pub(super) struct Helper {
     /// Where its profile goes.
-    pub data_dir: PathBuf,
+    pub(super) data_dir: PathBuf,
     /// What its environment adds, of [`VARIABLES`].
-    pub vars: Vec<(&'static str, OsString)>,
+    pub(super) vars: Vec<(&'static str, OsString)>,
     /// Its end of the connection.
-    pub socket: OwnedFd,
+    pub(super) socket: OwnedFd,
     /// The audio endpoint's dir and cookie (`pulse`), when there is one.
-    pub pulse: Option<(OwnedFd, PathBuf)>,
+    pub(super) pulse: Option<(OwnedFd, PathBuf)>,
     /// The camera file (`camera`), when there is one.
-    pub camera: Option<OwnedFd>,
+    pub(super) camera: Option<OwnedFd>,
 }
 
 /// A helper this process started. What it reaches through this process (the camera file)
@@ -177,6 +184,9 @@ impl Helper {
         let (reply, _) = send(launcher, &self.encode(), &fds)
             .and_then(|()| receive(launcher))
             .map_err(|e| format!("the WebView launcher is gone: {e}"))?;
+        if reply.is_empty() {
+            return Err("the WebView launcher is gone".into());
+        }
         let reply = String::from_utf8_lossy(&reply);
         match reply.parse() {
             Ok(pid) => Ok((pid, None)),
@@ -211,6 +221,10 @@ impl Helper {
         let (Some(data_dir), Some(cookie), Some(camera)) = (path(), path(), path()) else {
             return Err("bad request".into());
         };
+        // The helper's arguments are Chromium's too: one starting with `--` is a switch.
+        if !data_dir.is_absolute() {
+            return Err("a data dir that is no absolute path".into());
+        }
         let mut fds = fds.into_iter();
         let socket = fds.next().ok_or("no socket")?;
         let pulse = match cookie.as_os_str().is_empty() {
@@ -326,6 +340,13 @@ mod tests {
         request.extend_from_slice(b"\0LD_PRELOAD=/data/user/0/a.b/lib.so");
         let got = helper();
         let refused = Helper::decode(&request, vec![got.socket, got.pulse.unwrap().0]);
+        assert!(refused.is_err());
+
+        // Not a path: Chromium would read it as a switch.
+        let mut switch = helper();
+        switch.data_dir = "--renderer-cmd-prefix=/data/user/0/a.b/x".into();
+        let got = helper();
+        let refused = Helper::decode(&switch.encode(), vec![got.socket, got.pulse.unwrap().0]);
         assert!(refused.is_err());
     }
 }

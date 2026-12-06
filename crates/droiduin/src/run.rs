@@ -444,7 +444,9 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     opts.splice(0..0, cds.opts.iter().map(|o| in_vm.option(o)));
     let mut primary = primary;
+    // An isolated process has no data dir, and no instance of its own to tell of.
     if entered == sandbox::Entered::Sandboxed
+        && supervisor::isolated().is_none()
         && let Err(e) = primary.reopen(&sandbox::paths::android_path(&data_dir), APP_INSTANCE)
     {
         // Entering the sandbox closed the host's (`sandbox`): a later launch then can't

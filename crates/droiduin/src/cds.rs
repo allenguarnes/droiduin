@@ -18,7 +18,8 @@
 //!   data whole (`crate::supervisor::recording` writes it). A recording run that was killed
 //!   (a stop it outlasted, a force quit, a crash of the VM) leaves it empty, and its training
 //!   data, none or a part, is discarded: the next launch records again.
-//! - `aot.lock`: held by a recording run's processes for their lifetime and by the creation.
+//! - `aot.lock`: held by a recording run for its lifetime (its waiting `run` and supervisor: a
+//!   sandboxed app process gives its copy up as it enters) and by the creation.
 //! - `aot.headless`: the cache was recorded headless (icon rendering, tests) and lacks the
 //!   display classes, so the first live run records it again.
 //! - `aot.failed`: the `<id>` whose creation failed, so launches stop recording for it.
