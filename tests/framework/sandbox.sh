@@ -6,7 +6,8 @@
 # a fake XDG user-dirs whose Download folder lies under target/. Per storage permission:
 # - Allow: Java and native code can't read the secret or see the home (none of /home is
 #   there but the paths the view binds, and /home can't be listed); /sdcard/Download is
-#   the mapped host folder (files land there); getExternalFilesDir works; getObbDir reads an
+#   the mapped host folder (files land there; it lies on another file system, /dev/shm, and
+#   a file in it has the volume's file store, with StatFs's sizes); getExternalFilesDir works; getObbDir reads an
 #   expansion file in data/media/0 and other apps' OBB dirs are hidden; /data/media can't
 #   be entered and another app's Android/data dir is out of reach (by /storage/emulated/0
 #   and by the prefix's path), as on Android 11+; the opened file
@@ -129,9 +130,9 @@ bus=$rt/bus
 dbus-daemon --config-file=tests/hub/bus.conf --address="unix:path=$bus" --nofork \
     > /dev/null 2>&1 &
 daemon=$!
-fake= first= second= server= kwin= shm=
+fake= first= second= server= kwin= shm= other=
 trap 'kill $daemon $fake $first $second $server $kwin 2>/dev/null || true
-    [ -z "$shm" ] || ipcrm -m "$shm" 2>/dev/null || true; rm -rf "$rt"' EXIT
+    [ -z "$shm" ] || ipcrm -m "$shm" 2>/dev/null || true; rm -rf "$rt" ${other:+"$other"}' EXIT
 for _ in $(seq 50); do [ -S "$bus" ] && break; sleep 0.1; done
 DBUS_SESSION_BUS_ADDRESS=unix:path=$bus target/debug/examples/fake_notifications \
     > "$t/fake.log" &
@@ -255,12 +256,22 @@ printf o > "$root/data/media/0/Android/obb/$pkg/main.1.obb"
 mkdir -p "$root/data/media/0/Android/data/com.example.other"
 printf x > "$root/data/media/0/Android/data/com.example.other/o.txt"
 
+# Download is mapped to a folder on another file system than the volume (/dev/shm, a
+# tmpfs): a file in it has the volume's file store (the JDK walks up past the folder's mount,
+# which the list leaves out), with the folder's sizes (StatFs's).
+other=$(mktemp -d /dev/shm/sbx-dl.XXXXXX)
+echo "XDG_DOWNLOAD_DIR=\"$other\"" > "$t/home/.config/user-dirs.dirs"
 got=$(run_app allow)
+echo "XDG_DOWNLOAD_DIR=\"$t/Downloads\"" > "$t/home/.config/user-dirs.dirs"
 check "storage Allow" "$(sandboxed granted)" "$got"
 check "escapes, Allow" "$sandboxed_escapes" "$(escapes "$t/run-allow.log")"
 identity "$t/run-allow.log"
-[ "$(cat "$t/Downloads/java.txt" "$t/Downloads/native.txt" 2>&1)" = jn ] ||
+[ "$(cat "$other/java.txt" "$other/native.txt" 2>&1)" = jn ] ||
     { echo "FAIL: Allow: files did not land in the mapped Download folder" >&2; fail=1; }
+grep -qE '^D/Stores: download /storage/emulated/0 \(.* total=[1-9][0-9]* statfs=true$' \
+    "$t/run-allow.log" || { echo "FAIL: the mapped Download folder's file store:" \
+    "$(grep '^D/Stores: ' "$t/run-allow.log")" >&2; fail=1; }
+rm -r "$other"; other=
 [ -f "$ext" ] || { echo "FAIL: Allow: no $ext" >&2; fail=1; }
 grep -q '^GetCapabilities' "$t/fake.log" ||
     { echo "FAIL: the allowed call did not reach the notifications service" >&2; fail=1; }

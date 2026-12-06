@@ -27,6 +27,11 @@
 //! ([`listed`]): its single-file binds, what it covers in `/proc`, its binds in `/dev` and
 //! `/sys`, and the mounts its own cover (the host's `/sys` and those under it).
 //!
+//! The JDK's `Files.getFileStore` still finds a store for every path: it walks up from the
+//! path to the first listed mount where the device changes, so a file under a mount left out
+//! is in the store of the listed one above (a mapped folder on another disk in the volume's,
+//! as Android's shared storage is one mount).
+//!
 //! A sandboxed process's own mount list is empty (it left its mount table,
 //! `crate::sandbox`), so its views of the mounts are made once, before it leaves
 //! ([`keep_mounts`]); a program it starts, or a read past its libc, finds an empty list.

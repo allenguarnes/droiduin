@@ -104,6 +104,17 @@ public class MainActivity extends Activity {
         Log.d(TAG, "download write=" + javaWrite(dl + "java.txt", "j") + ","
                 + nativeWrite(dl + "native.txt", "n") + " read=" + javaRead(dl + "native.txt")
                 + "," + nativeRead(dl + "java.txt"));
+        // The JDK's file store of a file in it (a mapped host folder, maybe on another file
+        // system than the volume): shared storage is one mount, as on Android.
+        try {
+            java.nio.file.FileStore s = java.nio.file.Files.getFileStore(
+                    java.nio.file.Paths.get("/storage/emulated/0/Download/java.txt"));
+            Log.d("Stores", "download " + s + " type=" + s.type() + " total="
+                    + s.getTotalSpace() + " statfs="
+                    + (s.getTotalSpace() == new android.os.StatFs(dl).getTotalBytes()));
+        } catch (Exception e) {
+            Log.d("Stores", "download " + e);
+        }
 
         File ext = getExternalFilesDir(null);
         String extWrite = javaWrite(new File(ext, "ext.txt").getPath(), "x");
