@@ -227,11 +227,19 @@ public class ComponentsActivity extends Activity {
         } catch (SecurityException e) {
             log("insert refused");
         }
-        try (InputStream in = getContentResolver().openInputStream(
-                Uri.parse("content://" + C + ".notes/file"))) {
+        // The descriptor ipc-c opened, as the kernel names it to this process (read raw by a
+        // child shell, past the framework): never a path of the host's.
+        try (android.os.ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(
+                Uri.parse("content://" + C + ".notes/file"), "r");
+                InputStream in = new java.io.FileInputStream(fd.getFileDescriptor())) {
             byte[] buf = new byte[64];
             int n = in.read(buf);
-            log("file " + new String(buf, 0, Math.max(n, 0), "UTF-8"));
+            java.lang.Process p = new ProcessBuilder("/system/bin/sh", "-c",
+                    "readlink /proc/$PPID/fd/" + fd.getFd()).redirectErrorStream(true).start();
+            String link = new java.io.BufferedReader(new java.io.InputStreamReader(
+                    p.getInputStream(), "UTF-8")).readLine();
+            p.waitFor();
+            log("file " + new String(buf, 0, Math.max(n, 0), "UTF-8") + " at " + link);
         }
         try {
             getContentResolver().query(Uri.parse("content://" + C + ".files/secret"), null,
