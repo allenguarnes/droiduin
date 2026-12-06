@@ -25,14 +25,19 @@
 //! put their files in `<volume>/Android/data/<pkg>`) then find Android's one: Spotify put
 //! its cache in `host-cache`, then in `/data/media/0`.
 //!
+//! A sandboxed process's own mount list is empty (it left its mount table,
+//! `crate::sandbox`), so its views of the mounts are made once, before it leaves
+//! ([`keep_mounts`]); a program it starts, or a read past its libc, finds an empty list.
+//!
 //! Each view is a copy made when the file is opened (a memfd), sealed in time.
 
 use std::{
     ffi::c_int,
     fs,
-    io::Write as _,
+    io::{self, Write as _},
     os::fd::{FromRawFd as _, IntoRawFd as _},
     path::Path,
+    sync::OnceLock,
 };
 
 /// A file of this process the view covers.
@@ -66,11 +71,29 @@ pub(crate) fn own_file(path: &[u8]) -> Option<File> {
     }
 }
 
+/// The views of `mountinfo` and `mounts` of a process whose own are empty ([`keep_mounts`]).
+static KEPT: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
+
+/// Keeps the views of this process's mounts as they are now, for [`open`]: a sandboxed
+/// process then leaves its mount table (`crate::sandbox`), and the kernel's files are empty
+/// from there on. Only the views are kept, never the kernel's text, which names host paths
+/// and would lie in the app's memory.
+pub(crate) fn keep_mounts() -> io::Result<()> {
+    let info = view(File::MountInfo, &fs::read("/proc/self/mountinfo")?);
+    let mounts = view(File::Mounts, &fs::read("/proc/self/mounts")?);
+    let _ = KEPT.set((info, mounts));
+    Ok(())
+}
+
 /// A descriptor on a copy of the view of `path` (which [`own_file`] took for `file`),
 /// positioned at its start; `None` when it cannot be made (the caller then opens the
 /// kernel's file).
 pub(crate) fn open(path: &Path, file: File, cloexec: bool) -> Option<c_int> {
-    let text = view(file, &fs::read(path).ok()?);
+    let text = match (file, KEPT.get()) {
+        (File::MountInfo, Some((info, _))) => info.clone(),
+        (File::Mounts, Some((_, mounts))) => mounts.clone(),
+        _ => view(file, &fs::read(path).ok()?),
+    };
     let flags = if cloexec { libc::MFD_CLOEXEC } else { 0 };
     // SAFETY: memfd_create with a static name; the descriptor is ours until returned.
     let fd = unsafe { libc::memfd_create(c"proc".as_ptr(), flags) };

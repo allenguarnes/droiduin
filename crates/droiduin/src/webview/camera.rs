@@ -5,8 +5,10 @@
 //! `capture`) reads a Y4M file and loops over its frames, reading each one again at the
 //! file's rate. Ours has a single frame, in a memfd of this process, which a feeder thread
 //! overwrites with each new camera frame while a page captures ([`capture`]); Chromium so
-//! sees the camera live. When no page captures, the frame is black. The helper and its children open it through a link at
-//! `<profile>/camera.y4m` to `/proc/<this process>/fd/<memfd>`.
+//! sees the camera live. When no page captures, the frame is black. The helper and its children
+//! open it through a link at `<profile>/camera.y4m` to `/proc/<pid>/fd/<n>`, a descriptor
+//! of the memfd in the process that started the helper (this one, or its launcher:
+//! `super::launcher`), which they can read.
 //!
 //! Which camera feeds it is decided by the app's camera answer when a capture starts, as for
 //! the app's own camera use: the webcam through the portal for Allow, else the placeholder
@@ -20,7 +22,10 @@
 use std::{
     fs::File,
     io,
-    os::{fd::AsRawFd, unix::fs::FileExt},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::fs::FileExt,
+    },
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -61,22 +66,28 @@ fn black() -> Vec<u8> {
     data
 }
 
-/// The camera file for the helper's Chromium (made once per process, linked from
-/// `profile`); `None` if that failed (pages then see no camera).
-pub(super) fn file(profile: &Path) -> Option<PathBuf> {
+/// A descriptor of the camera file (made on first use) for a helper's starter to keep open
+/// and [`link`]; `None` when the file can't be made.
+pub(super) fn descriptor() -> Option<OwnedFd> {
     let made = FILE.get_or_init(|| {
         make()
             .inspect_err(|e| eprintln!("webview: no camera file: {e}"))
             .ok()
     });
-    let camera = made.as_ref()?;
+    made.as_ref()?
+        .file
+        .try_clone()
+        .inspect_err(|e| eprintln!("webview: no camera file: {e}"))
+        .ok()
+        .map(OwnedFd::from)
+}
+
+/// Links `<profile>/camera.y4m` to `camera`, a descriptor of the camera file this process
+/// keeps open while the helper it starts runs; returns the link.
+pub(super) fn link(profile: &Path, camera: &OwnedFd) -> Option<PathBuf> {
     let link = profile.join("camera.y4m");
-    let target = format!(
-        "/proc/{}/fd/{}",
-        std::process::id(),
-        camera.file.as_raw_fd()
-    );
-    // A previous process's link names its own memfd.
+    let target = format!("/proc/{}/fd/{}", std::process::id(), camera.as_raw_fd());
+    // A previous process's link names its own descriptor.
     _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(&target, &link)
         .inspect_err(|e| eprintln!("webview: no camera file: {}: {e}", link.display()))
@@ -150,7 +161,11 @@ impl Feeder {
         session.start(WIDTH, HEIGHT, FPS)?;
         eprintln!(
             "webview: page camera started ({})",
-            if real { "camera answer Allow" } else { "placeholder camera" }
+            if real {
+                "camera answer Allow"
+            } else {
+                "placeholder camera"
+            }
         );
         let feed = session.feed().clone();
         let stop = Arc::new(AtomicBool::new(false));

@@ -64,7 +64,14 @@ fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf]) -> io::Result<()> 
     // the process's own uid map, which needs it).
     // SAFETY: prctl(2) with integer arguments.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) };
+    // Before the user namespace of the app process's own, so that it has one of its own
+    // too, and keeps its mount table.
+    let launcher = crate::webview::launcher::fork()?;
     mounts::lock()?;
+    if launcher.is_none() {
+        crate::proc_view::keep_mounts()?;
+        mounts::leave_table()?;
+    }
     // SAFETY: setsid(2) and prctl(2) take no pointers.
     unsafe {
         libc::setsid();
@@ -73,7 +80,11 @@ fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf]) -> io::Result<()> 
     net::enter(internet)?;
     close_dir_fds();
     drop_capabilities()?;
-    syscalls::install()
+    syscalls::install()?;
+    match launcher {
+        Some(socket) => crate::webview::launcher::serve(socket),
+        None => Ok(()),
+    }
 }
 
 /// An isolated process (isolated uid `uid`, the run's boot id `boot_id`): see the module docs.
@@ -106,6 +117,8 @@ fn enter_isolated(
     // SAFETY: prctl(2) with integer arguments.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) };
     mounts::lock()?;
+    crate::proc_view::keep_mounts()?;
+    mounts::leave_table()?;
     // SAFETY: setsid(2) and prctl(2) take no pointers.
     unsafe {
         libc::setsid();

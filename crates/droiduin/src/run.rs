@@ -545,6 +545,8 @@ pub fn run(args: &[String]) -> Result<()> {
         ),
         _ => {}
     }
+    // The environment is final here: its helpers' too.
+    crate::webview::launcher::environment();
     // Threads only from here: entering the sandbox needs a single-threaded process.
     let settings = live_settings::start(&prefix.root);
     if !headless {

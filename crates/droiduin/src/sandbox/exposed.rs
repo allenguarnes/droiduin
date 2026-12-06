@@ -25,8 +25,10 @@
 //! app reads, has a stand-in of the run's own.
 //!
 //! `/sys/fs/cgroup` is a cgroup2 mount of the app's own cgroup namespace (the caller made
-//! one), rooted at the app's cgroup, so the VM still sizes itself by its limits while the
-//! host's units (the user's services and running apps) stay out of sight.
+//! one), rooted at the app's cgroup, so the host's units (the user's services and running
+//! apps) stay out of sight. (The VM does not size itself by the cgroup's limits: it finds
+//! the mount in its mount table, which an app process has left, `super::mounts`; its heap
+//! limit is `run`'s `-Xmx`.)
 //!
 //! Spec: sysfs-rules (Documentation/admin-guide/sysfs-rules.rst), cgroup_namespaces(7),
 //! proc(5); AOSP system/sepolicy/private/genfs_contexts and domain.te (the `/proc` files an
@@ -216,6 +218,10 @@ const PROC: &[(&str, &str)] = &[
     ("keys", "the user's kernel keyrings, by description"),
     ("key-users", "the users holding keys, by uid"),
     ("locks", "the host's file locks, by device and inode"),
+    (
+        "sys/kernel/core_pattern",
+        "the host's core dump handler, by path",
+    ),
     ("driver/nvidia/gpus/*/information", "a GPU's UUID"),
     ("driver/nvidia-uvm/gpus", "the GPUs, by their UUIDs"),
     (
