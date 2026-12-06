@@ -60,9 +60,10 @@ import java.io.IOException;
  * background; once it has been for the background settle time
  * ({@code Settings.Global "activity_manager_constants"} {@code background_settle_time},
  * default 60 s, as ActivityManagerConstants), the started services of an app targeting API
- * 26 or later are stopped ("Stopping service due to app idle") and the process exits once
- * idle. Older targets keep their started services, as Android's background check exempts
- * them. Android also exempts apps on the battery-optimization allowlist; here that report is
+ * 26 or later, or of an app whose background activity the user restricted (any target, as
+ * AOSP's {@code appRestrictedInBackgroundLOSP}), are stopped ("Stopping service due to app
+ * idle") and the process exits once idle. Older targets otherwise keep their started
+ * services, as Android's background check exempts them. Android also exempts apps on the battery-optimization allowlist; here that report is
  * a stand-in every app gets, so no app is exempt.
  *
  * <p>Orphaned: a process that attached (or was asked to) and now has no broker to work for
@@ -381,11 +382,16 @@ public final class AppThread extends Binder {
         Looper.getMainLooper().quitSafely();
     }
 
-    /** Whether background limits apply: the app targets API 26+ (AOSP's background check). */
+    /**
+     * Whether background limits apply: the app targets API 26+ (AOSP's background check), or
+     * the user restricted its background activity, whatever its target (AOSP
+     * {@code appRestrictedInBackgroundLOSP}: Settings denies {@code RUN_IN_BACKGROUND} too
+     * for an older app).
+     */
     private static boolean restrictedInBackground() {
         android.app.Application app = Services.application();
-        return app != null && app.getApplicationInfo().targetSdkVersion
-                >= android.os.Build.VERSION_CODES.O;
+        return app != null && (app.getApplicationInfo().targetSdkVersion
+                >= android.os.Build.VERSION_CODES.O || Processes.backgroundRestricted());
     }
 
     /**

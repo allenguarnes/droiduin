@@ -1,6 +1,7 @@
 //! `droiduin.app.Processes` natives: the app process's side of the supervisor's channel
 //! (`crate::supervisor`): sending envelopes, signal requests and isolated process starts, and
-//! reading the inbox; saying whether it has a task open (`supervisor::task_state`); and ending the process
+//! reading the inbox; saying whether it has a task open (`supervisor::task_state`); whether
+//! the user restricted the app's background activity (`live_settings`); and ending the process
 //! (`supervisor::exiting`, `supervisor::end`).
 
 use std::{ffi::c_void, ptr};
@@ -42,6 +43,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 exiting as *mut c_void,
             ),
             native("nTask", "(Z)V", task as *mut c_void),
+            native(
+                "nBackgroundRestricted",
+                "()Z",
+                background_restricted as *mut c_void,
+            ),
             native("nEnd", "(I)V", end as *mut c_void),
         ],
     )
@@ -110,6 +116,12 @@ extern "system" fn start_isolated(
 /// Tells the supervisor whether this process has a task open (`supervisor::task_state`).
 extern "system" fn task(_: JNIEnv, _: JClass, open: jboolean) {
     let _ = supervisor::task_state(Some(open != 0));
+}
+
+/// Whether the user restricted the app's background activity, now
+/// (`live_settings::background_restricted`).
+extern "system" fn background_restricted(_: JNIEnv, _: JClass) -> jboolean {
+    crate::live_settings::background_restricted().into()
 }
 
 /// Tells the supervisor that this process ends itself, to start again when `again`
