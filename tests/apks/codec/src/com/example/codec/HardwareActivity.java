@@ -834,7 +834,7 @@ public class HardwareActivity extends Activity {
         Log.d(TAG, "gl " + asset + " first=" + seen[0] + " at25=" + seen[1] + " pure="
                 + (off <= 10) + " timestamp=" + stamped + " arrived=" + (arrived.get() > 0) + " afterRelease=" + after
                 + " err=" + GLES20.glGetError());
-        Log.d("HwInfo", "gl " + asset + " codec=" + c.getName() + " off=" + off);
+        Log.d("HwInfo", "gl " + asset + " off=" + off + " codec=" + c.getName());
         c.release();
         ex.release();
         surface.release();
