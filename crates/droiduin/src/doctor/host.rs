@@ -210,8 +210,8 @@ fn sandbox(ctx: &Context) -> Check {
             new(
                 Status::Warn,
                 format!(
-                    "apps run with your full access: this system doesn't let programs create \
-                     user namespaces ({why})"
+                    "the app sandbox can't be set up ({why}): only apps with Full access \
+                     start, with your full access"
                 ),
             )
             .hint(

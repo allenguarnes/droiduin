@@ -99,14 +99,15 @@ pub(super) use host_local::app_resolv_conf;
 const MAX_FDS: usize = 4;
 
 /// The channel between the app's processes and the broker, made before PID 1 is forked: the
-/// broker's end (for `run`) and the app's (for PID 1); `None` when the kernel lacks what
-/// hiding the links needs.
-pub(super) fn channel() -> io::Result<Option<(OwnedFd, OwnedFd)>> {
+/// broker's end (for `run`) and the app's (for PID 1). An error when the kernel lacks what
+/// hiding the links needs: the sandbox can't be set up (it fails closed, `super`).
+pub(super) fn channel() -> io::Result<(OwnedFd, OwnedFd)> {
     if !supported() {
-        eprintln!("W/droiduin: the host's network interfaces stay visible (Linux < 5.9)");
-        return Ok(None);
+        return Err(io::Error::other(
+            "the kernel can't keep the host's network from the app (Linux 5.9 or newer needed)",
+        ));
     }
-    seqpacket().map(Some)
+    seqpacket()
 }
 
 /// The app's end of the channel, in PID 1 and (inherited) the app processes, once [`init`]
@@ -114,14 +115,12 @@ pub(super) fn channel() -> io::Result<Option<(OwnedFd, OwnedFd)>> {
 static CHANNEL: OnceLock<OwnedFd> = OnceLock::new();
 
 /// PID 1: enters the app's network namespace, has the broker set it up, and shows its links
-/// in the view at `root`'s sysfs. A namespace without the broker would have no network, so
-/// failing after entering it is fatal.
+/// in the view at `root`'s sysfs. Any failure is fatal: the app never runs on the host's
+/// network or sees its links (the sandbox fails closed, `super`).
 pub(super) fn init(root: &Path, channel: OwnedFd) -> io::Result<()> {
     // SAFETY: unshare(2) of the network namespace; PID 1 is single-threaded.
     if unsafe { libc::unshare(libc::CLONE_NEWNET) } != 0 {
-        let e = io::Error::last_os_error();
-        eprintln!("W/droiduin: the host's network interfaces stay visible: {e}");
-        return Ok(());
+        return Err(io::Error::last_os_error());
     }
     let rtnl = socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE)?;
     let inet = socket(libc::AF_INET, libc::SOCK_DGRAM, 0)?;
@@ -141,10 +140,7 @@ pub(super) fn init(root: &Path, channel: OwnedFd) -> io::Result<()> {
         ));
     }
     let _ = CHANNEL.set(channel);
-    if let Err(e) = sysfs(root) {
-        eprintln!("W/droiduin: /sys shows the host's network interfaces: {e}");
-    }
-    Ok(())
+    sysfs(root).map_err(|e| io::Error::other(format!("hiding the host's links in /sys: {e}")))
 }
 
 /// Mounts a sysfs of the current network namespace and binds its `class/net` and

@@ -84,6 +84,9 @@
 #   written; /data, /data/data, /data/user(/0), /data/app, /data/local and /data/local/tmp
 #   can't be listed (as Android's modes keep an app from it), while the app's own data dir
 #   works by both its paths and another app's can't be opened;
+# - where setting the sandbox up fails (a user namespace whose limit allows no further one):
+#   the app isn't started (no code of it runs), the error names the cause and Full access,
+#   and its exit record says so for the hub; with Full access it runs;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -633,6 +636,42 @@ grep -q '^W/droiduin: not sandboxed on this system' "$t/run-private.log" ||
     { echo "FAIL: no-userns run logged no warning" >&2; fail=1; }
 grep -q '^unavailable: ' "$root/data/system/sandbox_status" ||
     { echo "FAIL: sandbox_status does not say unavailable" >&2; fail=1; }
+
+# The sandbox fails closed: inside a user namespace of the test's own whose limit allows no
+# further one (the host's sysctls untouched), setting the sandbox up fails, so the app is not
+# started, says why and how to run it anyway, and its exit record tells the hub; with Full
+# access it runs (on the host: the Android paths can't be mapped either).
+no_more_userns() { # no_more_userns <command>...: runs it where creating user namespaces fails
+    unshare --user --map-root-user sh -c 'gid=$1; shift
+        echo 1 > /proc/sys/user/max_user_namespaces &&
+        exec unshare --user --map-user="$0" --map-group="$gid" "$@"' "$(id -u)" "$(id -g)" "$@"
+}
+refused_run() { # refused_run <permissions.toml app lines> <log>
+    printf '[app."%s"]\nstorage = "private"\n%s\n' "$pkg" "$1" \
+        > "$root/data/system/permissions.toml"
+    no_more_userns target/debug/droiduin run --framework target/framework \
+        -J-Ddroiduin.headless=1 "$apk" --view "$t/home/doc.txt" --extra "secret=$t/home/secret.txt" \
+        --extra "home=$t/home" --extra "bus=$bus" --extra "prefix=$root" > "$2" 2>&1
+}
+if refused_run '' "$t/run-refused.log"; then
+    echo "FAIL: the app started though its sandbox could not be set up:" >&2
+    cat "$t/run-refused.log" >&2; fail=1
+fi
+grep -q '^D/Sandbox: ' "$t/run-refused.log" &&
+    { echo "FAIL: app code ran though its sandbox could not be set up" >&2; fail=1; }
+grep -q "^droiduin: $pkg: Not started: its sandbox could not be set up on this system (.*).* turn on Full access on its page in the Hub" \
+    "$t/run-refused.log" ||
+    { echo "FAIL: the refusal names no cause or way out:" >&2; cat "$t/run-refused.log" >&2
+        fail=1; }
+grep -qx 'status 1' "$root/data/data/$pkg/.droiduin_exit" &&
+    grep -q '^reason Not started: its sandbox could not be set up' "$root/data/data/$pkg/.droiduin_exit" ||
+    { echo "FAIL: the refusal is not the app's last exit:" >&2
+        cat "$root/data/data/$pkg/.droiduin_exit" >&2; fail=1; }
+refused_run 'full_access = "true"' "$t/run-refused-full.log" ||
+    { echo "FAIL: with Full access the app did not run:" >&2
+        cat "$t/run-refused-full.log" >&2; fail=1; }
+grep -q '^D/Sandbox: secret java=s3cret' "$t/run-refused-full.log" ||
+    { echo "FAIL: with Full access the app did not run on the host" >&2; fail=1; }
 
 # The display: a headless KWin offers its privileged globals to its clients, but not to the
 # app, whose socket carries a security context.

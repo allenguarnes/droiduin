@@ -49,7 +49,7 @@ With full logs off, Droiduin prints its warnings and errors and one-time notes s
 | `DROIDUIN_FRAMESTATS=<file>` | write per-frame render timings to a file |
 | `DROIDUIN_CAPTION=always\|off` | force Droiduin's title bar on or off, over the Hub's title bar setting (`tools/wl-inject` starts apps with `off` unless set, so click coordinates don't include the bar); `off` also hides the Hub's own title bar, which it draws where the desktop leaves decorations to apps (GNOME) |
 | `DROIDUIN_CAMERA_PERF=1` | print the camera pipeline's per-stage timings and frame rates every 2 s |
-| `DROIDUIN_NO_USERNS=1` | run apps unsandboxed, as on a system without unprivileged user namespaces |
+| `DROIDUIN_NO_USERNS=1` | run apps unsandboxed, as with Full access on a system without unprivileged user namespaces (tests; such a system starts only apps with Full access) |
 | `DROIDUIN_PORTAL_BUS=<address>` | the bus of the desktop portals apps use: file chooser, print and OpenURI (tests run fakes, `crates/dbus-lite/examples/fake_file_chooser` and `fake_open_uri_portal`); headless runs show no chooser and open no links without it |
 | `DROIDUIN_ASSETLINKS_URL=<url>` | where App Link checks fetch a site's `assetlinks.json`, a template with `{host}` (tests serve them locally); default `https://{host}/.well-known/assetlinks.json` |
 | `DROIDUIN_SPEECHD_SOCKET=<path>` | the speech-dispatcher socket text-to-speech uses (tests run a fake one, `crates/speech/examples/fake_speechd`). Without it, runs with `DROIDUIN_AUDIO=null` have no speech-dispatcher engine, so tests never speak through your desktop |

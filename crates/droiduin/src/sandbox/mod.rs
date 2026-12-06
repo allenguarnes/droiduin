@@ -74,12 +74,14 @@
 //! Android's storage paths (`/storage/emulated/0`, `/sdcard`); `/data/media` is closed, as
 //! on Android 11 and later.
 //!
-//! Without unprivileged user namespaces (or with `DROIDUIN_NO_USERNS=1`, for tests) the app
-//! runs on the host with a warning, with no-new-privileges and the syscall filter (as with
-//! Full access), the `run` process supervising its processes, the framework maps storage
-//! from properties
-//! (`droiduin.storage`, `droiduin.storage.<Folder>`), and `data/system/sandbox_status`
-//! tells the hub.
+//! The sandbox fails closed: when it can't be set up (no unprivileged user namespaces, a
+//! kernel that can't hide the host's network interfaces, any step of building the view), an
+//! app without Full access is not started ([`refusal`]: `run` exits with that error and
+//! records it as the app's last exit for the hub), and `data/system/sandbox_status` tells the
+//! hub why. An app with Full access runs on the host when even the Android paths can't be
+//! mapped, as with `DROIDUIN_NO_USERNS=1` (tests): with a warning, no-new-privileges and the
+//! syscall filter, the `run` process supervising its processes, and the framework mapping
+//! storage from properties (`droiduin.storage`, `droiduin.storage.<Folder>`).
 
 pub(crate) mod confine;
 mod enter;
@@ -497,9 +499,10 @@ impl Sandbox {
 
     /// Enters the sandbox (or the Android paths only, with Full access) and starts the app's
     /// processes under their supervisor. Returns in each app process with its role; the
-    /// supervisor and the other processes of a sandboxed run never return. Single-threaded
-    /// callers only.
-    pub(crate) fn enter(self, setup: Setup) -> (Entered, Role) {
+    /// supervisor and the other processes of a sandboxed run never return. Without Full
+    /// access, the [`refusal`] when the sandbox can't be set up: nothing of the app ran.
+    /// Single-threaded callers only.
+    pub(crate) fn enter(self, setup: Setup) -> Result<(Entered, Role), String> {
         let unconfined = |setup: &Setup| {
             supervisor::supervise(
                 setup.processes,
@@ -510,7 +513,7 @@ impl Sandbox {
                 |_| syscalls::confine_unsandboxed(),
             )
         };
-        let host = |setup: &Setup| (Entered::Host, unconfined(setup));
+        let host = |setup: &Setup| Ok((Entered::Host, unconfined(setup)));
         if let Err(e) = paths::default_folders(&self.prefix, &self.storage().root) {
             eprintln!("W/droiduin: shared storage folders: {e}");
         }
@@ -548,20 +551,16 @@ impl Sandbox {
                 return host(&setup);
             }
             paths::set_mapped(&self.prefix);
-            return (Entered::FullAccess, unconfined(&setup));
+            return Ok((Entered::FullAccess, unconfined(&setup)));
         }
         match self.sandbox(&setup) {
             Ok(role) => {
                 paths::set_mapped(&self.prefix);
-                (Entered::Sandboxed, role)
+                Ok((Entered::Sandboxed, role))
             }
             Err(e) => {
                 self.status(Err(&e.to_string()));
-                eprintln!(
-                    "W/droiduin: not sandboxed on this system ({e}); the app runs with your \
-                     full access"
-                );
-                host(&setup)
+                Err(refusal(&e))
             }
         }
     }
@@ -797,16 +796,8 @@ impl Sandbox {
         identity::write(&self.run_dir, setup.user, &self.package)?;
         self.start_host(setup)?;
         // Kept open while the app runs (this process waits for it, and never returns).
-        let display = self.restrict_display();
-        let entered = self.enter_view(setup, packages, t0);
-        if entered.is_err()
-            && let Some((_, desktop)) = &display
-        {
-            // The app runs unsandboxed, on the desktop's socket: this one closes now.
-            // SAFETY: the process is single-threaded here.
-            unsafe { env::set_var("WAYLAND_DISPLAY", desktop) };
-        }
-        entered
+        let _display = self.restrict_display();
+        self.enter_view(setup, packages, t0)
     }
 
     /// The rest of [`Self::sandbox`]: builds the view (with the app dirs of `packages`, the
@@ -820,7 +811,7 @@ impl Sandbox {
         let outputs = self.outputs(setup);
         let entered = self.enter_built_view(setup, packages, &outputs, t0);
         if entered.is_err() {
-            // The app runs unsandboxed, writing the named paths itself.
+            // The app won't start: nothing written to them.
             outputs.clean();
         }
         entered
@@ -852,7 +843,7 @@ impl Sandbox {
         for doc in &self.docs {
             bind_doc(&view.root, &doc.src, &doc.dst, doc.write)?;
         }
-        let (broker, app) = net::channel()?.unzip();
+        let (broker, app) = net::channel()?;
         // SAFETY: fork(2) in a single-threaded process.
         let init = unsafe { libc::fork() };
         if init < 0 {
@@ -863,7 +854,12 @@ impl Sandbox {
             let isolated = self.isolated_view();
             let internet = self.internet(setup);
             return Ok(enter::run_init(
-                &view.root, setup, internet, app, &isolated, &sealed,
+                &view.root,
+                setup,
+                internet,
+                Some(app),
+                &isolated,
+                &sealed,
             ));
         }
         drop(app);
@@ -871,16 +867,14 @@ impl Sandbox {
         if crate::run::verbose() {
             eprintln!("I/droiduin: sandboxed in {} us", t0.elapsed().as_micros());
         }
-        let broker = broker.map(|channel| {
-            net::Broker::new(
-                channel,
-                setup.internet,
-                self.run_dir.join(identity::RESOLV_CONF),
-                listening_dir(),
-                &self.prefix,
-                &self.package,
-            )
-        });
+        let broker = net::Broker::new(
+            broker,
+            setup.internet,
+            self.run_dir.join(identity::RESOLV_CONF),
+            listening_dir(),
+            &self.prefix,
+            &self.package,
+        );
         self.wait(init, &view.root, broker, outputs)
     }
 
@@ -978,11 +972,10 @@ impl Sandbox {
     /// (`system::security_context`) and points this process's `WAYLAND_DISPLAY` at it; nothing
     /// for a run without a display or a compositor without the protocol (the app then gets
     /// the desktop's socket, and the hub says so: `display_status`), and no display at all
-    /// where the compositor has it but making the context failed. Returns the context and
-    /// the desktop's `WAYLAND_DISPLAY`.
-    fn restrict_display(&self) -> Option<(system::security_context::Context, std::ffi::OsString)> {
+    /// where the compositor has it but making the context failed. Returns the context.
+    fn restrict_display(&self) -> Option<system::security_context::Context> {
         let display = system::client::wayland_socket(&system::client::display_env())?;
-        let desktop = env::var_os("WAYLAND_DISPLAY")?;
+        env::var_os("WAYLAND_DISPLAY")?;
         let socket = self.run_dir.join("wayland");
         let app_id = crate::desktop::app_id(&self.package);
         // SAFETY: getpid cannot fail.
@@ -996,7 +989,7 @@ impl Sandbox {
                 // SAFETY: the process is single-threaded here (no other thread reads the
                 // environment).
                 unsafe { env::set_var("WAYLAND_DISPLAY", &context.socket) };
-                Some((context, desktop))
+                Some(context)
             }
             Ok(None) => {
                 eprintln!(
@@ -1053,7 +1046,7 @@ impl Sandbox {
         &self,
         init: libc::pid_t,
         root: &Path,
-        mut broker: Option<net::Broker>,
+        mut broker: net::Broker,
         outputs: &Outputs,
     ) -> ! {
         supervisor::set_signal_target(init);
@@ -1077,10 +1070,8 @@ impl Sandbox {
                 });
             }
             let brokered = fds.len();
-            if let Some(b) = &broker {
-                fds.extend(b.poll_fds());
-            }
-            let timeout = broker.as_ref().map_or(-1, net::Broker::timeout);
+            fds.extend(broker.poll_fds());
+            let timeout = broker.timeout();
             if pidfd >= 0 {
                 // SAFETY: poll(2) on a live array.
                 unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
@@ -1090,18 +1081,14 @@ impl Sandbox {
                 // SAFETY: waitpid(2) for our child.
                 let r = unsafe { libc::waitpid(init, &mut status, 0) };
                 if r == init {
-                    if let Some(b) = &broker {
-                        b.finish();
-                    }
+                    broker.finish();
                     let _ = fs::remove_file(&self.attach);
                     outputs.clean();
                     supervisor::finish(supervisor::exit_code(status));
                 }
                 continue;
             }
-            if let Some(b) = &mut broker {
-                b.serve(&fds[brokered..]);
-            }
+            broker.serve(&fds[brokered..]);
             if let Some(l) = &listener
                 && fds.get(1).is_some_and(|f| f.revents != 0)
                 && let Ok((mut stream, _)) = l.accept()
@@ -1204,6 +1191,18 @@ fn bind_doc(root: &Path, src: &Path, dst: &Path, write: bool) -> io::Result<()> 
 fn cstr(p: &Path) -> std::ffi::CString {
     use std::os::unix::ffi::OsStrExt as _;
     std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap_or_default()
+}
+
+/// Why an app without Full access was not started: the sandbox can't be set up (`cause`),
+/// and the way out, the app's Full access switch as the hub shows it. Also its last exit's
+/// reason in the hub, which tells it from a crash by [`prefix::last_exit::NOT_STARTED`].
+pub(crate) fn refusal(cause: &io::Error) -> String {
+    format!(
+        "{} its sandbox could not be set up on this system ({cause}). To run it without the \
+         sandbox, with your full access, turn on Full access on its page in the Hub (Special \
+         access).",
+        prefix::last_exit::NOT_STARTED
+    )
 }
 
 fn no_userns() -> bool {
