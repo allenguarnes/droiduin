@@ -17,11 +17,11 @@ use std::ffi::{CStr, c_void};
 use jni::{
     JNIEnv, NativeMethod,
     objects::JClass,
-    sys::{jint, jlong},
+    sys::{jboolean, jint, jlong},
 };
 
 use super::{Dpy, Handle, NONE, display::fns, display::proc_address};
-use crate::natives::surface::subsurface;
+use crate::{display::import::frames, ffmpeg::hwdec, natives::surface::subsurface};
 
 const CLASS: &str = "android/graphics/SurfaceTexture";
 
@@ -114,8 +114,31 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         &[
             n("nLatch", "(JIJ)J", latch as *mut c_void),
             n("nFreeLatch", "(J)V", free_latch as *mut c_void),
+            n("nSetDrawn", "(JZ)V", set_drawn as *mut c_void),
+            n("nReleaseFrame", "(J)V", release_frame as *mut c_void),
         ],
     )
+}
+
+/// A view draws the frames of surface `handle` with the window renderer from now on, or
+/// does not any more: decoders configured for it meanwhile may give it their pictures as
+/// they are.
+extern "system" fn set_drawn(_: JNIEnv, _: JClass, handle: jlong, drawn: jboolean) {
+    if let Some(sub) = subsurface(handle) {
+        sub.set_drawn(drawn != 0);
+        if drawn != 0
+            && let Some(renderer) = frames::renderer()
+        {
+            hwdec::warm_for(renderer);
+        }
+    }
+}
+
+/// Drops the latest frame of surface `handle` (`releaseTexImage`).
+extern "system" fn release_frame(_: JNIEnv, _: JClass, handle: jlong) {
+    if let Some(sub) = subsurface(handle) {
+        sub.release_frame();
+    }
 }
 
 /// Uploads the newest frame of surface `handle` into texture `tex_name` of the current

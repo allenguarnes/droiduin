@@ -31,6 +31,7 @@ use skia_safe::{
 use wayland_client::{Proxy, protocol::wl_surface::WlSurface};
 
 use super::{Backend, shaders::ShaderCache};
+use crate::display::import::{self, Importer};
 
 type Created = Result<(Entry, Instance), String>;
 
@@ -80,6 +81,8 @@ pub(super) struct Vulkan {
     rects: Vec<vk::RectLayerKHR>,
     /// Outlives the context (dropped by hand in `Drop`).
     shaders: ShaderCache,
+    /// Imports decoder pictures, where the device has the extensions for it.
+    importer: Option<import::vulkan::Importer>,
 }
 
 struct Window {
@@ -142,6 +145,11 @@ impl Vulkan {
         if incremental {
             dev_exts.push(khr::incremental_present::NAME);
         }
+        // Decoder pictures are imported as dmabufs where the device can (`display::import`).
+        let imports = import::vulkan::supported(&available);
+        if imports {
+            dev_exts.extend(import::vulkan::EXTENSIONS);
+        }
         let ext_ptrs: Vec<_> = dev_exts.iter().map(|n| n.as_ptr()).collect();
         let priority = [1.0];
         let queues = [vk::DeviceQueueCreateInfo::default()
@@ -202,6 +210,7 @@ impl Vulkan {
         };
         let surface_fn = khr::surface::Instance::new(entry, &instance);
         let swapchain_fn = khr::swapchain::Device::new(&instance, &device);
+        let importer = imports.then(|| import::vulkan::Importer::new(&instance, physical, &device));
         let gpu = Gpu {
             // Keeps the loader loaded until `Drop` has destroyed the instance.
             _entry: entry.clone(),
@@ -222,6 +231,7 @@ impl Vulkan {
             gpu,
             rects: Vec::with_capacity(8),
             shaders,
+            importer,
         };
         Ok((vulkan, name))
     }
@@ -661,6 +671,11 @@ impl Backend for Vulkan {
 
     fn gpu(&mut self) -> Option<&mut DirectContext> {
         Some(&mut self.context)
+    }
+
+    fn importer(&mut self) -> Option<(&mut DirectContext, Importer<'_>)> {
+        let importer = self.importer.as_ref()?;
+        Some((&mut self.context, Importer::Vulkan(importer)))
     }
 
     fn save_shaders(&mut self) {

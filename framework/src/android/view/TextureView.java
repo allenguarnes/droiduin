@@ -92,6 +92,7 @@ public class TextureView extends View {
             shouldRelease = mListener.onSurfaceTextureDestroyed(mSurface);
         }
         mSurface.setOnFrameAvailableListener(null);
+        mSurface.setDrawnByView(false);
         if (mCanvasSurface != null) {
             mCanvasSurface.release();
             mCanvasSurface = null;
@@ -101,7 +102,18 @@ public class TextureView extends View {
         }
         mSurface = null;
         mUpdateSurface = false;
-        mFrame = null;
+        dropFrame();
+    }
+
+    /**
+     * Lets go of the frame shown: its image may be a decoder's picture, which the decoder
+     * gets back once nothing draws it.
+     */
+    private void dropFrame() {
+        if (mFrame != null) {
+            mFrame.recycle();
+            mFrame = null;
+        }
     }
 
     /** TextureView draws no background (AOSP throws for one). */
@@ -152,12 +164,14 @@ public class TextureView extends View {
             mSurface = new SurfaceTexture(false);
             mSurface.setDefaultBufferSize(w, h);
             mSurface.setOnFrameAvailableListener(mUpdateListener, mAttachInfo.handler);
+            mSurface.setDrawnByView(true);
             if (mListener != null) {
                 mListener.onSurfaceTextureAvailable(mSurface, w, h);
             }
         } else if (mUpdateSurface) {
             mUpdateSurface = false;
             mSurface.setOnFrameAvailableListener(mUpdateListener, mAttachInfo.handler);
+            mSurface.setDrawnByView(true);
             mUpdateLayer = true;
         }
         return true;
@@ -191,7 +205,10 @@ public class TextureView extends View {
             invalidate();
             return;
         }
-        mFrame = frame;
+        if (mFrame != frame) {
+            dropFrame();
+            mFrame = frame;
+        }
         if (mListener != null) {
             mListener.onSurfaceTextureUpdated(mSurface);
         }
@@ -292,7 +309,7 @@ public class TextureView extends View {
             mSurface.release();
         }
         mSurface = surfaceTexture;
-        mFrame = null;
+        dropFrame();
         mUpdateSurface = true;
         invalidate();
     }

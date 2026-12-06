@@ -14,9 +14,11 @@
 //! A video decoder with a Surface keeps each decoded frame as it came out, in its output
 //! buffer's slot (`nHold`), and writes it into the `ByteBuffer` only if the app reads it
 //! (`nCopySlot`). Rendering (`nRenderSlot`) gives a GPU frame to the compositor as dmabufs
-//! where the surface is a compositor's and takes them (`display/dmabuf.rs`); any other frame
-//! or surface (a SurfaceTexture, which a TextureView or ImageReader reads as pixels; a
-//! headless surface; a compositor without the protocols) gets it converted to BGRA here.
+//! where the surface is a compositor's and takes them (`display/dmabuf.rs`), and to the
+//! window renderer as it is where the surface is a SurfaceTexture that a TextureView draws
+//! and the renderer imports the decoder's pictures (`display/import`); any other frame or
+//! surface (a SurfaceTexture read as pixels, by an ImageReader or an app's GL; a headless
+//! surface; a compositor without the protocols) gets it converted to BGRA here.
 
 use std::ffi::c_void;
 
@@ -31,6 +33,7 @@ use crate::{
     display::{
         Subsurface,
         dmabuf::{Hold, Picture, Plane, Posted},
+        import::frames::{self, Frame, Prepared},
     },
     ffmpeg::{
         codec::{self, Decoder, Format, HardwareFrame, Params, Received},
@@ -256,7 +259,8 @@ fn decoder<'a>(handle: jlong) -> &'a mut Decoder {
 /// compositor shows them on as dmabufs: pictures of `width` x `height` with MediaFormat
 /// `standard` and `range`, 0 for the Surface's default) or where the host reads them back
 /// faster than software decodes; any other consumer would need a download per frame that
-/// costs more than software decoding.
+/// costs more than software decoding. A SurfaceTexture that a view draws takes them where
+/// the window renderer is proven to import them; the renderer is then the last value.
 fn hardware_path(
     name: &str,
     surface: jlong,
@@ -264,12 +268,26 @@ fn hardware_path(
     height: jint,
     standard: jint,
     range: jint,
-) -> Result<(Family, bool), &'static str> {
+) -> Result<(Family, bool, Option<hwdec::Renderer>), &'static str> {
     let Some(sub) = subsurface(surface) else {
         return hwdec::for_buffers(name)
-            .map(|p| (p.family, false))
+            .map(|p| (p.family, false, None))
             .ok_or("its output is read as buffers, which software decodes faster here");
     };
+    if sub.is_texture() {
+        if !sub.is_drawn() {
+            return Err("its SurfaceTexture is read as pixels, which software decodes faster");
+        }
+        let renderer =
+            frames::renderer().ok_or("the window renderer imports no decoder pictures")?;
+        let proven = hwdec::for_renderer(name, renderer)
+            .ok_or("this GPU's decoder frames are not proven to import into the renderer")?;
+        // Opening the device would start the stream late: software until it is open.
+        if !hwdec::warm(proven.family) {
+            return Err("the GPU's decoder is still starting");
+        }
+        return Ok((proven.family, true, Some(renderer)));
+    }
     let proven = hwdec::for_display(name)
         .ok_or("this GPU's decoder has no frames a compositor can show as they are")?;
     let default = surface_default(width, height);
@@ -279,7 +297,7 @@ fn hardware_path(
         pick(standard, default[0]),
         pick(range, default[1]),
     )?;
-    Ok((proven.family, true))
+    Ok((proven.family, true, None))
 }
 
 /// A decoder for `mime` with `csd` buffers. With `hardware` (the app has the hardware decoder
@@ -303,7 +321,8 @@ extern "system" fn create(
     standard: jint,
     range: jint,
 ) -> jlong {
-    let result = (|| -> Result<Decoder, String> {
+    type Drawn = Option<(hwdec::Renderer, &'static str, &'static str)>;
+    let result = (|| -> Result<(Decoder, Drawn), String> {
         let mime: String = env.get_string(&mime).map_err(|e| e.to_string())?.into();
         let codec = codec::CODECS
             .iter()
@@ -325,10 +344,19 @@ extern "system" fn create(
                 })
                 .ok()
             });
-        Decoder::new(codec, params, buffers, hardware)
+        let renderer = hardware
+            .and_then(|(family, _, renderer)| renderer.map(|r| (r, name, hwdec::accel(family))));
+        let hardware = hardware.map(|(family, direct, _)| (family, direct));
+        Decoder::new(codec, params, buffers, hardware).map(|d| (d, renderer))
     })();
     match result {
-        Ok(d) => Box::into_raw(Box::new(d)) as jlong,
+        Ok((d, renderer)) => {
+            let handle = Box::into_raw(Box::new(d)) as jlong;
+            if let Some((renderer, name, accel)) = renderer {
+                frames::allow(handle as u64, name, accel, renderer);
+            }
+            handle
+        }
         Err(e) => {
             throw(&mut env, "java/lang/IllegalArgumentException", &e);
             0
@@ -533,10 +561,78 @@ fn present(
     }
 }
 
+/// [`Frame`]'s reader: `frame` is the `AVFrame *` its hold owns.
+///
+/// # Safety
+/// `frame` is a live hardware frame.
+unsafe fn read_frame(frame: *mut c_void, standard: i32, range: i32, dst: &mut [u8]) -> bool {
+    // SAFETY: per the contract.
+    unsafe { hwdec::frames::read_bgra(frame.cast(), standard, range, dst) }
+}
+
+/// Gives hardware `frame` of decoder `stream` to `sub`, a SurfaceTexture's surface, as a
+/// picture the window renderer draws from the decoder's own memory, with the conversion of
+/// MediaFormat `standard` and `range`: whether it is the surface's frame now, or the frame
+/// back and why the renderer refuses the decoder's pictures (`None`: only this one, for
+/// now).
+fn import(
+    d: &mut Decoder,
+    sub: &Subsurface,
+    frame: HardwareFrame,
+    stream: u64,
+    standard: jint,
+    range: jint,
+) -> Result<bool, (HardwareFrame, Option<&'static str>)> {
+    let Some(map) = d.map(&frame) else {
+        return Err((frame, Some("the driver exports no dmabuf of them")));
+    };
+    let (w, h) = frame.size();
+    let planes = map.planes();
+    if planes.len() != 2 {
+        d.unmap();
+        return Err((frame, Some("its pictures are not two dmabuf planes")));
+    }
+    let planes: [Plane; 2] = std::array::from_fn(|i| Plane {
+        fd: planes[i].fd,
+        offset: planes[i].offset,
+        stride: planes[i].pitch,
+    });
+    let picture = Picture {
+        format: map.format,
+        modifier: map.modifier,
+        size: (w as i32, h as i32),
+        planes: &planes,
+        standard,
+        range,
+    };
+    let prepared = frames::prepare(&picture, map.chroma, stream);
+    d.unmap();
+    match prepared {
+        Prepared::Ready(key) => {
+            // SAFETY: an owned frame; FFmpeg's frame references are released from any
+            // thread, and `read_frame` reads such a frame.
+            let frame = unsafe {
+                let hold = Hold::new(frame.into_raw().cast(), free_frame);
+                Frame::new(
+                    key,
+                    (w as u32, h as u32),
+                    (standard, range),
+                    hold,
+                    read_frame,
+                )
+            };
+            Ok(sub.post_frame(std::sync::Arc::new(frame)))
+        }
+        Prepared::Later => Err((frame, None)),
+        Prepared::Refused(why) => Err((frame, Some(why))),
+    }
+}
+
 /// Renders the frame of output buffer `slot` to native surface `surface` (a reference the
 /// caller holds) and drops it from the slot: a GPU frame as dmabufs where the surface shows
-/// them ([`present`]), else converted with the matrix of MediaFormat `standard` and `range`
-/// as [`render`] does. Whether the frame was stored or shown.
+/// them ([`present`]) or as a picture the window renderer draws ([`import`]), else converted
+/// with the matrix of MediaFormat `standard` and `range` as [`render`] does. Whether the
+/// frame was stored or shown.
 extern "system" fn render_slot(
     _: JNIEnv,
     _: JClass,
@@ -553,6 +649,20 @@ extern "system" fn render_slot(
         return 0;
     };
     if d.direct()
+        && sub.is_texture()
+        && let Some(frame) = d.take_hardware(slot)
+    {
+        match import(d, &sub, frame, handle as u64, standard, range) {
+            // Said by the renderer at its first import (`frames::prepare`).
+            Ok(shown) => return shown.into(),
+            Err((frame, why)) => {
+                d.put_back(slot, frame);
+                if let Some(why) = why {
+                    d.presented(Err(why));
+                }
+            }
+        }
+    } else if d.direct()
         && let Some(frame) = d.take_hardware(slot)
     {
         match present(d, &sub, frame, standard, range) {
@@ -602,6 +712,7 @@ extern "system" fn flush(_: JNIEnv, _: JClass, handle: jlong) {
 }
 
 extern "system" fn free(_: JNIEnv, _: JClass, handle: jlong) {
+    frames::forget(handle as u64);
     // SAFETY: from `create`, freed exactly once by Java.
     drop(unsafe { Box::from_raw(handle as *mut Decoder) });
 }
