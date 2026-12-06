@@ -24,7 +24,8 @@ import java.nio.charset.StandardCharsets;
  * the {@code leaks} extra it only logs (tag Leaks) what could name the host's user: its
  * environment, system properties, working directory, mounts and memory map (read from Java
  * and from native code), its own and the {@code android} package's paths, its class
- * loader, {@code /etc/passwd} and {@code /home}; and what {@code /data/system} tells it of
+ * loader, {@code /etc/passwd} and {@code /home}, and what the kernel's {@code /proc} gives a
+ * child program of PID 1 and of the app's processes; and what {@code /data/system} tells it of
  * other apps: its files, the packages {@code packages.list} names and the apps
  * {@code permissions.toml} has tables for. With the {@code writable} extra it only logs its
  * mounts and every path it may write (access(2) W_OK, links not followed, {@code /proc}
@@ -576,8 +577,42 @@ public class MainActivity extends Activity {
         }
         String[] home = new File("/home").list();
         Log.d(tag, "home " + (home == null ? "null" : String.join(",", home)));
+        // The kernel's own files, read by a child program (past the app's libc and the VM):
+        // the supervisor's (PID 1), the child's, this process's and its threads'.
+        try {
+            Process p = new ProcessBuilder("/system/bin/sh", "-c", RAW_PROC)
+                    .redirectErrorStream(true).start();
+            p.getOutputStream().close();
+            try (java.io.BufferedReader in = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream(),
+                            StandardCharsets.ISO_8859_1))) {
+                for (String line; (line = in.readLine()) != null; ) {
+                    Log.d(tag, "raw " + line);
+                }
+            }
+            p.waitFor();
+        } catch (Exception e) {
+            Log.d(tag, "raw " + e);
+        }
         Log.d(tag, "done");
     }
+
+    /**
+     * Prints what the kernel's /proc says of PID 1, the shell itself, its parent (the app
+     * process) and one of the parent's threads, each line with the file's name first; a file
+     * that can't be read prints nothing.
+     */
+    private static final String RAW_PROC = "echo pids $(ls /proc | grep '^[0-9]' | tr '\\n' ' ')\n"
+            + "thread=$(ls /proc/$PPID/task | tail -n 1)\n"
+            + "for p in 1 self $PPID $PPID/task/$thread; do\n"
+            + "  for f in cmdline environ maps mountinfo mounts mountstats cgroup status; do\n"
+            + "    tr '\\0' ' ' < /proc/$p/$f 2>/dev/null | sed \"s|^|$p/$f |\"; echo\n"
+            + "  done\n"
+            + "  for f in exe cwd root; do echo \"$p/$f $(readlink /proc/$p/$f 2>/dev/null)\"; done\n"
+            + "  echo \"$p/fd $(ls -l /proc/$p/fd 2>/dev/null | sed 's/.* -> //' | tr '\\n' ' ')\"\n"
+            + "done\n"
+            + "for f in sys/kernel/hostname sys/kernel/domainname sys/kernel/core_pattern "
+            + "sys/kernel/osrelease version; do echo \"$f $(cat /proc/$f 2>&1)\"; done\n";
 
     private static String javaRead(String path) {
         try (FileInputStream in = new FileInputStream(path)) {
