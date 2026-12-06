@@ -16,6 +16,8 @@
         <service android:name=".PingService" android:process=":ping" />
         <service android:name=".PongService" android:process=":pong" />
         <activity android:name=".IsolatedActivity" />
+        <activity android:name=".ChannelActivity" />
+        <service android:name=".ChannelService" android:process=":channel" />
         <service android:name=".IsolatedService" android:process=":sandboxed"
             android:isolatedProcess="true" />
         <receiver android:name=".HelloReceiver" android:process=":pong"

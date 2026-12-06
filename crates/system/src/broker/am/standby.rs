@@ -32,7 +32,9 @@
 //! AOSP's `isBackgroundRestricted`) and go off when the user opens it, and the broker starts
 //! none of its processes for broadcasts, service starts or `PendingIntent`s
 //! ([`Broker::am_background_start_blocked`]); activity starts, bindings and providers other
-//! apps use still start it. An app's own work while it runs is its own.
+//! apps use still start it. An app's own work while it runs is its own, until its last window
+//! is gone: then the app's supervisor ends its processes, after the same grace the broker
+//! counts it in use for (`droiduin`'s `supervisor`).
 
 use std::{
     collections::{HashMap, VecDeque},

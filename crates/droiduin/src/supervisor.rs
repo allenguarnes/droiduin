@@ -32,12 +32,29 @@
 //! ([`Start::Again`]), as Android restarts the process for that change. The notice may be read
 //! after the process was reaped, so the pid the main process ran last is kept for it.
 //!
-//! [`SHOWN`] says that a process showed a window (its activity task was shown; a headless run
-//! counts as shown), with its pid. A process started for another app's component (a
-//! background start, `run --background`, and the processes it starts for the broker) that
-//! never showed one and crashes is not shown as a crash of the app: its exit counts as status
-//! 0 for the app's, as Android shows nothing for a background process's crash (the crash is
-//! in the log, `crash`).
+//! [`SHOWN`] says whether a process has an activity task open (a window, shown or hidden; a
+//! headless run's task counts too) and whether the user restricted the app's background
+//! activity (the hub's "Background activity" switch off, read from the process's live
+//! settings), with its pid and a one-byte body: bit 0 the task, bit 1 the restriction. A
+//! process sends it when its task opens and once it ended (its overlay windows closed), and
+//! every process when the restriction changes. A process started for another app's component
+//! (a background start, `run --background`, and the processes it starts for the broker) that
+//! never had a task open and crashes is not shown as a crash of the app: its exit counts as
+//! status 0 for the app's, as Android shows nothing for a background process's crash (the
+//! crash is in the log, `crash`).
+//!
+//! The restricted app's end: with its background activity restricted, nothing of the app
+//! outlives its windows. Once a run that had a window has none left (every task ended or its
+//! process gone, however it went: closed, crashed, killed, `System.exit`) for
+//! [`RESTRICTED_GRACE`], the supervisor ends every process of it as a stop does, and exits
+//! with the status of the process that ended last by itself (the main process's 0 after a
+//! close). Starting a process for an activity, or handing an activity to a running one,
+//! counts as a window for that grace, so a crash screen or a ProcessPhoenix restart in another
+//! process gets its window up. On Android, removing the task kills the app's processes, and an
+//! app denied `RUN_ANY_IN_BACKGROUND` gets no services in the background (foreground ones
+//! included) and no starts for broadcasts, alarms or `PendingIntent`s (which droiduin-system
+//! refuses, `standby`); without the restriction, processes with running services live on
+//! by Android's rules (`droiduin.app.AppThread`).
 //!
 //! [`CLOSING`] keeps that Force quit within reach when the process that should answer it
 //! freezes whole (stopped, ptrace-suspended, its prompt thread blocked): while a close the
@@ -46,7 +63,8 @@
 //! close is answered or dropped. A process with a close pending that stays silent for
 //! [`CLOSING_SILENCE`] is stopped as a Force quit would: the user already asked for it to go.
 //!
-//! The supervisor never reads envelopes. A running process gets them in its inbox, a
+//! The supervisor never reads envelopes, past their kind (an activity's counts as a window
+//! for the restricted app's end). A running process gets them in its inbox, a
 //! `SOCK_SEQPACKET` pair made when it was forked; a process that does not run is forked with
 //! the envelope already in its inbox ([`Start::Envelope`]), and its startup reads it there.
 //! Envelopes come from the framework (`droiduin.app.Processes`): the xdg-activation token, a
@@ -108,8 +126,19 @@ pub(crate) const CLOSING: u16 = u16::MAX - 2;
 pub(crate) const ISOLATED: u16 = u16::MAX - 3;
 /// Header of an ending-itself notice.
 pub(crate) const EXITING: u16 = u16::MAX - 4;
-/// Header of a window-shown notice.
+/// Header of a task-state notice.
 pub(crate) const SHOWN: u16 = u16::MAX - 5;
+/// A [`SHOWN`] notice's bits: the process has a task open; the app's background activity is
+/// restricted.
+const TASK_OPEN: u8 = 1;
+const RESTRICTED: u8 = 2;
+/// How long a restricted app's processes outlive its last window (see the module docs):
+/// AOSP's grace after an app's last visible activity (`ACTIVITY_BG_START_GRACE_PERIOD_MS`),
+/// during which droiduin-system still counts the app as in use and starts its background
+/// work (its `background::GRACE`).
+const RESTRICTED_GRACE: Duration = Duration::from_secs(10);
+/// The kind of an envelope that starts activities (`droiduin.app.Processes.ACTIVITY`).
+const ACTIVITY_KIND: u8 = 1;
 /// Longest isolated process name.
 const ISOLATED_NAME_MAX: usize = 512;
 /// How long a stop waits for the app's processes to end on SIGTERM before killing them.
@@ -270,10 +299,25 @@ pub(crate) fn stop(now: bool) -> io::Result<()> {
     send_on(&channel()?.control, &msg, 0)
 }
 
-/// Tells the supervisor that this process showed a window (see [`SHOWN`]).
-pub(crate) fn shown() -> io::Result<()> {
+/// Whether this app process has a task open, as it last told the supervisor.
+static TASK: AtomicBool = AtomicBool::new(false);
+
+/// Tells the supervisor whether this process has a task open (`Some`: it opened or ended;
+/// `None`: as last said) and whether the app's background activity is restricted now (see
+/// [`SHOWN`]).
+pub(crate) fn task_state(open: Option<bool>) -> io::Result<()> {
+    let open = match open {
+        Some(open) => {
+            TASK.store(open, Ordering::Relaxed);
+            open
+        }
+        None => TASK.load(Ordering::Relaxed),
+    };
+    let restricted = crate::live_settings::background_restricted();
     let mut msg = SHOWN.to_le_bytes().to_vec();
     msg.extend_from_slice(&(std::process::id() as i32).to_le_bytes());
+    let state = if open { TASK_OPEN } else { 0 } | if restricted { RESTRICTED } else { 0 };
+    msg.push(state);
     send_on(&channel()?.control, &msg, 0)
 }
 
@@ -406,12 +450,30 @@ fn send_on(fd: &OwnedFd, msg: &[u8], flags: libc::c_int) -> io::Result<()> {
 /// A checked request (see the module docs).
 #[derive(Debug, PartialEq)]
 enum Request<'a> {
-    Deliver { index: usize, envelope: &'a [u8] },
-    Signal { pid: i32, sig: i32 },
-    Stop { now: bool },
-    Closing { pid: i32, pending: bool },
-    Exiting { pid: i32, again: bool },
-    Shown { pid: i32 },
+    Deliver {
+        index: usize,
+        envelope: &'a [u8],
+    },
+    Signal {
+        pid: i32,
+        sig: i32,
+    },
+    Stop {
+        now: bool,
+    },
+    Closing {
+        pid: i32,
+        pending: bool,
+    },
+    Exiting {
+        pid: i32,
+        again: bool,
+    },
+    Shown {
+        pid: i32,
+        open: bool,
+        restricted: bool,
+    },
     Isolated(Isolated),
 }
 
@@ -448,8 +510,10 @@ fn parse(msg: &[u8], count: usize) -> Result<Request<'_>, &'static str> {
     }
     if header == SHOWN {
         return match *body {
-            [a, b, c, d] => Ok(Request::Shown {
+            [a, b, c, d, state] if state & !(TASK_OPEN | RESTRICTED) == 0 => Ok(Request::Shown {
                 pid: i32::from_le_bytes([a, b, c, d]),
+                open: state & TASK_OPEN != 0,
+                restricted: state & RESTRICTED != 0,
             }),
             _ => Err("bad shown request"),
         };
@@ -506,8 +570,10 @@ struct Child {
     exiting: bool,
     /// It said it ends itself to start again (see [`EXITING`]).
     again: bool,
-    /// It started for another app's component, and showed no window since (see [`SHOWN`]).
+    /// It started for another app's component, and had no task open since (see [`SHOWN`]).
     unseen: bool,
+    /// It has a task open (see [`SHOWN`]).
+    window: bool,
 }
 
 struct Supervisor<'a> {
@@ -532,6 +598,18 @@ struct Supervisor<'a> {
     status: i32,
     /// The first process starts for another app's component (`run --background`).
     background: bool,
+    /// The app's background activity is restricted, as its processes last said ([`SHOWN`]).
+    restricted: bool,
+    /// When a window of the run was last open, or a process last got an activity to start:
+    /// the restricted app's end counts from it. `None` while the run never had either.
+    windowed: Option<Instant>,
+}
+
+/// When a restricted app's processes end (see the module docs), from whether its background
+/// activity is `restricted`, whether a process has a window `open`, and when the run last had
+/// a window (`windowed`); `None`: not while that holds.
+fn restricted_end(restricted: bool, open: bool, windowed: Option<Instant>) -> Option<Instant> {
+    (restricted && !open).then_some(windowed? + RESTRICTED_GRACE)
 }
 
 /// Becomes the supervisor of `names` (main process first) and starts process `first` (for
@@ -563,6 +641,8 @@ pub(crate) fn supervise(
         again: false,
         status: 0,
         background,
+        restricted: false,
+        windowed: None,
     };
     forward_signals(false);
     // Before the first fork: every app process shares it.
@@ -592,6 +672,12 @@ pub(crate) fn supervise(
 }
 
 impl Supervisor<'_> {
+    /// When the restricted app's processes end (see the module docs), if they do.
+    fn restricted_end(&self) -> Option<Instant> {
+        let open = self.children.iter().flatten().any(|c| c.window);
+        restricted_end(self.restricted, open, self.windowed)
+    }
+
     /// Waits for and handles what happened; `Some` in a newly forked app process.
     fn step(&mut self) -> Option<Role> {
         let mut fds = vec![pollfd(self.control.as_raw_fd())];
@@ -610,6 +696,7 @@ impl Supervisor<'_> {
             .iter()
             .flatten()
             .filter_map(|c| c.closing)
+            .chain(self.restricted_end())
             .min();
         let timeout = deadline.map_or(-1, |d| {
             d.saturating_duration_since(Instant::now()).as_millis() as i32 + 1
@@ -650,6 +737,15 @@ impl Supervisor<'_> {
         {
             return Some(role);
         }
+        if self.restricted_end().is_some_and(|d| d <= Instant::now()) {
+            eprintln!(
+                "I/droiduin: background activity restricted and no window for {} s: ending the app",
+                RESTRICTED_GRACE.as_secs()
+            );
+            let status = self.status;
+            self.terminate(false);
+            finish(status);
+        }
         if self.children.iter().all(Option::is_none) {
             finish(self.status);
         }
@@ -685,6 +781,9 @@ impl Supervisor<'_> {
             self.ended = pid;
         }
         let unseen = child.as_ref().is_some_and(|c| c.unseen);
+        if child.as_ref().is_some_and(|c| c.window) {
+            self.windowed = Some(Instant::now());
+        }
         // Killed, its VM wrote no training data, or part of it.
         if child.is_some_and(|c| c.recording)
             && libc::WIFEXITED(status)
@@ -750,9 +849,18 @@ impl Supervisor<'_> {
                         self.status = 0;
                     }
                 }
-                Ok(Request::Shown { pid }) => {
+                Ok(Request::Shown {
+                    pid,
+                    open,
+                    restricted,
+                }) => {
+                    self.restricted = restricted;
                     if let Some(c) = self.children.iter_mut().flatten().find(|c| c.pid == pid) {
-                        c.unseen = false;
+                        c.unseen &= !open;
+                        if c.window || open {
+                            self.windowed = Some(Instant::now());
+                        }
+                        c.window = open;
                     }
                 }
                 Ok(Request::Deliver { index, envelope }) => {
@@ -773,6 +881,9 @@ impl Supervisor<'_> {
     /// Gives process `index` `envelope`, starting it if it does not run; `Some` in the newly
     /// forked process.
     fn deliver(&mut self, index: usize, envelope: &[u8]) -> Option<Role> {
+        if token_and_kind(envelope).1 == ACTIVITY_KIND {
+            self.windowed = Some(Instant::now());
+        }
         match &self.children[index] {
             // Not waiting on a stuck process: the supervisor serves them all.
             Some(c) => {
@@ -807,6 +918,10 @@ impl Supervisor<'_> {
         if let Some(index) = background_process(&request.message, &self.names[..self.count]) {
             let _ = request.reply("delivered");
             return self.deliver(index, ATTACH_ENVELOPE);
+        }
+        // A launch from the desktop (or another app's activity start) brings a window up.
+        if request.message.get(1).is_none_or(|o| o != "--background") {
+            self.windowed = Some(Instant::now());
         }
         let role = self.start(0, Start::Launch, None)?;
         // In the new main process, which answers it. (The supervisor's copy of the
@@ -844,6 +959,13 @@ impl Supervisor<'_> {
             "I/droiduin: stopping the app{}",
             if now { " now" } else { "" }
         );
+        self.terminate(now);
+        finish(128 + libc::SIGTERM)
+    }
+
+    /// Ends every app process as a stop does: SIGTERM, then SIGKILL after [`STOP_GRACE`]
+    /// (the recording process's [`RECORDING_GRACE`]), or SIGKILL at once when `now`.
+    fn terminate(&mut self, now: bool) {
         if !now {
             self.kill_all(libc::SIGTERM);
             let asked = Instant::now();
@@ -865,7 +987,6 @@ impl Supervisor<'_> {
                 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
             {}
         }
-        finish(128 + libc::SIGTERM)
     }
 
     /// Waits until `deadline` for the app processes to end, or with `recording` for the one
@@ -998,6 +1119,9 @@ impl Supervisor<'_> {
             Start::Isolated => true,
             Start::Again => false,
         };
+        if start == Start::Again {
+            self.windowed = Some(Instant::now());
+        }
         self.started[index] = true;
         self.children[index] = Some(Child {
             pid,
@@ -1009,6 +1133,7 @@ impl Supervisor<'_> {
             exiting: false,
             again: false,
             unseen,
+            window: false,
         });
         eprintln!("I/droiduin: process {name} started (pid {pid})");
         None
@@ -1397,11 +1522,49 @@ mod tests {
 
     #[test]
     fn checks_shown_requests() {
+        let msg = |state: u8| request(SHOWN, &[&7i32.to_le_bytes()[..], &[state]].concat());
+        let both = msg(TASK_OPEN | RESTRICTED);
+        assert_eq!(
+            parse(&both, 1),
+            Ok(Request::Shown {
+                pid: 7,
+                open: true,
+                restricted: true
+            })
+        );
+        let neither = msg(0);
+        assert_eq!(
+            parse(&neither, 1),
+            Ok(Request::Shown {
+                pid: 7,
+                open: false,
+                restricted: false
+            })
+        );
+        assert_eq!(parse(&msg(4), 1), Err("bad shown request"));
         assert_eq!(
             parse(&request(SHOWN, &7i32.to_le_bytes()), 1),
-            Ok(Request::Shown { pid: 7 })
+            Err("bad shown request")
         );
         assert_eq!(parse(&request(SHOWN, &[]), 1), Err("bad shown request"));
+    }
+
+    #[test]
+    fn a_restricted_app_ends_its_grace_after_its_last_window() {
+        let t = Instant::now();
+        // Restricted, no window since one closed at t: the grace counts from t.
+        assert_eq!(
+            restricted_end(true, false, Some(t)),
+            Some(t + RESTRICTED_GRACE)
+        );
+        // A window open, no restriction, or a run that never had a window: no end.
+        assert_eq!(restricted_end(true, true, Some(t)), None);
+        assert_eq!(restricted_end(false, false, Some(t)), None);
+        assert_eq!(restricted_end(true, false, None), None);
+        // An activity envelope counts as a window (the grace restarts from it).
+        let activity = b"tok\0\0\x01\0\0\0";
+        assert_eq!(token_and_kind(activity).1, ACTIVITY_KIND);
+        assert_ne!(token_and_kind(ATTACH_ENVELOPE).1, ACTIVITY_KIND);
     }
 
     #[test]
