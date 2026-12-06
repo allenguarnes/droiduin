@@ -8,7 +8,8 @@
 # app inflated at density 1, the scale arriving only after its first frame,
 # draws the Button 200 px wide in the centre, missing the probed pixel.) The output scale
 # then drops to 1: a density change, so the Activity relaunches and draws at density 1.
-# Resources.getSystem() reports the window's density both times.
+# Resources.getSystem() reports the window's density both times, and a configuration
+# context (another locale) the window's metrics.
 # Then window identity and size memory, at scale 1: the toplevel's app_id is the desktop file
 # id, its title follows Activity.setTitle (a click retitles it), it has a 200x200 dp minimum,
 # and it opens at the size remembered in the app's data directory; cage maximizes it, so the
@@ -67,9 +68,10 @@ check() {
     }
 }
 check "2x first layout" '^D/ViewRoot: first measure+layout 1280x720 '
-# Resources.getSystem() has the window's density, not the launch default, and follows it.
-check "system density 2" '^D/Density: app=2.0 system=2.0$'
-check "system density 1 after relaunch" '^D/Density: app=1.0 system=1.0$'
+# Resources.getSystem() has the window's density, not the launch default, and follows it; so
+# does a configuration context's (another locale), with the window's width too.
+check "system density 2" '^D/Density: app=2.0/1280 system=2.0 locale=2.0/1280$'
+check "system density 1 after relaunch" '^D/Density: app=1.0/640 system=1.0 locale=1.0/640$'
 # 400 px wide, centred; its y depends on the status text's line height.
 check "button at density 2" '^D/ViewRoot:         android.widget.Button app:id/button \[440,[0-9]*\]\[840,[0-9]*\]$'
 
@@ -103,4 +105,4 @@ check "size saved" '^I/Window: Saved window size 500x600 dp, maximized$'
 run_window
 check "size restored" '^I/Window: Restored window size 500x600 dp, maximized$'
 check "opened maximized" '^I/droiduin: window 0: toplevel .* size=500x600 min=200x200 logical maximized$'
-echo "ok: scale (output scale 2 -> density 2, 1280x720 px buffer for a 640x360 window; scale 1 relaunches at density 1; system Resources follow the density; window app_id, live title, min size, size memory)"
+echo "ok: scale (output scale 2 -> density 2, 1280x720 px buffer for a 640x360 window; scale 1 relaunches at density 1; system and configuration-context Resources follow the window; window app_id, live title, min size, size memory)"
