@@ -57,6 +57,10 @@
 //! the host (AOT cache options, native libraries, the translation's paths) is settled before.
 //! Without unprivileged user namespaces the app runs on the host with a warning, and
 //! `android.os.Environment.hostPath` maps Android paths on the Java side.
+//! Where the sandbox can't be set up, an app without Full access is not started: the run
+//! records why as its last exit, for the hub (`prefix::last_exit::NOT_STARTED`), and when
+//! nobody reads its errors (started from the app menu or by another app, not from a terminal
+//! or the hub) tells the desktop in a notification of its own, with the cause and the way out.
 
 use std::{
     env,
@@ -182,6 +186,10 @@ pub fn run(args: &[String]) -> Result<()> {
             intent.args = vec!["--store-move".to_owned(), group, to];
         }
     }
+    // Whoever started this run reads its errors when they go to a terminal or a pipe (a
+    // shell, the hub); from the app menu or another app they go to the journal or nowhere, so
+    // a start this run refuses is told on the desktop instead ([`notify_not_started`]).
+    let unread = !background && !errors_read();
     let mut prefix = Prefix::from_env()?;
     // The sandbox binds parts of the prefix at their paths: use the ones the kernel sees.
     if let Ok(root) = prefix.root.canonicalize() {
@@ -439,8 +447,12 @@ pub fn run(args: &[String]) -> Result<()> {
             .iter()
             .any(|p| p == "android.permission.INTERNET"),
     });
-    let (entered, role) =
-        entered.map_err(|why| not_started(&manifest.package, why, &last_exit, logged))?;
+    let (entered, role) = entered.map_err(|why| {
+        if unread {
+            notify_not_started(&prefix, &manifest.package, &why);
+        }
+        not_started(&manifest.package, why, &last_exit, logged)
+    })?;
     if role.index != 0 || !role.fresh {
         cds.not_recording();
     }
@@ -651,6 +663,32 @@ fn not_started(package: &str, why: String, record: &Path, logged: bool) -> Strin
         eprintln!("W/droiduin: exit not recorded at {}: {e}", record.display());
     }
     format!("{package}: {why}")
+}
+
+/// Whether this run's errors reach someone: its stderr is a terminal or a pipe.
+fn errors_read() -> bool {
+    use std::{io::IsTerminal as _, os::unix::fs::FileTypeExt as _};
+    std::io::stderr().is_terminal()
+        || fs::metadata("/proc/self/fd/2").is_ok_and(|m| m.file_type().is_fifo())
+}
+
+/// Tells the desktop that `package` didn't start, and why (`why`, a `sandbox::refusal`: the
+/// cause and the way out, its page in the hub), for a run whose errors nobody reads: a
+/// notification of Droiduin's own through the desktop's notification server; nothing
+/// without one.
+fn notify_not_started(prefix: &Prefix, package: &str, why: &str) {
+    use crate::natives::notifications;
+    let label = crate::consent::label(prefix, package);
+    let summary = format!("{label} didn't start");
+    let body = prefix::last_exit::not_started(why).unwrap_or_else(|| why.to_owned());
+    let hints = vec![("urgency", dbus_lite::Arg::Byte(1))];
+    let app_id = crate::desktop::app_id(package);
+    match notifications::connect().and_then(|mut conn| {
+        notifications::notify_own(&mut conn, &app_id, [&summary, &body], hints, -1)
+    }) {
+        Ok(_) => eprintln!("I/droiduin: {package} didn't start: told the desktop"),
+        Err(e) => eprintln!("I/droiduin: {package} didn't start, the desktop not told: {e}"),
+    }
 }
 
 /// The paths the app's VM uses for host paths (see `sandbox::paths`): where the sandbox maps

@@ -94,7 +94,9 @@
 #   works by both its paths and another app's can't be opened;
 # - where setting the sandbox up fails (a user namespace whose limit allows no further one):
 #   the app isn't started (no code of it runs), the error names the cause and Full access,
-#   and its exit record says so for the hub; with Full access it runs;
+#   and its exit record says so for the hub; a run whose errors nobody reads (as from the app
+#   menu) tells it in a desktop notification too, one whose errors go to a pipe (the hub, a
+#   script) doesn't; with Full access it runs;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -706,6 +708,20 @@ grep -q "^droiduin: $pkg: Not started: its sandbox could not be set up on this s
     "$t/run-refused.log" ||
     { echo "FAIL: the refusal names no cause or way out:" >&2; cat "$t/run-refused.log" >&2
         fail=1; }
+# Its errors went to a file, as from the app menu (the journal or nowhere): the desktop is
+# told, with the cause and the way out; a run piping them (the hub) tells nothing.
+told() { # told: how many notifications told of a refused start
+    grep -c "^Notify .* summary=[^=]* didn't start body=Its sandbox could not be set up on \
+this system (.*)\..* turn on Full access on its page in the Hub" "$t/fake.log" || true
+}
+[ "$(told)" = 1 ] ||
+    { echo "FAIL: the refusal was not told on the desktop:" >&2; cat "$t/fake.log" >&2; fail=1; }
+refused_run '' /dev/stdout | cat > "$t/run-refused-piped.log"
+grep -q "^droiduin: $pkg: Not started: " "$t/run-refused-piped.log" ||
+    { echo "FAIL: the piped run was not refused:" >&2; cat "$t/run-refused-piped.log" >&2; fail=1; }
+[ "$(told)" = 1 ] ||
+    { echo "FAIL: a refusal whose errors went to a pipe was told on the desktop:" >&2
+        cat "$t/fake.log" >&2; fail=1; }
 grep -qx 'status 1' "$root/data/data/$pkg/.droiduin_exit" &&
     grep -q '^reason Not started: its sandbox could not be set up' "$root/data/data/$pkg/.droiduin_exit" ||
     { echo "FAIL: the refusal is not the app's last exit:" >&2

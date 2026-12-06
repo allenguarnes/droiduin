@@ -337,7 +337,7 @@ fn make_socket(
 
 /// The desktop notification that a VPN is on.
 mod notification {
-    use dbus_lite::{Arg, Connection, Value};
+    use dbus_lite::{Arg, Connection};
 
     const DESTINATION: &str = "org.freedesktop.Notifications";
     const PATH: &str = "/org/freedesktop/Notifications";
@@ -347,40 +347,23 @@ mod notification {
     pub(super) fn show(prefix: &prefix::Prefix, owner: &str) -> Option<(Connection, u32)> {
         let mut conn = crate::natives::notifications::connect().ok()?;
         let app_id = crate::desktop::app_id(owner);
-        // The label is the app's own text: never markup for the server.
         let label = crate::consent::label(prefix, owner);
-        let label = match crate::natives::notifications::body_markup(&mut conn) {
-            Ok(true) => crate::natives::notifications::escape_markup(&label),
-            _ => label,
-        };
         let body = format!("{label} handles the network of your Droiduin apps.");
-        let reply = conn
-            .call(
-                DESTINATION,
-                PATH,
-                INTERFACE,
-                "Notify",
-                &[
-                    Arg::Str("Droiduin"),
-                    Arg::U32(0),
-                    Arg::Str(&app_id),
-                    Arg::Str("VPN is on"),
-                    Arg::Str(&body),
-                    Arg::StrArray(&[]),
-                    Arg::Dict(vec![
-                        ("resident", Arg::Bool(true)),
-                        ("urgency", Arg::Byte(0)),
-                        ("category", Arg::Str("network.connected")),
-                    ]),
-                    Arg::I32(0),
-                ],
-            )
-            .inspect_err(|e| eprintln!("W/droiduin: no VPN notification: {e}"))
-            .ok()?;
-        match reply.first() {
-            Some(Value::Uint(id)) => Some((conn, *id as u32)),
-            _ => None,
-        }
+        let hints = vec![
+            ("resident", Arg::Bool(true)),
+            ("urgency", Arg::Byte(0)),
+            ("category", Arg::Str("network.connected")),
+        ];
+        crate::natives::notifications::notify_own(
+            &mut conn,
+            &app_id,
+            ["VPN is on", &body],
+            hints,
+            0,
+        )
+        .inspect_err(|e| eprintln!("W/droiduin: no VPN notification: {e}"))
+        .ok()
+        .map(|id| (conn, id))
     }
 
     pub(super) fn close((mut conn, id): (Connection, u32)) {

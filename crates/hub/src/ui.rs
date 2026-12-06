@@ -1,4 +1,5 @@
-//! The hub's visual system, shared by every page: the scrolling [`Page`] with its title, a
+//! The hub's visual system, shared by every page: the scrolling [`Page`] with its title (and
+//! [`reveal`], which scrolls one to a part of it), a
 //! [`section`] (heading and a short description) or a [`CollapsedSection`], a [`Card`] of setting [`Row`]s, the
 //! [`segmented`] choice, the [`menu_button`] choice, the [`slider`] with its value, the
 //! [`AppIcon`], the [`full_logs_row`]
@@ -14,10 +15,12 @@
 //! - a row is a label with an optional description on the left and its control on the
 //!   right edge; when the window is too narrow for both, the control wraps under the label.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
     Anchor, AnyElement, App, ElementId, Entity, InteractiveElement as _, IntoElement,
     ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window, div, img, prelude::FluentBuilder as _, px,
+    Styled as _, Window, canvas, div, img, point, prelude::FluentBuilder as _, px,
 };
 use gpui_component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
@@ -202,6 +205,34 @@ impl RenderOnce for Page {
                 .into_any_element(),
         }
     }
+}
+
+/// Scrolls the page that scrolls with `scroll` ([`Page::scroll`]) so the element this is
+/// drawn over starts near its top, and clears `pending`: added (while `pending` is set) as a
+/// child of that element, which must be `relative`. It measures the element where it is drawn.
+pub fn reveal(scroll: ScrollHandle, pending: Rc<Cell<bool>>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let viewport = scroll.bounds();
+            if viewport.size.height <= px(0.) {
+                window.refresh();
+                return;
+            }
+            pending.set(false);
+            let offset = scroll.offset();
+            let max = scroll.max_offset().y;
+            let y = offset.y - (bounds.top() - viewport.top() - px(16.));
+            let y = y.min(px(0.)).max(-max);
+            scroll.set_offset(point(offset.x, y));
+            window.refresh();
+        },
+        |_, _, _, _| {},
+    )
+    // At the element's top: an absolute child without insets would sit after its content.
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Text in the muted color at the description size.
