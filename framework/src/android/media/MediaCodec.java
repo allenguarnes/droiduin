@@ -115,12 +115,16 @@ public final class MediaCodec {
      * buffer whose format the app hasn't seen.
      */
     private boolean mReannounce;
-    private final long[] mEvent = new long[3];
+    /** nReceive's output event; a video format's carries its colour description. */
+    private final long[] mEvent = new long[9];
     private boolean mEosOut;
     private boolean mLegacyOutputs;
     private boolean mBuffersChanged;
     private int mWidth;
     private int mHeight;
+    /** The decoded video's color-standard and color-range (0: unspecified), for rendering. */
+    private int mColorStandard;
+    private int mColorRange;
 
     private MediaCodec.Callback mCallback;
     private android.os.Handler mCallbackHandler;
@@ -253,6 +257,7 @@ public final class MediaCodec {
             MediaFormat out = new MediaFormat();
             if (mVideo) {
                 videoFormat(out, mWidth, mHeight);
+                videoColor(out, null, false);
             } else {
                 audioFormat(out, rate, channels, floatPcm);
             }
@@ -395,6 +400,37 @@ public final class MediaCodec {
         f.setInteger("crop-top", 0);
         f.setInteger("crop-right", width - 1);
         f.setInteger("crop-bottom", height - 1);
+    }
+
+    private static final String[] COLOR_KEYS = {
+        MediaFormat.KEY_COLOR_STANDARD, MediaFormat.KEY_COLOR_RANGE,
+        MediaFormat.KEY_COLOR_TRANSFER,
+    };
+
+    /**
+     * Puts the decoded video's colour description into its output format {@code f}, as
+     * Codec2 does: per key the stream's own value ({@code event[3..5]}, null before the first
+     * frame), else the app's from configure, else on a Surface the defaults for the frame size
+     * ({@code event[6..8]}); a key stays absent while unspecified. Frames render with the
+     * resulting standard and range.
+     */
+    private void videoColor(MediaFormat f, long[] event, boolean surface) {
+        int[] color = new int[COLOR_KEYS.length];
+        for (int i = 0; i < color.length; i++) {
+            int c = event != null ? (int) event[3 + i] : 0;
+            if (c == 0) {
+                c = mInputFormat.getInteger(COLOR_KEYS[i], 0);
+            }
+            if (c == 0 && surface) {
+                c = (int) event[6 + i];
+            }
+            if (c != 0) {
+                f.setInteger(COLOR_KEYS[i], c);
+            }
+            color[i] = c;
+        }
+        mColorStandard = color[0];
+        mColorRange = color[1];
     }
 
     public static android.media.MediaCodec createByCodecName(String name) throws java.io.IOException {
@@ -605,6 +641,7 @@ public final class MediaCodec {
                     mWidth = (int) mEvent[0];
                     mHeight = (int) mEvent[1];
                     videoFormat(f, mWidth, mHeight);
+                    videoColor(f, mEvent, mSurface != null);
                 } else {
                     audioFormat(f, (int) mEvent[0], (int) mEvent[1],
                             mOutputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING)
@@ -1092,7 +1129,7 @@ public final class MediaCodec {
             return;
         }
         try {
-            if (NativeCodec.nRender(frame, w, h, handle)) {
+            if (NativeCodec.nRender(frame, w, h, handle, mColorStandard, mColorRange)) {
                 android.graphics.SurfaceTexture.onNativeFrame(handle);
             }
         } finally {

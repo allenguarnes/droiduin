@@ -22,7 +22,7 @@ use super::{
     api::{self, Api, ChannelLayout, Ptr},
     csd, fdk,
     layout::{self, frame, packet},
-    threads,
+    threads, track_meta,
 };
 
 /// An Android decoder type and the FFmpeg codec behind it.
@@ -656,6 +656,42 @@ impl Decoder {
                 channels,
             }
         }
+    }
+
+    /// The decoded video's colour description, from the bitstream (or the container, for a
+    /// demuxed stream), as MediaFormat `[color-standard, color-range, color-transfer]`, 0 where
+    /// it is unspecified. A matrix without primaries gives that matrix's standard: Android
+    /// fills such primaries in from its defaults, which keeps the matrix. JPEG pixel formats
+    /// are full range.
+    pub(crate) fn color(&self) -> [i32; 3] {
+        if !self.video || self.ctx.is_null() {
+            return [0; 3];
+        }
+        let get = |name: &CStr| {
+            let mut v = 0i64;
+            // SAFETY: an open context; the names are AVCodecContext options.
+            unsafe { (self.api.av_opt_get_int)(self.ctx, name.as_ptr(), 0, &mut v) };
+            v as i32
+        };
+        // AVColorPrimaries, AVColorSpace and AVColorRange values.
+        let matrix = get(c"colorspace");
+        let primaries = match (get(c"color_primaries"), matrix) {
+            (2, 1) => 1,
+            (2, 5) => 5,
+            (2, 6) => 6,
+            (2, 9 | 10) => 9,
+            (p, _) => p,
+        };
+        let mut range = get(c"color_range");
+        if range == 0 && self.held == Held::Frame {
+            let ids = &self.api.ids;
+            // SAFETY: a live frame.
+            let fmt: c_int = unsafe { layout::get(self.frame, frame::FORMAT) };
+            if fmt == ids.yuvj420p || fmt == ids.yuvj422p {
+                range = 2;
+            }
+        }
+        track_meta::color(primaries, matrix, range, get(c"color_trc"))
     }
 
     /// Bytes [`copy`](Self::copy) writes for the held frame.
