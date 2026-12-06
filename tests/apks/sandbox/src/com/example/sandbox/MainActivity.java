@@ -185,7 +185,7 @@ public class MainActivity extends Activity {
         // shell (the host's would wait for a password).
         Log.d(TAG, "su exec=" + suExec() + " sh=" + suShell());
         // Android's /system: the shell and tools apps start by path, the bundled fonts and
-        // their fonts.xml, read-only; and plain getprop's list.
+        // their fonts.xml, read-only; and getprop.
         Log.d(TAG, "system sh=" + run("/system/bin/sh", "-c", "echo ok") + " cat="
                 + (run("/system/bin/cat", "/system/etc/fonts.xml").startsWith("<?xml") ? "ok"
                         : "failed") + " ps=" + (run("/system/bin/ps").isEmpty() ? "empty" : "ok")
@@ -195,6 +195,12 @@ public class MainActivity extends Activity {
                 + fontsXml() + " write=" + nativeWrite("/system/new.txt", "x") + ","
                 + nativeWrite("/system/fonts/new.txt", "x"));
         Log.d(TAG, "getprop " + getpropList());
+        // getprop NAME by its system path, as native code reads the property, and getprop
+        // NAME DEFAULT for an unset one.
+        String sdk = run("/system/bin/getprop", "ro.build.version.sdk");
+        Log.d(TAG, "getprop name " + (sdk.isEmpty() ? "empty"
+                : same(sdk, nativeProp("ro.build.version.sdk"))) + " default="
+                + run("getprop", "ro.example.unset", "fallback"));
         Log.d(TAG, "cpus " + cpus());
         // What native time code reads: the zone and locale properties (the VM's), libc++'s
         // temp dir (there, not writable), Android's tzdata file with the zone's TZif data.
