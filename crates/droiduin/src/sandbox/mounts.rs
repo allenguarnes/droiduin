@@ -283,9 +283,69 @@ pub(super) fn unshare_user(extra: libc::c_int) -> io::Result<()> {
         unsafe { libc::unshare(libc::CLONE_NEWUSER | extra) },
         || "unshare".into(),
     )?;
-    fs::write("/proc/self/setgroups", "deny")?;
-    fs::write("/proc/self/uid_map", format!("{uid} {uid} 1"))?;
-    fs::write("/proc/self/gid_map", format!("{gid} {gid} 1"))
+    fs::write("/proc/self/setgroups", "deny")
+        .and_then(|()| fs::write("/proc/self/uid_map", format!("{uid} {uid} 1")))
+        .and_then(|()| fs::write("/proc/self/gid_map", format!("{gid} {gid} 1")))
+        .map_err(userns_refused)
+}
+
+/// The error of a user namespace the system refused, naming Ubuntu's AppArmor restriction
+/// (24.04 and later: the unshare succeeds, the ID maps are refused) where it applies.
+fn userns_refused(e: Error) -> Error {
+    let apparmor = fs::read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        .is_ok_and(|v| v.starts_with(b"1"));
+    let why = match apparmor {
+        true => format!(
+            "AppArmor restricts unprivileged user namespaces ({e}); the .deb package's \
+             AppArmor profile allows them for Droiduin"
+        ),
+        false => format!("user namespace: {e}"),
+    };
+    Error::new(e.kind(), why)
+}
+
+/// [`unshare_user`] for callers that carry on without the namespaces when it fails: a forked
+/// child tries it first. Where `unshare` succeeds but the ID maps are refused (Ubuntu's
+/// AppArmor restriction), trying it in this process would leave it in an unmapped user
+/// namespace, and a PID namespace it can't start threads in. Must run while the process has
+/// one thread.
+pub(super) fn try_unshare_user(extra: libc::c_int) -> io::Result<()> {
+    // SAFETY: fork(2) in a single-threaded process; the child only tries the namespaces.
+    match unsafe { libc::fork() } {
+        -1 => return Err(Error::last_os_error()),
+        0 => {
+            let code = match unshare_user(extra) {
+                Ok(()) => 0,
+                Err(e) => e.raw_os_error().unwrap_or(libc::EPERM),
+            };
+            // SAFETY: ends the child without running the parent's exit handlers.
+            unsafe { libc::_exit(code) }
+        }
+        child => match wait(child)? {
+            0 => {}
+            code => return Err(userns_refused(Error::from_raw_os_error(code))),
+        },
+    }
+    unshare_user(extra)
+}
+
+/// Waits for `child` and returns its exit code (128 + the signal's number when killed).
+pub(super) fn wait(child: libc::pid_t) -> io::Result<i32> {
+    let mut status = 0;
+    loop {
+        // SAFETY: waitpid(2) into a local.
+        if unsafe { libc::waitpid(child, &mut status, 0) } == child {
+            break;
+        }
+        let e = Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    Ok(match libc::WIFSIGNALED(status) {
+        true => 128 + libc::WTERMSIG(status),
+        false => libc::WEXITSTATUS(status),
+    })
 }
 
 /// Where hosts keep `su`, relative to the root.

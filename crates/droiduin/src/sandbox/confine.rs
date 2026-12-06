@@ -73,7 +73,7 @@ pub fn run(args: &[String]) -> Result<()> {
         true => Err(io::Error::other(
             "user namespaces turned off (DROIDUIN_NO_USERNS)",
         )),
-        false => mounts::unshare_user(
+        false => mounts::try_unshare_user(
             libc::CLONE_NEWNS | libc::CLONE_NEWNET | libc::CLONE_NEWPID | libc::CLONE_NEWIPC,
         ),
     };
@@ -101,7 +101,7 @@ pub fn run(args: &[String]) -> Result<()> {
             // SAFETY: ends the child without running the parent's exit handlers.
             unsafe { libc::_exit(127) }
         }
-        child => std::process::exit(wait(child)?),
+        child => std::process::exit(mounts::wait(child)?),
     }
 }
 
@@ -177,23 +177,4 @@ fn confine(binds: Vec<(PathBuf, bool)>) -> io::Result<()> {
 /// The path that names what `file` (an `O_PATH` descriptor) was opened on, wherever it is.
 fn fd_path(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
-}
-
-/// Waits for `child` and returns the exit status a shell would give it.
-fn wait(child: libc::pid_t) -> io::Result<i32> {
-    let mut status = 0;
-    loop {
-        // SAFETY: waitpid(2) into a local.
-        if unsafe { libc::waitpid(child, &mut status, 0) } == child {
-            break;
-        }
-        let e = io::Error::last_os_error();
-        if e.kind() != io::ErrorKind::Interrupted {
-            return Err(e);
-        }
-    }
-    Ok(match libc::WIFSIGNALED(status) {
-        true => 128 + libc::WTERMSIG(status),
-        false => libc::WEXITSTATUS(status),
-    })
 }

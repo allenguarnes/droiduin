@@ -553,7 +553,7 @@ impl Sandbox {
         }
         if self.full_access {
             let view = self.view(&setup, false, Vec::new(), Vec::new());
-            let result = mounts::unshare_user(libc::CLONE_NEWNS)
+            let result = mounts::try_unshare_user(libc::CLONE_NEWNS)
                 .and_then(|()| mounts::build(&view))
                 .and_then(|_| mounts::pivot(&view.root));
             if let Err(e) = result {
