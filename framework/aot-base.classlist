@@ -1312,6 +1312,8 @@ droiduin/runtime/NativeLoader
 droiduin/runtime/NativeLoader$1
 droiduin/runtime/NativeStats
 droiduin/runtime/SaxParserFactory
+droiduin/runtime/StandIns
+droiduin/runtime/StandIns$StandIn
 droiduin/security/CaStoreProvider
 droiduin/security/CaStoreProvider$1
 droiduin/security/CaStoreProvider$Spi
