@@ -11,8 +11,9 @@
 //! ([`HYBRID_STAMP`]: those load through the bridge, the others natively). Either way they are
 //! in `lib/arm64/` ([`ISA`]), as Android keeps an app's `arm64-v8a` libraries. Only such an app's sandbox shows the component and the guest system
 //! ([`for_app`], [`system_binds`]), only its process looks at what a library file is
-//! ([`enable`], [`is_guest`]), and the runtime is loaded into a process when it first loads an
-//! arm64 library ([`load`]), never before.
+//! ([`enable`], [`is_guest`]). Such a process loads the runtime's library before the JVM
+//! starts, which only reserves the address range of the code it will translate ([`enable`]);
+//! the runtime starts when the process first loads an arm64 library ([`load`]), never before.
 //!
 //! **The switch.** Experimental, so off by default: the Hub's Developer page turns ARM
 //! translation on (`settings::Store::arm_translation`), and the environment variable
@@ -176,9 +177,13 @@ pub(crate) fn library(data: &[u8]) -> Option<(Vec<String>, bool)> {
 /// Whether this process's app uses the bridge ([`enable`]).
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Lets this process load arm64 libraries: its app uses the bridge ([`for_app`]).
+/// Lets this process load arm64 libraries: its app uses the bridge ([`for_app`]). Call before
+/// the JVM starts: the runtime reserves where its translated code goes now (`open`).
 pub(crate) fn enable() {
     ENABLED.store(true, Ordering::Relaxed);
+    if let Err(e) = open() {
+        eprintln!("W/droiduin: arm64 bridge: {e}");
+    }
 }
 
 /// Where a bridged app's view shows the guest system of the bridge at `dir`: (host path,
@@ -409,14 +414,17 @@ pub(crate) fn wrap(addr: usize, name: &CStr, desc: &CStr, jni_args: bool) -> Opt
     Some(code.cast_mut())
 }
 
-/// Starts the runtime from the installed component.
-fn start(vm: *mut JavaVM) -> Result<Api, String> {
+/// Loads the installed component's entry library (once: later calls get the same handle) and
+/// has the runtime reserve the address range its translated code needs, [2 GiB, 4 GiB) as far
+/// as it is free: the JVM, started later, would otherwise take most of it for its heap, AOT
+/// cache and class space, and a large app (Shopee: 350 MB of code) would run out of it.
+/// Components older than 0.4.2 reserve it when the runtime starts.
+fn open() -> Result<(PathBuf, *mut c_void), String> {
     let dir = installed().ok_or("the arm64 bridge component is not installed")?;
     let entry = dir.join(ENTRY);
     let c_entry = CString::new(entry.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-    jvmti(vm)?;
-    // SAFETY: plain libc calls with valid arguments; the symbols have the types
-    // jni_bridge.h declares, and `method_shorty` is ready (`jvmti` succeeded).
+    // SAFETY: plain libc calls with valid arguments; the reserve function has the type
+    // jni_bridge.h declares.
     unsafe {
         // No core dumps of the address space the runtime reserves (see the module docs).
         let none = libc::rlimit {
@@ -432,6 +440,21 @@ fn start(vm: *mut JavaVM) -> Result<Api, String> {
                 false => CStr::from_ptr(e).to_string_lossy().into_owned(),
             });
         }
+        let reserve = libc::dlsym(lib, c"droiduin_bridge_reserve_code_window".as_ptr());
+        if !reserve.is_null() {
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(reserve)();
+        }
+        Ok((entry, lib))
+    }
+}
+
+/// Starts the runtime from the installed component.
+fn start(vm: *mut JavaVM) -> Result<Api, String> {
+    let (entry, lib) = open()?;
+    jvmti(vm)?;
+    // SAFETY: plain libc calls with valid arguments; the symbols have the types
+    // jni_bridge.h declares, and `method_shorty` is ready (`jvmti` succeeded).
+    unsafe {
         let sym = |name: &CStr| {
             let p = libc::dlsym(lib, name.as_ptr());
             match p.is_null() {

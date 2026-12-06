@@ -43,6 +43,13 @@ typedef int (*droiduin_bridge_sigaction_fn)(int sig,
 // name resolution, the allocator). Called from any thread.
 typedef void* (*droiduin_bridge_host_symbol_fn)(const char* library, const char* name);
 
+// Reserves the address range the runtime's translated code lives in (what [2 GiB, 4 GiB) has
+// free: the translation cache keeps 32-bit code addresses), before the host process can map
+// anything else there: a JVM puts its heap, AOT cache and class space below 4 GiB when it can.
+// Call before the JVM starts; droiduin_bridge_init does it otherwise, with what is left then.
+__attribute__((visibility("default")))
+void droiduin_bridge_reserve_code_window(void);
+
 // Starts the runtime and the guest linker (/system/bin/arm64/app_process64 and linker64). Once
 // per process; null, or why it failed. Every host signal action the runtime sets goes through
 // host_sigaction, and the guest may not block the signals in unblockable (bit n-1 for signal n).
