@@ -75,6 +75,10 @@
 #    CookieManager calls made meanwhile still apply in call order, each seen by the next
 #    (set then get, removeAllCookies then hasCookies, a removeAllCookies callback after it);
 #    a URL without a scheme (as apps pass them) means http, and setCookie's callback says true.
+#    The restart run (MainActivity -> Restart) ends the main process with
+#    Process.killProcess(myPid()) and starts it again: the first process's launcher, helper
+#    and Chromium processes are gone before the second one's page has finished, and that page
+#    loads (the profile is not left "in use").
 #    The drag run (MainActivity -> scroll) drags the page with the primary button: a finger,
 #    forwarded as touches, so it scrolls and flings as on a phone.
 #    The scripts run (MainActivity -> Scripts) turns JavaScript on after evaluateJavascript has
@@ -1059,6 +1063,63 @@ if grep -q -e 'no answer to a cookie request' -e 'Exception' -e 'FATAL' "$log"; 
     fail "a cookie request timed out or an exception was logged" "$log"
 fi
 echo "ok: webview cookie order (helper started 4 s late)"
+
+# A restarted main process (MainActivity -> Restart): the first main process shows a page and
+# ends itself with Process.killProcess(myPid()), and :phoenix starts it again, as apps restart
+# after an update or a first-run setup. Everything of the first process's WebView (its
+# launcher, the helper and the helper's Chromium processes, noted by pid and start time
+# below the test's own wl-inject) is gone by the time the second process's page has
+# finished, and that page loads: the profile is not "in use by another process".
+log=$root/restart.log
+files=$prefix/data/data/com.example.webview/files
+rm -f "$files/go" "$files/restarted"
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: restart second finished$" 120000
+wait-exit 60000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    -J-Dwebtest.mode=restart "$apk" &
+inject=$!
+pids="$pids $inject"
+# await <regex>: until the run's log has a matching line (60 s, or the run ended).
+await() {
+    i=0
+    until grep -q "$1" "$log"; do
+        i=$((i + 1))
+        [ $i -lt 600 ] && kill -0 $inject 2> /dev/null || fail "restart: no line matches $1" "$log"
+        sleep 0.1
+    done
+}
+# started <pid>: the process's start time (field 22 of its stat), empty once it is gone.
+started() {
+    sed 's/.*) //' "/proc/$1/stat" 2> /dev/null | cut -d' ' -f20
+}
+await '^D/WebTest: restart first finished$'
+helper=$(descendants $inject | while read -r p parent; do
+    if tr '\0' ' ' < "/proc/$p/cmdline" 2> /dev/null | grep -q 'droiduin-webview --fd '; then
+        echo "$p"
+    fi
+done)
+[ "$(echo "$helper" | wc -w)" = 1 ] || fail "restart: want one helper, found '$helper'" "$log"
+first=
+for p in $(ps -o ppid= -p "$helper") $helper $(descendants "$helper" | cut -d' ' -f1); do
+    t=$(started "$p")
+    [ -z "$t" ] || first="$first $p:$t"
+done
+: > "$files/go"
+await '^D/WebTest: restart second finished$'
+for pt in $first; do
+    [ "$(started "${pt%:*}")" != "${pt#*:}" ] ||
+        fail "restart: process ${pt%:*} of the first process's WebView outlived it" "$log"
+done
+: > "$files/go"
+wait $inject || fail "wl-inject failed (restart)" "$log"
+if grep -q -e 'in use by' -e 'Chromium stopped' -e 'FATAL' "$log"; then
+    fail "restart: the second process's WebView did not start cleanly" "$log"
+fi
+echo "ok: webview after a main process restart ($(echo $first | wc -w) processes of the first one's WebView gone)"
 
 # JavaScript turned on and off on a live WebView (MainActivity -> Scripts): evaluateJavascript
 # first, while JavaScript is still off, then on and a load: the page's inline script runs;

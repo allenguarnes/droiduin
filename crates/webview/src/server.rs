@@ -27,7 +27,7 @@ use webview::{
 use crate::{
     browser::View,
     cef::{self, Ref, TID_UI, call},
-    cookies,
+    cookies, profile,
 };
 
 /// How long a page's navigation waits for the app's `shouldOverrideUrlLoading`.
@@ -71,11 +71,11 @@ pub fn connect(socket: UnixStream) -> std::io::Result<(&'static Helper, Receiver
     Ok((helper, Receiver::new(socket)))
 }
 
-/// Starts reading requests (CEF is initialized).
-pub fn listen(rx: Receiver) -> std::io::Result<()> {
+/// Starts reading requests (CEF is initialized); `owner` is let go once the app is gone.
+pub fn listen(rx: Receiver, owner: profile::Owner) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("webview-reader".into())
-        .spawn(move || read_loop(rx))?;
+        .spawn(move || read_loop(rx, owner))?;
     Ok(())
 }
 
@@ -166,7 +166,7 @@ impl Helper {
     }
 }
 
-fn read_loop(mut rx: Receiver) {
+fn read_loop(mut rx: Receiver, owner: profile::Owner) {
     loop {
         let request = match rx.recv(Request::decode) {
             Ok(Some(r)) => r,
@@ -209,6 +209,8 @@ fn read_loop(mut rx: Receiver) {
             }
         }
     }
+    // The app's next process may have the profile once this one has quit.
+    drop(owner);
     // Quit even if the browsers never finish closing.
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(5));
