@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An app targeting API 25 (tests/apks/legacy/build.sh): Android's background service limits
+     exempt it unless the user restricted its background activity. No launcher activity: only
+     background starts (droiduin run with background and process options) run it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.legacy">
+    <application android:name=".LegacyApp" android:label="Legacy">
+        <!-- Names the main process, so :svc and :prov are secondary ones. -->
+        <activity android:name=".MainActivity" />
+        <service android:name=".StickyService" android:process=":svc" />
+        <provider android:name=".BrokenProvider" android:authorities="com.example.legacy.broken"
+            android:exported="false" android:process=":prov" />
+    </application>
+</manifest>

@@ -15,6 +15,12 @@
 # 3. on (not restricted): after the close, :channel lives on (Android's rule: a process with
 #    a started service stays; only the background settle time, 60 s, stops it), and the app
 #    shows as running; `droiduin stop` ends the whole tree.
+# 4. legacy: an app targeting API 25 (tests/apks/legacy), started in the background with no
+#    window (`run --background --process :svc`), starts a sticky service. Restricted, the
+#    background limits apply whatever its target (AOSP appRestrictedInBackgroundLOSP): after
+#    the background settle time (lowered to 2 s) the service is stopped and the process exits
+#    idle, and ActivityManager.isBackgroundRestricted() says so. Not restricted, the service
+#    keeps its process past the settle time, as Android's background check exempts the app.
 set -eu
 cd "$(dirname "$0")/../.."
 ulimit -c 0
@@ -24,6 +30,7 @@ unset WAYLAND_DISPLAY DISPLAY AT_SPI_BUS_ADDRESS XDG_ACTIVATION_TOKEN
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/procs/build.sh > /dev/null
+sh tests/apks/legacy/build.sh > /dev/null
 sh tests/build.sh -p droiduin -p system -p wl-inject
 
 t=$PWD/target/framework-tests/restricted
@@ -276,7 +283,44 @@ want "^app exit 143$" "a stopped run"
 ! grep -q "background activity restricted" "$t/on.log" || err "an unrestricted app was ended"
 all_gone
 
-if grep -q 'NotImplemented\|FATAL EXCEPTION\|panicked' "$t"/close.log "$t"/kill.log "$t"/on.log; then
+# 4. A legacy app's started service in the background, restricted and not.
+legacy=com.example.legacy
+DROIDUIN_ROOT="$root" XDG_DATA_HOME="$t/xdg" "$d" install --framework target/framework \
+    tests/apks/legacy/build/legacy.apk > /dev/null 2>&1
+printf '[global]\nactivity_manager_constants = "background_settle_time=2000,max_empty_time_millis=3000"\n' \
+    > "$root/data/system/settings.toml"
+# background LIMIT: a background start of :svc for at most LIMIT s; its log in $t/$name.log,
+# its exit status in $status.
+background() {
+    status=0
+    DROIDUIN_ROOT="$root" XDG_DATA_HOME="$t/xdg" timeout "$1" "$d" run --background \
+        --process "$legacy:svc" --framework target/framework -J-Ddroiduin.headless=1 \
+        "$legacy" > "$t/$name.log" 2>&1 || status=$?
+}
+phase=legacy-restricted
+name=legacy-restricted
+cp "$t/permissions.base" "$perms"
+printf '[app."%s"]\nbackground = "restricted"\n' "$legacy" >> "$perms"
+background 60
+[ "$status" = 0 ] || err "exit status $status, want 0"
+want "D/Legacy: app onCreate process=$legacy:svc restricted=true" "isBackgroundRestricted()"
+want "D/Legacy: sticky started" "the service started"
+want "W/Services: Stopping service due to app idle: $legacy/.StickyService" \
+    "the background limits stopped the service"
+want "D/Legacy: sticky destroyed" "the service was destroyed"
+want "process $legacy:svc (pid [0-9]*) exited with 0" ":svc exited idle"
+phase=legacy-on
+name=legacy-on
+cp "$t/permissions.base" "$perms"
+background 10
+[ "$status" = 124 ] || err "exit status $status, want 124: :svc did not outlive the settle time"
+want "D/Legacy: app onCreate process=$legacy:svc restricted=false" "isBackgroundRestricted()"
+want "D/Legacy: sticky started" "the service started"
+! grep -q "Stopping service" "$t/$name.log" || err "an unrestricted legacy app's service was stopped"
+rm "$root/data/system/settings.toml"
+
+if grep -q 'NotImplemented\|FATAL EXCEPTION\|panicked' "$t"/close.log "$t"/kill.log "$t"/on.log \
+        "$t"/legacy-*.log; then
     echo "FAIL: framework gaps, uncaught exceptions or panics:" >&2
     grep -B2 -A6 'NotImplemented\|FATAL EXCEPTION\|panicked' "$t"/*.log >&2
     fail=1

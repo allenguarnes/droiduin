@@ -168,8 +168,9 @@ public class ActivityManager {
     public boolean isActivityStartAllowedOnDisplay(android.content.Context p0, int p1, android.content.Intent p2) {
         throw new droiduin.NotImplemented("android.app.ActivityManager#isActivityStartAllowedOnDisplay(android.content.Context,int,android.content.Intent)");
     }
+    /** The user's "Background activity" switch for this app, off: restricted. */
     public boolean isBackgroundRestricted() {
-        return false;
+        return droiduin.app.Processes.backgroundRestricted();
     }
     @Deprecated public boolean isInLockTaskMode() {
         return false;
