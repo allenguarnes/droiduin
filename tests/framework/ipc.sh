@@ -48,7 +48,8 @@
 # only while ipc-c has enabled it at runtime (resolved through the PackageManager, created
 # in the running ipc-c on demand; Meta's apps enable theirs so); reaches a non-exported
 # provider only for the URI ipc-c granted; has ipc-c send A's PendingIntent (to a receiver
-# only A can reach; the creator ipc-c sees is A); gets an activity result from ipc-c (a
+# only A can reach; the creator ipc-c sees is A); can't start ipc-c's unexported activity
+# (implicitly not found, by name denied); gets an activity result from ipc-c (a
 # no-UI activity, whose getCallingPackage is A), and the result of ipc-c's activity PendingIntent A sends with
 # startIntentSenderForResult (getCallingPackage is A, the sender, not ipc-c, its creator:
 # microG's FIDO takes the calling app from it); sends a Message to ipc-c's Messenger (AOSP's IMessenger descriptor;
@@ -267,6 +268,7 @@ D/IpcA: revoked refused
 D/IpcA: ungranted refused
 D/IpcA: private receiver got pending intent
 D/IpcA: pending creator com.example.ipc.a mine true sent 1 delivered true
+D/IpcA: hidden activity not found, denied
 D/IpcA: result 7 42 x! from com.example.ipc.a
 D/IpcA: pending result 8 42 y! from com.example.ipc.a
 D/IpcA: messenger android.os.IMessenger answer 2 7 echo:hi sender mine true

@@ -2,7 +2,7 @@
 # End-to-end runtime and system-service test: builds the system test APK, runs it with
 # `droiduin run` in a fresh prefix, and checks its log: process name, HandlerThread, override
 # configurations, stored window transitions, JobScheduler bookkeeping (schedule, namespaces,
-# pending, cancel), the Wi-Fi service's fixed answers, the always-off Bluetooth adapter (enable
+# pending, cancel), the Wi-Fi service's fixed answers (no optional features, permission checks), the always-off Bluetooth adapter (enable
 # request declined, nearby-devices permissions granted), dynamic shortcuts (ShortcutManager), the user
 # (UserHandle, UserManager, calling/creator handles), the inert audio and widget services, the
 # communication audio for VoIP calls (mode, speakerphone, SCO off, the speaker as the
@@ -22,7 +22,7 @@
 # VolumeGroupCallback (system API, by reflection), StatsEvent and StatsLog.write (system API, by
 # reflection, as Cronet logs its metrics), accessibility services without an AT
 # (AccessibilityServiceInfo through a Parcel), keyboard shortcut data (KeyboardShortcutGroup/Info) and Window.Callback
-# defaults on a Dialog, FileObserver (inotify events in the data dir, a shared watch, one
+# defaults on a Dialog, empty and null paths (StatFs, FileObserver), FileObserver (inotify events in the data dir, a shared watch, one
 # watcher thread), the sensor service without sensors (and its rotation math), the battery
 # service (host sysfs, values only range-checked), app ops (install-time grant; installing
 # packages follows the hub switch, and signature permissions are never held), RemoteCallbackList,
@@ -42,7 +42,7 @@
 # (intent:, android-app: and legacy forms) and the small Intent helpers,
 # the window root views and password dots, component settings in bulk, a class loaded by its
 # JNI-style name, a screen capture callback (never called), the Android Keystore (RSA/OAEP and AES-GCM keys
-# read back, user authentication refused, deletion), AndroidCAStore (the host's CA bundle,
+# read back, user authentication refused, deletion; wrapped keys imported), AndroidCAStore (the host's CA bundle,
 # read-only, Android's system:<hash>.<n> aliases), the platform TLS provider (AndroidOpenSSL,
 # found by its class name, over SunJSSE; the default context's), the WebView feature (absent without the
 # component),
@@ -157,6 +157,7 @@ D/System: transitions feature=true return=Fade reenter=Slide auto=3 sequential
 D/System: transitionXml count=5 ordering=1 duration=250 fade=2 delay=10 clip=true target=true edge=3 reparent=false arc=45.0 scene=true,true,true same=true
 D/System: jobs schedule=true pending=(job:7/com.example.system/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
 D/System: wifi scans=0 scan=false ssid=<unknown ssid> mac=02:00:00:00:00:00 5ghz=false locks=true,false,under,false dhcpIp=true
+D/System: wifi features wpa3=false tdls=false staAp=false passpoint=false pno=false multiInternet=0 maxSuggestions=1024 addNull=-1 tdlsSessions=0 suggest=Security hotspot=Security autojoin=Security result=2,-1
 D/System: bluetooth same=true feature=true le=false enabled=false state=10 enable=false discovery=false,false bonded=0 address=02:00:00:00:00:00 scanner=null valid=true,false device=00:11:22:AA:BB:CC,null,10 socket=IOException parcel=true gatt=0
 D/System: accounts all=0 byType=0 authenticators=1 same=true updates=0
 D/System: trust chain=1,true same=true user=false auth=UNKNOWN rejected
@@ -192,6 +193,7 @@ D/System: input devices=[-1, 0] seat keyboard=true mouse=true virtual=false x=0.
 D/System: fling x=true,true rotary=2147483647,-2147483648
 D/System: input manager same=true ids=[-1, 0] seat=true none=null
 D/System: fileObserver dir=C:a.txt,W:a.txt,D:a.txt deleteOnly=D:a.txt after=C:b.txt,W:b.txt,D:b.txt self=M:null stopped= threads=1
+D/System: emptyPaths statFs=IllegalArgument:Invalid path: ,ENOENT statFs=NullPointer statFs=IllegalArgument:Invalid path: /no/such/dir,ENOENT observer=ok observerNull=NullPointer
 D/System: sensors same=true all=0 accel=null,null register=false flush=false dynamic=false,0 trigger=IllegalArgument rotation=true [1.0, -0.0, 0.0, 0.0, 1.0, -0.0, 0.0, 0.0, 1.0] azimuth=-0.0 remapped=[1.0, -0.0, -0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0]
 D/System: battery same=true capacity=true status=true charging=true unsupported=-2147483648,null remaining=-1
 D/System: appOps same=true usage=0 camera=0 contacts=1 alert=0 pip=0 other=1 started=0 active=true,false watch=+- op=android:camera,null unknown=IllegalArgument hidden=156,0,26,CAMERA,700,ignore
@@ -233,6 +235,7 @@ D/System: keystore init=IllegalArgument subject=CN=fake serial=1 rsa=pin aes=AES
 D/System: caStore some=true named=true back=true set=Unsupported
 D/System: platformTls com.android.org.conscrypt.OpenSSLProvider engine=true socket=true default=AndroidOpenSSL
 D/System: keystore legacy type=EC subject=CN=legacy serial=7 verify=true
+D/System: keystore wrapped aes=AES,w ec=EC,true,CN=Android Keystore Key tampered=Failed to import wrapped key. Keystore error code: -30 missing=Failed to import wrapped key. Keystore error code: 7 bad=false
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
 D/System: androidPaths external=true storage=sdcard primary=true data=true
 D/System: osServices accounts service=true userData=SecurityException added=false removed=SecurityException visibility=SecurityException token=AuthenticatorException:account ada of type com.example.system not found callback=true features=null,null choose=android/.accounts.ChooseTypeAndAccountActivity

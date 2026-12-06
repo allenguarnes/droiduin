@@ -520,7 +520,7 @@ impl Broker {
                 // The sender's process (its connection) runs its own receivers itself.
                 let reachable = match x.package == caller.package {
                     true => x.conn != caller.conn,
-                    false => x.exported || caller.uid == SYSTEM_UID,
+                    false => x.exported || x.uid == caller.uid || caller.uid == SYSTEM_UID,
                 };
                 if !reachable
                     || intent.package.as_ref().is_some_and(|p| *p != x.package)
@@ -554,7 +554,7 @@ impl Broker {
             let own = p.name == caller.package;
             let proc = super::proc_key(p, c);
             if own && proc == sender
-                || !own && !c.exported() && caller.uid != SYSTEM_UID
+                || !p.reachable_by(caller.uid, c)
                 || !packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name))
                 || !packages.holds(p.uid, receiver_permission, None)
             {

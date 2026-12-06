@@ -174,6 +174,7 @@ public class MainActivity extends Activity {
         keyboardShortcuts();
         inputMethod();
         fileObserver();
+        emptyPaths();
         sensors();
         battery();
         appOps();
@@ -1414,6 +1415,57 @@ public class MainActivity extends Activity {
                 + " 5ghz=" + wifi.is5GHzBandSupported() + " locks=" + wifiLocks(wifi)
                 + " dhcpIp=" + (wifi.getDhcpInfo().ipAddress
                         == wifi.getConnectionInfo().getIpAddress()));
+        wifiFeatures(wifi);
+    }
+
+    /**
+     * The Wi-Fi service's other answers for a station without optional features: chip features
+     * off, TDLS sessions none, network suggestions and hotspots need CHANGE_WIFI_STATE (this app
+     * holds only ACCESS_WIFI_STATE), settings-only calls refused, a state listener kept.
+     */
+    private void wifiFeatures(WifiManager wifi) {
+        StringBuilder sb = new StringBuilder("wifi features");
+        sb.append(" wpa3=").append(wifi.isWpa3SaeSupported())
+                .append(" tdls=").append(wifi.isTdlsSupported())
+                .append(" staAp=").append(wifi.isStaApConcurrencySupported())
+                .append(" passpoint=").append(wifi.isWifiPasspointEnabled())
+                .append(" pno=").append(wifi.isPreferredNetworkOffloadSupported())
+                .append(" multiInternet=").append(wifi.getStaConcurrencyForMultiInternetMode())
+                .append(" maxSuggestions=").append(wifi.getMaxNumberOfNetworkSuggestionsPerApp())
+                .append(" addNull=").append(wifi.addNetwork(null));
+        final int[] sessions = {-2};
+        wifi.getNumberOfEnabledTdlsSessions(Runnable::run, n -> sessions[0] = n);
+        sb.append(" tdlsSessions=").append(sessions[0]);
+        try {
+            wifi.addNetworkSuggestions(new java.util.ArrayList<>());
+            sb.append(" suggest=ok");
+        } catch (SecurityException e) {
+            sb.append(" suggest=Security");
+        }
+        try {
+            wifi.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback(), null);
+            sb.append(" hotspot=ok");
+        } catch (SecurityException e) {
+            sb.append(" hotspot=Security");
+        }
+        try {
+            wifi.allowAutojoinGlobal(false);
+            sb.append(" autojoin=ok");
+        } catch (SecurityException e) {
+            sb.append(" autojoin=Security");
+        }
+        WifiManager.WifiStateChangedListener listener = () -> { };
+        wifi.addWifiStateChangedListener(Runnable::run, listener);
+        wifi.removeWifiStateChangedListener(listener);
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        new WifiManager.AddNetworkResult(
+                WifiManager.AddNetworkResult.STATUS_NO_PERMISSION, -1).writeToParcel(parcel, 0);
+        parcel.setDataPosition(0);
+        WifiManager.AddNetworkResult back =
+                WifiManager.AddNetworkResult.CREATOR.createFromParcel(parcel);
+        parcel.recycle();
+        sb.append(" result=").append(back.statusCode).append(',').append(back.networkId);
+        Log.d(TAG, sb.toString());
     }
 
     /**
@@ -2210,6 +2262,46 @@ public class MainActivity extends Activity {
         dialog.onProvideKeyboardShortcuts(data, null, 0);
         dialog.onPointerCaptureChanged(true);
         sb.append(" dialogDefaults=").append(data.size());
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * Empty and null paths as libcore and the framework treat them: StatFs fails on the empty
+     * path (statvfs ENOENT) and a missing one, a null path is a NullPointerException; a
+     * FileObserver of the empty path watches the working directory ({@code /}).
+     */
+    private void emptyPaths() {
+        StringBuilder sb = new StringBuilder("emptyPaths");
+        for (String path : new String[] {"", null, "/no/such/dir"}) {
+            try {
+                new android.os.StatFs(path);
+                sb.append(" statFs=ok");
+            } catch (IllegalArgumentException e) {
+                sb.append(" statFs=IllegalArgument:").append(e.getMessage()).append(',')
+                        .append(android.system.OsConstants.errnoName(
+                                ((android.system.ErrnoException) e.getCause()).errno));
+            } catch (NullPointerException e) {
+                sb.append(" statFs=NullPointer");
+            }
+        }
+        android.os.FileObserver root = new android.os.FileObserver("") {
+            @Override
+            public void onEvent(int event, String path) {
+            }
+        };
+        root.startWatching();
+        root.stopWatching();
+        sb.append(" observer=ok");
+        try {
+            new android.os.FileObserver((String) null) {
+                @Override
+                public void onEvent(int event, String path) {
+                }
+            };
+            sb.append(" observerNull=ok");
+        } catch (NullPointerException e) {
+            sb.append(" observerNull=NullPointer");
+        }
         Log.d(TAG, sb.toString());
     }
 
