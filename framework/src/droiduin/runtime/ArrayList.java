@@ -27,7 +27,7 @@ import java.util.function.Consumer;
  * Everything else is the JDK's. Serialized, an instance is a plain
  * {@code java.util.ArrayList}.
  */
-public class ArrayList<E> extends java.util.ArrayList<E> {
+public class ArrayList<E> extends java.util.ArrayList<E> implements StandIns.StandIn {
     private static final long serialVersionUID = 1L;
 
     public ArrayList() {

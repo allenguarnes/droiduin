@@ -24,7 +24,7 @@ import java.nio.file.Path;
  * <p>{@code new File("", child)} is also libcore's: the child alone (the JDK resolves it
  * against {@code /}, so {@code new File("", "")} is the root).
  */
-public class File extends java.io.File {
+public class File extends java.io.File implements StandIns.StandIn {
     public File(String pathname) {
         super(pathname);
     }

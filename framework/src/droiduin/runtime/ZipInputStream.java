@@ -14,7 +14,8 @@ import java.util.zip.ZipEntry;
  * callback apps targeting Android 14 or later get, a name that starts with "/" or has a ".."
  * element throws {@code ZipException}.
  */
-public class ZipInputStream extends java.util.zip.ZipInputStream {
+public class ZipInputStream extends java.util.zip.ZipInputStream
+        implements StandIns.StandIn {
     public ZipInputStream(InputStream in) {
         super(in);
     }
@@ -30,5 +31,11 @@ public class ZipInputStream extends java.util.zip.ZipInputStream {
             ZipPathValidator.getInstance().onZipEntryAccess(entry.getName());
         }
         return entry;
+    }
+
+    /** {@code Object}'s, under the name an app knows the class by. */
+    @Override
+    public String toString() {
+        return "java.util.zip.ZipInputStream@" + Integer.toHexString(hashCode());
     }
 }

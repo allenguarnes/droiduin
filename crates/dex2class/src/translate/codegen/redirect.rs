@@ -65,6 +65,13 @@
 //!   is `c` alone, as libcore's. Subclasses and files the JDK or framework creates keep the
 //!   JDK's class, as for `ArrayList`.
 //!
+//! An app must not see those subclasses: on Android the object's class is the JDK-named one,
+//! and apps compare and cast with it (Facebook casts a list the JDK made with the class of a
+//! list of its own). Its class literals, `instance-of`, `check-cast` and reflection name the
+//! JDK's class already, so the only way to a subclass's `Class` is `getClass()` on an
+//! instance: **`Object.getClass`** calls `StandIns` ([`get_class`]), which gives the class a
+//! stand-in extends.
+//!
 //! The `Runtime`, connection, `Class`, `ClassLoader` and `Path` methods get the receiver as
 //! first argument. A bypass call matches on its parameter types; its result may be unused,
 //! which R8 marks by making the library method `void`, and the stand-in's result is then
@@ -126,7 +133,8 @@ pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Opt
 }
 
 /// The class a `new-instance` of the class named `internal_name`, and the constructor call
-/// that initializes it, name instead (see the module docs).
+/// that initializes it, name instead (see the module docs). Each is a subclass of the class
+/// it replaces and implements `StandIns.StandIn`, by which [`get_class`]'s stand-in knows it.
 pub(super) fn new_class(internal_name: &str) -> Option<&'static str> {
     match internal_name {
         "java/text/SimpleDateFormat" => Some("droiduin/runtime/SimpleDateFormat"),
@@ -136,6 +144,19 @@ pub(super) fn new_class(internal_name: &str) -> Option<&'static str> {
         "java/io/File" => Some(FILE),
         _ => None,
     }
+}
+
+/// The redirect for an invoke of `Object.getClass()`, whatever class the call names: the
+/// stand-in gives the JDK's class for an instance of a [`new_class`] subclass. The caller
+/// leaves out the calls that cannot show one.
+pub(super) fn get_class(kind: InvokeKind, name: &str, desc: &str) -> Option<Redirect> {
+    (matches!(kind, InvokeKind::Virtual | InvokeKind::Interface)
+        && name == "getClass"
+        && desc == "()Ljava/lang/Class;")
+        .then_some(Redirect {
+            owner: STAND_INS,
+            desc: "(Ljava/lang/Object;)Ljava/lang/Class;",
+        })
 }
 
 /// The redirect for an invoke of an inherited method `name` with descriptor `desc`, and the
@@ -198,6 +219,8 @@ const BYPASS: &str = "droiduin/runtime/HiddenApiBypass";
 const DIRECT_BUFFERS: &str = "droiduin/runtime/DirectBuffers";
 /// `java.io.File` with Android's empty path.
 const FILE: &str = "droiduin/runtime/File";
+/// The class that reports a [`new_class`] subclass's instances as the JDK class's.
+const STAND_INS: &str = "droiduin/runtime/StandIns";
 
 /// `System.loadLibrary`/`load` (static) or `Runtime.loadLibrary`/`load` (`runtime`).
 fn native_load(owner: &str, name: &str, desc: &str, runtime: bool) -> Option<Redirect> {
@@ -546,6 +569,20 @@ mod tests {
             call(InvokeKind::Virtual, "com/example/Buf", "isDirect", "()Z"),
             None
         );
+    }
+
+    #[test]
+    fn get_class_goes_through_the_stand_in_for_any_owner() {
+        let d = "()Ljava/lang/Class;";
+        let stand_in = to(STAND_INS, "(Ljava/lang/Object;)Ljava/lang/Class;");
+        let v = InvokeKind::Virtual;
+        assert_eq!(get_class(v, "getClass", d), stand_in);
+        assert_eq!(get_class(InvokeKind::Interface, "getClass", d), stand_in);
+        // `super.getClass()` is on `this`, an app class; a static `getClass` is the app's own.
+        assert_eq!(get_class(InvokeKind::Super, "getClass", d), None);
+        assert_eq!(get_class(InvokeKind::Static, "getClass", d), None);
+        assert_eq!(get_class(v, "getClass", "(I)Ljava/lang/Class;"), None);
+        assert_eq!(get_class(v, "getSuperclass", d), None);
     }
 
     #[test]
