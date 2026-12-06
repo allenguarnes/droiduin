@@ -1,5 +1,5 @@
-//! `Os` calls on the process: memory maps (mmap, munmap, msync, mlock, munlock), prctl, kill
-//! and umask.
+//! `Os` calls on the process: memory maps (mmap, munmap, msync, mlock, munlock), prctl, kill,
+//! umask and sysconf.
 
 use std::ffi::c_void;
 
@@ -22,6 +22,7 @@ pub(super) fn methods() -> Vec<NativeMethod> {
         method("nPrctl", "(IJJJJ)I", prctl as *mut c_void),
         method("nKill", "(II)V", kill as *mut c_void),
         method("nUmask", "(I)I", umask as *mut c_void),
+        method("nSysconf", "(I)J", sysconf as *mut c_void),
     ]
 }
 
@@ -121,4 +122,13 @@ extern "system" fn kill<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, pid: jint, signa
 extern "system" fn umask<'l>(_: JNIEnv<'l>, _: JClass<'l>, mask: jint) -> jint {
     // SAFETY: umask(2) takes no pointers and cannot fail.
     unsafe { libc::umask(mask as libc::mode_t) as jint }
+}
+
+/// sysconf(3) of a glibc `_SC_*` name: what the app's native code gets through the bionic
+/// shim's sysconf, so Java and native code agree (the CPU counts from
+/// `/sys/devices/system/cpu`, which the JDK's `availableProcessors` narrows to the affinity
+/// mask and cgroup limit).
+extern "system" fn sysconf<'l>(_: JNIEnv<'l>, _: JClass<'l>, name: jint) -> jlong {
+    // SAFETY: sysconf(3) takes no pointers; an unknown name gives -1 (EINVAL).
+    unsafe { libc::sysconf(name) as jlong }
 }
