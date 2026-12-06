@@ -1576,6 +1576,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private LoaderManagerImpl mLoaderManager;
     private boolean mLoadersStarted;
     private boolean mResumed;
+    /** This Activity in {@code ActivityThread.mActivities}, from attach to destroy. */
+    private ActivityThread.ActivityClientRecord mRecord;
     /** AOSP mVisibleFromClient: the window shows ({@link #setVisible}, windowNoDisplay). */
     private boolean mVisibleFromClient = true;
     private boolean mFinished;
@@ -1673,6 +1675,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mWindow = new droiduin.view.PhoneWindow(this);
         mWindow.setCallback(this);
         mWindow.setWindowManager(null, null, null);
+        mRecord = ActivityThread.currentActivityThread().attached(this);
     }
 
     /**
@@ -1728,6 +1731,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mFragments.dispatchState(FragmentManagerImpl.STARTED);
         mStarted = true;
         dispatch(POST_STARTED, null);
+        mRecord.stopped = false;
     }
 
     /** AOSP performRestart: onRestart, then onStart through performStart. */
@@ -1758,6 +1762,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         onPostResume();
         checkCalled("onPostResume()");
         dispatch(POST_RESUMED, null);
+        mRecord.paused = false;
         if (mViewRoot == null && mVisibleFromClient) {
             makeVisible();
         }
@@ -1797,6 +1802,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         checkCalled("onPause()");
         mResumed = false;
         dispatch(POST_PAUSED, null);
+        mRecord.paused = true;
     }
 
     final void performStop() {
@@ -1818,6 +1824,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         checkCalled("onStop()");
         mStarted = false;
         dispatch(POST_STOPPED, null);
+        mRecord.stopped = true;
     }
 
     final void performDestroy() {
@@ -1831,6 +1838,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         onDestroy();
         checkCalled("onDestroy()");
         dispatch(POST_DESTROYED, null);
+        ActivityThread.currentActivityThread().mActivities.remove(mRecord.token);
         if (mViewRoot != null) {
             mViewRoot.die();
             mViewRoot = null;
