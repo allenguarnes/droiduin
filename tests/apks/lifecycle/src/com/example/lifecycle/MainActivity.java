@@ -178,7 +178,33 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
-        Log.d(TAG, "onPause isFinishing=" + isFinishing());
+        Log.d(TAG, "onPause isFinishing=" + isFinishing() + " front=" + frontActivity());
+    }
+
+    /**
+     * The Activity in front as libraries find it on Android: the first record of
+     * ActivityThread.mActivities that is not paused (this one, until onPause has returned).
+     */
+    private static String frontActivity() {
+        try {
+            Class<?> c = Class.forName("android.app.ActivityThread");
+            Object thread = c.getMethod("currentActivityThread").invoke(null);
+            java.lang.reflect.Field f = c.getDeclaredField("mActivities");
+            f.setAccessible(true);
+            java.util.Map<?, ?> records = (java.util.Map<?, ?>) f.get(thread);
+            for (Object r : records.values()) {
+                java.lang.reflect.Field paused = r.getClass().getDeclaredField("paused");
+                paused.setAccessible(true);
+                if (!paused.getBoolean(r)) {
+                    java.lang.reflect.Field activity = r.getClass().getDeclaredField("activity");
+                    activity.setAccessible(true);
+                    return activity.get(r).getClass().getSimpleName() + "/" + records.size();
+                }
+            }
+            return "none/" + records.size();
+        } catch (ReflectiveOperationException e) {
+            return e.toString();
+        }
     }
 
     @Override
