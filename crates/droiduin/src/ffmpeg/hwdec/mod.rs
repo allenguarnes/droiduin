@@ -11,6 +11,7 @@
 //!   whose hardware context fails here continues in software ([`Open`] is only where to
 //!   start).
 //! - `frames.rs`: a decoded hardware frame as dmabufs for the compositor, or downloaded.
+//! - `vaapi.rs`: the wait a driver needs after each picture so that it loses none.
 //!
 //! `DROIDUIN_VIDEO_DECODE=software` turns hardware decoding off ([`forced_software`]): no
 //! hardware decoder is listed or opened.
@@ -28,6 +29,7 @@
 
 pub(crate) mod frames;
 pub(super) mod probe;
+pub(crate) mod vaapi;
 
 use std::{
     ffi::{CStr, c_int},

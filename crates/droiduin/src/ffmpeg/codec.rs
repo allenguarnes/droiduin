@@ -229,6 +229,8 @@ struct Hardware {
     direct: bool,
     /// How frames reached a Surface last, for the log: 1 as dmabufs, 2 converted.
     path: u8,
+    /// Waits for each picture of `ctx`, where its driver loses pictures otherwise.
+    wait: Option<hwdec::vaapi::Waiter>,
 }
 
 impl Hardware {
@@ -236,6 +238,7 @@ impl Hardware {
         Self {
             direct,
             path: 0,
+            wait: None,
             family: Some(family),
             name,
             format: None,
@@ -565,6 +568,10 @@ impl Decoder {
             hw.format = Some(open.format);
             hw.proven = false;
             hw.degraded = false;
+            hw.wait = match family {
+                Family::Vaapi => hwdec::vaapi::Waiter::new(open.device, api.major),
+                _ => None,
+            };
         }
         Ok(())
     }
@@ -942,6 +949,9 @@ impl Decoder {
                 let hardware = ret >= 0
                     && unsafe { layout::get::<c_int>(self.frame, frame::FORMAT) } == format;
                 if hardware {
+                    if let Some(wait) = &hw.wait {
+                        wait.wait(self.frame);
+                    }
                     if !hw.proven {
                         hw.proven = true;
                         hw.unproven = Vec::new();

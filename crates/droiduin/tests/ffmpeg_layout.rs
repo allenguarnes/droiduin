@@ -9,7 +9,9 @@ mod layout;
 
 use std::{path::Path, process::Command};
 
-use layout::{avio, buffer, ctx, drm, format, frame, hwframes, packet, par, parser, stream};
+use layout::{
+    avio, buffer, ctx, drm, format, frame, hwdevice, hwframes, packet, par, parser, stream,
+};
 
 const FIELDS: &[(&str, &str, usize)] = &[
     ("AVFrame", "data", frame::DATA),
@@ -112,6 +114,7 @@ const PER_MAJOR: &[(&str, &str, OffsetOf)] = &[
     ("AVHWFramesContext", "sw_format", hwframes::sw_format),
     ("AVHWFramesContext", "width", hwframes::width),
     ("AVHWFramesContext", "height", hwframes::height),
+    ("AVHWDeviceContext", "hwctx", hwdevice::hwctx),
     ("AVFormatContext", "duration", format::duration),
     ("AVFormatContext", "metadata", format::metadata),
 ];

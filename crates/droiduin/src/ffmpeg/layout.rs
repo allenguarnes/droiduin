@@ -154,6 +154,15 @@ pub(crate) mod hwframes {
     }
 }
 
+/// `AVHWDeviceContext` (libavutil), the `data` of a device `AVBufferRef`. FFmpeg 6.1 has an
+/// `internal` pointer before these fields.
+pub(crate) mod hwdevice {
+    /// `void *hwctx`: the API's own device struct (`AVVAAPIDeviceContext`, ...).
+    pub(crate) const fn hwctx(major: u32) -> usize {
+        super::by_release(major, 24, 16)
+    }
+}
+
 /// `AVDRMFrameDescriptor` (libavutil `hwcontext_drm.h`), the `data[0]` of a `drm_prime` frame:
 /// up to four dmabuf objects, and up to four layers of up to four planes that point into them.
 pub(crate) mod drm {
