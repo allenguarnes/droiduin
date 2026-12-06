@@ -1415,6 +1415,57 @@ public class MainActivity extends Activity {
                 + " 5ghz=" + wifi.is5GHzBandSupported() + " locks=" + wifiLocks(wifi)
                 + " dhcpIp=" + (wifi.getDhcpInfo().ipAddress
                         == wifi.getConnectionInfo().getIpAddress()));
+        wifiFeatures(wifi);
+    }
+
+    /**
+     * The Wi-Fi service's other answers for a station without optional features: chip features
+     * off, TDLS sessions none, network suggestions and hotspots need CHANGE_WIFI_STATE (this app
+     * holds only ACCESS_WIFI_STATE), settings-only calls refused, a state listener kept.
+     */
+    private void wifiFeatures(WifiManager wifi) {
+        StringBuilder sb = new StringBuilder("wifi features");
+        sb.append(" wpa3=").append(wifi.isWpa3SaeSupported())
+                .append(" tdls=").append(wifi.isTdlsSupported())
+                .append(" staAp=").append(wifi.isStaApConcurrencySupported())
+                .append(" passpoint=").append(wifi.isWifiPasspointEnabled())
+                .append(" pno=").append(wifi.isPreferredNetworkOffloadSupported())
+                .append(" multiInternet=").append(wifi.getStaConcurrencyForMultiInternetMode())
+                .append(" maxSuggestions=").append(wifi.getMaxNumberOfNetworkSuggestionsPerApp())
+                .append(" addNull=").append(wifi.addNetwork(null));
+        final int[] sessions = {-2};
+        wifi.getNumberOfEnabledTdlsSessions(Runnable::run, n -> sessions[0] = n);
+        sb.append(" tdlsSessions=").append(sessions[0]);
+        try {
+            wifi.addNetworkSuggestions(new java.util.ArrayList<>());
+            sb.append(" suggest=ok");
+        } catch (SecurityException e) {
+            sb.append(" suggest=Security");
+        }
+        try {
+            wifi.startLocalOnlyHotspot(new WifiManager.LocalOnlyHotspotCallback(), null);
+            sb.append(" hotspot=ok");
+        } catch (SecurityException e) {
+            sb.append(" hotspot=Security");
+        }
+        try {
+            wifi.allowAutojoinGlobal(false);
+            sb.append(" autojoin=ok");
+        } catch (SecurityException e) {
+            sb.append(" autojoin=Security");
+        }
+        WifiManager.WifiStateChangedListener listener = () -> { };
+        wifi.addWifiStateChangedListener(Runnable::run, listener);
+        wifi.removeWifiStateChangedListener(listener);
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        new WifiManager.AddNetworkResult(
+                WifiManager.AddNetworkResult.STATUS_NO_PERMISSION, -1).writeToParcel(parcel, 0);
+        parcel.setDataPosition(0);
+        WifiManager.AddNetworkResult back =
+                WifiManager.AddNetworkResult.CREATOR.createFromParcel(parcel);
+        parcel.recycle();
+        sb.append(" result=").append(back.statusCode).append(',').append(back.networkId);
+        Log.d(TAG, sb.toString());
     }
 
     /**
