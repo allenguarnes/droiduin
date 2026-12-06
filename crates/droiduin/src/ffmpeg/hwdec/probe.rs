@@ -289,12 +289,13 @@ fn first_picture(codec: &'static Codec, family: Family) -> Option<(Decoder, Vec<
     None
 }
 
-/// Whether BGRA pictures `a` and `b` (`w` x `h`) are one picture: the mean colour of 32 px
-/// blocks on a grid over it, each within [`TOLERANCE`].
-fn same_picture(a: &[u8], b: &[u8], w: usize, h: usize) -> bool {
+/// How far BGRA pictures `a` and `b` (`w` x `h`) are apart: the mean colour of 32 px blocks
+/// on a grid over them, the largest difference in a channel; `None` for pictures too small
+/// to tell.
+fn difference(a: &[u8], b: &[u8], w: usize, h: usize) -> Option<u32> {
     const BLOCK: usize = 32;
     if a.len() < w * h * 4 || b.len() < w * h * 4 || w < 3 * BLOCK || h < 3 * BLOCK {
-        return false;
+        return None;
     }
     let mean = |p: &[u8], bx: usize, by: usize| {
         let mut sum = [0u32; 3];
@@ -311,10 +312,11 @@ fn same_picture(a: &[u8], b: &[u8], w: usize, h: usize) -> bool {
     (BLOCK / 2..h - BLOCK)
         .step_by(97)
         .flat_map(|by| (BLOCK / 2..w - BLOCK).step_by(131).map(move |bx| (bx, by)))
-        .all(|(bx, by)| {
+        .flat_map(|(bx, by)| {
             let (a, b) = (mean(a, bx, by), mean(b, bx, by));
-            a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= TOLERANCE)
+            std::array::from_fn::<_, 3, _>(|i| a[i].abs_diff(b[i]))
         })
+        .max()
 }
 
 /// Whether `renderer`'s API on this GPU imports the picture `map` describes and draws it as
@@ -359,8 +361,13 @@ fn draws(renderer: Renderer, map: &Dmabuf, i420: &[u8]) -> Result<(), String> {
             }
             let matrix = Matrix::for_color(standard, range);
             i420_to_bgra(matrix, i420, (w, h), &mut want, (w, h));
-            if !same_picture(&got, &want, w, h) {
-                return Err("the imported picture is drawn in other colours".into());
+            let off = difference(&got, &want, w, h);
+            if !off.is_some_and(|d| d <= TOLERANCE) {
+                return Err(format!(
+                    "the imported picture is drawn in other colours (standard {standard}, \
+                     range {range}: off by {} of 255, {TOLERANCE} allowed)",
+                    off.unwrap_or(255)
+                ));
             }
         }
         Ok(())
@@ -400,8 +407,9 @@ const STANDARDS: [i32; 3] = [0, 1, 6];
 
 /// Whether GLES on this GPU samples the picture `map` describes whole, as an external
 /// texture, in the colours the converting path converts its download `i420` to: pictures in
-/// limited range, and those in full range; else what failed.
-fn samples(map: &Dmabuf, i420: &[u8]) -> Result<(bool, bool), String> {
+/// limited range, and those in full range, as how far off the worst of each was
+/// ([`difference`], right within [`TOLERANCE`]); else what failed.
+fn samples(map: &Dmabuf, i420: &[u8]) -> Result<[u32; 2], String> {
     let (w, h) = (usize::from(LADDER[0].0), usize::from(LADDER[0].1));
     let planes: [Plane; 2] = std::array::from_fn(|i| {
         let p = map.planes()[i];
@@ -415,8 +423,8 @@ fn samples(map: &Dmabuf, i420: &[u8]) -> Result<(bool, bool), String> {
     let display = gl.display();
     let info = ImageInfo::new_n32_premul((w as i32, h as i32), None);
     let (mut got, mut want) = (vec![0u8; w * h * 4], vec![0u8; w * h * 4]);
-    let mut right = [true; 2];
-    for (range, right) in right.iter_mut().enumerate() {
+    let mut worst = [0; 2];
+    for (range, worst) in worst.iter_mut().enumerate() {
         for standard in STANDARDS {
             let picture = Picture {
                 format: map.format,
@@ -461,51 +469,63 @@ fn samples(map: &Dmabuf, i420: &[u8]) -> Result<(bool, bool), String> {
                 &mut want,
                 (w, h),
             );
-            *right &= same_picture(&got, &want, w, h);
+            *worst = difference(&got, &want, w, h).unwrap_or(255).max(*worst);
         }
     }
-    Ok((right[0], right[1]))
+    Ok(worst)
 }
 
-/// What on this GPU draws `family`'s frames of `codec` as they are. A refusal is logged, for
-/// whoever wonders why video is decoded in software.
-fn imports(codec: &'static Codec, family: Family) -> Imports {
+/// What on this GPU draws `family`'s frames of `codec` as they are. Each thing not proven is
+/// added to `notes` with the frames' layout and what failed, for whoever wonders why video
+/// is decoded in software.
+fn imports(codec: &'static Codec, family: Family, notes: &mut Vec<String>) -> Imports {
+    let api = accel(family);
     let Some((mut d, i420)) = first_picture(codec, family) else {
+        notes.push(format!("{api} gave no first picture to import"));
         return Imports::default();
     };
     let Some(map) = d.take_hardware(0).and_then(|frame| d.map(&frame)) else {
+        notes.push(format!("{api} frames map to no dmabufs to import"));
         return Imports::default();
     };
+    let fourcc = |f: u32| {
+        String::from_utf8_lossy(&f.to_le_bytes())
+            .trim_end()
+            .to_owned()
+    };
+    let [luma, chroma] = [map.planes()[0], map.planes()[1]];
+    let frames = format!(
+        "{api} frames ({}, modifier {:#x}, {}, chroma {} at {} with pitch {})",
+        fourcc(map.format),
+        map.modifier,
+        if luma.fd == chroma.fd {
+            "planes in one dmabuf"
+        } else {
+            "a dmabuf per plane"
+        },
+        fourcc(map.chroma),
+        chroma.offset,
+        chroma.pitch,
+    );
     let proven = [Renderer::Vulkan, Renderer::Gl].map(|renderer| {
         draws(renderer, &map, &i420)
-            .inspect_err(|why| {
-                eprintln!(
-                    "I/droiduin: media codecs: {} frames are not drawn by {renderer:?}: {why}",
-                    accel(family)
-                );
-            })
+            .inspect_err(|why| notes.push(format!("{frames} are not drawn by {renderer:?}: {why}")))
             .is_ok()
     });
     let (external, external_full) = match samples(&map, &i420) {
-        Ok((true, true)) => (true, true),
-        Ok((limited, full)) => {
-            eprintln!(
-                "I/droiduin: media codecs: {} frames in {} are sampled by an app's GLES in \
-                 other colours",
-                accel(family),
-                match (limited, full) {
-                    (true, false) => "full range",
-                    (false, true) => "limited range",
-                    _ => "any range",
+        Ok(worst) => {
+            for (range, off) in ["limited", "full"].into_iter().zip(worst) {
+                if off > TOLERANCE {
+                    notes.push(format!(
+                        "{frames} in {range} range are sampled by an app's GLES in other \
+                         colours (off by {off} of 255, {TOLERANCE} allowed)"
+                    ));
                 }
-            );
-            (limited, full)
+            }
+            (worst[0] <= TOLERANCE, worst[1] <= TOLERANCE)
         }
         Err(why) => {
-            eprintln!(
-                "I/droiduin: media codecs: {} frames are not sampled by an app's GLES: {why}",
-                accel(family)
-            );
+            notes.push(format!("{frames} are not sampled by an app's GLES: {why}"));
             (false, false)
         }
     };
@@ -523,7 +543,11 @@ fn imports(codec: &'static Codec, family: Family) -> Imports {
 /// keeps the answer per family: it is the driver's, the same for every codec); for buffers
 /// the one that reads the textured stream back fastest, if faster than the software decoder
 /// does. One entry where both are one API.
-fn choose(codec: &'static Codec, imported: &mut [Option<Imports>; FAMILIES.len()]) -> Vec<Proven> {
+fn choose(
+    codec: &'static Codec,
+    imported: &mut [Option<Imports>; FAMILIES.len()],
+    notes: &mut Vec<String>,
+) -> Vec<Proven> {
     let stream = textured(codec.short);
     let software = stream.and_then(|s| read_rate(codec, None, s));
     let mut display: Option<(Family, Role, Vec<Class>)> = None;
@@ -541,7 +565,7 @@ fn choose(codec: &'static Codec, imported: &mut [Option<Imports>; FAMILIES.len()
             buffers = Some((rate, family, classes.clone()));
         }
         if export && display.is_none() {
-            let imports = *imported.get_or_insert_with(|| imports(codec, family));
+            let imports = *imported.get_or_insert_with(|| imports(codec, family, notes));
             display = Some((family, Role::display(imports), classes));
         }
     }
@@ -563,9 +587,10 @@ fn choose(codec: &'static Codec, imported: &mut [Option<Imports>; FAMILIES.len()
     }
 }
 
-/// The hardware decoders that work here, in [`codec::CODECS`] order; codecs not answered
-/// within [`LIMIT`] are left out and the thread abandoned (the helper process exits anyway).
-pub(in super::super) fn run(api: &'static Api) -> Vec<Proven> {
+/// The hardware decoders that work here, in [`codec::CODECS`] order, and what was not proven
+/// of their frames and why ([`imports`]); codecs not answered within [`LIMIT`] are left out
+/// and the thread abandoned (the helper process exits anyway).
+pub(in super::super) fn run(api: &'static Api) -> (Vec<Proven>, Vec<String>) {
     let codecs: Vec<&'static Codec> = codec::CODECS
         .iter()
         .filter(|c| CODECS.contains(&c.ffmpeg_name()))
@@ -582,28 +607,30 @@ pub(in super::super) fn run(api: &'static Api) -> Vec<Proven> {
                     let present = unsafe {
                         !(api.avcodec_find_decoder_by_name)(codec.ffmpeg.as_ptr()).is_null()
                     };
+                    let mut notes = Vec::new();
                     let found = if present {
-                        choose(codec, &mut imported)
+                        choose(codec, &mut imported, &mut notes)
                     } else {
                         Vec::new()
                     };
-                    if tx.send(found).is_err() {
+                    if tx.send((found, notes)).is_err() {
                         return;
                     }
                 }
             }
         });
     if spawned.is_err() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let deadline = Instant::now() + LIMIT;
-    let mut found = Vec::new();
+    let (mut found, mut notes) = (Vec::new(), Vec::new());
     let mut answered = 0;
     while answered < codecs.len()
         && let Some(left) = deadline.checked_duration_since(Instant::now())
-        && let Ok(proven) = rx.recv_timeout(left)
+        && let Ok((proven, why)) = rx.recv_timeout(left)
     {
         found.extend(proven);
+        notes.extend(why);
         answered += 1;
     }
     if answered < codecs.len() {
@@ -614,12 +641,17 @@ pub(in super::super) fn run(api: &'static Api) -> Vec<Proven> {
             codecs[answered].ffmpeg_name()
         );
     }
-    found
+    (found, notes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the probe judges two pictures the same.
+    fn same_picture(a: &[u8], b: &[u8], w: usize, h: usize) -> bool {
+        difference(a, b, w, h).is_some_and(|d| d <= TOLERANCE)
+    }
 
     #[test]
     fn every_hardware_codec_has_a_stream_of_each_size() {
@@ -766,10 +798,13 @@ mod tests {
             );
         }
         let t0 = Instant::now();
-        let found = run(api);
+        let (found, notes) = run(api);
         println!("probe: {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
         for p in found {
             println!("  {}", p.to_text());
+        }
+        for note in notes {
+            println!("  not proven: {note}");
         }
     }
 
@@ -935,7 +970,7 @@ mod tests {
                     println!("{name}: {renderer:?}: {drawn:?}");
                 }
                 println!(
-                    "{name}: an external texture (limited, full range): {:?}",
+                    "{name}: an external texture, off by (limited, full range): {:?}",
                     samples(&map, &want)
                 );
                 d.unmap();

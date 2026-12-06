@@ -345,6 +345,17 @@ pub(crate) fn available() -> &'static [Proven] {
     encoder_cache::probed().map_or(&[], |p| &p.decoders)
 }
 
+/// Says once per process what the probe could not prove of the hardware decoders' frames
+/// and why (the cache's notes), where a decoder decodes in software for want of a proof.
+pub(crate) fn say_unproven() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        for note in encoder_cache::probed().map_or(&[][..], |p| &p.notes) {
+            eprintln!("I/droiduin: media codecs: {note}");
+        }
+    });
+}
+
 /// The decoder for FFmpeg codec `name` whose frames a compositor shows as they are.
 pub(crate) fn for_display(name: &str) -> Option<&'static Proven> {
     available()

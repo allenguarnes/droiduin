@@ -593,6 +593,8 @@ echo "video decoders, cage on $hw_renderer:"
 grep '^D/HwInfo: video/' "$hw_log" | sed 's/^D\/HwInfo: /  /'
 paths=$(grep '^[IW]/droiduin: MediaCodec: ' "$hw_log" | sort -u | sed 's/^.\/droiduin: MediaCodec: /  /')
 echo "${paths:-  software decoding (no hardware decoder listed)}"
+# What the probe could not prove of the decoders' frames, and why.
+grep '^I/droiduin: media codecs: .* frames ' "$hw_log" | sort -u | sed 's/^I\/droiduin: media codecs: /  not proven: /' || true
 echo "first query, probed: ${probe#I/droiduin: media codecs: }"
 echo "first query, cached: ${cached#I/droiduin: media codecs: }"
 echo "ok: codec ($(echo "$got" | wc -l) checks, $(echo "$vgot" | wc -l) video checks; hidden video plays on)"

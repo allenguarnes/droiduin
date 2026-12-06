@@ -295,7 +295,8 @@ pub(crate) fn prepare(picture: &Picture, chroma: u32, stream: u64) -> Prepared {
             .any(|s| s.id == stream && s.renderer == renderer)
         {
             return Err(Prepared::Refused(
-                "they are not proven to import into the renderer in use",
+                "its decoder was not made for the renderer in use (it had another output, \
+                 or another renderer)",
             ));
         }
         if r.wake.is_none() || stale {

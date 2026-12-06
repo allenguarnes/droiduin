@@ -33,13 +33,18 @@ pub(crate) const EXTENSIONS: [&CStr; 5] = [
     ext::image_drm_format_modifier::NAME,
 ];
 
-/// Whether a device with `available` extensions can have an [`Importer`].
-pub(crate) fn supported(available: &[vk::ExtensionProperties]) -> bool {
-    EXTENSIONS.iter().all(|want| {
-        available
+/// The first extension an [`Importer`] needs that is not among `available`.
+fn missing(available: &[vk::ExtensionProperties]) -> Option<&'static CStr> {
+    EXTENSIONS.into_iter().find(|want| {
+        !available
             .iter()
             .any(|e| e.extension_name_as_c_str() == Ok(*want))
     })
+}
+
+/// Whether a device with `available` extensions can have an [`Importer`].
+pub(crate) fn supported(available: &[vk::ExtensionProperties]) -> bool {
+    missing(available).is_none()
 }
 
 /// What a plane's image is made for: sampling. Skia takes no texture without the transfer
@@ -330,8 +335,11 @@ impl Offscreen {
             let available = instance
                 .enumerate_device_extension_properties(physical)
                 .unwrap_or_default();
-            if !supported(&available) {
-                return Err("the Vulkan driver lacks the dmabuf import extensions".into());
+            if let Some(name) = missing(&available) {
+                return Err(format!(
+                    "the Vulkan driver lacks {}",
+                    name.to_string_lossy()
+                ));
             }
             let names = EXTENSIONS.map(CStr::as_ptr);
             let priority = [1.0];

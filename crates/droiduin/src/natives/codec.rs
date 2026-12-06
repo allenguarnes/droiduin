@@ -365,6 +365,7 @@ extern "system" fn create(
             .and_then(|path| {
                 path.map_err(|why| {
                     eprintln!("I/droiduin: MediaCodec: {name} decodes in software: {why}");
+                    hwdec::say_unproven();
                 })
                 .ok()
             });

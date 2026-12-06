@@ -237,6 +237,8 @@ pub(crate) struct Importer {
     tex_parameteri: unsafe extern "C" fn(u32, u32, i32),
     get_integerv: unsafe extern "C" fn(u32, *mut i32),
     get_error: unsafe extern "C" fn() -> u32,
+    /// `eglGetError`, where the library gives it by name.
+    egl_error: Option<unsafe extern "C" fn() -> i32>,
 }
 
 impl Importer {
@@ -258,7 +260,14 @@ impl Importer {
             tex_parameteri: get(&proc, c"glTexParameteri")?,
             get_integerv: get(&proc, c"glGetIntegerv")?,
             get_error: get(&proc, c"glGetError")?,
+            egl_error: get(&proc, c"eglGetError"),
         })
+    }
+
+    /// The calling thread's last EGL error, for a refusal's text (0: unknown).
+    fn egl_error(&self) -> i32 {
+        // SAFETY: `eglGetError` takes no arguments.
+        self.egl_error.map_or(0, |f| unsafe { f() })
     }
 
     /// The plane of `size` px at `offset` of dmabuf `fd` (borrowed), rows `pitch` bytes
@@ -306,7 +315,9 @@ impl Importer {
             );
             if image.is_null() {
                 return Err(format!(
-                    "eglCreateImageKHR refused a {format:?} plane with modifier {modifier:#x}"
+                    "eglCreateImageKHR refused a {format:?} plane (format {drm:#x}, offset \
+                     {offset}, pitch {pitch}) with modifier {modifier:#x}: EGL error {:#x}",
+                    self.egl_error()
                 ));
             }
             while (self.get_error)() != GL_NO_ERROR {}
@@ -366,8 +377,11 @@ impl Importer {
             );
             if image.is_null() {
                 return Err(format!(
-                    "eglCreateImageKHR refused the picture whole (modifier {:#x})",
-                    picture.modifier
+                    "eglCreateImageKHR refused the picture whole (format {:#x}, modifier \
+                     {:#x}): EGL error {:#x}",
+                    picture.format,
+                    picture.modifier,
+                    self.egl_error()
                 ));
             }
             while (self.get_error)() != GL_NO_ERROR {}
