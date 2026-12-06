@@ -69,8 +69,24 @@ fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf], package: &str) -> 
     // Before the user namespace of the app process's own, so that it has one of its own
     // too, and keeps its mount table.
     let launcher = crate::webview::launcher::fork()?;
+    let entered = finish_app(internet, launcher.is_none());
+    match (launcher, entered) {
+        (None, entered) => entered,
+        (Some(socket), Ok(())) => crate::webview::launcher::serve(socket, package),
+        (Some(_), Err(e)) => {
+            // The app process goes on, without WebView: its requests find the launcher gone.
+            eprintln!("E/droiduin: the WebView launcher could not enter the sandbox: {e}");
+            // SAFETY: ends this process, a fork, without the app process's exit handlers.
+            unsafe { libc::_exit(1) }
+        }
+    }
+}
+
+/// The rest of [`enter_app`], in the app process (`app`) or its launcher, which keeps its
+/// mount table.
+fn finish_app(internet: bool, app: bool) -> io::Result<()> {
     mounts::lock()?;
-    if launcher.is_none() {
+    if app {
         crate::proc_view::keep_mounts()?;
         mounts::leave_table()?;
     }
@@ -82,11 +98,7 @@ fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf], package: &str) -> 
     net::enter(internet)?;
     close_host_fds();
     drop_capabilities()?;
-    syscalls::install()?;
-    match launcher {
-        Some(socket) => crate::webview::launcher::serve(socket, package),
-        None => Ok(()),
-    }
+    syscalls::install()
 }
 
 /// An isolated process (isolated uid `uid`, the run's boot id `boot_id`): see the module docs.
