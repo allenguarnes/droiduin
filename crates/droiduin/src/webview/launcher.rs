@@ -16,8 +16,9 @@
 //! What it starts is not the app's to choose, or the app would have it read the mount table
 //! on its behalf: only the helper beside this binary, with the prefix's CEF, in the app
 //! process's environment as it was before its VM started ([`environment`]: the first
-//! message, sent before any of the app's code runs) and with the variables of
-//! [`VARIABLES`], which name data, never code. The messages after it are requests
+//! message, sent before any of the app's code runs), with the package and fonts dir the
+//! launcher knows itself, and with the variables of [`VARIABLES`], which name data, never
+//! code, each checked for its shape ([`valid`]). The messages after it are requests
 //! ([`Helper::encode`]), each answered with the helper's pid or `error: <why>`. A process
 //! without a launcher (no sandbox, Full access) starts the helper itself.
 
@@ -32,7 +33,7 @@ use std::{
             process::CommandExt as _,
         },
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::OnceLock,
 };
@@ -40,15 +41,32 @@ use std::{
 use super::{camera, helper_binary, pulse};
 use crate::sandbox::net::{receive, send, seqpacket};
 
-/// The variables a request may set for the helper.
-const VARIABLES: [&str; 6] = [
-    "DROIDUIN_WEBVIEW_PACKAGE",
+/// The variables a request may set for the helper: what only the app process knows when it
+/// asks (its bridge socket listens, the user's proxy now, the renderer it was told to use).
+const VARIABLES: [&str; 4] = [
     ::webview::bridge::ENV,
     ::webview::PROXY_ENV,
     ::webview::PROXY_BYPASS_ENV,
     ::webview::GPU_ENV,
-    "DROIDUIN_FONTS_DIR",
 ];
+
+/// Whether `value` has the shape variable `name` of [`VARIABLES`] takes for a helper with
+/// its profile in `data_dir`.
+fn valid(name: &str, value: &[u8], data_dir: &Path) -> bool {
+    let Ok(text) = std::str::from_utf8(value) else {
+        return false;
+    };
+    match name {
+        ::webview::bridge::ENV => *value == *data_dir.join("bridge").as_os_str().as_bytes(),
+        ::webview::GPU_ENV => text == "0",
+        // `settings::proxy::Server`'s `host:port` (an HTTP proxy's host is never IPv6).
+        ::webview::PROXY_ENV => text
+            .rsplit_once(':')
+            .is_some_and(|(host, port)| settings::proxy::Server::http(host, port).is_ok()),
+        ::webview::PROXY_BYPASS_ENV => settings::proxy::parse_bypass(text).is_ok(),
+        _ => false,
+    }
+}
 
 /// This process's end of its launcher's socket.
 static LAUNCHER: OnceLock<OwnedFd> = OnceLock::new();
@@ -92,7 +110,8 @@ pub(crate) fn environment() {
 }
 
 /// The launcher: see the module docs.
-pub(crate) fn serve(socket: OwnedFd) -> ! {
+/// `package` is the app's.
+pub(crate) fn serve(socket: OwnedFd, package: &str) -> ! {
     // Named by the environment the launcher starts with: the app's own names no prefix.
     let prefix = prefix::Prefix::from_env().map_err(|e| e.to_string());
     let mut configured = false;
@@ -108,8 +127,12 @@ pub(crate) fn serve(socket: OwnedFd) -> ! {
             unsafe { set_environment(&message) };
             continue;
         }
-        let started = Helper::decode(&message, fds)
-            .and_then(|helper| helper.spawn(prefix.as_ref().map_err(String::clone)?));
+        let started = Helper::decode(&message, fds).and_then(|helper| {
+            let prefix = prefix.as_ref().map_err(String::clone)?;
+            // The view's, where the app process's VM finds them (`run::VmPaths`).
+            let fonts = Path::new(crate::sandbox::paths::FRAMEWORK).join("fonts");
+            helper.spawn(prefix, package, Some(&fonts))
+        });
         let reply = match started {
             Ok(started) => {
                 let pid = started.child.id().to_string();
@@ -170,12 +193,14 @@ impl Started {
 }
 
 impl Helper {
-    /// Starts it, through this process's launcher when it has one. Returns the helper's pid,
-    /// and the helper to wait for when this process started it itself.
-    pub(super) fn start(self) -> Result<(u32, Option<Started>), String> {
+    /// Starts it for app `package`, through this process's launcher when it has one (which
+    /// knows the package itself). Returns the helper's pid, and the helper to wait for when
+    /// this process started it itself.
+    pub(super) fn start(self, package: &str) -> Result<(u32, Option<Started>), String> {
         let Some(launcher) = LAUNCHER.get() else {
             let prefix = prefix::Prefix::from_env().map_err(|e| e.to_string())?;
-            let started = self.spawn(&prefix)?;
+            let fonts = crate::natives::graphics::text::fonts_dir();
+            let started = self.spawn(&prefix, package, fonts.map(PathBuf::as_path))?;
             return Ok((started.child.id(), Some(started)));
         };
         let mut fds = vec![self.socket.as_fd()];
@@ -214,7 +239,7 @@ impl Helper {
     }
 
     /// The helper of request `message` and its descriptors; refuses variables outside
-    /// [`VARIABLES`].
+    /// [`VARIABLES`] and values of the wrong shape ([`valid`]).
     fn decode(message: &[u8], fds: Vec<OwnedFd>) -> Result<Helper, String> {
         let mut fields = message.split(|&b| b == 0);
         let mut path = || fields.next().map(|f| PathBuf::from(OsStr::from_bytes(f)));
@@ -240,10 +265,11 @@ impl Helper {
                 let at = field.iter().position(|&b| b == b'=').unwrap_or(field.len());
                 let name = VARIABLES.iter().find(|v| v.as_bytes() == &field[..at]);
                 let value = field.get(at + 1..).unwrap_or_default();
-                Some((*name?, OsString::from_vec(value.to_vec())))
+                let name = *name.filter(|name| valid(name, value, &data_dir))?;
+                Some((name, OsString::from_vec(value.to_vec())))
             })
             .collect::<Option<_>>()
-            .ok_or("a variable the helper does not take")?;
+            .ok_or("a variable the helper does not take, or a value it does not")?;
         Ok(Helper {
             data_dir,
             vars,
@@ -253,9 +279,15 @@ impl Helper {
         })
     }
 
-    /// Starts it as a child of this process, with `prefix`'s CEF. It inherits the socket and
-    /// the endpoint's dir and loses `WAYLAND_DISPLAY`/`DISPLAY`.
-    fn spawn(self, prefix: &prefix::Prefix) -> Result<Started, String> {
+    /// Starts it as a child of this process, with `prefix`'s CEF, for app `package` (the
+    /// `X-Requested-With` header), with the bundled fonts in `fonts`, as the app's. It
+    /// inherits the socket and the endpoint's dir and loses `WAYLAND_DISPLAY`/`DISPLAY`.
+    fn spawn(
+        self,
+        prefix: &prefix::Prefix,
+        package: &str,
+        fonts: Option<&Path>,
+    ) -> Result<Started, String> {
         let helper = helper_binary().ok_or("droiduin-webview is not installed next to droiduin")?;
         let cef = prefix
             .cef()
@@ -268,10 +300,15 @@ impl Helper {
             .arg("--data-dir")
             .arg(&self.data_dir)
             .env("DROIDUIN_CEF_DIR", &cef)
+            .env("DROIDUIN_WEBVIEW_PACKAGE", package)
             .envs(self.vars.iter().map(|(name, value)| (name, value)))
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DISPLAY")
             .stdin(Stdio::null());
+        // Pages get the app's fonts, as Android's WebView gets the system's.
+        if let Some(fonts) = fonts {
+            command.env("DROIDUIN_FONTS_DIR", fonts);
+        }
         let mut inherited: Vec<RawFd> = vec![self.socket.as_raw_fd()];
         match &self.pulse {
             Some((dir, cookie)) => {
@@ -319,7 +356,15 @@ mod tests {
         let (socket, dir) = seqpacket().unwrap();
         Helper {
             data_dir: "/data/user/0/a.b/app_webview".into(),
-            vars: vec![("DROIDUIN_WEBVIEW_PACKAGE", "a.b".into())],
+            vars: vec![
+                (
+                    ::webview::bridge::ENV,
+                    "/data/user/0/a.b/app_webview/bridge".into(),
+                ),
+                (::webview::PROXY_ENV, "proxy.lan:3128".into()),
+                (::webview::PROXY_BYPASS_ENV, "localhost,*.lan".into()),
+                (::webview::GPU_ENV, "0".into()),
+            ],
             socket,
             pulse: Some((dir, "/data/user/0/a.b/app_webview/cookie".into())),
             camera: None,
@@ -341,6 +386,23 @@ mod tests {
         let got = helper();
         let refused = Helper::decode(&request, vec![got.socket, got.pulse.unwrap().0]);
         assert!(refused.is_err());
+
+        // What the launcher knows itself, values of the wrong shape.
+        for var in [
+            "DROIDUIN_WEBVIEW_PACKAGE=a.b",
+            "DROIDUIN_FONTS_DIR=/data/user/0/a.b/fonts",
+            "DROIDUIN_WEBVIEW_BRIDGE=/run/user/1000/bus",
+            "DROIDUIN_WEBVIEW_GPU=1",
+            "DROIDUIN_WEBVIEW_PROXY=proxy.lan:3128 --no-sandbox",
+            "DROIDUIN_WEBVIEW_PROXY_BYPASS=--no-sandbox",
+        ] {
+            let mut request = sent.encode();
+            request.push(0);
+            request.extend_from_slice(var.as_bytes());
+            let got = helper();
+            let refused = Helper::decode(&request, vec![got.socket, got.pulse.unwrap().0]);
+            assert!(refused.is_err(), "{var}");
+        }
 
         // Not a path: Chromium would read it as a switch.
         let mut switch = helper();

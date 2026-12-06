@@ -102,6 +102,7 @@ mod mounts;
 pub(crate) mod net;
 pub(crate) mod paths;
 mod pipewire;
+mod relay;
 mod request;
 mod syscalls;
 mod system_view;
@@ -854,6 +855,7 @@ impl Sandbox {
             bind_doc(&view.root, &doc.src, &doc.dst, doc.write)?;
         }
         let (broker, app) = net::channel()?;
+        let mut relay = relay::Relay::new()?;
         // SAFETY: fork(2) in a single-threaded process.
         let init = unsafe { libc::fork() };
         if init < 0 {
@@ -861,18 +863,24 @@ impl Sandbox {
         }
         if init == 0 {
             drop(broker);
+            if let Err(e) = relay.child() {
+                eprintln!("E/droiduin: entering the sandbox failed: {e}");
+                std::process::exit(1);
+            }
             let isolated = self.isolated_view();
             let internet = self.internet(setup);
             return Ok(enter::run_init(
                 &view.root,
+                &self.package,
                 setup,
                 internet,
-                Some(app),
+                app,
                 &isolated,
                 &sealed,
             ));
         }
         drop(app);
+        relay.parent();
         self.status(Ok(()));
         if crate::run::verbose() {
             eprintln!("I/droiduin: sandboxed in {} us", t0.elapsed().as_micros());
@@ -885,7 +893,7 @@ impl Sandbox {
             &self.prefix,
             &self.package,
         );
-        self.wait(init, &view.root, broker, outputs)
+        self.wait(init, &view.root, broker, relay, outputs)
     }
 
     /// Whether the app holds the INTERNET permission at launch: its manifest declares it and
@@ -1051,12 +1059,14 @@ impl Sandbox {
     }
 
     /// The `run` process of a sandboxed app: forwards signals to PID 1, binds files that
-    /// later runs pass in, serves the network `broker`, and exits with PID 1's status.
+    /// later runs pass in, serves the network `broker`, copies the app's output (`relay`), and
+    /// exits with PID 1's status.
     fn wait(
         &self,
         init: libc::pid_t,
         root: &Path,
         mut broker: net::Broker,
+        mut relay: relay::Relay,
         outputs: &Outputs,
     ) -> ! {
         supervisor::set_signal_target(init);
@@ -1079,6 +1089,8 @@ impl Sandbox {
                     revents: 0,
                 });
             }
+            let relayed = fds.len();
+            fds.extend(relay.poll_fds());
             let brokered = fds.len();
             fds.extend(broker.poll_fds());
             let timeout = broker.timeout();
@@ -1091,6 +1103,8 @@ impl Sandbox {
                 // SAFETY: waitpid(2) for our child.
                 let r = unsafe { libc::waitpid(init, &mut status, 0) };
                 if r == init {
+                    // Before anything this process writes itself.
+                    relay.drain();
                     broker.finish();
                     let _ = fs::remove_file(&self.attach);
                     outputs.clean();
@@ -1098,6 +1112,7 @@ impl Sandbox {
                 }
                 continue;
             }
+            relay.serve(&fds[relayed..brokered]);
             broker.serve(&fds[brokered..]);
             if let Some(l) = &listener
                 && fds.get(1).is_some_and(|f| f.revents != 0)

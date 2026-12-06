@@ -40,6 +40,7 @@
 #   without namespaces;
 # - Full access: nothing hidden but su, no proxy; at Android's paths, /data/media is still
 #   empty and other apps' Android/data dirs hidden (the prefix's path is the user's to reach);
+#   the JDK's file stores and StatFs work;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
 # - the desktop session's variables (toolkit, compositor, overlay switches) never reach the
@@ -48,7 +49,9 @@
 #   sandboxed run its environment, system properties (Android's user.home, user.name, user.dir
 #   and java.home), working directory, command line, mounts and memory map (read from Java and
 #   native code; the mounts are Android's, shared storage only as /storage/emulated/0 and
-#   nothing in /data/app, so apps that scan them for storage find Android's volume), its own and the android package's paths, its class loader, /etc/passwd and
+#   nothing in /data/app, so apps that scan them for storage find Android's volume), its
+#   descriptors (a run's output to a file reaches it as a pipe), its own and the android
+#   package's paths, its class loader, /etc/passwd and
 #   /home hold
 #   none of the user's name, home, the test's home or the prefix, nor do the command line,
 #   environment, cgroup and status of its processes as the kernel gives them to a child
@@ -302,10 +305,9 @@ check "the app's data/system" "D/Leaks: system ls packages.list,permissions.toml
 D/Leaks: system package $pkg
 D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks.log")"
 # (The kernel's own map and exe link of the app's processes, read past the app's libc, still
-# name the droiduin binary, and their fd links the file this run's output goes to: a launch
-# from the desktop writes to a pipe.)
-leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log" |
-    grep -vE '^D/Leaks: raw [^ ]*/(maps|exe) ' | sed "/^D\/Leaks: raw [^ ]*\/fd /s| $t/run-leaks.log||g")"
+# name the droiduin binary. Their fd links never name the file this run's output goes to:
+# the app writes a pipe the waiting run copies to it.)
+leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log" | grep -vE '^D/Leaks: raw [^ ]*/(maps|exe) ')"
 grep -qE '^D/Leaks: raw [0-9]+/fd .*/data/(data|user/0)/com\.example\.sandbox/\.droiduin_launch\.lock ' "$t/run-leaks.log" ||
     { echo "FAIL: the app's instance lock is not open at its Android path" >&2; fail=1; }
 # The kernel lists the app's processes no mounts (their sources would name the prefix): their
@@ -638,6 +640,10 @@ D/Sandbox: escape mount=0 E1${shm:+
 D/Sandbox: escape shm=}
 D/Sandbox: escape appdir classes.jar=0 components=0 new=0 host-cache=0" \
     "$(escapes "$t/run-allow-full.log" | grep -e keyctl -e mount -e shm -e appdir)"
+# Full access (still in permissions.toml): the JDK's file stores and StatFs work.
+leak_run "$t/run-leaks-full.log"
+stores "$t/run-leaks-full.log" "Full access" "/data/user/0/$pkg/files /data/user/0/$pkg/cache
+    /storage/emulated/0/Android/data/$pkg/files /storage/emulated/0 /"
 
 # Unsandboxed, what can be cleaned without namespaces.
 DROIDUIN_NO_USERNS=1 leak_run "$t/run-leaks-host.log"
