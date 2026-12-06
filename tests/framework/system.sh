@@ -42,7 +42,7 @@
 # (intent:, android-app: and legacy forms) and the small Intent helpers,
 # the window root views and password dots, component settings in bulk, a class loaded by its
 # JNI-style name, a screen capture callback (never called), the Android Keystore (RSA/OAEP and AES-GCM keys
-# read back, user authentication refused, deletion), AndroidCAStore (the host's CA bundle,
+# read back, user authentication refused, deletion; wrapped keys imported), AndroidCAStore (the host's CA bundle,
 # read-only, Android's system:<hash>.<n> aliases), the platform TLS provider (AndroidOpenSSL,
 # found by its class name, over SunJSSE; the default context's), the WebView feature (absent without the
 # component),
@@ -233,6 +233,7 @@ D/System: keystore init=IllegalArgument subject=CN=fake serial=1 rsa=pin aes=AES
 D/System: caStore some=true named=true back=true set=Unsupported
 D/System: platformTls com.android.org.conscrypt.OpenSSLProvider engine=true socket=true default=AndroidOpenSSL
 D/System: keystore legacy type=EC subject=CN=legacy serial=7 verify=true
+D/System: keystore wrapped aes=AES,w ec=EC,true,CN=Android Keystore Key tampered=Failed to import wrapped key. Keystore error code: -30 missing=Failed to import wrapped key. Keystore error code: 7 bad=false
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
 D/System: androidPaths external=true storage=sdcard primary=true data=true
 D/System: osServices accounts service=true userData=SecurityException added=false removed=SecurityException visibility=SecurityException token=AuthenticatorException:account ada of type com.example.system not found callback=true features=null,null choose=android/.accounts.ChooseTypeAndAccountActivity
