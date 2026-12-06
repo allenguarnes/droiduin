@@ -1,0 +1,71 @@
+Reason: glibc host: a guest abort() or _exit() is named in the log with the guest library that called it (guest_ending.cc) before the host carries it out; the status or signal alone names no one
+
+--- a/frameworks/libs/binary_translation/guest_os_primitives/Android.bp
++++ b/frameworks/libs/binary_translation/guest_os_primitives/Android.bp
+@@ -92,6 +92,7 @@
+     name: "libberberis_guest_os_primitives_common_srcs",
+     srcs: [
+         "bionic_host_thread.cc",
++        "guest_ending.cc",
+         "guest_map_shadow.cc",
+         "guest_signal_action.cc",
+         "guest_signal_handling.cc",
+--- a/frameworks/libs/binary_translation/kernel_api/arm64/syscall_emulation.cc
++++ b/frameworks/libs/binary_translation/kernel_api/arm64/syscall_emulation.cc
+@@ -28,6 +28,12 @@
+ 
+ #include <bit>
+ #include <cerrno>
++// region droiduin
++#include <unistd.h>
++
++#include <csignal>
++#include <cstdio>
++// endregion
+ #include <cstring>
+ 
+ #include "berberis/base/macros.h"
+@@ -40,6 +46,9 @@
+ #include "berberis/kernel_api/runtime_bridge.h"
+ #include "berberis/kernel_api/syscall_emulation_common.h"
+ 
++// region droiduin
++#include "berberis/guest_os_primitives/guest_ending.h"
++// endregion
+ #include "berberis/guest_os_primitives/scoped_pending_signals.h"
+ #include "berberis/runtime_library/runtime_library.h"
+ 
+@@ -60,6 +69,11 @@
+ constexpr long kGuestNrUname = 160;          // asm-generic __NR_uname
+ constexpr long kGuestNrGettimeofday = 169;   // asm-generic __NR_gettimeofday
+ constexpr long kGuestNrSeccomp = 277;        // asm-generic __NR_seccomp
++// region droiduin
++constexpr long kGuestNrExitGroup = 94;          // asm-generic __NR_exit_group
++constexpr long kGuestNrTgkill = 131;            // asm-generic __NR_tgkill
++constexpr long kGuestNrRtTgsigqueueinfo = 240;  // asm-generic __NR_rt_tgsigqueueinfo
++// endregion
+ 
+ int FstatatForGuest(int dirfd, const char* path, struct stat* buf, int flags) {
+   const char* real_path = nullptr;
+@@ -188,6 +202,21 @@
+     OnSyscall(state, guest_nr);
+   }
+ 
++  // region droiduin
++  // The guest ending the process itself: _exit (exit_group) with a failure status, or abort,
++  // which sends its own thread SIGABRT (bionic's inline_raise). Named in the log before it
++  // happens: the exit status or signal alone says nothing of who did it.
++  if (guest_nr == kGuestNrExitGroup && static_cast<int>(state->cpu.x[0]) != 0) {
++    char call[32];
++    snprintf(call, sizeof(call), "_exit(%d)", static_cast<int>(state->cpu.x[0]));
++    ReportGuestEnding(call, state->cpu.insn_addr, state->cpu.x[30], state->cpu.x[29]);
++  } else if ((guest_nr == kGuestNrTgkill || guest_nr == kGuestNrRtTgsigqueueinfo) &&
++             state->cpu.x[2] == SIGABRT && static_cast<pid_t>(state->cpu.x[0]) == getpid() &&
++             static_cast<pid_t>(state->cpu.x[1]) == gettid()) {
++    ReportGuestEnding("abort()", state->cpu.insn_addr, state->cpu.x[30], state->cpu.x[29]);
++  }
++  // endregion
++
+   // vDSO fast path for the hottest time syscalls.
+   // RunGuestSyscallImpl forwards via glibc syscall(), which always traps into
+   // the kernel; the libc clock_gettime()/gettimeofday() wrappers instead read

@@ -31,6 +31,9 @@
 //!
 //! - `GetDirectBufferAddress`/`GetDirectBufferCapacity` answer for `allocateDirect`'s buffers,
 //!   which are direct and array-backed on ART ([`super::pinned_buffers`]).
+//! - `GetStringUTFChars`, `GetStringUTFLength`, `GetStringUTFRegion` and `NewStringUTF` use
+//!   4-byte UTF-8 for supplementary characters, as ART's do against the JNI specification
+//!   ([`super::jni_strings`]).
 //!
 //! [`install`] makes HotSpot's JNI do all of these.
 //!
@@ -56,8 +59,8 @@
 //! class (or a subclass), so code that already uses HotSpot's names sees no change. When
 //! the HotSpot name fails too, the original `NoSuchFieldError` is thrown again.
 //!
-//! `GetFieldID`, `FindClass`, `RegisterNatives`, `GetVersion` and the two direct buffer
-//! functions are patched: every mapped member is an instance field. The
+//! `GetFieldID`, `FindClass`, `RegisterNatives`, `GetVersion`, the two direct buffer
+//! functions and the four UTF-8 string functions are patched: every mapped member is an instance field. The
 //! `FindClass` path costs three JVMTI queries for the caller's loader and a `Class.forName`
 //! call (a few microseconds; apps cache the classes they find). Members left unmapped on
 //! purpose:
@@ -245,7 +248,9 @@ pub(crate) fn install(vm: *mut JavaVM) -> Result<(), String> {
                     (*table).FindClass = Some(find_class_art);
                     (*table).RegisterNatives = Some(register_natives);
                     (*table).GetVersion = Some(get_version);
-                    match super::pinned_buffers::patch(&mut *table) {
+                    let patched = super::pinned_buffers::patch(&mut *table)
+                        .and_then(|()| super::jni_strings::patch(&mut *table));
+                    match patched {
                         Ok(()) => match set_table(env, table) {
                             0 => Ok(()),
                             e => Err(format!("SetJNIFunctionTable failed ({e})")),

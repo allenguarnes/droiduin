@@ -68,13 +68,15 @@ if [ "$(cat "$SRC/.done" 2>/dev/null)" != "$STAMP" ]; then
   . "$B/tools/ndk_headers.sh"
   . "$B/tools/vulkan.sh"
   cp "$B/tools/extra.bp" "$SRC/Android.bp"
-  # Our own sources for a glibc host (not patches: whole new files). The thread record becomes
-  # part of guest_os_primitives, the host signal chain part of base; the libc proxy and the JNI
+  # Our own sources for a glibc host (not patches: whole new files). The thread record and the
+  # report of a guest's own abort or exit become part of guest_os_primitives, the host signal chain part of base; the libc proxy and the JNI
   # bridge are their own modules (glibc_host/{proxy_libc,proxy_ndk,jni_bridge}/Android.bp).
   BT=$SRC/frameworks/libs/binary_translation
   cp "$B/glibc_host/base/host_signal_chain.cc" "$BT/base/"
   cp "$B/glibc_host/guest_os_primitives/bionic_host_thread.cc" "$BT/guest_os_primitives/"
   cp "$B/glibc_host/guest_os_primitives/bionic_host_thread.h" "$BT/guest_os_primitives/include/berberis/guest_os_primitives/"
+  cp "$B/glibc_host/guest_os_primitives/guest_ending.cc" "$BT/guest_os_primitives/"
+  cp "$B/glibc_host/guest_os_primitives/guest_ending.h" "$BT/guest_os_primitives/include/berberis/guest_os_primitives/"
   mkdir -p "$BT/glibc_host"; cp -r "$B/glibc_host/proxy_libc" "$B/glibc_host/proxy_ndk" "$B/glibc_host/jni_bridge" "$BT/glibc_host/"
   python3 -I "$B/tools/ndk_forward.py" "$SRC" "$BT/glibc_host/proxy_ndk"
   for p in "$B"/patches/*.patch; do [ -f "$p" ] || continue

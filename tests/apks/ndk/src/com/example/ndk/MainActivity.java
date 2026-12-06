@@ -103,6 +103,9 @@ public class MainActivity extends Activity {
     /** AImageDecoder on {@code length} bytes of an encoded image in a direct buffer. */
     static native String imageDecoder(java.nio.ByteBuffer image, int length);
 
+    /** The JNI's UTF-8 of {@code s} (see ndktest.cpp), ending in U+1F600 made natively. */
+    static native String strings(String s);
+
     /** Writes allocateDirect's buffer natively (see ndktest.cpp); reports what it saw. */
     static native String directBuffer(java.nio.ByteBuffer buffer, java.nio.ByteBuffer slice,
             java.nio.FloatBuffer floats, java.nio.ByteBuffer heap);
@@ -359,6 +362,8 @@ public class MainActivity extends Activity {
         image.put(png.toByteArray());
         Log.d(TAG, "image decoder " + imageDecoder(image, png.size()));
         Log.d(TAG, "direct buffer " + directBuffers());
+        Log.d(TAG, "strings " + strings("a\uD83D\uDE00\u00e9\u0000\uD83Dz")
+                .replace("\uD83D\uDE00", "U+1F600"));
         Log.d(TAG, "bionic " + bionicExtras());
         Log.d(TAG, "critical " + Critical.mix(1, 2, 3, 4.0, 5, 6, 7));
         Log.d(TAG, "sles " + sles());

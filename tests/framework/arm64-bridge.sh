@@ -7,7 +7,9 @@
 # CallStaticIntMethod (varargs: the bridge asks for the method's shorty), a method JNI_OnLoad
 # registers with RegisterNatives after FindClass of the app's class (and one a dependency's
 # JNI_OnLoad registers when the app loads it by name later), a guest thread attaching
-# to the VM, and 100000 calls in a loop; signal handlers next to the JVM's (a guest SIGSEGV
+# to the VM, and 100000 calls in a loop; C++ exceptions thrown in guest code after a call into
+# Java and caught there by type and by a catch-all (libc++_shared); guest code ending the
+# process (abort, _exit, exit with a failure status) named in the log with its library; signal handlers next to the JVM's (a guest SIGSEGV
 # handler that recovers from the library's own fault with siglongjmp stays installed while the
 # JVM takes its null-check faults, from Java and from guest callbacks with every signal blocked,
 # collects and reaches safepoints; SIGUSR1 and SIGPIPE handlers; the old actions the guest
@@ -119,6 +121,7 @@ D/Arm64: loop 5000050000
 D/Arm64: signals installed 1 recovered 1 jvm 1000 blocked 1000 gc 64 recovered 1 restored 1
 D/Arm64: usr1 2 pipe 1 handler java 3
 D/Arm64: log true asset hello from assets 18 looper 42 egl 1 pixel 336699ff
+D/Arm64: exceptions boom 42 any
 D/Arm64: abi arm64-v8a arch aarch64 abis x86_64,arm64-v8a 64 x86_64,arm64-v8a guest x86_64 x86_64,arm64-v8a primary arm64-v8a libdir arm64 true'
 # Three launches: the VM lays its memory out differently in each (the shared base archive,
 # recording the app's AOT cache, running from it), and the bridge needs room below 2 GB.
@@ -147,6 +150,16 @@ for launch in first recording cached; do
     if echo "$log" | grep -q 'NotImplemented\|^Exception in thread\|UnsatisfiedLinkError'; then
         fail "framework gaps or uncaught exceptions ($launch run)" "$log"
     fi
+done
+
+# ---- guest code ending the process is named in the log, with the library that did it ----
+for end in '0 abort()' '1 _exit(7)' '2 exit(9)'; do
+    if log=$(droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+        -J-Darm64.end=${end%% *} com.example.arm64 2>&1); then
+        fail "guest ${end#* }: the run exited with 0" "$log"
+    fi
+    echo "$log" | grep -qF "E/droiduin: process ended by ${end#* } at libarm64cxx.so+0x" ||
+        fail "guest ${end#* } is not named in the log" "$log"
 done
 
 # ---- turned off (the override; the same as the component gone): the bridged app says why

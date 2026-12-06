@@ -39,6 +39,8 @@
 #include "berberis/guest_abi/function_wrappers.h"
 #include "berberis/guest_abi/guest_params.h"
 #include "berberis/guest_os_primitives/bionic_host_thread.h"
+#include "berberis/guest_os_primitives/guest_ending.h"
+#include "berberis/guest_state/guest_state.h"
 #include "berberis/proxy_loader/proxy_library_builder.h"
 
 #include "cxa_trampolines.h"
@@ -226,6 +228,19 @@ void DoThunk_android_set_abort_message(const char* message) {
   }
 }
 
+// void exit(int): the guest libc's exit hands over to the host's (the JVM's shutdown, the
+// host's exit handlers). A failure status is named in the log first, with the guest code that
+// called it.
+void DoCustomTrampoline_native_bridge_exit(HostCode /* callee */, ProcessState* state) {
+  auto [status] = GuestParamsValues<void(int)>(state);
+  if (status != 0) {
+    char call[32];
+    snprintf(call, sizeof(call), "exit(%d)", status);
+    ReportGuestEnding(call, 0, state->cpu.x[30], state->cpu.x[29]);
+  }
+  exit(status);
+}
+
 // ---------------------------------------------------------------- table
 
 #define SYM(name, signature, thunk) \
@@ -285,7 +300,7 @@ const KnownTrampoline kKnownTrampolines[] = {
     CUSTOM("native_bridge___cxa_thread_atexit_impl", DoCustomTrampoline_native_bridge___cxa_thread_atexit_impl),
     SYM("native_bridge_aligned_alloc", auto(size_t, size_t)->void*, DoThunk_aligned_alloc),
     SYM("native_bridge_calloc", auto(size_t, size_t)->void*, DoThunk_calloc),
-    SYM("native_bridge_exit", auto(int)->void, exit),
+    CUSTOM("native_bridge_exit", DoCustomTrampoline_native_bridge_exit),
     SYM("native_bridge_free", auto(void*)->void, DoThunk_free),
     CUSTOM("native_bridge_mallinfo", DoCustomTrampoline_mallinfo),
     SYM("native_bridge_malloc", auto(size_t)->void*, DoThunk_malloc),
