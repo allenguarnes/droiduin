@@ -160,6 +160,8 @@ rust() {
 # when one's manifest or resources changed, not only when framework-res.apk is missing.
 res_fresh() {
     [ -f target/framework/framework-res.apk ] || return 1
+    # The device overlay and the build script make framework-res.apk itself.
+    [ -z "$(find framework/res/overlay framework/res/build.sh -newer target/framework/framework-res.apk)" ] || return 1
     for entry in calendar-provider:CalendarProvider contacts-provider:ContactsProvider; do
         apk=target/framework/priv-app/${entry#*:}.apk
         src=framework/${entry%%:*}
