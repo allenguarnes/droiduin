@@ -60,6 +60,7 @@ import java.util.Collections;
  * sign-in flow across two sites: a new window, a cross-site POST redirect setting a cookie,
  * credential API probes, a cross-site frame and an unknown scheme. {@code webtest.mode=cookies}
  * ({@link Cookies}) checks that {@code CookieManager} calls apply in call order.
+ * {@code webtest.mode=restart} ({@link Restart}) ends the main process and starts it again.
  * {@code webtest.mode=scripts} ({@link Scripts}) turns JavaScript on and off on a live WebView.
  * {@code webtest.mode=look} ({@link Look}) reports how an unstyled page looks.
  * {@code webtest.mode=media} ({@link Media}) asks for the camera and the microphone.
@@ -291,6 +292,10 @@ public class MainActivity extends Activity {
         }
         if ("cookies".equals(System.getProperty("webtest.mode"))) {
             new Cookies(this).start();
+            return;
+        }
+        if ("restart".equals(System.getProperty("webtest.mode"))) {
+            new Restart(this).start();
             return;
         }
         if ("recover".equals(System.getProperty("webtest.mode"))) {

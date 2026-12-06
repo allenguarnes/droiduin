@@ -72,7 +72,7 @@ fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf], package: &str) -> 
     let entered = finish_app(internet, launcher.is_none());
     match (launcher, entered) {
         (None, entered) => entered,
-        (Some(socket), Ok(())) => crate::webview::launcher::serve(socket, package),
+        (Some(twin), Ok(())) => crate::webview::launcher::serve(twin, package),
         (Some(_), Err(e)) => {
             // The app process goes on, without WebView: its requests find the launcher gone.
             eprintln!("E/droiduin: the WebView launcher could not enter the sandbox: {e}");
