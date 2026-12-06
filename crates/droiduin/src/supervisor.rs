@@ -133,10 +133,9 @@ pub(crate) const SHOWN: u16 = u16::MAX - 5;
 const TASK_OPEN: u8 = 1;
 const RESTRICTED: u8 = 2;
 /// How long a restricted app's processes outlive its last window (see the module docs):
-/// AOSP's grace after an app's last visible activity (`ACTIVITY_BG_START_GRACE_PERIOD_MS`),
-/// during which droiduin-system still counts the app as in use and starts its background
-/// work (its `background::GRACE`).
-const RESTRICTED_GRACE: Duration = Duration::from_secs(10);
+/// AOSP's grace after an app's last visible activity, during which droiduin-system still
+/// counts the app as in use and starts its background work (the same constant).
+const RESTRICTED_GRACE: Duration = system::am::VISIBLE_GRACE;
 /// The kind of an envelope that starts activities (`droiduin.app.Processes.ACTIVITY`).
 const ACTIVITY_KIND: u8 = 1;
 /// Longest isolated process name.
