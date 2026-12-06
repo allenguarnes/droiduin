@@ -1168,6 +1168,28 @@ extern "C" jstring Java_com_example_ndk_MainActivity_directBuffer(JNIEnv *env, j
     return NewStringUTF(env, out);
 }
 
+// Strings as ART's JNI encodes them: a supplementary character is one 4-byte UTF-8 sequence
+// (the JNI specification's Modified UTF-8 has its two surrogates, three bytes each), U+0000
+// two bytes and an unpaired surrogate three, in GetStringUTFChars, GetStringUTFLength and
+// GetStringUTFRegion alike; NewStringUTF takes a 4-byte sequence as one character.
+extern "C" jstring Java_com_example_ndk_MainActivity_strings(JNIEnv *env, jclass, jstring s) {
+    const char *chars = GetStringUTFChars(env, s);
+    char out[200];
+    int n = snprintf(out, sizeof out, "chars ");
+    for (const char *c = chars; *c; c++) n += snprintf(out + n, sizeof out - n, "%02x", (unsigned char)*c);
+    ReleaseStringUTFChars(env, s, chars);
+    int length = fn<jint (*)(JNIEnv *, jstring)>(env, 168)(env, s); // GetStringUTFLength
+    char region[16] = "untouched";
+    fn<void (*)(JNIEnv *, jstring, jint, jint, char *)>(env, 221)(env, s, 1, 3, region); // GetStringUTFRegion
+    n += snprintf(out + n, sizeof out - n, " length %d region ", length);
+    for (const char *c = region; *c; c++) n += snprintf(out + n, sizeof out - n, "%02x", (unsigned char)*c);
+    fn<void (*)(JNIEnv *, jstring, jint, jint, char *)>(env, 221)(env, s, 5, 9, region);
+    bool thrown = ExceptionCheck(env);
+    ExceptionClear(env);
+    snprintf(out + n, sizeof out - n, " past the end %s new \xf0\x9f\x98\x80", thrown ? "thrown" : "not thrown");
+    return NewStringUTF(env, out);
+}
+
 extern "C" jstring Java_com_example_ndk_MainActivity_imageDecoder(JNIEnv *env, jclass, jobject buf, jint len) {
     void *data = fn<void *(*)(JNIEnv *, jobject)>(env, 230)(env, buf); // GetDirectBufferAddress
     AImageDecoder *d = 0;

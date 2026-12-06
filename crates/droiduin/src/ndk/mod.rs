@@ -84,6 +84,7 @@ pub(crate) mod elf;
 pub(crate) mod exec;
 pub(crate) mod jni_env;
 pub(crate) mod jni_names;
+mod jni_strings;
 mod library;
 pub(crate) mod pinned_buffers;
 #[cfg(test)]
