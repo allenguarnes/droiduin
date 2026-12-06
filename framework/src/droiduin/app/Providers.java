@@ -58,7 +58,10 @@ public final class Providers {
 
     private Providers() {}
 
-    /** Creates and attaches the app's enabled providers. A failing provider is fatal. */
+    /**
+     * Creates and attaches the app's enabled providers. A failing provider is fatal, as on
+     * Android ({@link #create}).
+     */
     static void install(Context app, ApplicationPackageManager pm) {
         ArrayList<ProviderInfo> infos = new ArrayList<>();
         for (ManifestInfo.ComponentEntry e : pm.providers()) {
@@ -135,7 +138,10 @@ public final class Providers {
         try {
             provider = AppFactory.provider(sApp.getClassLoader(), info.name);
             provider.attachInfo(sApp, new ProviderInfo(info));
-        } catch (ReflectiveOperationException | RuntimeException e) {
+        } catch (Exception e) {
+            // AOSP ActivityThread.installProvider: an exception becomes this RuntimeException,
+            // which ends the process through the main thread's uncaught handler unless the app
+            // catches it; an Error (a class that fails to load) goes there unwrapped.
             throw new RuntimeException("Unable to get provider " + info.name + ": " + e, e);
         }
         for (String authority : authorities) {

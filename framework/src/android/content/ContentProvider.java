@@ -6,6 +6,10 @@ package android.content;
  * {@link #onCreate}, before {@code Application.onCreate}. {@link ContentResolver} calls the
  * instance directly: there is no binder and no other process, so the caller is always this
  * app, permissions are not checked, and calls run on the caller's thread.
+ *
+ * <p>Its hidden {@link IContentProvider} face ({@link #getIContentProvider}, AOSP's
+ * {@code Transport}) calls the same instance, for apps that reach or proxy it to hook provider
+ * calls.
  */
 public abstract class ContentProvider implements android.content.ComponentCallbacks2 {
     public ContentProvider() {
@@ -48,6 +52,18 @@ public abstract class ContentProvider implements android.content.ComponentCallba
     public android.net.Uri canonicalize(android.net.Uri p0) {
         return null;
     }
+    /**
+     * The provider behind {@code abstractInterface} when it is a provider's transport of this
+     * process ({@code @hide} on Android), else null. Not public API.
+     */
+    @droiduin.Internal
+    public static ContentProvider coerceToLocalContentProvider(
+            IContentProvider abstractInterface) {
+        if (abstractInterface instanceof Transport) {
+            return ((Transport) abstractInterface).getContentProvider();
+        }
+        return null;
+    }
     public final android.content.ContentProvider.CallingIdentity clearCallingIdentity() {
         return new CallingIdentity();
     }
@@ -71,6 +87,11 @@ public abstract class ContentProvider implements android.content.ComponentCallba
     }
     public final String getCallingPackageUnchecked() {
         return getCallingPackage();
+    }
+    /** This provider's transport ({@code @hide} on Android). Not public API. */
+    @droiduin.Internal
+    public IContentProvider getIContentProvider() {
+        return mTransport;
     }
     public final android.content.Context getContext() {
         return mContext;
@@ -230,6 +251,267 @@ public abstract class ContentProvider implements android.content.ComponentCallba
         public void writeDataToPipe(android.os.ParcelFileDescriptor p0, android.net.Uri p1, String p2, android.os.Bundle p3, T p4);
     }
 
+    /**
+     * AOSP {@code ContentProvider.Transport}: {@link IContentProvider} calls on this provider,
+     * on the caller's thread. Nothing is checked here: a call from another app reaches this
+     * instance through {@code droiduin.app.RemoteProviders}, which checks it first, and a call
+     * to another app's provider goes through its proxy, so it is checked there. A dead
+     * provider process throws {@code DeadObjectException}, as AOSP's proxy does.
+     */
+    class Transport extends ContentProviderNative {
+        ContentProvider getContentProvider() {
+            return ContentProvider.this;
+        }
+
+        @Override
+        public String getProviderName() {
+            return getContentProvider().getClass().getName();
+        }
+
+        @Override
+        public android.database.Cursor query(AttributionSource attributionSource,
+                android.net.Uri uri, String[] projection, android.os.Bundle queryArgs,
+                android.os.ICancellationSignal cancellationSignal)
+                throws android.os.RemoteException {
+            try {
+                return ContentProvider.this.query(uri, projection, queryArgs,
+                        fromTransport(cancellationSignal));
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public String getType(AttributionSource attributionSource, android.net.Uri uri)
+                throws android.os.RemoteException {
+            try {
+                return ContentProvider.this.getType(uri);
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public void getTypeAsync(AttributionSource attributionSource, android.net.Uri uri,
+                android.os.RemoteCallback callback) throws android.os.RemoteException {
+            sendResult(callback, getType(attributionSource, uri));
+        }
+
+        @Override
+        public void getTypeAnonymousAsync(android.net.Uri uri, android.os.RemoteCallback callback)
+                throws android.os.RemoteException {
+            try {
+                sendResult(callback, ContentProvider.this.getTypeAnonymous(uri));
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public android.net.Uri insert(AttributionSource attributionSource, android.net.Uri uri,
+                ContentValues initialValues, android.os.Bundle extras)
+                throws android.os.RemoteException {
+            try {
+                return ContentProvider.this.insert(uri, initialValues, extras);
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public int bulkInsert(AttributionSource attributionSource, android.net.Uri uri,
+                ContentValues[] initialValues) throws android.os.RemoteException {
+            try {
+                return ContentProvider.this.bulkInsert(uri, initialValues);
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public int delete(AttributionSource attributionSource, android.net.Uri uri,
+                android.os.Bundle extras) throws android.os.RemoteException {
+            try {
+                return ContentProvider.this.delete(uri, extras);
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public int update(AttributionSource attributionSource, android.net.Uri uri,
+                ContentValues values, android.os.Bundle extras)
+                throws android.os.RemoteException {
+            try {
+                return ContentProvider.this.update(uri, values, extras);
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public android.os.ParcelFileDescriptor openFile(AttributionSource attributionSource,
+                android.net.Uri uri, String mode, android.os.ICancellationSignal signal)
+                throws android.os.RemoteException, java.io.FileNotFoundException {
+            try {
+                return ContentProvider.this.openFile(uri, mode, fromTransport(signal));
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public android.content.res.AssetFileDescriptor openAssetFile(
+                AttributionSource attributionSource, android.net.Uri uri, String mode,
+                android.os.ICancellationSignal signal)
+                throws android.os.RemoteException, java.io.FileNotFoundException {
+            try {
+                return ContentProvider.this.openAssetFile(uri, mode, fromTransport(signal));
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public ContentProviderResult[] applyBatch(AttributionSource attributionSource,
+                String authority, java.util.ArrayList<ContentProviderOperation> operations)
+                throws android.os.RemoteException, OperationApplicationException {
+            try {
+                return ContentProvider.this.applyBatch(authority, operations);
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public android.os.Bundle call(AttributionSource attributionSource, String authority,
+                String method, String arg, android.os.Bundle extras)
+                throws android.os.RemoteException {
+            try {
+                return ContentProvider.this.call(authority, method, arg, extras);
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        /** AOSP {@code ContentProvider.checkUriPermission}'s default: denied. */
+        @Override
+        public int checkUriPermission(AttributionSource attributionSource, android.net.Uri uri,
+                int uid, int modeFlags) {
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+
+        @Override
+        public android.os.ICancellationSignal createCancellationSignal() {
+            return new CancellationTransport();
+        }
+
+        @Override
+        public android.net.Uri canonicalize(AttributionSource attributionSource,
+                android.net.Uri uri) throws android.os.RemoteException {
+            try {
+                return ContentProvider.this.canonicalize(uri);
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public void canonicalizeAsync(AttributionSource attributionSource, android.net.Uri uri,
+                android.os.RemoteCallback callback) throws android.os.RemoteException {
+            sendResult(callback, canonicalize(attributionSource, uri));
+        }
+
+        @Override
+        public android.net.Uri uncanonicalize(AttributionSource attributionSource,
+                android.net.Uri uri) throws android.os.RemoteException {
+            try {
+                return ContentProvider.this.uncanonicalize(uri);
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public void uncanonicalizeAsync(AttributionSource attributionSource,
+                android.net.Uri uri, android.os.RemoteCallback callback)
+                throws android.os.RemoteException {
+            sendResult(callback, uncanonicalize(attributionSource, uri));
+        }
+
+        @Override
+        public boolean refresh(AttributionSource attributionSource, android.net.Uri uri,
+                android.os.Bundle extras, android.os.ICancellationSignal cancellationSignal)
+                throws android.os.RemoteException {
+            try {
+                return ContentProvider.this.refresh(uri, extras,
+                        fromTransport(cancellationSignal));
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public String[] getStreamTypes(AttributionSource attributionSource, android.net.Uri uri,
+                String mimeTypeFilter) throws android.os.RemoteException {
+            try {
+                return ContentProvider.this.getStreamTypes(uri, mimeTypeFilter);
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        @Override
+        public android.content.res.AssetFileDescriptor openTypedAssetFile(
+                AttributionSource attributionSource, android.net.Uri uri, String mimeType,
+                android.os.Bundle opts, android.os.ICancellationSignal signal)
+                throws android.os.RemoteException, java.io.FileNotFoundException {
+            try {
+                return ContentProvider.this.openTypedAssetFile(uri, mimeType, opts,
+                        fromTransport(signal));
+            } catch (droiduin.app.DeadProviderException e) {
+                throw e.remote();
+            }
+        }
+
+        /** AOSP's asynchronous calls answer in a bundle under {@code "result"}. */
+        private void sendResult(android.os.RemoteCallback callback, Object result) {
+            android.os.Bundle bundle = new android.os.Bundle();
+            if (result instanceof android.net.Uri u) {
+                bundle.putParcelable(ContentResolver.REMOTE_CALLBACK_RESULT, u);
+            } else {
+                bundle.putString(ContentResolver.REMOTE_CALLBACK_RESULT, (String) result);
+            }
+            callback.sendResult(bundle);
+        }
+    }
+
+    /** AOSP {@code CancellationSignal.Transport}: cancels its local signal. */
+    private static final class CancellationTransport extends android.os.Binder
+            implements android.os.ICancellationSignal {
+        final android.os.CancellationSignal mSignal = new android.os.CancellationSignal();
+
+        @Override
+        public void cancel() {
+            mSignal.cancel();
+        }
+
+        @Override
+        public android.os.IBinder asBinder() {
+            return this;
+        }
+    }
+
+    /**
+     * AOSP {@code CancellationSignal.fromTransport}: the signal behind a transport this process
+     * made, else null.
+     */
+    private static android.os.CancellationSignal fromTransport(
+            android.os.ICancellationSignal transport) {
+        return transport instanceof CancellationTransport t ? t.mSignal : null;
+    }
+
+    private Transport mTransport = new Transport();
     private android.content.Context mContext;
     private String mReadPermission;
     private String mWritePermission;

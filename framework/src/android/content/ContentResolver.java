@@ -63,6 +63,9 @@ public abstract class ContentResolver {
     public static final int QUERY_SORT_DIRECTION_DESCENDING = 1;
     public static final String SCHEME_ANDROID_RESOURCE = "android.resource";
     public static final String SCHEME_CONTENT = "content";
+    /** The key of an asynchronous provider call's result ({@code @hide}). Not public API. */
+    @droiduin.Internal
+    public static final String REMOTE_CALLBACK_RESULT = "result";
     public static final String SCHEME_FILE = "file";
     @Deprecated public static final String SYNC_EXTRAS_ACCOUNT = "account";
     public static final String SYNC_EXTRAS_DISCARD_LOCAL_DELETIONS = "discard_deletions";
@@ -89,6 +92,105 @@ public abstract class ContentResolver {
     public final android.content.ContentProviderClient acquireContentProviderClient(String p0) {
         ContentProvider provider = droiduin.app.Providers.acquire(p0);
         return provider != null ? new ContentProviderClient(provider, p0) : null;
+    }
+    /**
+     * The provider for {@code uri}'s authority as AOSP's hidden {@link IContentProvider}
+     * (its transport, {@link ContentProvider#getIContentProvider}), or null. As
+     * {@link #acquireContentProviderClient}, another app's provider is held until
+     * {@link #releaseProvider}. Not public API.
+     */
+    @droiduin.Internal
+    public final IContentProvider acquireProvider(android.net.Uri uri) {
+        if (!SCHEME_CONTENT.equals(uri.getScheme())) {
+            return null;
+        }
+        final String auth = uri.getAuthority();
+        return auth != null ? acquireProvider(mContext, auth) : null;
+    }
+    /** {@link #acquireProvider(android.net.Uri)} when one is held: any is here. */
+    @droiduin.Internal
+    public final IContentProvider acquireExistingProvider(android.net.Uri uri) {
+        if (!SCHEME_CONTENT.equals(uri.getScheme())) {
+            return null;
+        }
+        final String auth = uri.getAuthority();
+        return auth != null ? acquireExistingProvider(mContext, auth) : null;
+    }
+    @droiduin.Internal
+    public final IContentProvider acquireProvider(String name) {
+        return name != null ? acquireProvider(mContext, name) : null;
+    }
+    @droiduin.Internal
+    public final IContentProvider acquireUnstableProvider(android.net.Uri uri) {
+        if (!SCHEME_CONTENT.equals(uri.getScheme())) {
+            return null;
+        }
+        final String auth = uri.getAuthority();
+        return auth != null ? acquireUnstableProvider(mContext, auth) : null;
+    }
+    @droiduin.Internal
+    public final IContentProvider acquireUnstableProvider(String name) {
+        return name != null ? acquireUnstableProvider(mContext, name) : null;
+    }
+    /**
+     * AOSP's abstract hook ({@code ApplicationContentResolver} asks {@code ActivityThread}):
+     * the app's, private, built-in or another app's provider ({@code droiduin.app.Providers}).
+     */
+    @droiduin.Internal
+    protected IContentProvider acquireProvider(android.content.Context c, String name) {
+        ContentProvider provider = droiduin.app.Providers.acquire(name);
+        return provider != null ? provider.getIContentProvider() : null;
+    }
+    @droiduin.Internal
+    protected IContentProvider acquireExistingProvider(android.content.Context c, String name) {
+        return acquireProvider(c, name);
+    }
+    /** Stable and unstable references are the same here. */
+    @droiduin.Internal
+    protected IContentProvider acquireUnstableProvider(android.content.Context c, String name) {
+        return acquireProvider(c, name);
+    }
+    /** Ends the hold an {@code acquire*Provider} gave; false for a foreign interface. */
+    @droiduin.Internal
+    public boolean releaseProvider(IContentProvider icp) {
+        ContentProvider provider = ContentProvider.coerceToLocalContentProvider(icp);
+        if (provider == null) {
+            return false;
+        }
+        droiduin.app.Providers.release(provider);
+        return true;
+    }
+    @droiduin.Internal
+    public boolean releaseUnstableProvider(IContentProvider icp) {
+        return releaseProvider(icp);
+    }
+    /** Nothing to do: a dead provider's proxy reconnects on its next use. */
+    @droiduin.Internal
+    public void unstableProviderDied(IContentProvider icp) {
+    }
+    /** AOSP's hidden SQL-arguments bundle; null when there are none. Not public API. */
+    @droiduin.Internal
+    public static android.os.Bundle createSqlQueryBundle(String selection,
+            String[] selectionArgs) {
+        return createSqlQueryBundle(selection, selectionArgs, null);
+    }
+    @droiduin.Internal
+    public static android.os.Bundle createSqlQueryBundle(String selection,
+            String[] selectionArgs, String sortOrder) {
+        if (selection == null && selectionArgs == null && sortOrder == null) {
+            return null;
+        }
+        android.os.Bundle queryArgs = new android.os.Bundle();
+        if (selection != null) {
+            queryArgs.putString(QUERY_ARG_SQL_SELECTION, selection);
+        }
+        if (selectionArgs != null) {
+            queryArgs.putStringArray(QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs);
+        }
+        if (sortOrder != null) {
+            queryArgs.putString(QUERY_ARG_SQL_SORT_ORDER, sortOrder);
+        }
+        return queryArgs;
     }
     public final android.content.ContentProviderClient acquireUnstableContentProviderClient(android.net.Uri p0) {
         return acquireContentProviderClient(p0.getAuthority());
