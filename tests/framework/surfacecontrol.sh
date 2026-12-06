@@ -14,7 +14,12 @@
 # Headless first: the same transactions run (no display), and nothing throws; then the
 # SurfaceView lifecycle checks (LifecycleActivity, headless): AOSP's callback contract through
 # visibility flips, detach and reattach, a recycling list, stop/start and recreate() with a
-# pooled view, each surfaceCreated doing new Surface(getSurfaceControl()).
+# pooled view, each surfaceCreated doing new Surface(getSurfaceControl()); and the exact
+# callbacks of each cause that changes a SurfaceView's surface, as AOSP android-15 orders them
+# (own visibility, an ancestor's, alpha, size, Activity stop/start, detach/attach, with the
+# default lifecycle and SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT). Last, live: a surface above the
+# window hidden without being destroyed (ancestor INVISIBLE, alpha 0, size zero, own
+# visibility under FOLLOWS_ATTACHMENT) leaves no frame on screen and shows its old one again.
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -68,6 +73,60 @@ if grep -q '^E/ScLife: VIOLATION' "$life" ||
     ! grep -q '^D/ScLife: done: .* violations 0$' "$life"; then
     fail "SurfaceView lifecycle contract" "$life"
 fi
+# One line per case: "NAME|EVENTS" (AOSP's callbacks, and the Activity's lifecycle, in order).
+bad=0
+while IFS='|' read -r name events; do
+    if ! grep -qxF "D/ScLife: case $name: $events" "$life"; then
+        echo "FAIL: case $name: want '$events', got:" \
+            "$(grep -F "D/ScLife: case $name:" "$life" || echo none)" >&2
+        bad=1
+    fi
+done <<'CASES'
+default: own invisible|destroyed
+default: own visible|created changed redraw
+default: own gone|destroyed
+default: own visible again|created changed redraw
+default: ancestor invisible|-
+default: ancestor visible|-
+default: ancestor gone|-
+default: ancestor visible from gone|-
+default: alpha 0|redraw
+default: alpha 1|redraw
+default: zero size|-
+default: size back|-
+default: resize|changed redraw
+default: resize back|changed redraw
+default: activity stop|onPause destroyed onStop
+default: activity start|onRestart onStart onResume created changed redraw
+default: detach|destroyed
+default: attach|created changed redraw
+attachment: own gone|destroyed
+attachment: lifecycle set while gone|created changed redraw
+attachment: own visible from gone|-
+attachment: own invisible|-
+attachment: own visible|-
+attachment: own gone|-
+attachment: own visible again|-
+attachment: ancestor invisible|-
+attachment: ancestor visible|-
+attachment: ancestor gone|-
+attachment: ancestor visible from gone|-
+attachment: alpha 0|redraw
+attachment: alpha 1|redraw
+attachment: zero size|-
+attachment: size back|-
+attachment: resize|changed redraw
+attachment: resize back|changed redraw
+attachment: activity stop|onPause onStop destroyed
+attachment: activity start|onRestart onStart onResume created changed redraw
+attachment: detach|destroyed
+attachment: attach|created changed redraw
+attachment: own invisible before default|-
+default: lifecycle set while invisible|destroyed
+default: own visible after attachment|created changed redraw
+probe removed|destroyed
+CASES
+[ $bad = 0 ] || fail "SurfaceView callbacks per cause" "$life"
 
 # ---- live in cage ----
 cat > "$root/steps" <<STEPS
@@ -114,6 +173,32 @@ target/debug/wl-inject --size 420x900 --log "$log" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 "$apk" || fail "wl-inject failed" "$log"
 
+# ---- live: hidden surfaces leave nothing on screen and keep their frame ----
+hide=$root/hide.log
+{
+    echo 'wait-log "^D/ScHide: drawn" 30000'
+    echo 'wait 1000'
+    echo 'expect-pixel 170 120 #e53935 4'
+    for n in 1 2 3 4 5 6 7 8; do
+        echo 'key space'
+        echo "wait-log \"^D/ScHide: hide step $n\$\""
+        echo 'wait 500'
+        echo "screenshot $root/hide$n.png"
+        if [ $((n % 2)) = 1 ]; then
+            echo 'expect-pixel 170 120 #fafafa 4'
+        else
+            echo 'expect-pixel 170 120 #e53935 4'
+        fi
+    done
+    echo 'key Escape'
+    echo 'wait-log "^D/ScHide: hide: created 1 destroyed 0$"'
+    echo 'wait-exit 30000'
+} > "$root/hide-steps"
+target/debug/wl-inject --size 420x900 --log "$hide" --script "$root/hide-steps" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 "$apk" --component .HideActivity || fail "hidden surfaces" "$hide"
+cat "$hide" >> "$log"
+
 # Half alpha: blended over the window's #fafafa, or opaque (logged) without the protocol.
 alpha="blended"
 if grep -q '^I/droiduin: layer alpha shows opaque' "$log"; then
@@ -148,4 +233,4 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
 fi
 echo "ok: surfacecontrol (layers under a SurfaceView and the window root: lockCanvas + EGL" \
     "producers, position, z order, crop, visibility, reparent, release; alpha $alpha;" \
-    "SurfaceView lifecycle contract)"
+    "SurfaceView lifecycle contract and callbacks per cause; hidden surfaces leave no frame)"

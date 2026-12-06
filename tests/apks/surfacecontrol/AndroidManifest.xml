@@ -12,5 +12,6 @@
         </activity>
         <activity android:name=".LifecycleActivity" android:exported="true" />
         <activity android:name=".LifecycleActivity$CoverActivity" />
+        <activity android:name=".HideActivity" android:exported="true" />
     </application>
 </manifest>
