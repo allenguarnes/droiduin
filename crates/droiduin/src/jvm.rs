@@ -7,6 +7,7 @@ use std::{
     ffi::{CString, OsStr, c_void},
     fmt::Write as _,
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
     ptr,
     sync::{
@@ -215,12 +216,53 @@ fn drop_preinstalled_fault_handlers() {
 /// How long the C library's exit handlers may run once the VM has shut down.
 const EXIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The app's own Java call that is ending the process (`System.exit`, `Runtime.exit`), noted
+/// by its shutdown hook (`droiduin.app.Processes`) for [`exit_hook`], which knows the status:
+/// the method, then where it was called and the frames that led there, one a line.
+static ENDING_CALL: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// Notes the app's own Java call ending the process, `call` (`System.exit`) from `place`
+/// (see [`ENDING_CALL`]): [`exit_hook`] logs it with the status.
+pub(crate) fn ending_call(call: String, place: String) {
+    *ENDING_CALL.lock().unwrap_or_else(|e| e.into_inner()) = Some((call, place));
+}
+
+/// Logs the app's own call that ended its process with `status` (`prefix::last_exit::
+/// ended_by`), `call` (`exit(127)`) from `place`: where it was called (`libfoo.so+0x1234`, a
+/// Java frame), then for Java the frames that led there, one a line (a dozen at most). An
+/// error for a non-zero status, which the hub then names as the exit's reason; a note in
+/// detailed logs for 0, else nothing. One `write`, so no other thread's line splits it.
+pub(crate) fn report_ended_by(status: i32, call: &str, place: &str) {
+    let level = match status {
+        0 if crate::run::verbose() => "I",
+        0 => return,
+        _ => "E",
+    };
+    let mut frames = place.lines();
+    // ENDED_BY's own level is E.
+    let mut text = format!(
+        "{level}{}{call} at {}\n",
+        &prefix::last_exit::ENDED_BY[1..],
+        frames.next().unwrap_or("?")
+    );
+    for frame in frames.take(11) {
+        text.push_str("\tat ");
+        text.push_str(frame);
+        text.push('\n');
+    }
+    let _ = std::io::stderr().lock().write_all(text.as_bytes());
+}
+
 /// HotSpot's `exit` hook: the VM calls it to end the process, after its own shutdown (shutdown
-/// hooks, which run the app's native `atexit` handlers too). It runs the C library's exit
+/// hooks, which run the app's native `atexit` handlers too). It names the app's own call that
+/// ended the process, when it was one ([`ENDING_CALL`]). It runs the C library's exit
 /// handlers as `exit` does, but no longer than [`EXIT_LIMIT`]: NVIDIA's NVDEC library
 /// (`libnvcuvid`, loaded with NVENC) has an exit handler that deadlocked with its own worker
 /// threads and left the process hanging after the app was done.
 extern "C" fn exit_hook(code: jint) {
+    if let Some((call, place)) = ENDING_CALL.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        report_ended_by(code, &format!("{call}({code})"), &place);
+    }
     extern "C" fn backstop(code: *mut c_void) -> *mut c_void {
         std::thread::sleep(EXIT_LIMIT);
         let msg = b"W/droiduin: exit handlers did not finish; leaving without them\n";

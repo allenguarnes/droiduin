@@ -74,7 +74,7 @@ public final class Processes {
         // keep their status, which tell its driver what happened).
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             if (!sEnding && !droiduin.explore.Explorer.ENABLED) {
-                exiting();
+                exiting(exitingStack(), -1);
             }
         }, "exiting"));
         String names = System.getProperty("droiduin.processes");
@@ -240,15 +240,77 @@ public final class Processes {
     private static volatile boolean sEnding;
 
     /**
-     * The app ends this process itself ({@code Process.killProcess(myPid())}, its own
-     * {@code System.exit}): tells the supervisor first, so the app's exit counts as clean, as
-     * Android shows no crash for it. Ended while restarting at a new size
-     * ({@link #restarting}), the main process is started again, as Android restarts an app's
-     * process for that change.
+     * The app ends this process itself with {@code status} ({@code
+     * Process.killProcess(myPid())}, its own {@code System.exit}): tells the supervisor first, so
+     * the app's exit counts as clean, as Android shows no crash for it. Ended while restarting
+     * at a new size ({@link #restarting}), the main process is started again, as Android
+     * restarts an app's process for that change.
      */
     @droiduin.Internal
-    public static void exiting() {
-        nExiting(sRestarting);
+    public static void exiting(int status) {
+        exiting(Thread.currentThread().getStackTrace(), status);
+    }
+
+    /**
+     * {@link #exiting}, the app's call that ends the process found in {@code stack} (its
+     * thread's): the log names it, with where it was called, as an error for a non-zero
+     * status ({@code status}, or -1 when only the VM's exit knows it).
+     */
+    private static void exiting(StackTraceElement[] stack, int status) {
+        // The outermost frame of an exit call: what the app called; its callers follow.
+        int at = -1;
+        String call = null;
+        for (int i = 0; i < stack.length; i++) {
+            String c = exitCall(stack[i]);
+            if (c != null) {
+                at = i;
+                call = c;
+            }
+        }
+        StringBuilder place = new StringBuilder();
+        for (int i = at + 1; call != null && i < stack.length && i <= at + EXIT_FRAMES; i++) {
+            StackTraceElement f = stack[i];
+            place.append(f.getClassName()).append('.').append(f.getMethodName()).append('(')
+                    .append(f.isNativeMethod() ? "Native Method"
+                            : f.getFileName() == null ? "Unknown Source"
+                            : f.getLineNumber() < 0 ? f.getFileName()
+                            : f.getFileName() + ":" + f.getLineNumber())
+                    .append(")\n");
+        }
+        nExiting(sRestarting, call, place.toString(), status);
+    }
+
+    /** How many of the frames that called an exit call the log shows. */
+    private static final int EXIT_FRAMES = 12;
+
+    /**
+     * The call {@code frame} is, as the log names it, when it ends the process: the VM's exit
+     * (the status follows from it) or a kill of this process; else null.
+     */
+    private static String exitCall(StackTraceElement frame) {
+        String m = frame.getMethodName();
+        return switch (frame.getClassName()) {
+            case "java.lang.System" -> m.equals("exit") ? "System.exit" : null;
+            case "java.lang.Runtime" -> m.equals("exit") ? "Runtime.exit" : null;
+            case "android.os.Process" ->
+                    m.equals("killProcess") ? "Process.killProcess(myPid())"
+                    : m.equals("sendSignal") ? "Process.sendSignal(myPid(), SIGNAL_KILL)"
+                    : null;
+            default -> null;
+        };
+    }
+
+    /** The stack of the thread whose {@code System.exit} runs the shutdown hooks, else empty. */
+    private static StackTraceElement[] exitingStack() {
+        for (StackTraceElement[] stack : Thread.getAllStackTraces().values()) {
+            for (StackTraceElement f : stack) {
+                if (f.getClassName().equals("java.lang.Shutdown")
+                        && f.getMethodName().equals("exit")) {
+                    return stack;
+                }
+            }
+        }
+        return new StackTraceElement[0];
     }
 
     /** {@link #exiting}: the main process restarts its Activity at a size the user chose. */
@@ -476,7 +538,7 @@ public final class Processes {
 
     private static native boolean nStartIsolated(int uid, String name);
 
-    private static native void nExiting(boolean again);
+    private static native void nExiting(boolean again, String call, String place, int status);
 
     private static native void nShown();
 

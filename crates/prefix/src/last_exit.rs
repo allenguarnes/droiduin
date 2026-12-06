@@ -123,14 +123,27 @@ fn signal_name(sig: i32) -> Option<&'static str> {
     })
 }
 
+/// How the line that names the app's own call ending its process begins ([`ended_by`]).
+pub const ENDED_BY: &str = "E/droiduin: process ended by ";
+
+/// The app's own call that ended its process, from the line that names it (`process ended
+/// by exit(127) at libfoo.so+0x1234 foo+0x12`, `... by System.exit(3) at a.B.c(B.java:4)`):
+/// what follows [`ENDED_BY`], the call and where it was made.
+pub fn ended_by(line: &str) -> Option<&str> {
+    line.strip_prefix(ENDED_BY)
+}
+
 /// Why a run crashed, from its log (`run --log`): the exception of the first uncaught
 /// exception (`FATAL EXCEPTION`, or one an app's own handler took), else a native crash as
 /// the JVM's fatal error header gives it (the signal and the problematic frame: `SIGSEGV in
 /// libfoo.so+0x1234 foo+0x12`), else the first panic of Droiduin's own code ([`panic`]),
-/// else the last error the CLI printed (`droiduin: <error>`).
+/// else the app's own call that ended its process ([`ended_by`], the last one), else the
+/// error the CLI printed last (`droiduin: <error>`) when nothing but the end of its
+/// process's run followed it: the same untagged lines also carry notes (the renderer's), and
+/// a note left behind is no reason for an exit long after it.
 /// `None` when the log says none of these.
 pub fn reason(log: impl BufRead) -> Option<String> {
-    let (mut cli_error, mut panic_report) = (None, None);
+    let (mut cli_error, mut panic_report, mut ended) = (None, None, None);
     let (mut signal, mut native, mut frame_next) = (None, None, false);
     // After a crash header: the lines of the trace's tag, from which the first one that is
     // not the header's own `Process:` line is the exception.
@@ -153,9 +166,19 @@ pub fn reason(log: impl BufRead) -> Option<String> {
             trace_of = Some(tag);
         } else if let Some(p) = panic(line) {
             panic_report = panic_report.or_else(|| Some(p.to_owned()));
+        } else if let Some(call) = ended_by(line) {
+            ended = Some(call.to_owned());
         } else if let Some(e) = line.strip_prefix("droiduin: ") {
             cli_error = Some(e.to_owned());
-        } else if line == "# Problematic frame:" {
+        } else if let Some(code) = process_exit(line) {
+            // The CLI's error ends its process with 1; another plain exit status is not its.
+            if code != 1 && code < 128 {
+                cli_error = None;
+            }
+        } else if !line.is_empty() && !line.starts_with([' ', '\t']) {
+            cli_error = None;
+        }
+        if line == "# Problematic frame:" {
             frame_next = true;
         } else if let Some(rest) = line.strip_prefix("#  ")
             && rest.contains(" at pc=")
@@ -163,7 +186,14 @@ pub fn reason(log: impl BufRead) -> Option<String> {
             signal = rest.split_whitespace().next().map(str::to_owned);
         }
     }
-    native.or(panic_report).or(cli_error)
+    native.or(panic_report).or(ended).or(cli_error)
+}
+
+/// The status of the supervisor's line for an app process that ended (`I/droiduin: process
+/// <name> (pid <n>) exited with <status>`).
+fn process_exit(line: &str) -> Option<i32> {
+    let rest = line.strip_prefix("I/droiduin: process ")?;
+    rest.rsplit_once(") exited with ")?.1.parse().ok()
 }
 
 /// A panic as Droiduin's panic hook reports it (`E/droiduin: thread '<name>' panicked at
@@ -247,6 +277,50 @@ mod tests {
         );
         assert_eq!(reason("E/droiduin: thread pool full\n".as_bytes()), None);
         assert_eq!(reason("I/Window: First frame\n".as_bytes()), None);
+    }
+
+    #[test]
+    fn a_plain_exit_is_told_by_its_call_never_by_a_note() {
+        // A note in the CLI's error form, long before an exit the log does not explain.
+        let note = "droiduin: vulkan swapchain Rgba8888 Fifo, 3 images, incremental present true\n\
+            I/Window: First frame on screen\n\
+            I/droiduin: process com.example.x (pid 3) exited with 127\n";
+        assert_eq!(reason(note.as_bytes()), None);
+        // Nothing follows it but the app's exit: still a note when the status is not the CLI's.
+        let last = "droiduin: renderer Vulkan on x\n\
+            I/droiduin: process com.example.x (pid 3) exited with 127\n";
+        assert_eq!(reason(last.as_bytes()), None);
+        // The app's own call that ended its process, the last one, over any note.
+        let ended = "droiduin: renderer Vulkan on x\n\
+            E/droiduin: process ended by exit(2) at libone.so+0x10\n\
+            E/droiduin: process ended by exit(127) at libfoo.so+0x1234 foo+0x12\n\
+            I/droiduin: process com.example.x (pid 3) exited with 127\n";
+        assert_eq!(
+            reason(ended.as_bytes()).as_deref(),
+            Some("exit(127) at libfoo.so+0x1234 foo+0x12")
+        );
+        let java = "E/droiduin: process ended by System.exit(3) at a.B.c(B.java:4)\n\
+            \tat a.B.onCreate(B.java:9)\n";
+        assert_eq!(
+            reason(java.as_bytes()).as_deref(),
+            Some("System.exit(3) at a.B.c(B.java:4)")
+        );
+        // Another process's call is not the app's exit.
+        let other = "[:remote] E/droiduin: process ended by exit(1) at libx.so+0x1\n";
+        assert_eq!(reason(other.as_bytes()), None);
+        // A crash still goes first.
+        let crash = "E/droiduin: process ended by abort() at libfoo.so+0x8\n\
+            E/AndroidRuntime: FATAL EXCEPTION: main\n\
+            E/AndroidRuntime: java.lang.Error: x\n";
+        assert_eq!(
+            reason(crash.as_bytes()).as_deref(),
+            Some("java.lang.Error: x")
+        );
+        // The CLI's own error ends its process with 1, whatever else ended after it.
+        let cli = "droiduin: JDK 21 is too old\n\
+            I/droiduin: process com.example.x (pid 3) exited with 1\n\
+            I/droiduin: process :remote (pid 4) exited with 143\n";
+        assert_eq!(reason(cli.as_bytes()).as_deref(), Some("JDK 21 is too old"));
     }
 
     #[test]
