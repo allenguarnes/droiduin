@@ -379,6 +379,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/graphics/BitmapRegionDecoder.java   frameworks/base graphics/java/android/graphics/BitmapRegionDecoder.java
   framework/src/android/graphics/YuvImage.java              frameworks/base graphics/java/android/graphics/YuvImage.java
   framework/src/android/security/KeyPairGeneratorSpec.java  frameworks/base keystore/java/android/security/KeyPairGeneratorSpec.java
+  framework/src/android/security/keystore/KeyProtection.java frameworks/base keystore/java/android/security/keystore/KeyProtection.java
+  framework/src/android/security/keystore/WrappedKeyEntry.java frameworks/base keystore/java/android/security/keystore/WrappedKeyEntry.java
   framework/src/android/hardware/GeomagneticField.java      frameworks/base core/java/android/hardware/GeomagneticField.java
   framework/src/android/service/chooser/ChooserTarget.java  frameworks/base core/java/android/service/chooser/ChooserTarget.java
   framework/src/android/app/assist/AssistContent.java       frameworks/base core/java/android/app/assist/AssistContent.java
