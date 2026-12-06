@@ -174,6 +174,7 @@ public class MainActivity extends Activity {
         keyboardShortcuts();
         inputMethod();
         fileObserver();
+        emptyPaths();
         sensors();
         battery();
         appOps();
@@ -2210,6 +2211,46 @@ public class MainActivity extends Activity {
         dialog.onProvideKeyboardShortcuts(data, null, 0);
         dialog.onPointerCaptureChanged(true);
         sb.append(" dialogDefaults=").append(data.size());
+        Log.d(TAG, sb.toString());
+    }
+
+    /**
+     * Empty and null paths as libcore and the framework treat them: StatFs fails on the empty
+     * path (statvfs ENOENT) and a missing one, a null path is a NullPointerException; a
+     * FileObserver of the empty path watches the working directory ({@code /}).
+     */
+    private void emptyPaths() {
+        StringBuilder sb = new StringBuilder("emptyPaths");
+        for (String path : new String[] {"", null, "/no/such/dir"}) {
+            try {
+                new android.os.StatFs(path);
+                sb.append(" statFs=ok");
+            } catch (IllegalArgumentException e) {
+                sb.append(" statFs=IllegalArgument:").append(e.getMessage()).append(',')
+                        .append(android.system.OsConstants.errnoName(
+                                ((android.system.ErrnoException) e.getCause()).errno));
+            } catch (NullPointerException e) {
+                sb.append(" statFs=NullPointer");
+            }
+        }
+        android.os.FileObserver root = new android.os.FileObserver("") {
+            @Override
+            public void onEvent(int event, String path) {
+            }
+        };
+        root.startWatching();
+        root.stopWatching();
+        sb.append(" observer=ok");
+        try {
+            new android.os.FileObserver((String) null) {
+                @Override
+                public void onEvent(int event, String path) {
+                }
+            };
+            sb.append(" observerNull=ok");
+        } catch (NullPointerException e) {
+            sb.append(" observerNull=NullPointer");
+        }
         Log.d(TAG, sb.toString());
     }
 

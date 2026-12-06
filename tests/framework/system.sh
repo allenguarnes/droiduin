@@ -22,7 +22,7 @@
 # VolumeGroupCallback (system API, by reflection), StatsEvent and StatsLog.write (system API, by
 # reflection, as Cronet logs its metrics), accessibility services without an AT
 # (AccessibilityServiceInfo through a Parcel), keyboard shortcut data (KeyboardShortcutGroup/Info) and Window.Callback
-# defaults on a Dialog, FileObserver (inotify events in the data dir, a shared watch, one
+# defaults on a Dialog, empty and null paths (StatFs, FileObserver), FileObserver (inotify events in the data dir, a shared watch, one
 # watcher thread), the sensor service without sensors (and its rotation math), the battery
 # service (host sysfs, values only range-checked), app ops (install-time grant; installing
 # packages follows the hub switch, and signature permissions are never held), RemoteCallbackList,
@@ -192,6 +192,7 @@ D/System: input devices=[-1, 0] seat keyboard=true mouse=true virtual=false x=0.
 D/System: fling x=true,true rotary=2147483647,-2147483648
 D/System: input manager same=true ids=[-1, 0] seat=true none=null
 D/System: fileObserver dir=C:a.txt,W:a.txt,D:a.txt deleteOnly=D:a.txt after=C:b.txt,W:b.txt,D:b.txt self=M:null stopped= threads=1
+D/System: emptyPaths statFs=IllegalArgument:Invalid path: ,ENOENT statFs=NullPointer statFs=IllegalArgument:Invalid path: /no/such/dir,ENOENT observer=ok observerNull=NullPointer
 D/System: sensors same=true all=0 accel=null,null register=false flush=false dynamic=false,0 trigger=IllegalArgument rotation=true [1.0, -0.0, 0.0, 0.0, 1.0, -0.0, 0.0, 0.0, 1.0] azimuth=-0.0 remapped=[1.0, -0.0, -0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0]
 D/System: battery same=true capacity=true status=true charging=true unsupported=-2147483648,null remaining=-1
 D/System: appOps same=true usage=0 camera=0 contacts=1 alert=0 pip=0 other=1 started=0 active=true,false watch=+- op=android:camera,null unknown=IllegalArgument hidden=156,0,26,CAMERA,700,ignore
