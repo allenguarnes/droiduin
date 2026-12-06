@@ -1,10 +1,6 @@
 package droiduin.runtime;
 
-import java.io.ByteArrayInputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.lang.reflect.Method;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
@@ -20,20 +16,8 @@ import java.util.List;
  * <p>Pure JDK. Without the framework (the translator tests) every property is unset, and
  * plain {@code getprop} lists none.
  */
-final class Getprop extends Process {
-    private final InputStream mOut;
-
-    /**
-     * Whether {@code command} runs Android's {@code getprop} (by name or system path) with
-     * at most NAME and DEFAULT.
-     */
-    static boolean handles(List<String> command) {
-        if (command.isEmpty() || command.size() > 3) {
-            return false;
-        }
-        String program = command.get(0);
-        return "getprop".equals(program) || "/system/bin/getprop".equals(program);
-    }
+final class Getprop {
+    private Getprop() {}
 
     /** {@code getprop} run with {@code args} (the words after the program). */
     static Process start(List<String> args) {
@@ -52,11 +36,7 @@ final class Getprop extends Process {
             }
             out = value + "\n";
         }
-        return new Getprop(out.getBytes(StandardCharsets.UTF_8));
-    }
-
-    private Getprop(byte[] out) {
-        mOut = new ByteArrayInputStream(out);
+        return new FinishedProcess(out, "", 0);
     }
 
     /** The value of property {@code key}, or "" when unset (or there is no framework). */
@@ -81,32 +61,4 @@ final class Getprop extends Process {
             return new String[0];
         }
     }
-
-    @Override
-    public OutputStream getOutputStream() {
-        return OutputStream.nullOutputStream();
-    }
-
-    @Override
-    public InputStream getInputStream() {
-        return mOut;
-    }
-
-    @Override
-    public InputStream getErrorStream() {
-        return InputStream.nullInputStream();
-    }
-
-    @Override
-    public int waitFor() {
-        return 0;
-    }
-
-    @Override
-    public int exitValue() {
-        return 0;
-    }
-
-    @Override
-    public void destroy() {}
 }

@@ -9,8 +9,12 @@
 // `getprop` (which the host lacks) prints the property, DEFAULT when unset, in the app's VM,
 // and plain `getprop` lists them all; without the framework every property is unset and the
 // list empty (tests/framework/sandbox.sh checks it with the framework), and the JDK half
-// prints Android's output.
-//@runtime ProcessLauncher Logcat Getprop
+// prints Android's output. `pm` runs in the app's VM too: without the framework it sees no
+// package (`pm path` exits 1, the list is empty), an unknown option of `pm list packages`
+// prints its error, and any other command, which needs the shell's permissions, exits 255.
+// A shell whose script is one such command of plain words runs it in the VM as well (the
+// real shell would not find it); other scripts ($X above) run in the real shell.
+//@runtime ProcessLauncher Logcat Getprop Pm FinishedProcess
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -52,8 +56,11 @@ public class ProcessStarts {
         System.out.println(what + ": " + message);
     }
 
-    /** Runs {@code getprop}; on the JDK half, prints {@code android}: Android's output. */
-    static void getprop(String what, String android, Start start) throws Exception {
+    /**
+     * Runs an Android tool the host lacks ({@code getprop}, {@code pm}); on the JDK half,
+     * prints {@code android}: Android's output.
+     */
+    static void tool(String what, String android, Start start) throws Exception {
         System.out.println(what + ": " + (TRANSLATED ? out(start.run()) : android));
     }
 
@@ -110,10 +117,21 @@ public class ProcessStarts {
             su("su pb", "/usr/bin/su", null, () -> new ProcessBuilder("/usr/bin/su").start());
             su("su system", "/system/xbin/su", null,
                     () -> new ProcessBuilder("/system/xbin/su").start());
-            getprop("getprop unset", "; exit 0", () -> rt.exec("getprop ro.droiduin.unset"));
-            getprop("getprop default", "dflt; exit 0", () -> rt.exec(
+            tool("getprop unset", "; exit 0", () -> rt.exec("getprop ro.droiduin.unset"));
+            tool("getprop default", "dflt; exit 0", () -> rt.exec(
                     new String[] {"/system/bin/getprop", "ro.droiduin.unset", "dflt"}));
-            getprop("getprop all", " exit 0", () -> new ProcessBuilder("getprop").start());
+            tool("getprop all", " exit 0", () -> new ProcessBuilder("getprop").start());
+            tool("pm path", " exit 1", () -> rt.exec("pm path com.example.none"));
+            tool("pm list", " exit 0", () -> rt.exec(
+                    new String[] {"/system/bin/pm", "list", "packages", "-3", "-f"}));
+            tool("pm option", "Error: Unknown option: -x; exit 255",
+                    () -> rt.exec("pm list packages -x"));
+            tool("sh getprop", "dflt; exit 0", () -> rt.exec(
+                    new String[] {"sh", "-c", "getprop ro.droiduin.unset dflt"}));
+            tool("sh pm", " exit 1", () -> new ProcessBuilder("/system/bin/sh", "-c",
+                    "pm path 'com.example.none'").start());
+            tool("pm install", " exit 255", () -> new ProcessBuilder("pm", "install", "a.apk")
+                    .start());
         } finally {
             script.delete();
             lib.delete();

@@ -57,7 +57,9 @@
 # captioning off, no USB device, no Vulkan features headless; PrintedPdfDocument pages; a
 # scroll capture target),
 # logcat (the process's own lines in its formats, filtered by tag, level, buffer and pid; a
-# bad option on stderr; following new lines up to -m; destroyed),
+# bad option on stderr; following new lines up to -m; destroyed), pm (its own path, none for
+# a package it can't see, the packages it sees, third-party ones with paths; other commands
+# refused), getprop, logcat and pm run by a shell (sh -c),
 # <extra> tags into a Bundle, the default
 # uncaught exception handler, app core members (navigation sound constants, searchable meta-data
 # and default_searchable, a ResourcesLoader table from a memfd overriding a color, the
@@ -248,6 +250,8 @@ D/System: osServices shm size=4096 shared=42 readOnly=EPERM copy=42
 D/System: osServices bundle strip=[b]
 D/System: osServices absent biometric=true,12 fingerprint=null print=null,0 pdf=595x841,[36,72][559,769],2 capture=null,null translation=null credential=true captions=false,null,1.0,ffffffff,true usb=0,null nfc=false,null,null sip=false,null identity=null vulkan=false,false,false,0 scroll=0,0,true
 D/System: osServices logcat brief=--------- beginning of main|I/SysLogcat(pid): first|I/SysLogcat(pid): second|0 time=--------- beginning of main|<time> W/SysOther(pid): other|0 otherPid=0 crash=0 bad=1,logcat: Unknown option '\''-x'\''. follow=--------- beginning of main|I/SysFollow: a|E/SysFollow: b|0 destroyed=143,-1
+D/System: osServices pm path=package:/data/app/com.example.system/base.apk|0 none=1 list=package:com.example.system|package:android|package:droiduin.browser|package:droiduin.ime|0 third=package:/data/app/com.example.system/base.apk=com.example.system|0 install=255,Exception occurred while executing '\''install'\'':|java.lang.SecurityException: pm install needs the shell'\''s permissions
+D/System: osServices shell getprop=true logcat=--------- beginning of main|I/SysShell: line|0 pm=package:/data/app/com.example.system/base.apk|0
 D/System: appCore sounds=3,4,2,7,6 bad=IllegalArgument
 D/System: appCore search hint=Find notes activity=.MainActivity input=1 ime=3 rewrite=true,false voice=true,true,false,3 suggest=com.example.system.suggest,null, ?,2,null parcel=true,com.example.system.suggest redirect=.MainActivity none=null
 D/System: appCore loader before=ff112233 added=ff445566 close=IllegalState emptied=ff112233 refilled=ff445566 removed=ff112233 providers=0
