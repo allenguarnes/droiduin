@@ -39,7 +39,11 @@ FORK=https://github.com/allenguarnes/platform_frameworks_libs_binary_translation
 aosp_file() { # project path dest-in-src sha256
   d=$W/dl/aosp/$1/$2
   [ -f "$d" ] || { mkdir -p "$(dirname "$d")"
-    curl -fsSL "https://android.googlesource.com/$1/+/refs/tags/$AOSP_TAG/$2?format=TEXT" | base64 -d > "$d.tmp"; mv "$d.tmp" "$d"; }
+    # googlesource answers 503/429 under load: retry, and keep nothing of a failed download.
+    curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors -o "$d.b64" \
+      "https://android.googlesource.com/$1/+/refs/tags/$AOSP_TAG/$2?format=TEXT" &&
+      base64 -d "$d.b64" > "$d.tmp" && mv "$d.tmp" "$d" || { rm -f "$d.b64" "$d.tmp"; echo "bridge: download failed: $1/$2" >&2; exit 1; }
+    rm -f "$d.b64"; }
   if [ "$4" = - ]; then sha256sum "$d"; else echo "$4  $d" | sha256sum -c --quiet; fi
   mkdir -p "$(dirname "$SRC/$3")"; cp "$d" "$SRC/$3"
 }
