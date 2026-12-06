@@ -1,8 +1,10 @@
 #!/bin/sh
 # Builds build/legacy.apk with SDK build-tools only (no Gradle): an app targeting API 25 whose
 # :svc process starts a sticky service of its own (tests/framework/restricted.sh: the
-# background limits apply to it only when the user restricted its background activity).
-# Unsigned.
+# background limits apply to it only when the user restricted its background activity), and
+# whose :prov process has a provider that throws an Error from onCreate, which the app's
+# default uncaught exception handler swallows, running the main looper itself
+# (tests/framework/procs.sh). Unsigned.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh

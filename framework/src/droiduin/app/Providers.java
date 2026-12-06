@@ -37,6 +37,12 @@ public final class Providers {
     private static final ConcurrentHashMap<String, ProviderInfo> sPending =
             new ConcurrentHashMap<>();
 
+    /** Counted down once {@link #install} has run, whether or not a provider failed. */
+    private static final java.util.concurrent.CountDownLatch sInstalled =
+            new java.util.concurrent.CountDownLatch(1);
+    /** AOSP {@code ContentResolver.CONTENT_PROVIDER_PUBLISH_TIMEOUT_MILLIS}. */
+    private static final long PUBLISH_TIMEOUT_MS = 10_000;
+
     private static Context sApp;
     /** The app and its package manager, for providers enabled later ({@link #late}). */
     private static Context sLateApp;
@@ -79,12 +85,45 @@ public final class Providers {
                 sPending.put(authority, info);
             }
         }
-        for (ProviderInfo info : infos) {
-            create(info);
+        boolean done = false;
+        try {
+            for (ProviderInfo info : infos) {
+                create(info);
+            }
+            done = true;
+        } finally {
+            sApp = null;
+            if (done) {
+                sLateApp = app;
+                sPm = pm;
+            } else {
+                // A provider failed: the rest are never created, as AOSP's install stops.
+                sPending.clear();
+            }
+            sInstalled.countDown();
         }
-        sApp = null;
-        sLateApp = app;
-        sPm = pm;
+    }
+
+    /**
+     * Waits (not on the main thread, which installs) until {@link #install} has run: an
+     * attached process takes the broker's requests from before it (AOSP's activity manager
+     * waits for {@code publishContentProviders}), for up to AOSP's
+     * {@code CONTENT_PROVIDER_PUBLISH_TIMEOUT_MILLIS}.
+     */
+    private static void awaitInstalled() {
+        if (sInstalled.getCount() == 0 || android.os.Looper.myLooper()
+                == android.os.Looper.getMainLooper()) {
+            return;
+        }
+        try {
+            if (!sInstalled.await(PUBLISH_TIMEOUT_MS,
+                    java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                android.util.Log.w(TAG, "Providers not installed after "
+                        + PUBLISH_TIMEOUT_MS + " ms");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
@@ -278,13 +317,15 @@ public final class Providers {
     }
 
     /**
-     * This process's own provider for {@code authority}, or null: the broker asks for it, so
-     * one enabled after the start is created now ({@link #late}).
+     * This process's own provider for {@code authority}, or null: the broker asks for it (once
+     * the start has installed the providers), so one enabled after the start is created now
+     * ({@link #late}).
      */
     static ContentProvider own(String authority) {
         if (authority == null) {
             return null;
         }
+        awaitInstalled();
         ContentProvider provider = local(authority);
         return provider != null ? provider : late(authority);
     }

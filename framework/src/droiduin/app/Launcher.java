@@ -792,6 +792,12 @@ public final class Launcher {
                         + (effective == null ? "no handler" : effective.getClass().getName()), t);
             }
             handler.uncaughtException(main, t);
+            if (AppThread.endedIdle()) {
+                // The app's handler ran the main looper itself, and the process then ended
+                // idle (AppThread): it ends as that looper's normal end does above.
+                droiduin.runtime.NativeLoader.ending();
+                Processes.end(0);
+            }
             throw t;
         }
     }
@@ -987,16 +993,23 @@ public final class Launcher {
         Broadcasts.registerManifest(app, pm);
         Services.init(app, appContext, pm);
         AppThread.init(mainLooper);
+        if (background) {
+            // AOSP: the process attaches to the activity manager before handleBindApplication
+            // installs its providers, so a provider that fails while the app's handler keeps
+            // the process going leaves it reachable and under the idle rules. The broker's
+            // work waits on the main thread; its provider requests wait for the install
+            // (Providers.own).
+            Log.i(TAG, "Started in the background for another app or process");
+            AppThread.attach();
+        }
         Providers.install(app, pm);
         app.onCreate();
         SyncManager.appStarted(mainLooper);
         sState = new AppState(access, packageName, apkPath, dataDir, loader, mainLooper,
                 resources, app, pm, activityClass, theme, label);
         if (background) {
-            Log.i(TAG, "Started in the background for another app or process");
             startLaunches(packageName, null, mainLooper);
             Processes.startInbox(new Handler(mainLooper), loader);
-            AppThread.attach();
             Looper.loop();
             return;
         }

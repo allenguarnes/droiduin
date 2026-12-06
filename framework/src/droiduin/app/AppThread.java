@@ -109,6 +109,9 @@ public final class AppThread extends Binder {
     /** The broker counts this process as idle (see the class doc); written on the main thread. */
     private static volatile boolean sIdleReported;
 
+    /** The process quit its main looper because nothing runs (main thread). */
+    private static boolean sEndedIdle;
+
     private final Runnable mIdleCheck = this::idleCheck;
     private static final Runnable sBusyCheck = AppThread::busyCheck;
 
@@ -170,6 +173,14 @@ public final class AppThread extends Binder {
             }
         }
         idle();
+    }
+
+    /**
+     * Whether the main looper ended because nothing runs (see the class doc), so the process
+     * ends with 0 even when an app's uncaught exception handler ran that looper.
+     */
+    static boolean endedIdle() {
+        return sEndedIdle;
     }
 
     /** Whether the process hosts components for others (it then outlives its task). */
@@ -335,6 +346,7 @@ public final class AppThread extends Binder {
         if (orphaned) {
             Log.i(TAG, "No droiduin-system to work for: exiting");
             exiting();
+            sEndedIdle = true;
             Looper.getMainLooper().quitSafely();
             return;
         }
@@ -379,6 +391,7 @@ public final class AppThread extends Binder {
         }
         Log.i(TAG, "Nothing runs: exiting");
         exiting();
+        sEndedIdle = true;
         Looper.getMainLooper().quitSafely();
     }
 
