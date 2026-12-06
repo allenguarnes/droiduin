@@ -130,7 +130,7 @@ The full list, with details, is in **[docs/features.md](docs/features.md)**.
 Not supported, yet or by design:
 
 - **Apps whose native code exists only for ARM**, or whose x86_64 native code is incomplete (X, for one). Droiduin runs x86_64 native code and refuses such apps. [ARM translation](docs/features.md#arm-translation-experimental) runs many of them, but is experimental, off by default and built on your computer.
-- **Google services that need Google's servers:** Google Sign-In in apps, Firebase push messages, Google Maps and location. Google sign-in through microG and Play license checks are done, but untested against Google's real servers.
+- **Google services that need Google's servers:** Google Sign-In in apps and Firebase push messages. Google sign-in through microG and Play license checks are done, but untested against Google's real servers. Location through microG works; maps through microG are untested.
 - **Play Integrity and SafetyNet** aren't expected to pass.
 - **DRM-protected video.**
 - **X11 sessions.** Droiduin needs a Wayland desktop.

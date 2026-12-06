@@ -169,7 +169,8 @@ The Hub's **Components** page installs [microG](https://microg.org)'s Services a
 - **Google accounts:** while microG is installed, the Hub has a **Google Play services** page with your Google accounts, Remove and Add account (microG's own sign-in screen).
 - **Google device check:** a switch on that page, off by default. On, microG runs Google's device-checking code (DroidGuard, SafetyNet) when an app asks, and registers your computer with Google as a device, getting an Android ID. Off turns all of that off. Apps such as YouTube ask for this check to keep playing. `droiduin microg device-check on|off` does the same.
 - **Tested only against a local stand-in for Google:** signing in, Play license checks (through microG's Companion) and the device check. Whether Google's servers accept them, and whether YouTube then keeps playing, is not confirmed yet.
-- **Not done yet:** Google Sign-In in other apps, push messages, location and maps through microG.
+- **Location:** apps that ask microG for their location (Google's fused location) get it under the rule in [Permissions and privacy](#permissions-and-privacy): never more than their own answer gives. Tested with a stand-in for your desktop's location service.
+- **Not done yet:** Google Sign-In in other apps, push messages. Maps through microG are untested.
 
 ## ARM translation (experimental)
 
