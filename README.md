@@ -84,6 +84,7 @@ Most apps want these. The `.deb` pulls them in where your distribution has them;
 - **libpulse** (`libpulse.so.0`, part of most desktops): sound and the microphone in apps' web pages.
 - **libfdk-aac** 2 or newer: xHE-AAC audio, used by Instagram reels (Ubuntu: multiverse; Debian: non-free).
 - **Vulkan** (`libvulkan.so.1`): rendering through Vulkan.
+- **Desktop libraries for the WebView engine** the Hub downloads: GLib, NSS, D-Bus, ATK and AT-SPI, CUPS, X11 (with Xcomposite, Xdamage, Xext, Xfixes, Xrandr and xcb), xkbcommon, GBM, Cairo, Pango, Expat, udev and ALSA. Full desktops have them; minimal installs can lack some (often ATK, AT-SPI, CUPS, Xcomposite, Xdamage). `droiduin doctor` names any that are missing.
 
 ### Updating and uninstalling
 
