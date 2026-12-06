@@ -254,6 +254,27 @@ public class GraphicsApiTest {
         stroke.setStrokeWidth(0);
         check("getFillPath hairline", !stroke.getFillPath(line, fill));
 
+        // reset() keeps the fill type (AOSP restores it around the native reset) and rewind()
+        // does not: a frame drawn as an even-odd rect around a round rect, rebuilt after
+        // reset() on each bounds change as Facebook's rounded-corner foreground is, leaves
+        // what is inside it showing.
+        Path frame = new Path();
+        frame.setFillType(Path.FillType.EVEN_ODD);
+        frame.reset();
+        frame.addRect(0, 0, 40, 40, Path.Direction.CW);
+        frame.addRoundRect(new RectF(0, 0, 40, 40), 8, 8, Path.Direction.CW);
+        Bitmap bitmap = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888);
+        Paint red = new Paint();
+        red.setColor(0xffff0000);
+        new Canvas(bitmap).drawPath(frame, red);
+        check("reset keeps the fill type: " + frame.getFillType() + " "
+                + Integer.toHexString(bitmap.getPixel(20, 20)) + " "
+                + Integer.toHexString(bitmap.getPixel(0, 0)),
+                frame.getFillType() == Path.FillType.EVEN_ODD && bitmap.getPixel(20, 20) == 0
+                && bitmap.getPixel(0, 0) == 0xffff0000);
+        frame.rewind();
+        check("rewind resets the fill type", frame.getFillType() == Path.FillType.WINDING);
+
         p.setWordSpacing(3);
         p.setStartHyphenEdit(Paint.START_HYPHEN_EDIT_INSERT_HYPHEN);
         Paint copy = new Paint(p);
