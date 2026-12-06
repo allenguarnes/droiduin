@@ -184,10 +184,15 @@ apid=""
 if command -v clang > /dev/null; then
     sh tests/apks/ndk/build.sh > /dev/null 2>&1
     nlog=$t/native.log
-    # KWin composes in software here (KWIN_COMPOSE=Q) and on some GPUs (RDNA1) fails to
-    # import the dmabufs Mesa's EGL would send it, a fatal Wayland error: the sample's EGL
-    # window draws in software (shm), which is what this KWin takes anyway.
-    XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY=wl DBUS_SESSION_BUS_ADDRESS="$bus" \
+    # KWin composes in software here (KWIN_COMPOSE=Q) and advertises dmabuf formats it then
+    # fails to import, a fatal Wayland error: Mesa's on RDNA1, NVIDIA's block-linear ones
+    # (KWin's GL compositing imports both). So the sample's EGL window draws in software
+    # (shm), which is what this KWin takes anyway: Mesa's software EGL, chosen as glvnd's only
+    # vendor, since LIBGL_ALWAYS_SOFTWARE steers Mesa alone and glvnd tries NVIDIA's first.
+    mesa_egl=$(grep -l '"libEGL_mesa' /etc/glvnd/egl_vendor.d/*.json \
+        /usr/share/glvnd/egl_vendor.d/*.json 2> /dev/null | head -1 || true)
+    env XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY=wl DBUS_SESSION_BUS_ADDRESS="$bus" \
+        ${mesa_egl:+__EGL_VENDOR_LIBRARY_FILENAMES=$mesa_egl} \
         LIBGL_ALWAYS_SOFTWARE=1 timeout 300 $d run --framework target/framework -J-Ddroiduin.density=1 \
         -J-Dndk.capture=1 tests/apks/ndk/build/ndk.apk > "$nlog" 2>&1 &
     apid=$!
