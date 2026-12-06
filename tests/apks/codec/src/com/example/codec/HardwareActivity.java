@@ -1,0 +1,523 @@
+package com.example.codec;
+
+import android.app.Activity;
+import android.content.res.AssetFileDescriptor;
+import android.media.Image;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.util.Log;
+import android.util.Range;
+import android.view.Surface;
+import android.view.SurfaceView;
+import android.widget.LinearLayout;
+
+import java.nio.ByteBuffer;
+import java.util.List;
+
+/**
+ * Video decoders as an app sees them, hardware or software, over the {@code hw-*} fixtures
+ * tests/framework/codec.sh generates (each one second of red, green, blue and white at
+ * 10 fps, a key frame every 2 s). Run live in a compositor: the test reads the screen.
+ * Logs one {@code D/Hw} line per check (the same whichever decoder runs), the decoders'
+ * names and measurements as {@code D/HwInfo}, then finishes:
+ * the first decoder MediaCodecList gives for each type and whether its flags, sizes, rates
+ * and performance points agree with its kind; each fixture decoded to ByteBuffers, the
+ * centre of a red and a blue frame read from the Image's planes; a decoder fed a 640x480
+ * stream and then a 1280x720 one (adaptive playback); each fixture decoded to the
+ * SurfaceView, held on a red frame, on a blue one, and on the first frame again after a flush
+ * and a seek, for the test to check the screen.
+ *
+ * <p>With {@code -Dhw.perf=1} it times the {@code bench-*} assets instead (none in the
+ * test's fixtures; 1080p clips put there by hand) and logs {@code D/CodecPerf} lines: each
+ * decoded and shown on a SurfaceView as fast as it goes (frames per second, process CPU time
+ * per frame, resident memory), decoded to ByteBuffers with every Image read, and three
+ * decoders at once paced at 30 fps on three SurfaceViews (process CPU use).
+ */
+public class HardwareActivity extends Activity {
+    private static final String TAG = "Hw";
+    private static final long TIMEOUT_US = 10_000;
+    /** How long a frame stays up for the test to read the screen. */
+    private static final long HOLD_MS = 900;
+
+    private SurfaceView mView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        mView = new SurfaceView(this);
+        root.addView(mView, new LinearLayout.LayoutParams(320, 240));
+        boolean perf = "1".equals(System.getProperty("hw.perf"));
+        SurfaceView[] more = {new SurfaceView(this), new SurfaceView(this)};
+        if (perf) {
+            for (SurfaceView v : more) {
+                root.addView(v, new LinearLayout.LayoutParams(320, 240));
+            }
+        }
+        setContentView(root);
+        new Thread(() -> {
+            try {
+                if (perf) {
+                    perf(new SurfaceView[] {mView, more[0], more[1]});
+                    return;
+                }
+                list(MediaFormat.MIMETYPE_VIDEO_AVC);
+                list(MediaFormat.MIMETYPE_VIDEO_HEVC);
+                String[] assets = getAssets().list("");
+                for (String asset : assets) {
+                    if (asset.startsWith("hw-")) {
+                        buffers(asset);
+                    }
+                }
+                adaptive();
+                awaitSurface(mView);
+                for (String asset : assets) {
+                    if (asset.startsWith("hw-")) {
+                        surface(asset);
+                    }
+                }
+            } catch (Throwable t) {
+                Log.e(TAG, "failed", t);
+            } finally {
+                Log.d(TAG, "done");
+                runOnUiThread(this::finish);
+            }
+        }, "HwTest").start();
+    }
+
+    private static void awaitSurface(SurfaceView view) {
+        long t0 = SystemClock.uptimeMillis();
+        while (!view.getHolder().getSurface().isValid()
+                && SystemClock.uptimeMillis() - t0 < 5000) {
+            SystemClock.sleep(20);
+        }
+    }
+
+    private static long rssKb(String key) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(
+                new java.io.FileReader("/proc/self/status"))) {
+            for (String line = r.readLine(); line != null; line = r.readLine()) {
+                if (line.startsWith(key)) {
+                    return Long.parseLong(line.replaceAll("[^0-9]", ""));
+                }
+            }
+        } catch (java.io.IOException | NumberFormatException e) {
+            // Not readable here: reported as 0.
+        }
+        return 0;
+    }
+
+    /** The timings of {@code -Dhw.perf=1}; printed, compared by nobody. */
+    private void perf(SurfaceView[] views) throws Exception {
+        for (SurfaceView v : views) {
+            awaitSurface(v);
+        }
+        for (String asset : getAssets().list("")) {
+            if (!asset.startsWith("bench-")) {
+                continue;
+            }
+            for (boolean shown : new boolean[] {true, false}) {
+                // Once to open the device and fill the caches, then the measured passes.
+                play(asset, shown ? views[0] : null, 30, 0);
+                long cpu0 = android.os.Process.getElapsedCpuTime();
+                long t0 = System.nanoTime();
+                int frames = 0;
+                String codec = "";
+                for (int pass = 0; pass < 3; pass++) {
+                    frames += play(asset, shown ? views[0] : null, Integer.MAX_VALUE, 0);
+                }
+                double ms = (System.nanoTime() - t0) / 1e6;
+                long cpu = android.os.Process.getElapsedCpuTime() - cpu0;
+                Log.d("CodecPerf", String.format(java.util.Locale.ROOT,
+                        "%s %s: %d frames, %.0f fps, cpu %.3f ms/frame, rss %d MB (peak %d MB)",
+                        shown ? "show" : "read", asset, frames, frames * 1000 / ms,
+                        cpu / (double) Math.max(1, frames), rssKb("VmRSS:") / 1024,
+                        rssKb("VmHWM:") / 1024));
+            }
+            long cpu0 = android.os.Process.getElapsedCpuTime();
+            long t0 = System.nanoTime();
+            int[] frames = new int[views.length];
+            Thread[] threads = new Thread[views.length];
+            for (int i = 0; i < views.length; i++) {
+                int at = i;
+                threads[i] = new Thread(() -> {
+                    try {
+                        frames[at] = play(asset, views[at], 150, 33_333);
+                    } catch (Exception e) {
+                        Log.e(TAG, "three", e);
+                    }
+                }, "HwPerf" + i);
+                threads[i].start();
+            }
+            int total = 0;
+            for (int i = 0; i < views.length; i++) {
+                threads[i].join();
+                total += frames[i];
+            }
+            double ms = (System.nanoTime() - t0) / 1e6;
+            long cpu = android.os.Process.getElapsedCpuTime() - cpu0;
+            Log.d("CodecPerf", String.format(java.util.Locale.ROOT,
+                    "three %s at 30 fps: %d frames in %.1f s, cpu %.1f%% of a core, rss %d MB",
+                    asset, total, ms / 1000, cpu * 100 / ms, rssKb("VmRSS:") / 1024));
+        }
+    }
+
+    /**
+     * Decodes up to {@code count} frames of {@code asset}: shown on {@code view}, or with no
+     * view to ByteBuffers, a byte of each plane read. {@code periodUs} paces the frames
+     * (0: as fast as they come). The frames that came out.
+     */
+    private int play(String asset, SurfaceView view, int count, long periodUs) throws Exception {
+        MediaExtractor ex = extractor(asset);
+        MediaFormat f = format(ex);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, view != null ? view.getHolder().getSurface() : null, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inEos = false;
+        int frames = 0;
+        int sum = 0;
+        long start = System.nanoTime();
+        while (frames < count) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(periodUs > 0 ? 1000 : TIMEOUT_US);
+                if (i >= 0) {
+                    inEos = !feed(c, ex, i);
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, periodUs > 0 ? 1000 : TIMEOUT_US);
+            if (o >= 0) {
+                boolean frame = info.size > 0;
+                if (frame && periodUs > 0) {
+                    long due = start + frames * periodUs * 1000;
+                    long wait = (due - System.nanoTime()) / 1_000_000;
+                    if (wait > 0) {
+                        SystemClock.sleep(wait);
+                    }
+                }
+                if (frame && view == null) {
+                    Image img = c.getOutputImage(o);
+                    for (Image.Plane p : img.getPlanes()) {
+                        sum += p.getBuffer().get(0);
+                    }
+                }
+                c.releaseOutputBuffer(o, frame && view != null);
+                frames += frame ? 1 : 0;
+                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    break;
+                }
+            }
+        }
+        if (frames == 0 || sum == Integer.MIN_VALUE) {
+            Log.d(TAG, "play " + asset + " gave no frame");
+        }
+        Log.d("HwInfo", "play " + asset + " codec=" + c.getName());
+        c.release();
+        ex.release();
+        return frames;
+    }
+
+    /** The first decoder listed for {@code mime}: its kind, and whether what it claims fits. */
+    private void list(String mime) {
+        MediaCodecInfo first = null;
+        boolean softwareAfter = false;
+        String software = "c2.droiduin." + mime.substring(mime.indexOf('/') + 1) + ".decoder";
+        for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.ALL_CODECS).getCodecInfos()) {
+            if (info.isEncoder() || !info.getSupportedTypes()[0].equals(mime)) {
+                continue;
+            }
+            if (first == null) {
+                first = info;
+            } else if (!info.isHardwareAccelerated() && info.isSoftwareOnly()) {
+                softwareAfter = true;
+            }
+        }
+        if (first == null) {
+            Log.d(TAG, "list " + mime + " none");
+            return;
+        }
+        MediaCodecInfo.VideoCapabilities v = first.getCapabilitiesForType(mime)
+                .getVideoCapabilities();
+        List<MediaCodecInfo.VideoCapabilities.PerformancePoint> points =
+                v.getSupportedPerformancePoints();
+        Range<Double> achievable = v.getAchievableFrameRatesFor(1280, 720);
+        boolean hardware = first.isHardwareAccelerated();
+        boolean fits;
+        if (hardware) {
+            // A hardware decoder: vendor, not software-only, the software one listed after
+            // it, with measurements; what it lists it also accepts.
+            fits = first.isVendor() && !first.isSoftwareOnly() && softwareAfter
+                    && !first.getName().equals(software) && points != null && !points.isEmpty()
+                    && achievable != null && achievable.getLower() > 0
+                    && achievable.getUpper() >= achievable.getLower();
+            int w = v.getSupportedWidths().getUpper();
+            fits &= !v.isSizeSupported(w + 2, 2) && v.isSizeSupported(1920, 1080);
+            for (MediaCodecInfo.VideoCapabilities.PerformancePoint p : points) {
+                fits &= !p.covers(new MediaCodecInfo.VideoCapabilities.PerformancePoint(
+                        w * 2, w * 2, 1));
+            }
+            double top = v.getSupportedFrameRatesFor(1920, 1080).getUpper();
+            fits &= top > 0 && v.areSizeAndRateSupported(1920, 1080, top)
+                    && !v.areSizeAndRateSupported(1920, 1080, top + 1)
+                    && top <= v.getSupportedFrameRates().getUpper();
+        } else {
+            fits = first.isSoftwareOnly() && !first.isVendor() && !softwareAfter
+                    && first.getName().equals(software) && points == null && achievable == null;
+        }
+        String found = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(
+                MediaFormat.createVideoFormat(mime, 1280, 720));
+        // A picture larger than any decoder was measured at still finds the software one.
+        String huge = new MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(
+                MediaFormat.createVideoFormat(mime, 8192, 8192));
+        Log.d(TAG, "list " + mime + " fits=" + fits + " found=" + first.getName().equals(found)
+                + " huge=" + software.equals(huge));
+        Log.d("HwInfo", mime + " first=" + first.getName() + " hardware=" + hardware
+                + " widths=" + v.getSupportedWidths() + " heights=" + v.getSupportedHeights()
+                + " rates=" + v.getSupportedFrameRates() + " rates1080="
+                + v.getSupportedFrameRatesFor(1920, 1080) + " achievable720=" + achievable
+                + " points=" + points);
+    }
+
+    private MediaExtractor extractor(String asset) throws Exception {
+        MediaExtractor ex = new MediaExtractor();
+        try (AssetFileDescriptor afd = getAssets().openFd(asset)) {
+            ex.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
+        }
+        for (int i = 0; i < ex.getTrackCount(); i++) {
+            if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME).startsWith("video/")) {
+                ex.selectTrack(i);
+                return ex;
+            }
+        }
+        throw new IllegalStateException("no video in " + asset);
+    }
+
+    private static MediaFormat format(MediaExtractor ex) {
+        return ex.getTrackFormat(ex.getSampleTrackIndex());
+    }
+
+    /** Queues the extractor's sample (or the end of stream); false at the end. */
+    private static boolean feed(MediaCodec c, MediaExtractor ex, int i) {
+        ByteBuffer in = c.getInputBuffer(i);
+        int n = ex.readSampleData(in, 0);
+        if (n < 0) {
+            c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+            return false;
+        }
+        c.queueInputBuffer(i, 0, n, ex.getSampleTime(), 0);
+        ex.advance();
+        return true;
+    }
+
+    /**
+     * The colour at the centre of a decoded 4:2:0 Image, converted with the matrix its
+     * format states (BT.601 limited range when it states none, as Android assumes).
+     */
+    private static String color(Image img, MediaFormat f) {
+        int w = img.getWidth();
+        int h = img.getHeight();
+        Image.Plane[] p = img.getPlanes();
+        int y = sample(p[0], w / 2, h / 2);
+        int u = sample(p[1], w / 4, h / 4);
+        int v = sample(p[2], w / 4, h / 4);
+        boolean bt709 = f.getInteger(MediaFormat.KEY_COLOR_STANDARD, 0)
+                == MediaFormat.COLOR_STANDARD_BT709;
+        double kr = bt709 ? 0.2126 : 0.299;
+        double kb = bt709 ? 0.0722 : 0.114;
+        double kg = 1 - kr - kb;
+        double luma = (y - 16) * 255.0 / 219;
+        double cb = (u - 128) * 255.0 / 224;
+        double cr = (v - 128) * 255.0 / 224;
+        double r = luma + 2 * (1 - kr) * cr;
+        double b = luma + 2 * (1 - kb) * cb;
+        double g = (luma - kr * r - kb * b) / kg;
+        return name(r, g, b);
+    }
+
+    private static int sample(Image.Plane plane, int x, int y) {
+        return plane.getBuffer().get(y * plane.getRowStride() + x * plane.getPixelStride()) & 0xff;
+    }
+
+    private static String name(double r, double g, double b) {
+        String[] names = {"red", "green", "blue", "white", "black"};
+        int[][] rgb = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 255}, {0, 0, 0}};
+        for (int i = 0; i < names.length; i++) {
+            if (Math.abs(r - rgb[i][0]) < 24 && Math.abs(g - rgb[i][1]) < 24
+                    && Math.abs(b - rgb[i][2]) < 24) {
+                return names[i];
+            }
+        }
+        return "?" + Math.round(r) + "," + Math.round(g) + "," + Math.round(b);
+    }
+
+    /** Decodes {@code asset} to ByteBuffers: its frames, and the colour of two of them. */
+    private void buffers(String asset) throws Exception {
+        MediaExtractor ex = extractor(asset);
+        MediaFormat f = format(ex);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, null, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        MediaFormat out = c.getOutputFormat();
+        boolean inEos = false;
+        boolean outEos = false;
+        int frames = 0;
+        String first = "?";
+        String at25 = "?";
+        long deadline = SystemClock.uptimeMillis() + 20_000;
+        while (!outEos && SystemClock.uptimeMillis() < deadline) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(TIMEOUT_US);
+                if (i >= 0) {
+                    inEos = !feed(c, ex, i);
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                out = c.getOutputFormat();
+            } else if (o >= 0) {
+                if (info.size > 0) {
+                    if (frames == 0 || frames == 25) {
+                        String color = color(c.getOutputImage(o), out);
+                        if (frames == 0) {
+                            first = color;
+                        } else {
+                            at25 = color;
+                        }
+                    }
+                    frames++;
+                }
+                outEos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                c.releaseOutputBuffer(o, false);
+            }
+        }
+        Log.d(TAG, "buffer " + asset + " size=" + out.getInteger(MediaFormat.KEY_WIDTH) + "x"
+                + out.getInteger(MediaFormat.KEY_HEIGHT) + " frames=" + frames + " first="
+                + first + " at25=" + at25 + " eos=" + outEos);
+        Log.d("HwInfo", "buffer " + asset + " codec=" + c.getName());
+        c.release();
+        ex.release();
+    }
+
+    /**
+     * One decoder, two streams: the first two seconds of the 640x480 fixture, then the
+     * 1280x720 one from its codec config on, as a player switching quality does.
+     */
+    private void adaptive() throws Exception {
+        MediaExtractor small = extractor("hw-sd-avc.mp4");
+        MediaExtractor large = extractor("hw-hd-avc.mp4");
+        MediaFormat f = format(small);
+        MediaFormat next = format(large);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, null, null, 0);
+        c.start();
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        MediaFormat out = c.getOutputFormat();
+        StringBuilder sizes = new StringBuilder();
+        int sent = 0;
+        int config = 0;
+        boolean inEos = false;
+        boolean outEos = false;
+        int frames = 0;
+        String last = "?";
+        long deadline = SystemClock.uptimeMillis() + 20_000;
+        while (!outEos && SystemClock.uptimeMillis() < deadline) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(TIMEOUT_US);
+                if (i >= 0) {
+                    if (sent < 20) {
+                        feed(c, small, i);
+                        sent++;
+                    } else if (config < 2 && next.containsKey("csd-" + config)) {
+                        ByteBuffer csd = next.getByteBuffer("csd-" + config).duplicate();
+                        int n = csd.remaining();
+                        c.getInputBuffer(i).put(csd);
+                        c.queueInputBuffer(i, 0, n, 0, MediaCodec.BUFFER_FLAG_CODEC_CONFIG);
+                        config++;
+                    } else {
+                        config = 2;
+                        inEos = !feed(c, large, i);
+                    }
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                out = c.getOutputFormat();
+                sizes.append(sizes.length() > 0 ? "," : "")
+                        .append(out.getInteger(MediaFormat.KEY_WIDTH)).append('x')
+                        .append(out.getInteger(MediaFormat.KEY_HEIGHT));
+            } else if (o >= 0) {
+                if (info.size > 0) {
+                    frames++;
+                    last = color(c.getOutputImage(o), out);
+                }
+                outEos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                c.releaseOutputBuffer(o, false);
+            }
+        }
+        Log.d(TAG, "adaptive sizes=" + sizes + " frames=" + frames + " last=" + last
+                + " eos=" + outEos);
+        c.release();
+        small.release();
+        large.release();
+    }
+
+    /**
+     * Decodes {@code asset} to the SurfaceView and holds a red frame, a blue frame, and after
+     * a flush and a seek to the start a red one again, each for the test to read the screen.
+     */
+    private void surface(String asset) throws Exception {
+        MediaExtractor ex = extractor(asset);
+        MediaFormat f = format(ex);
+        Surface surface = mView.getHolder().getSurface();
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, surface, null, 0);
+        c.start();
+        int shown = show(c, ex, 5);
+        Log.d(TAG, "surface " + asset + " shown=red frames=" + shown);
+        SystemClock.sleep(HOLD_MS);
+        shown += show(c, ex, 20);
+        Log.d(TAG, "surface " + asset + " shown=blue frames=" + shown);
+        SystemClock.sleep(HOLD_MS);
+        c.flush();
+        ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+        shown = show(c, ex, 3);
+        Log.d(TAG, "surface " + asset + " replay=red frames=" + shown);
+        SystemClock.sleep(HOLD_MS);
+        Log.d("HwInfo", "surface " + asset + " codec=" + c.getName());
+        c.release();
+        ex.release();
+    }
+
+    /** Decodes and renders the next {@code count} frames; how many came out. */
+    private static int show(MediaCodec c, MediaExtractor ex, int count) {
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        boolean inEos = false;
+        int frames = 0;
+        long deadline = SystemClock.uptimeMillis() + 10_000;
+        while (frames < count && SystemClock.uptimeMillis() < deadline) {
+            if (!inEos) {
+                int i = c.dequeueInputBuffer(TIMEOUT_US);
+                if (i >= 0) {
+                    inEos = !feed(c, ex, i);
+                }
+            }
+            int o = c.dequeueOutputBuffer(info, TIMEOUT_US);
+            if (o >= 0) {
+                boolean frame = info.size > 0;
+                c.releaseOutputBuffer(o, frame);
+                frames += frame ? 1 : 0;
+                if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                    break;
+                }
+            }
+        }
+        return frames;
+    }
+}

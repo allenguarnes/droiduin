@@ -127,7 +127,13 @@ public class VideoActivity extends Activity {
         });
         boolean ok = prepared.await(10, TimeUnit.SECONDS);
         MediaPlayer mp = holder[0];
-        SystemClock.sleep(300);
+        // The first frame comes without start(); the first hardware decoder of a process
+        // opens the GPU's decoding device first (about half a second on some drivers).
+        long shownBy = SystemClock.uptimeMillis() + 3000;
+        while (rendering.get() == 0 && SystemClock.uptimeMillis() < shownBy) {
+            SystemClock.sleep(20);
+        }
+        SystemClock.sleep(100);
         Log.d(TAG, "prepared=" + ok + " size=" + mp.getVideoWidth() + "x" + mp.getVideoHeight()
                 + " sizeChanged=" + sizes.get() + " duration~4s="
                 + (Math.abs(mp.getDuration() - 4000) < 100) + " first=" + color(mSurfaceA)

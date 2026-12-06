@@ -63,6 +63,19 @@
 # Feed playback (live, in a cage, PlaybackActivity): a 1080x1920 video into a TextureView for
 # 5 s reaches the view while two more decoders stay alive beside it, the older one replaced
 # each second (a feed's preloaded players); frame counts, latency, CPU and memory are printed.
+# Hardware video decoders (live, in a cage, HardwareActivity; the cage renders on the GPU
+# where it can, so it takes dmabufs, else on the CPU): whatever decoder MediaCodecList lists
+# first for H.264 and HEVC, its flags, sizes, rates and performance points fit its kind (a
+# hardware one is listed only where this machine's probe decoded with it, before the software
+# one); 640x480 and 1280x720 H.264 and 1280x720 HEVC (when the ffmpeg CLI has libx265) decode
+# to ByteBuffers with the right colours in the Image planes; one decoder takes a 640x480
+# stream and then a 1280x720 one; and each decodes to a SurfaceView showing the right colour
+# on screen (read from the compositor) for a red frame, a blue one and, after a flush and a
+# seek, the first again. All of it runs twice: as the machine is, and with
+# DROIDUIN_VIDEO_DECODE=software, where no hardware decoder may be listed or used. Which
+# decoding API ran and how its frames reached the compositor (as dmabufs, or downloaded and
+# converted, and why) is printed, not compared: a machine without a GPU decoder, or a cage
+# without a GPU renderer, passes on the fallbacks.
 # The encoder probe runs once per prefix and machine configuration: the first run probes and
 # caches the result (data/system/media_codecs.toml), and a second run, which only lists the
 # encoders, reads the cache and lists the same ones. The first-query times of both are printed.
@@ -142,6 +155,23 @@ gen colors-v.mp4 -filter_complex "$colors" -map "[v]" $x264
 edge="color=c=black:s=16x24:r=10:d=1[l];color=c=white:s=16x24:r=10:d=1[r];[l][r]hstack[v]"
 # shellcheck disable=SC2086
 gen edge.mp4 -filter_complex "$edge" -map "[v]" $x264
+# One second each of red, green, blue and white again, for the hardware decoders: 640x480
+# (BT.601, as an untagged SD stream is taken) and 1280x720 tagged BT.709, H.264 and HEVC.
+hw_colors() {
+    printf '%s' "color=c=red:s=$1:r=10:d=1[r];color=c=lime:s=$1:r=10:d=1[g];"
+    printf '%s' "color=c=blue:s=$1:r=10:d=1[b];color=c=white:s=$1:r=10:d=1[w];"
+    printf '%s' "[r][g][b][w]concat=n=4:v=1:a=0"
+}
+bt709="-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv"
+to709=",scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
+# shellcheck disable=SC2086
+gen hw-sd-avc.mp4 -filter_complex "$(hw_colors 640x480)[v]" -map "[v]" $x264
+# shellcheck disable=SC2086
+gen hw-hd-avc.mp4 -filter_complex "$(hw_colors 1280x720)$to709[v]" -map "[v]" $x264 $bt709
+# shellcheck disable=SC2086
+optional hw-hd-hevc.mp4 -filter_complex "$(hw_colors 1280x720)$to709[v]" -map "[v]" \
+    -c:v libx265 -preset ultrafast -pix_fmt yuv420p $bt709 -x265-params \
+    log-level=error:keyint=20:min-keyint=20:scenecut=0:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=limited
 sh tests/apks/codec/build.sh "$fx" > /dev/null
 
 # A fresh prefix, so the translation is never a stale cached one.
@@ -277,7 +307,7 @@ fi
 # The second run reads the first one's probe from the prefix.
 probe=$(echo "$log" | grep '^I/droiduin: media codecs: ' || true)
 case "$probe" in
-*"encoders probed"*) ;;
+*"decoders probed"*) ;;
 *)
     echo "FAIL: the first run did not probe the encoders: $probe" >&2
     exit 1
@@ -291,7 +321,7 @@ log2=$(run_app --component .MainActivity --ez encodersOnly=true) || {
 cached=$(echo "$log2" | grep '^I/droiduin: media codecs: ' || true)
 listed2=$(echo "$log2" | grep '^D/CodecPerf: encoders:' || true)
 case "$cached" in
-*"encoders from cache"*) ;;
+*"decoders from cache"*) ;;
 *)
     echo "FAIL: the second run did not read the encoder cache: $cached" >&2
     echo "first run: $probe" >&2
@@ -423,11 +453,95 @@ if ! grep -q '^D/Playback: summary .* shown=[1-9].* preloaded=[3-9]' "$plog"; th
     grep '^D/Playback\|^E/' "$plog" >&2 || cat "$plog" >&2
     exit 1
 fi
+# Hardware video decoders (live, in a cage): the same checks with the machine's decoders and
+# with hardware decoding turned off.
+hw_clips="hw-hd-avc.mp4"
+[ ! -s "$fx/hw-hd-hevc.mp4" ] || hw_clips="$hw_clips hw-hd-hevc.mp4"
+hw_clips="$hw_clips hw-sd-avc.mp4"
+{
+    for clip in $hw_clips; do
+        for shown in "shown=red #ff0000" "shown=blue #0000ff" "replay=red #ff0000"; do
+            echo "wait-log \"^D/Hw: surface $clip ${shown% *}\" 60000"
+            echo "wait 300"
+            echo "expect-pixel 160 120 ${shown#* } 24"
+        done
+    done
+    echo 'wait-log "^D/Hw: done" 60000'
+    echo 'wait-exit 30000'
+} > "$root/hw.steps"
+hw_want=$(
+    echo "D/Hw: list video/avc fits=true found=true huge=true"
+    echo "D/Hw: list video/hevc fits=true found=true huge=true"
+    for clip in $hw_clips; do
+        case $clip in hw-sd-*) size=640x480 ;; *) size=1280x720 ;; esac
+        echo "D/Hw: buffer $clip size=$size frames=40 first=red at25=blue eos=true"
+    done
+    echo "D/Hw: adaptive sizes=640x480,1280x720 frames=60 last=white eos=true"
+    for clip in $hw_clips; do
+        echo "D/Hw: surface $clip shown=red frames=5"
+        echo "D/Hw: surface $clip shown=blue frames=25"
+        echo "D/Hw: surface $clip replay=red frames=3"
+    done
+    echo "D/Hw: done"
+)
+# hw_run <renderer> <log> <DROIDUIN_VIDEO_DECODE>: HardwareActivity in a cage on that renderer
+# (only "software" turns hardware decoding off).
+hw_run() {
+    timeout -k 10 180 target/debug/wl-inject --renderer "$1" --size 420x900 --log "$2" \
+        --script "$root/hw.steps" -- env DROIDUIN_ROOT="$root" \
+        DROIDUIN_VIDEO_DECODE="$3" target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+        tests/apks/codec/build/codec.apk --component .HardwareActivity
+}
+hw_check() {
+    hw_got=$(grep '^D/Hw: ' "$2" || true)
+    if [ "$1" -ne 0 ] || [ "$hw_got" != "$hw_want" ]; then
+        echo "FAIL: video decoders ($3): the run failed, a frame shows the wrong colour, or its log differs:" >&2
+        printf '%s\n' "$hw_want" > "$root/want-hw.txt"
+        printf '%s\n' "$hw_got" > "$root/got-hw.txt"
+        diff -u "$root/want-hw.txt" "$root/got-hw.txt" >&2 || true
+        grep '^D/HwInfo: \|^I/droiduin: MediaCodec\|^W/droiduin: MediaCodec\|^E/\|Exception' "$2" >&2 || true
+        exit 1
+    fi
+}
+# The cage on the GPU where that works (no app line at all: the cage did not come up).
+hw_renderer=gles2
+hw_log=$root/hw.log
+hw_rc=0
+hw_run gles2 "$hw_log" auto 2> "$root/hw.err" || hw_rc=$?
+if [ "$hw_rc" -ne 0 ] && ! grep -q '^D/Hw: ' "$hw_log" 2> /dev/null; then
+    hw_renderer=pixman
+    hw_rc=0
+    hw_run pixman "$hw_log" auto 2> "$root/hw.err" || hw_rc=$?
+fi
+[ "$hw_rc" -eq 0 ] || cat "$root/hw.err" >&2
+hw_check "$hw_rc" "$hw_log" "as the machine is, cage on $hw_renderer"
+# A hardware decoder that is listed decodes, or says why this stream went to software.
+if grep -q '^D/HwInfo: video/avc .* hardware=true' "$hw_log" &&
+    ! grep -q '^[IW]/droiduin: MediaCodec: h264' "$hw_log"; then
+    echo "FAIL: a hardware H.264 decoder is listed, but nothing says what decoded:" >&2
+    grep '^D/HwInfo: ' "$hw_log" >&2
+    exit 1
+fi
+sw_log=$root/hw-software.log
+hw_rc=0
+hw_run "$hw_renderer" "$sw_log" software 2> "$root/hw.err" || hw_rc=$?
+[ "$hw_rc" -eq 0 ] || cat "$root/hw.err" >&2
+hw_check "$hw_rc" "$sw_log" "DROIDUIN_VIDEO_DECODE=software"
+if grep -q '^D/HwInfo: .* hardware=true\|^I/droiduin: MediaCodec: .* decodes with ' "$sw_log" ||
+    grep '^D/HwInfo: .* codec=' "$sw_log" | grep -qv 'codec=c2\.droiduin\.[a-z0-9]*\.decoder$'; then
+    echo "FAIL: DROIDUIN_VIDEO_DECODE=software still lists or uses a hardware decoder:" >&2
+    grep '^D/HwInfo: \|^I/droiduin: MediaCodec' "$sw_log" >&2
+    exit 1
+fi
 echo "$log" | grep '^D/CodecPerf: '
 grep '^D/Playback: summary' "$plog"
 echo "$vlog" | grep '^D/CodecPerf: \|^D/MediaPlayer: video '
 grep '^D/CodecPerf: ' "$hlog"
 grep '^D/Video: stop surfaceDestroyed after' "$slog"
+echo "video decoders, cage on $hw_renderer:"
+grep '^D/HwInfo: video/' "$hw_log" | sed 's/^D\/HwInfo: /  /'
+paths=$(grep '^[IW]/droiduin: MediaCodec: ' "$hw_log" | sort -u | sed 's/^.\/droiduin: MediaCodec: /  /')
+echo "${paths:-  software decoding (no hardware decoder listed)}"
 echo "first query, probed: ${probe#I/droiduin: media codecs: }"
 echo "first query, cached: ${cached#I/droiduin: media codecs: }"
 echo "ok: codec ($(echo "$got" | wc -l) checks, $(echo "$vgot" | wc -l) video checks; hidden video plays on)"
