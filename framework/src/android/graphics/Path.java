@@ -32,15 +32,17 @@ public class Path {
         set(src);
     }
 
+    /** Empties the path and keeps its fill type, as AOSP's does around the native reset. */
     public void reset() {
-        rewind();
-        mFillType = FillType.WINDING;
-    }
-
-    public void rewind() {
         mVerbCount = 0;
         mCoordCount = 0;
         mLastX = mLastY = mMoveX = mMoveY = 0;
+    }
+
+    /** Empties the path; the fill type is winding again (SkPath::rewind resets its fields). */
+    public void rewind() {
+        reset();
+        mFillType = FillType.WINDING;
     }
 
     public void set(Path src) {
