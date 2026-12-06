@@ -7,7 +7,7 @@
 #   first_ms    launch to the first frame on screen (I/Window: First frame on screen)
 #   resumed_ms  Launcher.main to the launcher activity resumed (I/Launcher: Resumed)
 #   jvm_ms      the VM's creation (I/droiduin: JVM start)
-#   gpu_ms      the GPU renderer's setup (droiduin: renderer ... (init N ms)), off the
+#   gpu_ms      the GPU renderer's setup (I/droiduin: renderer ... (init N ms)), off the
 #               first frame's path
 # Warm (default): launched until the app's AOT cache exists first (as tests/bench/memory.sh),
 # what every launch after the second sees. --cold removes the cache and the note of a first run
@@ -134,7 +134,7 @@ for target in "$@"; do
             first=$(grep -m1 -o 'First frame on screen [0-9]*' "$log" | awk '{ print $NF }')
             resumed=$(grep -m1 -o '^I/Launcher: Resumed .* in [0-9]* ms' "$log" | awk '{ print $(NF - 1) }')
             jvm=$(grep -m1 -o 'JVM start [0-9]*' "$log" | awk '{ print $NF }')
-            gpu=$(grep -m1 -o '^droiduin: renderer \(Vulkan\|Gl\) .*(init [0-9.]* ms)' "$log" |
+            gpu=$(grep -m1 -o '^I/droiduin: renderer \(Vulkan\|Gl\) .*(init [0-9.]* ms)' "$log" |
                 sed 's/.*(init \([0-9.]*\) ms)/\1/')
             [ -n "$first" ] || echo "FAIL: $name $5 run $n: no first frame; log $log" >&2
             printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$5" "$mode" "$n" "${first:--}" \
