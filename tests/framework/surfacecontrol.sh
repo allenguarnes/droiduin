@@ -11,7 +11,10 @@
 # 2. B hidden; A reparented to the window's root (window (20,20), still cropped) above the
 #    window; C opaque.
 # 3. A and C reparented to null and released: gone; B released while parented: stays hidden.
-# Headless first: the same transactions run (no display), and nothing throws.
+# Headless first: the same transactions run (no display), and nothing throws; then the
+# SurfaceView lifecycle checks (LifecycleActivity, headless): AOSP's callback contract through
+# visibility flips, detach and reattach, a recycling list, stop/start and recreate() with a
+# pooled view, each surfaceCreated doing new Surface(getSurfaceControl()).
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -55,6 +58,16 @@ grep -q '^D/Sc: offscreen control valid true, view control before creation null$
     "$headless" || fail "SurfaceControl before the view's surface" "$headless"
 grep -q '^D/Sc: layers built: egl true, surfaces true true true$' "$headless" ||
     fail "headless layers" "$headless"
+
+# ---- SurfaceView lifecycle contract (headless) ----
+life=$root/lifecycle.log
+DROIDUIN_ROOT="$root/prefix" timeout 120 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 "$apk" --component .LifecycleActivity \
+    > "$life" 2>&1 || true
+if grep -q '^E/ScLife: VIOLATION' "$life" ||
+    ! grep -q '^D/ScLife: done: .* violations 0$' "$life"; then
+    fail "SurfaceView lifecycle contract" "$life"
+fi
 
 # ---- live in cage ----
 cat > "$root/steps" <<STEPS
@@ -126,7 +139,7 @@ public class Probe {
 }
 EOF
 java "$root/Probe.java" "$root/step1.png" 340 540 "$want" || fail "half alpha layer" "$log"
-cat "$headless" >> "$log"
+cat "$headless" "$life" >> "$log"
 
 if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
@@ -134,4 +147,5 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     exit 1
 fi
 echo "ok: surfacecontrol (layers under a SurfaceView and the window root: lockCanvas + EGL" \
-    "producers, position, z order, crop, visibility, reparent, release; alpha $alpha)"
+    "producers, position, z order, crop, visibility, reparent, release; alpha $alpha;" \
+    "SurfaceView lifecycle contract)"
