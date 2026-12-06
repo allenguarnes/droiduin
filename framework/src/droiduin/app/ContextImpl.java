@@ -113,7 +113,13 @@ public final class ContextImpl extends Context {
                 try {
                     mResources = droiduin.res.AppResources.load(mApkPath, mFrameworkResPath,
                             metrics());
-                    android.app.ResourcesManager.getInstance().addResources(mResources);
+                    android.app.ResourcesManager rm = android.app.ResourcesManager.getInstance();
+                    rm.addResources(mResources);
+                    if (mApp != null) {
+                        // Another APK's: they follow the display's configuration changes, as
+                        // the window does for the app's own.
+                        rm.addResourcesImpl(mResources, null);
+                    }
                 } catch (java.io.IOException e) {
                     throw new IllegalStateException("loading resources of " + mApkPath, e);
                 }
@@ -153,27 +159,52 @@ public final class ContextImpl extends Context {
         }
 
         /**
-         * Resources for {@code config}: the shared ones when it is their configuration, else
-         * a separate table set (each AssetManager holds one configuration), cached.
+         * Resources for {@code config}, made by applying {@code override} (kept, not copied):
+         * the shared ones when it is their configuration, else a separate table set (each
+         * AssetManager holds one configuration). Those are shared while held, by every request
+         * of the same override for the same configuration, and follow the display's
+         * configuration changes with {@code override} on top, as AOSP's for a ResourcesKey.
          */
         synchronized android.content.res.Resources forConfiguration(
-                android.content.res.Configuration config) {
+                android.content.res.Configuration config,
+                android.content.res.Configuration override) {
             android.content.res.Resources base = get();
             if (config.equals(base.getConfiguration())) {
                 return base;
             }
-            android.content.res.Resources r = mVariants.get(config);
-            if (r == null) {
-                try {
-                    r = droiduin.res.AppResources.load(mApkPath, mFrameworkResPath, metrics(),
-                            config);
-                } catch (java.io.IOException e) {
-                    throw new IllegalStateException("loading resources of " + mApkPath, e);
+            for (int i = mVariants.size() - 1; i >= 0; i--) {
+                Variant v = mVariants.get(i);
+                android.content.res.Resources r = v.get();
+                if (r == null) {
+                    mVariants.remove(i);
+                } else if (v.override.equals(override)
+                        && r.getConfiguration().equals(config)) {
+                    return r;
                 }
-                mVariants.put(new android.content.res.Configuration(config), r);
-                android.app.ResourcesManager.getInstance().addResources(r);
             }
+            android.content.res.Resources r;
+            try {
+                r = droiduin.res.AppResources.load(mApkPath, mFrameworkResPath, metrics(),
+                        config);
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException("loading resources of " + mApkPath, e);
+            }
+            mVariants.add(new Variant(r, override));
+            android.app.ResourcesManager rm = android.app.ResourcesManager.getInstance();
+            rm.addResources(r);
+            rm.addResourcesImpl(r, override);
             return r;
+        }
+
+        /** Resources made for an override configuration ({@link #forConfiguration}), weakly. */
+        private static final class Variant
+                extends java.lang.ref.WeakReference<android.content.res.Resources> {
+            final android.content.res.Configuration override;
+
+            Variant(android.content.res.Resources r, android.content.res.Configuration override) {
+                super(r);
+                this.override = override;
+            }
         }
 
         /**
@@ -243,8 +274,7 @@ public final class ContextImpl extends Context {
             return mPackageManager;
         }
 
-        private final java.util.HashMap<android.content.res.Configuration,
-                android.content.res.Resources> mVariants = new java.util.HashMap<>();
+        private final java.util.ArrayList<Variant> mVariants = new java.util.ArrayList<>();
     }
 
     /** A new base context for a component (a service), sharing this app's state. */
@@ -471,7 +501,9 @@ public final class ContextImpl extends Context {
         ContextImpl c = new ContextImpl(mPackageName, mApkPath, mDataDir, mClassLoader,
                 mMainLooper, mResources);
         c.mApplication = mApplication;
-        c.mResourcesOverride = mResources.forConfiguration(config);
+        // AOSP's ResourcesKey keeps the override alone, applied to each global configuration.
+        c.mResourcesOverride = mResources.forConfiguration(config,
+                new android.content.res.Configuration(p0));
         c.mWindowResources = mWindowResources;
         c.mUiContext = mUiContext;
         c.mAttributionTag = mAttributionTag;

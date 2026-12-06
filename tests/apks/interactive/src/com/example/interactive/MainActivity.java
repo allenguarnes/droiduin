@@ -73,6 +73,9 @@ import android.widget.TextView;
  * logged with its action, source, tool type and button state (tag {@code Events}).
  * With {@code interactive.kill}, {@code onDestroy} ends the process
  * ({@code Process.killProcess(myPid())}), as Unity's player does.
+ * With {@code interactive.metrics}, a configuration context (French) and another package's
+ * context made by the first Activity are kept, and each window layout change logs their
+ * display metrics and screen width (tag {@code Held}, see {@link #logHeld}).
  * Stops and restarts are logged (tag {@code Life}).
  */
 public class MainActivity extends Activity {
@@ -93,8 +96,11 @@ public class MainActivity extends Activity {
         android.content.res.Configuration french = new android.content.res.Configuration();
         french.setLocale(java.util.Locale.FRANCE);
         android.util.DisplayMetrics app = getResources().getDisplayMetrics();
-        android.util.DisplayMetrics locale =
-                createConfigurationContext(french).getResources().getDisplayMetrics();
+        Context frenchContext = createConfigurationContext(french);
+        android.util.DisplayMetrics locale = frenchContext.getResources().getDisplayMetrics();
+        if (System.getProperty("interactive.metrics") != null) {
+            logHeld(frenchContext);
+        }
         Log.d("Density", "app=" + app.density + "/" + app.widthPixels + " system="
                 + android.content.res.Resources.getSystem().getDisplayMetrics().density
                 + " locale=" + locale.density + "/" + locale.widthPixels);
@@ -351,6 +357,47 @@ public class MainActivity extends Activity {
      * finger from a mouse or touchpad source is a touch only in a fake finger gesture (no
      * buttons held), else a mouse, which Compose's scrollables and pagers never drag for.
      */
+    /** The contexts {@link #logHeld} reports, made by the first Activity. */
+    private static Context heldLocale;
+    private static Context heldPackage;
+
+    /**
+     * Keeps {@code locale} and a context of the hello test app (installed beside), made now,
+     * then on each layout change of this Activity's window logs what they report: an app
+     * keeps such contexts across window changes (AppCompat's for an in-app language), and
+     * their Resources must follow the window as the app's do, keeping their override (the
+     * locale).
+     */
+    private void logHeld(Context locale) {
+        if (heldLocale == null) {
+            heldLocale = locale;
+            try {
+                heldPackage = createPackageContext("com.example.hello", 0);
+            } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+        getWindow().getDecorView().addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot,
+                    int or, int ob) {
+                if (r - l != or - ol || b - t != ob - ot) {
+                    android.content.res.Resources fr = heldLocale.getResources();
+                    android.content.res.Resources pkg = heldPackage.getResources();
+                    Log.d("Held", "locale=" + metrics(fr) + "/"
+                            + fr.getConfiguration().getLocales().get(0).getLanguage()
+                            + " package=" + metrics(pkg));
+                }
+            }
+        });
+    }
+
+    /** density/widthPixels/screenWidthDp. */
+    private static String metrics(android.content.res.Resources res) {
+        android.util.DisplayMetrics m = res.getDisplayMetrics();
+        return m.density + "/" + m.widthPixels + "/" + res.getConfiguration().screenWidthDp;
+    }
+
     private static String composeType(android.view.MotionEvent e) {
         switch (e.getToolType(0)) {
             case android.view.MotionEvent.TOOL_TYPE_FINGER:
