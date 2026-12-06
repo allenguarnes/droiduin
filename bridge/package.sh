@@ -20,7 +20,7 @@ set -eu
 B=$(cd "$(dirname "$0")" && pwd)
 W=${DROIDUIN_BRIDGE_DIR:-$(dirname "$B")/target/bridge}
 # Bump with every change to what the component contains (build.sh's pins, patches/, glibc_host/).
-VERSION=0.4.1+digitalis.5d66dd11
+VERSION=0.4.2+digitalis.5d66dd11
 OUT=$W/out; GSYS=$W/guest_system
 [ -f "$OUT/lib/libdroiduin_arm64_bridge.so" ] && [ -f "$GSYS/.done" ] || { echo "package: run bridge/build.sh first" >&2; exit 1; }
 C=$W/component; D=$C/$VERSION
