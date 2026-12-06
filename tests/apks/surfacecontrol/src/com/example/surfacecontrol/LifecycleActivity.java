@@ -35,6 +35,12 @@ import java.util.ArrayList;
  * {@code recreate()} with a pooled SurfaceView moved into the new instance. Each step logs
  * "step NAME"; the end logs "done: created C destroyed D violations V", every broken rule
  * "VIOLATION: ...".
+ *
+ * <p>First, the exact callbacks of each cause that can change a SurfaceView's surface (AOSP
+ * android-15 {@code SurfaceView.updateSurface}), on a probe view with a {@link Recorder}: each
+ * case step logs "case NAME: EVENTS" (created, changed, redraw, destroyed, and this
+ * Activity's onPause/onStop/onRestart/onStart/onResume) once the next step starts, with the
+ * default lifecycle and with {@link SurfaceView#SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT}.
  */
 public class LifecycleActivity extends Activity {
     static final String TAG = "ScLife";
@@ -52,6 +58,80 @@ public class LifecycleActivity extends Activity {
     private final ArrayList<Runnable> mSteps = new ArrayList<>();
     private FrameLayout mRoot;
     private FrameLayout mOther;
+    private FrameLayout mProbeParent;
+    private PlayerView mProbe;
+    /** The case step running (its events are logged when the next step starts), or null. */
+    private String mCase;
+    private final StringBuilder mEvents = new StringBuilder();
+
+    /** Records the callbacks (and lifecycle events) of the case running. */
+    private void event(String what) {
+        if (mCase != null) {
+            mEvents.append(mEvents.length() == 0 ? "" : " ").append(what);
+        }
+    }
+
+    /** Logs the case that ran ("case NAME: EVENTS", "-" for none) and starts no other. */
+    private void endCase() {
+        if (mCase != null) {
+            Log.d(TAG, "case " + mCase + ": " + (mEvents.length() == 0 ? "-" : mEvents));
+            mCase = null;
+            mEvents.setLength(0);
+        }
+    }
+
+    /** A SurfaceHolder callback recording what the probe view is told. */
+    final class Recorder implements SurfaceHolder.Callback2 {
+        @Override
+        public void surfaceCreated(SurfaceHolder holder) {
+            event("created");
+        }
+
+        @Override
+        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            event("changed");
+        }
+
+        @Override
+        public void surfaceRedrawNeeded(SurfaceHolder holder) {
+            event("redraw");
+        }
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder holder) {
+            event("destroyed");
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        event("onPause");
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        event("onStop");
+        super.onStop();
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        event("onRestart");
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        event("onStart");
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        event("onResume");
+    }
 
     static void violation(String what) {
         sViolations++;
@@ -176,6 +256,14 @@ public class LifecycleActivity extends Activity {
         mOther = new FrameLayout(this);
         column.addView(mRoot, new LinearLayout.LayoutParams(300, 200));
         column.addView(mOther, new LinearLayout.LayoutParams(300, 200));
+        if (!sRelaunched) {
+            mProbeParent = new FrameLayout(this);
+            mProbe = new PlayerView(this);
+            new Checker("probe", mProbe);
+            mProbe.getHolder().addCallback(new Recorder());
+            mProbeParent.addView(mProbe, new FrameLayout.LayoutParams(300, 100));
+            column.addView(mProbeParent, new LinearLayout.LayoutParams(300, 100));
+        }
         if (sPooled == null) {
             sPooled = new PlayerView(getApplicationContext());
             sPooledChecker = new Checker("pooled", sPooled);
@@ -196,11 +284,76 @@ public class LifecycleActivity extends Activity {
 
     private void step(final String name, final Runnable r) {
         mSteps.add(() -> {
+            endCase();
             Log.d(TAG, "step " + name);
             if (r != null) {
                 r.run();
             }
         });
+    }
+
+    /** A step whose callbacks are logged as "case NAME: ..." when the next step starts. */
+    private void caseStep(final String name, final Runnable r) {
+        mSteps.add(() -> {
+            endCase();
+            Log.d(TAG, "step " + name);
+            mCase = name;
+            r.run();
+        });
+    }
+
+    /** A step that lets the case running go on (an Activity stopping or starting). */
+    private void waitStep() {
+        mSteps.add(() -> Log.d(TAG, "step wait"));
+    }
+
+    /**
+     * One case per cause that can change the surface, default lifecycle first, then
+     * FOLLOWS_ATTACHMENT; the expected events are in tests/framework/surfacecontrol.sh.
+     */
+    private void surfaceCauses() {
+        final PlayerView v = mProbe;
+        final FrameLayout parent = mProbeParent;
+        for (final String mode : new String[] {"default", "attachment"}) {
+            if (mode.equals("attachment")) {
+                caseStep("attachment: own gone", () -> v.setVisibility(View.GONE));
+                caseStep("attachment: lifecycle set while gone", () ->
+                        v.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT));
+                caseStep("attachment: own visible from gone", () -> v.setVisibility(View.VISIBLE));
+            }
+            final String p = mode + ": ";
+            caseStep(p + "own invisible", () -> v.setVisibility(View.INVISIBLE));
+            caseStep(p + "own visible", () -> v.setVisibility(View.VISIBLE));
+            caseStep(p + "own gone", () -> v.setVisibility(View.GONE));
+            caseStep(p + "own visible again", () -> v.setVisibility(View.VISIBLE));
+            caseStep(p + "ancestor invisible", () -> parent.setVisibility(View.INVISIBLE));
+            caseStep(p + "ancestor visible", () -> parent.setVisibility(View.VISIBLE));
+            caseStep(p + "ancestor gone", () -> parent.setVisibility(View.GONE));
+            caseStep(p + "ancestor visible from gone", () -> parent.setVisibility(View.VISIBLE));
+            caseStep(p + "alpha 0", () -> v.setAlpha(0f));
+            caseStep(p + "alpha 1", () -> v.setAlpha(1f));
+            caseStep(p + "zero size", () -> v.setLayoutParams(new FrameLayout.LayoutParams(0, 0)));
+            caseStep(p + "size back", () ->
+                    v.setLayoutParams(new FrameLayout.LayoutParams(300, 100)));
+            caseStep(p + "resize", () -> v.setLayoutParams(new FrameLayout.LayoutParams(200, 100)));
+            caseStep(p + "resize back", () ->
+                    v.setLayoutParams(new FrameLayout.LayoutParams(300, 100)));
+            caseStep(p + "activity stop", () ->
+                    startActivity(new Intent(this, CoverActivity.class)));
+            waitStep();
+            caseStep(p + "activity start", () -> CoverActivity.finishIt());
+            waitStep();
+            caseStep(p + "detach", () -> parent.removeView(v));
+            caseStep(p + "attach", () ->
+                    parent.addView(v, new FrameLayout.LayoutParams(300, 100)));
+        }
+        caseStep("attachment: own invisible before default", () ->
+                v.setVisibility(View.INVISIBLE));
+        caseStep("default: lifecycle set while invisible", () ->
+                v.setSurfaceLifecycle(SurfaceView.SURFACE_LIFECYCLE_DEFAULT));
+        caseStep("default: own visible after attachment", () -> v.setVisibility(View.VISIBLE));
+        caseStep("probe removed", () ->
+                ((ViewGroup) mProbeParent.getParent()).removeView(mProbeParent));
     }
 
     private void runNext() {
@@ -213,6 +366,7 @@ public class LifecycleActivity extends Activity {
 
     private void beforeRelaunch() {
         final SurfaceView v = sPooled;
+        surfaceCauses();
         step("invisible", () -> v.setVisibility(View.INVISIBLE));
         step("visible", () -> v.setVisibility(View.VISIBLE));
         step("gone and visible in one frame", () -> {

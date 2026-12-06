@@ -64,6 +64,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/net/LocalSocketImpl.java                 frameworks/base core/java/android/net/LocalSocketImpl.java
   framework/src/android/os/Build.java (Partition, getFingerprintedPartitions)  frameworks/base core/java/android/os/Build.java
   framework/src/android/view/Surface.java (CREATOR, parcel layout)  frameworks/base core/java/android/view/Surface.java
+  framework/src/android/view/SurfaceView.java (updateSurface visibility and lifecycle logic)  frameworks/base core/java/android/view/SurfaceView.java
   framework/src/android/os/VibrationEffect.java (Composition checks)  frameworks/base core/java/android/os/VibrationEffect.java, vibrator/PrimitiveSegment.java
   framework/src/droiduin/app/ApplicationPackageManager.java (getLaunchIntentSenderForPackage)  frameworks/base services/core/java/com/android/server/pm/ResolveIntentHelper.java
   framework/src/android/system/SystemCleaner.java                 libcore luni/src/main/java/android/system/SystemCleaner.java
