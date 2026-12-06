@@ -75,6 +75,8 @@ ARM translation is experimental and off by default. The Hub's Developer page tur
 
 **The user's build path.** `droiduin component build arm64-bridge` (`crates/droiduin/src/arm64_bridge/build.rs`) is what the Hub's **Build ARM translation** and `./install.sh --with-arm-translation` run. It checks for the programs it needs, builds from the prefix's copy of `bridge/` (`setup` installs it to `system/bridge/`) in `<prefix>/cache/arm64-bridge-build/`, and installs the archive through `prefix::arm64_bridge`, the same path as the Hub's **Install from file…**. `DROIDUIN_ARM_BUILD_STANDIN` runs a script in place of the build (for tests).
 
+**The download path.** A release build's Hub carries the SHA-256, size and name of the archive `packaging/build.sh` made (`DROIDUIN_ARM_COMPONENT`, read at compile time) and downloads it from the same release; a Hub built with plain `cargo build` has no download. `DROIDUIN_ARM_COMPONENT_DOWNLOAD=<file>` names a file with one `<sha256> <size> <url>` line that stands in for it (`tests/hub/smoke.sh`).
+
 **Tests.**
 
 - `tests/framework/arm64-bridge.sh` runs an arm64-only test app (`tests/apks/arm64`) through the built component, and an app with code for both ABIs (`tests/apks/hybrid`: x86_64 libraries natively, the arm64-only one translated). Without the component built it only checks the bridge's scripts, which is what the gate does.
