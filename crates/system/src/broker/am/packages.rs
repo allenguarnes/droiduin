@@ -53,6 +53,14 @@ impl Package {
         !permissions::registration_rank(&self.name, self.installer.as_deref(), self.uid).0
     }
 
+    /// Whether an app running as `uid` may reach `c`, one of this package's components, before
+    /// its `android:permission` is checked, as AOSP's `ActivityManager.checkComponentPermission`:
+    /// an exported component, or any of its own uid's, or any for root and the system
+    /// (`canAccessUnexportedComponents`).
+    pub fn reachable_by(&self, uid: u32, c: &Component) -> bool {
+        c.exported() || uid == self.uid || uid == 0 || uid == SYSTEM_UID
+    }
+
     /// When it was last installed (Unix ms; 0: unknown).
     pub fn install_time_ms(&self) -> u64 {
         self.install_time_ms

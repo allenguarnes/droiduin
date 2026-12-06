@@ -287,6 +287,23 @@ public class ComponentsActivity extends Activity {
         log("pending creator " + creator + " mine " + (creatorUid == Process.myUid())
                 + " sent " + sent + " delivered " + sPrivate.await(30, TimeUnit.SECONDS));
 
+        // ipc-c's unexported activity: not found implicitly (A targets Android 14+), denied by
+        // name.
+        String hidden;
+        try {
+            startActivity(new Intent(C + ".HIDDEN"));
+            hidden = "started";
+        } catch (android.content.ActivityNotFoundException e) {
+            hidden = "not found";
+        }
+        try {
+            startActivity(new Intent().setComponent(new ComponentName(C, C + ".HiddenActivity")));
+            hidden += ", started";
+        } catch (SecurityException e) {
+            hidden += ", denied";
+        }
+        log("hidden activity " + hidden);
+
         // An activity result from ipc-c.
         runOnUiThread(new Runnable() {
             @Override
