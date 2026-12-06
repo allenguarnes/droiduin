@@ -122,9 +122,24 @@ D/Arm64: log true asset hello from assets 18 looper 42 egl 1 pixel 336699ff
 D/Arm64: abi arm64-v8a arch aarch64 abis x86_64,arm64-v8a 64 x86_64,arm64-v8a guest x86_64 x86_64,arm64-v8a primary arm64-v8a libdir arm64 true'
 # Three launches: the VM lays its memory out differently in each (the shared base archive,
 # recording the app's AOT cache, running from it), and the bridge needs room below 2 GB.
+# The cached run uses all of its cache: its heap sits above the bridge's window at the
+# creation too (arm64_bridge::HEAP_BASE), so the archived heap needs no rewrite of its
+# compressed pointers, and the archived module graph and linked classes are used.
 for launch in first recording cached; do
-    log=$(droiduin run --framework target/framework \
+    xlog=
+    [ $launch != cached ] || xlog=-J-Xlog:aot=info
+    log=$(droiduin run --framework target/framework $xlog \
         -J-Ddroiduin.headless=1 com.example.arm64 2>&1) || fail "$launch run exited nonzero" "$log"
+    if [ $launch = cached ]; then
+        echo "$log" | grep -q '^I/droiduin: JVM start .* (AOT cache[,)]' ||
+            fail "the cached run did not map its cache" "$log"
+        echo "$log" | grep -q 'initial full module graph: enabled' &&
+            echo "$log" | grep -q 'Using AOT-linked classes: true' ||
+            fail "the cached run dropped part of its cache" "$log"
+        if echo "$log" | grep -q 'quick relocation not possible'; then
+            fail "the cached run rewrote its archived heap (compressed pointers differ)" "$log"
+        fi
+    fi
     [ "$(echo "$log" | grep '^D/Arm64: ')" = "$want" ] ||
         fail "natives through the bridge ($launch run)" "$log"
     echo "$log" | grep -qxF 'I/Arm64Guest: guest says hello 42' ||

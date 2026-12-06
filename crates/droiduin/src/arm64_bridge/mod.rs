@@ -90,6 +90,16 @@ use prefix::Prefix;
 /// The ABI whose libraries run through the bridge.
 pub(crate) const ABI: &str = "arm64-v8a";
 
+/// The VM option of every process of an app that uses the bridge ([`for_app`]): the Java heap
+/// at 4 GiB or above, out of the code window [`open`] reserves. Such a process's VM finds
+/// [2 GiB, 4 GiB) taken and places the heap there anyway, so it compresses object pointers
+/// zero-based (shifted by 3) where other apps' are unscaled. The AOT cache's creation, a
+/// `java` of its own that reserves nothing (`crate::cds`), gets the option too, or it would
+/// record unscaled pointers that every run then rewrites in the cache's archived heap ("heap
+/// data quick relocation not possible"). It names its own cache, so turning the bridge on
+/// or off never maps a cache made for the other placement.
+pub(crate) const HEAP_BASE: &str = "-XX:HeapBaseMinAddress=4g";
+
 /// Overrides the setting (tests): `0` turns ARM translation off, anything else on.
 const SWITCH: &str = "DROIDUIN_ARM64_BRIDGE";
 
