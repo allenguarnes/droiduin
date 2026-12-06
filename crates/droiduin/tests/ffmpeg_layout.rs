@@ -9,7 +9,7 @@ mod layout;
 
 use std::{path::Path, process::Command};
 
-use layout::{avio, buffer, ctx, format, frame, hwframes, packet, par, parser, stream};
+use layout::{avio, buffer, ctx, drm, format, frame, hwframes, packet, par, parser, stream};
 
 const FIELDS: &[(&str, &str, usize)] = &[
     ("AVFrame", "data", frame::DATA),
@@ -42,12 +42,36 @@ const FIELDS: &[(&str, &str, usize)] = &[
     ("AVStream", "metadata", stream::METADATA),
     ("AVStream", "avg_frame_rate", stream::AVG_FRAME_RATE),
     ("AVIOContext", "buffer", avio::BUFFER),
+    ("AVDRMFrameDescriptor", "nb_objects", drm::NB_OBJECTS),
+    ("AVDRMFrameDescriptor", "objects", drm::OBJECTS),
+    ("AVDRMFrameDescriptor", "nb_layers", drm::NB_LAYERS),
+    ("AVDRMFrameDescriptor", "layers", drm::LAYERS),
+    ("AVDRMObjectDescriptor", "fd", drm::OBJECT_FD),
+    (
+        "AVDRMObjectDescriptor",
+        "format_modifier",
+        drm::OBJECT_MODIFIER,
+    ),
+    ("AVDRMLayerDescriptor", "format", drm::LAYER_FORMAT),
+    ("AVDRMLayerDescriptor", "nb_planes", drm::LAYER_NB_PLANES),
+    ("AVDRMLayerDescriptor", "planes", drm::LAYER_PLANES),
+    ("AVDRMPlaneDescriptor", "object_index", drm::PLANE_OBJECT),
+    ("AVDRMPlaneDescriptor", "offset", drm::PLANE_OFFSET),
+    ("AVDRMPlaneDescriptor", "pitch", drm::PLANE_PITCH),
     // Fixed offsets in api.rs.
     ("AVCodecDescriptor", "id", 0),
     ("AVCodecDescriptor", "name", 8),
     ("AVChannelLayout", "nb_channels", 4),
     ("AVChannelLayout", "opaque", 16),
     ("AVDictionaryEntry", "value", 8),
+];
+
+/// Struct sizes we rely on: arrays of them are stepped through, or they are passed by value.
+const SIZES: &[(&str, usize)] = &[
+    ("AVChannelLayout", 24),
+    ("AVDRMObjectDescriptor", drm::OBJECT_SIZE),
+    ("AVDRMLayerDescriptor", drm::LAYER_SIZE),
+    ("AVDRMPlaneDescriptor", drm::PLANE_SIZE),
 ];
 
 /// A field's offset for libavcodec `major`.
@@ -78,6 +102,7 @@ const PER_MAJOR: &[(&str, &str, OffsetOf)] = &[
     ("AVCodecParameters", "sample_rate", par::sample_rate),
     ("AVCodecParameters", "frame_size", par::frame_size),
     ("AVCodecContext", "hw_frames_ctx", ctx::hw_frames_ctx),
+    ("AVCodecContext", "hw_device_ctx", ctx::hw_device_ctx),
     (
         "AVHWFramesContext",
         "initial_pool_size",
@@ -101,7 +126,8 @@ fn layout_matches_installed_ffmpeg() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut c = String::from(
         "#include <stdio.h>\n#include <stddef.h>\n#include <libavformat/avformat.h>\n\
-         #include <libavcodec/codec_desc.h>\n#include <libavutil/hwcontext.h>\n#include <libavcodec/avcodec.h>\n\
+         #include <libavcodec/codec_desc.h>\n#include <libavutil/hwcontext.h>\n\
+         #include <libavutil/hwcontext_drm.h>\n#include <libavcodec/avcodec.h>\n\
          int main(void) {\n\
          printf(\"major %d\\n\", LIBAVCODEC_VERSION_MAJOR);\n",
     );
@@ -114,7 +140,10 @@ fn layout_matches_installed_ffmpeg() {
             "printf(\"{s}.{f} %zu\\n\", offsetof({s}, {f}));\n"
         ));
     }
-    c.push_str("printf(\"AVChannelLayout %zu\\n\", sizeof(AVChannelLayout));\n}\n");
+    for (s, _) in SIZES {
+        c.push_str(&format!("printf(\"{s} %zu\\n\", sizeof({s}));\n"));
+    }
+    c.push_str("}\n");
     let src = dir.join("probe.c");
     let exe = dir.join("probe");
     std::fs::write(&src, c).unwrap();
@@ -158,6 +187,8 @@ fn layout_matches_installed_ffmpeg() {
             wrong.push(format!("{s}.{f}: ours {ours}, headers {theirs}"));
         }
     }
-    assert_eq!(value("AVChannelLayout"), 24, "AVChannelLayout size");
+    for (s, size) in SIZES {
+        assert_eq!(value(s), *size, "{s} size");
+    }
     assert!(wrong.is_empty(), "layout mismatches:\n{}", wrong.join("\n"));
 }

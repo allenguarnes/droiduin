@@ -240,15 +240,18 @@ pub(crate) const BACKENDS: &[Backend] = &[
     ),
 ];
 
-/// The hardware device (`AVBufferRef *`) the encoders of `family` upload frames to, made once
-/// per process and shared; `None` when the family needs none or there is none. VA-API and
-/// QSV (which runs over VA-API on Linux) need a DRM render node.
+/// The hardware device (`AVBufferRef *`) of `family`, made once per process and shared by its
+/// encoders (which upload frames to it) and hardware decoders (`hwdec`); `None` when the
+/// family needs none or there is none. VA-API and QSV (which runs over VA-API on Linux) need a
+/// DRM render node. NVIDIA's is a CUDA device: NVENC takes system-memory frames and needs
+/// none, NVDEC decodes into it.
 pub(crate) fn hw_device(family: Family) -> Option<Ptr> {
-    static DEVICES: [OnceLock<Option<usize>>; 3] = [const { OnceLock::new() }; 3];
+    static DEVICES: [OnceLock<Option<usize>>; 4] = [const { OnceLock::new() }; 4];
     let (slot, name) = match family {
         Family::Vaapi => (0, c"vaapi"),
         Family::Vulkan => (1, c"vulkan"),
         Family::Qsv => (2, c"qsv"),
+        Family::Nvenc => (3, c"cuda"),
         _ => return None,
     };
     let dev = DEVICES[slot].get_or_init(|| {
@@ -257,7 +260,7 @@ pub(crate) fn hw_device(family: Family) -> Option<Ptr> {
             d.flatten()
                 .any(|e| e.file_name().to_string_lossy().starts_with("renderD"))
         });
-        if family != Family::Vulkan && !has_node {
+        if matches!(family, Family::Vaapi | Family::Qsv) && !has_node {
             return None;
         }
         // SAFETY: a plain lookup and device creation; the reference lives for the process.
@@ -339,8 +342,7 @@ fn works(backend: &'static Backend) -> bool {
 /// The encoders that open on this machine (none without FFmpeg), from the prefix's cache or
 /// probed; worked out once per process, the first time it is asked.
 pub(crate) fn available() -> &'static [&'static Backend] {
-    static LIST: OnceLock<Vec<&'static Backend>> = OnceLock::new();
-    LIST.get_or_init(|| api::api().map(encoder_cache::encoders).unwrap_or_default())
+    encoder_cache::probed().map_or(&[], |p| &p.encoders)
 }
 
 /// How long the whole probe may take (normally 1-3 s, most of it the hardware runtimes'

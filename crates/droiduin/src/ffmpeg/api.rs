@@ -93,6 +93,7 @@ functions! {
         av_frame_alloc: fn() -> Ptr;
         av_frame_free: fn(*mut Ptr);
         av_frame_unref: fn(Ptr);
+        av_frame_move_ref: fn(Ptr, Ptr);
         av_frame_get_buffer: fn(Ptr, c_int) -> c_int;
         av_frame_make_writable: fn(Ptr) -> c_int;
         av_opt_set: fn(Ptr, *const c_char, *const c_char, c_int) -> c_int;
@@ -115,6 +116,7 @@ functions! {
         av_hwframe_ctx_init: fn(Ptr) -> c_int;
         av_hwframe_get_buffer: fn(Ptr, Ptr, c_int) -> c_int;
         av_hwframe_transfer_data: fn(Ptr, Ptr, c_int) -> c_int;
+        av_hwframe_map: fn(Ptr, Ptr, c_int) -> c_int;
         av_strerror: fn(c_int, *mut c_char, usize) -> c_int;
     }
     avcodec {
@@ -122,6 +124,7 @@ functions! {
         avcodec_descriptor_get: fn(c_int) -> Ptr;
         avcodec_descriptor_get_by_name: fn(*const c_char) -> Ptr;
         avcodec_find_decoder: fn(c_int) -> Ptr;
+        avcodec_find_decoder_by_name: fn(*const c_char) -> Ptr;
         avcodec_find_encoder_by_name: fn(*const c_char) -> Ptr;
         avcodec_alloc_context3: fn(Ptr) -> Ptr;
         avcodec_free_context: fn(*mut Ptr);
@@ -181,10 +184,14 @@ pub(crate) struct Ids {
     pub(crate) nv12: c_int,
     pub(crate) nv21: c_int,
     pub(crate) yuv420p10le: c_int,
+    pub(crate) p010le: c_int,
     /// Hardware frame formats.
     pub(crate) vaapi: c_int,
     pub(crate) vulkan: c_int,
     pub(crate) qsv: c_int,
+    pub(crate) cuda: c_int,
+    /// A frame that describes dmabufs (`AVDRMFrameDescriptor`).
+    pub(crate) drm_prime: c_int,
     /// Sample formats in `AVSampleFormat` order from `u8` to `s64p` (stable, but looked up
     /// like the rest).
     pub(crate) sample: [c_int; 12],
@@ -250,9 +257,12 @@ fn load() -> Result<Api, String> {
                 nv12: pix(c"nv12"),
                 nv21: pix(c"nv21"),
                 yuv420p10le: pix(c"yuv420p10le"),
+                p010le: pix(c"p010le"),
                 vaapi: pix(c"vaapi"),
                 vulkan: pix(c"vulkan"),
                 qsv: pix(c"qsv"),
+                cuda: pix(c"cuda"),
+                drm_prime: pix(c"drm_prime"),
                 sample: SAMPLE_NAMES.map(|n| (api.av_get_sample_fmt)(n.as_ptr())),
             };
         }

@@ -8,6 +8,8 @@
 //! - `layout.rs`: the few struct fields we touch directly.
 //! - `codec.rs`: Android MIME types to decoders; frame output as PCM or I420; `threads.rs`:
 //!   how many threads a video decoder gets; `to_bgra.rs`: I420 frames to a Surface's BGRA.
+//! - `hwdec/`: video decoding on the GPU (Vulkan Video, VA-API, NVDEC) where this machine
+//!   proved it, and its frames as dmabufs or downloads.
 //! - `csd.rs`: codec-specific data and sample framing, Android's form vs FFmpeg's.
 //! - `fdk.rs`: the system's Fraunhofer FDK AAC decoder (also `dlopen`ed), for xHE-AAC, which
 //!   FFmpeg's AAC decoder only partly decodes.
@@ -28,6 +30,7 @@ pub(crate) mod encoder_cache;
 pub(crate) mod encoders;
 pub(crate) mod fdk;
 pub(crate) mod format;
+pub(crate) mod hwdec;
 mod layout;
 pub(crate) mod mux;
 mod pixels;

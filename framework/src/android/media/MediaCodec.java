@@ -36,8 +36,12 @@ public final class MediaCodec {
     // ByteBuffers fed to FFmpeg as-is; each output (PCM or I420 for decoders, packets for
     // encoders) is written straight into a direct output buffer. Buffers (NativeCodec.buffer)
     // are made when first used, take memory only for the pages touched, and give it back when
-    // the codec stops; an app that kept one reads zeros. A decoder renders to its
-    // Surface by converting each frame to BGRA straight into the native surface's buffer. An
+    // the codec stops; an app that kept one reads zeros. A video decoder is a hardware one
+    // (MediaCodecList) where the machine's probe proved one, else FFmpeg's software decoder.
+    // With a Surface it keeps each frame as decoded (mHoldFrames) and renders a GPU frame by
+    // handing it to the compositor as dmabufs where the Surface is a compositor's that takes
+    // them; any other frame or Surface gets it converted to BGRA straight into the native
+    // surface's buffer. An
     // encoder's input Surface is a SurfaceTexture's: every frame produced into it (EGL swap,
     // Canvas post, camera frame) reaches onInputFrame synchronously on the producing thread,
     // which encodes it at its eglPresentationTimeANDROID time.
@@ -104,6 +108,15 @@ public final class MediaCodec {
     private final java.nio.ByteBuffer[] mOutputViews = new java.nio.ByteBuffer[OUTPUTS];
     private final BufferInfo[] mOutInfo = new BufferInfo[OUTPUTS];
     private final boolean[] mOutputBusy = new boolean[OUTPUTS];
+    /**
+     * A video decoder configured with a Surface keeps each frame as it was decoded (on the
+     * GPU, for a hardware decoder) in its output slot's native frame, so rendering needs no
+     * copy; the frame is written into the slot's ByteBuffer only if the app reads it.
+     */
+    private boolean mHoldFrames;
+    /** The slot's frame is held natively; and already written into its ByteBuffer. */
+    private final boolean[] mHeld = new boolean[OUTPUTS];
+    private final boolean[] mCopied = new boolean[OUTPUTS];
     /** Decoded outputs not yet dequeued (sync), with FORMAT_MARK for format changes. */
     private final IntRing mReady = new IntRing(2 * OUTPUTS + 2);
     private final java.util.ArrayDeque<MediaFormat> mPendingFormats = new java.util.ArrayDeque<>();
@@ -242,8 +255,8 @@ public final class MediaCodec {
             }
             int rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE, 0);
             int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT, 0);
-            mRef.handle = NativeCodec.nCreate(mMime, rate, channels, floatPcm,
-                    csd.toArray(new byte[0][]));
+            mRef.handle = NativeCodec.nCreate(mMime, mInfo.isHardwareAccelerated(), rate,
+                    channels, floatPcm, csd.toArray(new byte[0][]));
             mWidth = format.getInteger(MediaFormat.KEY_WIDTH, 0);
             mHeight = format.getInteger(MediaFormat.KEY_HEIGHT, 0);
             int size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0);
@@ -263,6 +276,7 @@ public final class MediaCodec {
             }
             mOutputFormat = out;
             mSurface = mVideo ? surface : null;
+            mHoldFrames = mSurface != null;
             mState = CONFIGURED;
         }
     }
@@ -665,17 +679,21 @@ public final class MediaCodec {
                 mEosOut = true;
             } else {
                 int size = (int) mEvent[1];
-                java.nio.ByteBuffer buf = mOutputs[slot];
-                if (buf == null || buf.capacity() < size) {
-                    // A decoded picture's size is fixed until the format changes; PCM and
-                    // packets vary, so their buffers get room to spare.
-                    buf = allocateOutput(slot, mVideo && !mEncoder ? size
-                            : Integer.highestOneBit(Math.max(size, 4096) - 1) << 1);
-                }
-                if (mEncoder) {
-                    b.set(0, NativeEncoder.nCopy(codec, buf), mEvent[0], (int) mEvent[2]);
+                if (mHoldFrames && NativeCodec.nHold(codec, slot)) {
+                    mHeld[slot] = true;
+                    mCopied[slot] = false;
+                    b.set(0, size, mEvent[0], 0);
+                    if (mLegacyOutputs) {
+                        // The app indexes getOutputBuffers(): the frame must be there.
+                        heldOutput(slot);
+                    }
                 } else {
-                    b.set(0, NativeCodec.nCopy(codec, buf), mEvent[0], 0);
+                    java.nio.ByteBuffer buf = output(slot, size);
+                    if (mEncoder) {
+                        b.set(0, NativeEncoder.nCopy(codec, buf), mEvent[0], (int) mEvent[2]);
+                    } else {
+                        b.set(0, NativeCodec.nCopy(codec, buf), mEvent[0], 0);
+                    }
                 }
             }
             mOutputBusy[slot] = true;
@@ -694,6 +712,28 @@ public final class MediaCodec {
             mState = ERROR;
             post(MSG_ERROR, 0, e);
         }
+    }
+
+    /** Output buffer {@code slot} with room for {@code size} bytes. */
+    private java.nio.ByteBuffer output(int slot, int size) {
+        java.nio.ByteBuffer buf = mOutputs[slot];
+        if (buf == null || buf.capacity() < size) {
+            // A decoded picture's size is fixed until the format changes; PCM and packets
+            // vary, so their buffers get room to spare.
+            buf = allocateOutput(slot, mVideo && !mEncoder ? size
+                    : Integer.highestOneBit(Math.max(size, 4096) - 1) << 1);
+        }
+        return buf;
+    }
+
+    /** Writes the frame held for {@code slot} into its ByteBuffer, once (the app reads it). */
+    private void heldOutput(int slot) {
+        long codec = mRef.handle;
+        if (!mHeld[slot] || mCopied[slot] || codec == 0) {
+            return;
+        }
+        NativeCodec.nCopySlot(codec, slot, output(slot, mOutInfo[slot].size));
+        mCopied[slot] = true;
     }
 
     private int freeOutput() {
@@ -829,6 +869,8 @@ public final class MediaCodec {
         mReady.clear();
         mPendingFormats.clear();
         java.util.Arrays.fill(mOutputBusy, false);
+        // The decoder dropped its held frames (nFlush, or it is being freed).
+        java.util.Arrays.fill(mHeld, false);
         java.util.Arrays.fill(mInputOwned, false);
         mEosOut = false;
         if (mCallback == null) {
@@ -888,7 +930,11 @@ public final class MediaCodec {
     }
     public java.nio.ByteBuffer getOutputBuffer(int index) {
         synchronized (mLock) {
-            if (index < 0 || index >= OUTPUTS || !mOutputBusy[index] || mOutputs[index] == null) {
+            if (index < 0 || index >= OUTPUTS || !mOutputBusy[index]) {
+                return null;
+            }
+            heldOutput(index);
+            if (mOutputs[index] == null) {
                 return null;
             }
             BufferInfo b = mOutInfo[index];
@@ -902,6 +948,11 @@ public final class MediaCodec {
         synchronized (mLock) {
             checkSync();
             mLegacyOutputs = true;
+            for (int i = 0; i < OUTPUTS; i++) {
+                if (mOutputBusy[i]) {
+                    heldOutput(i);
+                }
+            }
             mBuffersChanged = false;
             return mOutputViews.clone();
         }
@@ -1104,7 +1155,15 @@ public final class MediaCodec {
             if (index < 0 || index >= OUTPUTS || !mOutputBusy[index]) {
                 throw new IllegalStateException("output buffer " + index + " is not dequeued");
             }
-            if (render && mSurface != null && mOutInfo[index].size > 0) {
+            boolean show = render && mSurface != null && mOutInfo[index].size > 0;
+            if (mHeld[index]) {
+                mHeld[index] = false;
+                if (show) {
+                    renderHeld(index);
+                } else {
+                    NativeCodec.nReleaseSlot(mRef.handle, index);
+                }
+            } else if (show) {
                 render(mOutputs[index]);
             }
             mOutputBusy[index] = false;
@@ -1130,6 +1189,27 @@ public final class MediaCodec {
         }
         try {
             if (NativeCodec.nRender(frame, w, h, handle, mColorStandard, mColorRange)) {
+                android.graphics.SurfaceTexture.onNativeFrame(handle);
+            }
+        } finally {
+            droiduin.display.Subsurface.release(handle);
+        }
+    }
+
+    /**
+     * Shows the frame held for output {@code slot} on the Surface and lets go of it: a GPU
+     * frame goes to the compositor as it is where the Surface is a compositor's that takes
+     * it, else it is converted as {@link #render} does.
+     */
+    private void renderHeld(int slot) {
+        long handle = mSurface.retainNative();
+        if (handle == 0) {
+            NativeCodec.nReleaseSlot(mRef.handle, slot);
+            return;
+        }
+        try {
+            if (NativeCodec.nRenderSlot(mRef.handle, slot, handle, mColorStandard,
+                    mColorRange)) {
                 android.graphics.SurfaceTexture.onNativeFrame(handle);
             }
         } finally {

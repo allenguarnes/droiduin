@@ -122,6 +122,10 @@ pub(crate) mod ctx {
     pub(crate) const fn hw_frames_ctx(major: u32) -> usize {
         super::by_release(major, 840, 552)
     }
+    /// `AVBufferRef *hw_device_ctx`.
+    pub(crate) const fn hw_device_ctx(major: u32) -> usize {
+        super::by_release(major, 864, 560)
+    }
 }
 
 /// `AVCodecParserContext` (libavcodec).
@@ -148,6 +152,32 @@ pub(crate) mod hwframes {
     pub(crate) const fn height(major: u32) -> usize {
         initial_pool_size(major) + 16
     }
+}
+
+/// `AVDRMFrameDescriptor` (libavutil `hwcontext_drm.h`), the `data[0]` of a `drm_prime` frame:
+/// up to four dmabuf objects, and up to four layers of up to four planes that point into them.
+pub(crate) mod drm {
+    pub(crate) const NB_OBJECTS: usize = 0;
+    /// `AVDRMObjectDescriptor objects[4]`, each [`OBJECT_SIZE`] bytes.
+    pub(crate) const OBJECTS: usize = 8;
+    pub(crate) const OBJECT_SIZE: usize = 24;
+    pub(crate) const OBJECT_FD: usize = 0;
+    /// `uint64_t format_modifier`.
+    pub(crate) const OBJECT_MODIFIER: usize = 16;
+    pub(crate) const NB_LAYERS: usize = 104;
+    /// `AVDRMLayerDescriptor layers[4]`, each [`LAYER_SIZE`] bytes.
+    pub(crate) const LAYERS: usize = 112;
+    pub(crate) const LAYER_SIZE: usize = 104;
+    /// `uint32_t format` (a DRM fourcc).
+    pub(crate) const LAYER_FORMAT: usize = 0;
+    pub(crate) const LAYER_NB_PLANES: usize = 4;
+    /// `AVDRMPlaneDescriptor planes[4]`, each [`PLANE_SIZE`] bytes.
+    pub(crate) const LAYER_PLANES: usize = 8;
+    pub(crate) const PLANE_SIZE: usize = 24;
+    pub(crate) const PLANE_OBJECT: usize = 0;
+    /// `ptrdiff_t offset` and `pitch`.
+    pub(crate) const PLANE_OFFSET: usize = 8;
+    pub(crate) const PLANE_PITCH: usize = 16;
 }
 
 /// `AVBufferRef` (libavutil).

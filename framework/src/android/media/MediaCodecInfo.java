@@ -13,17 +13,20 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Derived from AOSP frameworks/base/media/java/android/media/MediaCodecInfo.java @ android-15.0.0_r36 (VideoCapabilities.PerformancePoint)
+// Derived from AOSP frameworks/base/media/java/android/media/MediaCodecInfo.java @ android-15.0.0_r36 (VideoCapabilities.PerformancePoint, VideoCapabilities.findClosestSize and estimateFrameRatesFor)
 
 package android.media;
 
 public final class MediaCodecInfo {
     public static final int SECURITY_MODEL_MEMORY_SAFE = 1;
     public static final int SECURITY_MODEL_SANDBOXED = 0;
-    // Droiduin: one decoder per type and up to two encoders per type (hardware: NVENC, Vulkan
-    // Video, VA-API or QSV; then software), backed by the system FFmpeg (natives/codec.rs,
-    // natives/encoder.rs). Names are c2.droiduin.<type>.decoder, c2.droiduin.<type>.encoder and
-    // c2.droiduin.<type>.<accel>.encoder. Encoders are listed only when they encode here.
+    // Droiduin: up to two decoders per type (hardware: VA-API or NVDEC, for the
+    // video types the machine's probe decoded; then software) and up to two encoders per type
+    // (hardware: NVENC, Vulkan Video, VA-API or QSV; then software), backed by the system
+    // FFmpeg (natives/codec.rs, natives/encoder.rs). Names are c2.droiduin.<type>.decoder,
+    // c2.droiduin.<type>.<api>.decoder, c2.droiduin.<type>.encoder and
+    // c2.droiduin.<type>.<accel>.encoder. Hardware codecs are listed only when they work
+    // here, and a hardware decoder claims only the sizes and rates the probe measured.
     private final String mName;
     private final CodecCapabilities mCaps;
     private final boolean mEncoder;
@@ -31,12 +34,25 @@ public final class MediaCodecInfo {
     /** The FFmpeg encoder behind an encoder, else null. */
     private final String mFfmpeg;
 
-    /** A decoder. */
+    /** A software decoder. */
     MediaCodecInfo(String name, String mime) {
         mName = name;
         mCaps = CodecCapabilities.forType(mime);
         mEncoder = false;
         mHardware = false;
+        mFfmpeg = null;
+    }
+
+    /**
+     * A hardware video decoder proven at {@code sizes}: {@code WxH=measured/claimed} frames
+     * per second per picture size the machine's probe decoded, ascending
+     * ({@code NativeCodec.nHardwareDecoders}).
+     */
+    MediaCodecInfo(String name, String mime, String sizes) {
+        mName = name;
+        mCaps = CodecCapabilities.forHardwareDecoder(mime, sizes);
+        mEncoder = false;
+        mHardware = true;
         mFfmpeg = null;
     }
 
@@ -295,9 +311,15 @@ public final class MediaCodecInfo {
             mEncoder = encoder ? new EncoderCapabilities(encoderModes) : null;
         }
 
-        /** Capabilities of our decoder for {@code mime}. */
+        /** Capabilities of our software decoder for {@code mime}. */
         static CodecCapabilities forType(String mime) {
             return new CodecCapabilities(mime, CodecProfileLevel.forType(mime), -1);
+        }
+
+        /** Capabilities of a hardware decoder for {@code mime} proven at {@code sizes}. */
+        static CodecCapabilities forHardwareDecoder(String mime, String sizes) {
+            return new CodecCapabilities(mime, CodecProfileLevel.forType(mime), -1,
+                    VideoCapabilities.measured(sizes));
         }
 
         /**
@@ -779,29 +801,129 @@ public final class MediaCodecInfo {
     public static final class VideoCapabilities {
         /** Highest frame rate we claim. */
         private static final int MAX_RATE = 960;
-        /** Smallest width and height, largest side (decoders: 2 to 8K). */
+        /** Smallest width and height, largest side (software decoders: 2 to 8K). */
         private final int mMinWidth;
         private final int mMinHeight;
         private final int mMax;
+        /**
+         * A hardware decoder's measurements, else null: the picture sizes this machine's probe
+         * decoded, ascending, with the frames per second it measured decoding each (one
+         * decoder alone, flat pictures) and the rate claimed from it (a quarter, rounded down
+         * to a PerformancePoint rate; 0: none). Nothing beyond them is claimed: no picture with
+         * more pixels or a longer side than the largest, and no rate above the claimed rate
+         * of the smallest measured size that holds the picture.
+         */
+        private final int[] mWidths;
+        private final int[] mHeights;
+        private final int[] mMeasured;
+        private final int[] mClaimed;
 
         VideoCapabilities() {
             this(2, 2, 8192);
         }
 
         VideoCapabilities(int minWidth, int minHeight, int max) {
+            this(minWidth, minHeight, max, null, null, null, null);
+        }
+
+        private VideoCapabilities(int minWidth, int minHeight, int max, int[] widths,
+                int[] heights, int[] measured, int[] claimed) {
             mMinWidth = minWidth;
             mMinHeight = minHeight;
             mMax = max;
+            mWidths = widths;
+            mHeights = heights;
+            mMeasured = measured;
+            mClaimed = claimed;
         }
+
+        /** A hardware decoder's, from {@code WxH=measured/claimed} per size, ascending. */
+        static VideoCapabilities measured(String sizes) {
+            String[] each = sizes.trim().split(" ");
+            int n = each.length;
+            int[] w = new int[n];
+            int[] h = new int[n];
+            int[] measured = new int[n];
+            int[] claimed = new int[n];
+            int max = 0;
+            for (int i = 0; i < n; i++) {
+                String[] sizeRate = each[i].split("=");
+                String[] size = sizeRate[0].split("x");
+                String[] rates = sizeRate[1].split("/");
+                w[i] = Integer.parseInt(size[0]);
+                h[i] = Integer.parseInt(size[1]);
+                measured[i] = Integer.parseInt(rates[0]);
+                claimed[i] = Integer.parseInt(rates[1]);
+                max = Math.max(max, Math.max(w[i], h[i]));
+            }
+            return new VideoCapabilities(2, 2, max, w, h, measured, claimed);
+        }
+
+        private static int blocks(int width, int height) {
+            return ((width + 15) / 16) * ((height + 15) / 16);
+        }
+
+        /**
+         * The highest rate claimed for a {@code width} x {@code height} picture: that of the
+         * smallest measured size with as many blocks (a hardware decoder).
+         */
+        private int claimedRate(int width, int height) {
+            int blocks = blocks(width, height);
+            for (int i = 0; i < mWidths.length; i++) {
+                if (blocks <= blocks(mWidths[i], mHeights[i])) {
+                    return mClaimed[i];
+                }
+            }
+            return 0;
+        }
+
+        private android.util.Size findClosestSize(int width, int height) {
+            int targetBlockCount = blocks(width, height);
+            android.util.Size closestSize = null;
+            int minDiff = Integer.MAX_VALUE;
+            for (int i = 0; i < mWidths.length; i++) {
+                int diff = Math.abs(targetBlockCount - blocks(mWidths[i], mHeights[i]));
+                if (diff < minDiff) {
+                    minDiff = diff;
+                    closestSize = new android.util.Size(mWidths[i], mHeights[i]);
+                }
+            }
+            return closestSize;
+        }
+
+        /**
+         * AOSP's estimate from the closest measured size, by block count. Droiduin: the
+         * measured range of a size is from a quarter to half of the measurement, which was
+         * taken on flat pictures (real ones decode 1.5 to 3.5 times slower).
+         */
+        private android.util.Range<Double> estimateFrameRatesFor(int width, int height) {
+            android.util.Size size = findClosestSize(width, height);
+            int i = 0;
+            while (mWidths[i] != size.getWidth() || mHeights[i] != size.getHeight()) {
+                i++;
+            }
+            double ratio = blocks(size.getWidth(), size.getHeight())
+                    / (double) Math.max(blocks(width, height), 1);
+            return android.util.Range.create(mMeasured[i] / 4.0 * ratio,
+                    mMeasured[i] / 2.0 * ratio);
+        }
+
         public boolean areSizeAndRateSupported(int p0, int p1, double p2) {
-            return isSizeSupported(p0, p1) && p2 >= 0 && p2 <= MAX_RATE;
+            if (!isSizeSupported(p0, p1) || p2 < 0) {
+                return false;
+            }
+            return p2 <= (mWidths != null ? claimedRate(p0, p1) : MAX_RATE);
         }
         public android.util.Range<java.lang.Double> getAchievableFrameRatesFor(int p0, int p1) {
             if (!isSizeSupported(p0, p1)) {
                 throw new IllegalArgumentException("unsupported size");
             }
-            // AOSP: null when the codec published no measurements, as ours don't.
-            return null;
+            if (mWidths == null) {
+                // AOSP: null when the codec published no measurements, as the software
+                // decoders and the encoders don't.
+                return null;
+            }
+            return estimateFrameRatesFor(p0, p1);
         }
         public android.util.Range<java.lang.Integer> getBitrateRange() {
             // AOSP's platform limit (VideoCapabilities.BITRATE_RANGE).
@@ -811,13 +933,15 @@ public final class MediaCodecInfo {
             return 2;
         }
         public android.util.Range<java.lang.Integer> getSupportedFrameRates() {
-            return android.util.Range.create(0, MAX_RATE);
+            // A hardware decoder's highest rate is that of its smallest measured size.
+            return android.util.Range.create(0, mWidths != null ? mClaimed[0] : MAX_RATE);
         }
         public android.util.Range<java.lang.Double> getSupportedFrameRatesFor(int p0, int p1) {
             if (!isSizeSupported(p0, p1)) {
                 throw new IllegalArgumentException("unsupported size");
             }
-            return android.util.Range.create(0.0, (double) MAX_RATE);
+            return android.util.Range.create(0.0,
+                    (double) (mWidths != null ? claimedRate(p0, p1) : MAX_RATE));
         }
         public android.util.Range<java.lang.Integer> getSupportedHeights() {
             return android.util.Range.create(mMinHeight, mMax);
@@ -829,7 +953,17 @@ public final class MediaCodecInfo {
             return getSupportedHeights();
         }
         public java.util.List<android.media.MediaCodecInfo.VideoCapabilities.PerformancePoint> getSupportedPerformancePoints() {
-            return null;
+            if (mWidths == null) {
+                // AOSP: null when the codec published none (software codecs don't).
+                return null;
+            }
+            java.util.List<PerformancePoint> points = new java.util.ArrayList<>();
+            for (int i = 0; i < mWidths.length; i++) {
+                if (mClaimed[i] > 0) {
+                    points.add(new PerformancePoint(mWidths[i], mHeights[i], mClaimed[i]));
+                }
+            }
+            return java.util.Collections.unmodifiableList(points);
         }
         public android.util.Range<java.lang.Integer> getSupportedWidths() {
             return android.util.Range.create(mMinWidth, mMax);
@@ -844,6 +978,13 @@ public final class MediaCodecInfo {
             return 2;
         }
         public boolean isSizeSupported(int p0, int p1) {
+            if (mWidths != null) {
+                // No more blocks than the largest picture measured (either orientation).
+                int last = mWidths.length - 1;
+                if (blocks(p0, p1) > blocks(mWidths[last], mHeights[last])) {
+                    return false;
+                }
+            }
             return p0 >= mMinWidth && p1 >= mMinHeight && p0 <= mMax && p1 <= mMax
                     && p0 % 2 == 0 && p1 % 2 == 0;
         }
