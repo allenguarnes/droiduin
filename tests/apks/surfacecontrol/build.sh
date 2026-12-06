@@ -2,7 +2,7 @@
 # Builds build/surfacecontrol.apk, the SurfaceControl test app run by
 # tests/framework/surfacecontrol.sh: layers under a SurfaceView's SurfaceControl and the
 # window's root, drawn through Surface(SurfaceControl) with lockCanvas and EGL, changed by
-# transactions.
+# transactions; and LifecycleActivity, SurfaceView lifecycle checks.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh

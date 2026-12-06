@@ -18,7 +18,8 @@ import java.util.ArrayList;
  * {@link SurfaceHolder#lockCanvas} or EGL without going through the view tree.
  *
  * <p>The surface follows the view on every traversal (a pre-draw listener, as AOSP's): it is
- * created once the view is attached, shown and laid out, moved and resized with it (the
+ * created at the first pre-draw once the view is attached, shown and laid out (never while it
+ * is being attached or told its window shows, as AOSP), moved and resized with it (the
  * buffer is the view's size, or {@link SurfaceHolder#setFixedSize}, scaled to the view's
  * bounds in the window after its and its ancestors' transforms, as hwui places it: CameraX's
  * PreviewView sizes the view to the camera resolution, then scales and moves it), and
@@ -61,6 +62,12 @@ public class SurfaceView extends View {
     private ViewRoot mRoot;
     private boolean mAttached;
     /**
+     * AOSP {@code mHaveFrame}: a pre-draw saw the view laid out since it was attached. No
+     * surface before that, so none is created while the view attaches (inside
+     * {@code onWindowVisibilityChanged}, before the app's own override runs) or before layout.
+     */
+    private boolean mHaveFrame;
+    /**
      * AOSP {@code mWindowVisibility}: what {@code onWindowVisibilityChanged} said last, as
      * the window still shows while a detached view is told it went away.
      */
@@ -90,6 +97,7 @@ public class SurfaceView extends View {
             new ViewTreeObserver.OnPreDrawListener() {
                 @Override
                 public boolean onPreDraw() {
+                    mHaveFrame = getWidth() > 0 && getHeight() > 0;
                     updateSurface();
                     return true;
                 }
@@ -146,6 +154,7 @@ public class SurfaceView extends View {
         observer.removeOnScrollChangedListener(mScrollListener);
         mAttached = false;
         destroySurface();
+        mHaveFrame = false;
         mRoot = null;
         super.onDetachedFromWindow();
     }
@@ -160,7 +169,11 @@ public class SurfaceView extends View {
     protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(visibility);
         mWindowVisible = visibility == VISIBLE;
-        updateSurface();
+        if (!mWindowVisible) {
+            updateSurface(); // destroyed now: before onStop, before the detach goes on
+        }
+        // Shown again: created at the pre-draw of the traversal telling it, once the whole
+        // tree knows (AOSP: the window's surface comes back after the visibility dispatch).
     }
 
     @Override
@@ -205,7 +218,7 @@ public class SurfaceView extends View {
 
     /** Creates, places, resizes or destroys the native surface to match the view. */
     private void updateSurface() {
-        if (!mAttached || mRoot == null) {
+        if (!mAttached || mRoot == null || (!mHaveFrame && mNative == 0)) {
             return;
         }
         final int width = getWidth();
