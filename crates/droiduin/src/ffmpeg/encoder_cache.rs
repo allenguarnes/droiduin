@@ -53,6 +53,9 @@ pub(crate) struct Probed {
     pub(crate) encoders: Vec<&'static Backend>,
     /// The hardware decoders that decode, one per codec at most.
     pub(crate) decoders: Vec<Proven>,
+    /// What the decoder probe could not prove of their frames, and why
+    /// (`hwdec::probe::run`): for the log of a decoder that decodes in software.
+    pub(crate) notes: Vec<String>,
 }
 
 /// What the probe's answer depends on: `(name, value)` pairs, compared whole.
@@ -166,6 +169,7 @@ fn load(api: &'static Api) -> Probed {
     Probed {
         encoders,
         decoders: Vec::new(),
+        notes: Vec::new(),
     }
 }
 
@@ -241,8 +245,13 @@ fn refresh(prefix: &Prefix) -> io::Result<()> {
         unsafe { (api.av_log_set_level)(-8) };
         // Encoders first, then decoders: one hardware runtime at a time (`encoders::probe`).
         let encoders = encoders::probe(api, true);
-        let decoders = hwdec::probe::run(api);
-        write(&path, &key, &Probed { encoders, decoders })?;
+        let (decoders, notes) = hwdec::probe::run(api);
+        let probed = Probed {
+            encoders,
+            decoders,
+            notes,
+        };
+        write(&path, &key, &probed)?;
     }
     Ok(())
 }
@@ -281,7 +290,22 @@ fn text(key: &Key, probed: &Probed) -> String {
             .map(|b| b.ffmpeg.to_string_lossy().into_owned()),
     );
     list("decoders", &mut probed.decoders.iter().map(Proven::to_text));
+    list("notes", &mut probed.notes.iter().map(|n| plain(n)));
     s
+}
+
+/// `note` as a list item [`list`] reads back: without quotes, commas, escapes or control
+/// characters.
+fn plain(note: &str) -> String {
+    note.chars()
+        .map(|c| match c {
+            '"' => '\'',
+            '\\' => '/',
+            ',' => ';',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect()
 }
 
 /// The items of the `name = ["a", "b"]` line `text` starts with, and what follows the line.
@@ -307,7 +331,8 @@ fn read(path: &Path, key: &Key) -> Option<Probed> {
     let text = fs::read_to_string(path).ok()?;
     let probe = text.strip_prefix(head(key).as_str())?;
     let (names, probe) = list(probe, "encoders")?;
-    let (decoders, rest) = list(probe, "decoders")?;
+    let (decoders, probe) = list(probe, "decoders")?;
+    let (notes, rest) = list(probe, "notes")?;
     if !rest.is_empty() {
         return None;
     }
@@ -330,6 +355,7 @@ fn read(path: &Path, key: &Key) -> Option<Probed> {
             .into_iter()
             .map(Proven::from_text)
             .collect::<Option<_>>()?,
+        notes: notes.into_iter().map(str::to_owned).collect(),
     })
 }
 
@@ -374,7 +400,7 @@ fn table_hash() -> String {
     (
         hwdec::CODECS,
         hwdec::FAMILIES.map(hwdec::accel),
-        hwdec::ROLES.map(hwdec::Role::word),
+        hwdec::Role::WORDS,
         hwdec::LADDER,
     )
         .hash(&mut h);
@@ -540,6 +566,9 @@ mod tests {
             ]
             .map(|d| Proven::from_text(d).unwrap())
             .into(),
+            notes: vec![plain(
+                "vaapi frames (NV12, modifier 0x0) are \"not\" drawn: a\\b\n",
+            )],
         }
     }
 
@@ -553,6 +582,10 @@ mod tests {
             [c"libx264", c"libx265"]
         );
         assert_eq!(got.decoders, some().decoders);
+        assert_eq!(
+            got.notes,
+            ["vaapi frames (NV12; modifier 0x0) are 'not' drawn: a/b "]
+        );
         write(&path, &key("x"), &Probed::default()).unwrap();
         let none = read(&path, &key("x")).unwrap();
         assert!(none.encoders.is_empty() && none.decoders.is_empty());

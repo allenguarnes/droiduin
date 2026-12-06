@@ -15,18 +15,20 @@
 //!
 //! Ganesh images are released on the render thread: the registry's reference is the last one
 //! to go ([`serve`], [`detach`]), as for HARDWARE bitmaps (`natives/graphics/hardware.rs`).
-//! When the GPU context goes while frames still draw an image, the context is abandoned and
-//! those draws show nothing until their view takes its next frame, which is then converted.
+//! When the GPU context goes while frames still draw an image, the context is abandoned (and
+//! kept from being destroyed later, on another thread: [`detach`]); the views that showed a
+//! picture are told to show it again, converted ([`Frame::read`]).
 
 use std::ffi::c_void;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use skia_safe::{ConditionallySend, Image, YUVColorSpace, gpu::DirectContext};
 
-use super::{Importer, Planes, yuv_space};
+use super::{Importer, Planes, egl::Shared, yuv_space};
+use crate::display::Subsurface;
 use crate::display::dmabuf::{Hold, Key, Picture, Plane};
 use crate::ffmpeg::hwdec::Renderer;
 
@@ -45,7 +47,8 @@ const MAX_ENTRIES: usize = 128;
 pub(crate) type Read =
     unsafe fn(owner: *mut c_void, standard: i32, range: i32, dst: &mut [u8]) -> bool;
 
-/// A decoded picture in GPU memory whose buffer the render thread has imported.
+/// A decoded picture in GPU memory whose buffer the render thread has imported, or an app's
+/// EGL display has ([`Frame::sampled_as`]).
 pub(crate) struct Frame {
     key: Key,
     size: (u32, u32),
@@ -54,6 +57,8 @@ pub(crate) struct Frame {
     /// The decoder's frame: its picture buffer is not decoded into while this lives.
     owner: Hold,
     read: Read,
+    /// The picture's buffer as an image an app's GLES samples as RGB.
+    external: Option<Arc<Shared>>,
 }
 
 // SAFETY: the owner is only freed (from any thread, per `Hold`) or read ([`Frame::read`],
@@ -80,7 +85,20 @@ impl Frame {
             range,
             owner,
             read,
+            external: None,
         }
+    }
+
+    /// This frame, for an app's GLES to sample as `image` (its buffer whole, converting to
+    /// RGB as the frame's standard and range say) instead of the window renderer.
+    pub(crate) fn sampled_as(mut self, image: Arc<Shared>) -> Frame {
+        self.external = Some(image);
+        self
+    }
+
+    /// The image an app's GLES samples the picture as.
+    pub(crate) fn external(&self) -> Option<&Shared> {
+        self.external.as_deref()
     }
 
     pub(crate) fn size(&self) -> (u32, u32) {
@@ -110,6 +128,8 @@ struct Entry {
     /// The frame whose picture the image shows, while anything but the registry may draw
     /// the image.
     frame: Option<Arc<Frame>>,
+    /// The surface whose view shows it.
+    shown_on: Weak<Subsurface>,
 }
 
 /// A picture buffer the render thread is asked to import.
@@ -148,6 +168,8 @@ struct Registry {
     requests: Vec<Request>,
     entries: Vec<Entry>,
     tick: u64,
+    /// Tells a surface's consumer to take its frame again ([`on_lost`]).
+    lost: Option<Box<dyn Fn(Arc<Subsurface>) + Send>>,
 }
 
 // SAFETY: the images and planes in it are only made, drawn and dropped by the render thread
@@ -273,7 +295,8 @@ pub(crate) fn prepare(picture: &Picture, chroma: u32, stream: u64) -> Prepared {
             .any(|s| s.id == stream && s.renderer == renderer)
         {
             return Err(Prepared::Refused(
-                "they are not proven to import into the renderer in use",
+                "its decoder was not made for the renderer in use (it had another output, \
+                 or another renderer)",
             ));
         }
         if r.wake.is_none() || stale {
@@ -332,9 +355,9 @@ pub(crate) fn prepare(picture: &Picture, chroma: u32, stream: u64) -> Prepared {
     }
 }
 
-/// The image that draws `frame`, for a view to show until its next frame; `None` when the
-/// renderer has none (any more): the frame is then read as pixels.
-pub(crate) fn image(frame: &Arc<Frame>) -> Option<Image> {
+/// The image that draws `frame`, the latest of `sub`, for a view to show until its next
+/// frame; `None` when the renderer has none (any more): the frame is then read as pixels.
+pub(crate) fn image(frame: &Arc<Frame>, sub: &Arc<Subsurface>) -> Option<Image> {
     with(|r| {
         r.release_idle();
         let e = r
@@ -347,6 +370,7 @@ pub(crate) fn image(frame: &Arc<Frame>) -> Option<Image> {
             None if e.space != yuv_space(frame.standard, frame.range) => return None,
             None => e.frame = Some(frame.clone()),
         }
+        e.shown_on = Arc::downgrade(sub);
         Some(e.image.clone())
     })
 }
@@ -403,6 +427,7 @@ pub(crate) fn serve(ctx: &mut DirectContext, importer: &Importer) {
                     planes,
                     image,
                     frame: None,
+                    shown_on: Weak::new(),
                 });
             });
         }));
@@ -475,10 +500,22 @@ fn destroy(ctx: &mut DirectContext, importer: &Importer, entries: Vec<Entry>) {
     }
 }
 
+/// Sets what tells the consumer of a surface that its frame must be taken again, once: when
+/// the renderer's GPU context goes, a view that shows a picture through it shows nothing
+/// until it does, and then gets the picture converted (a paused video stays on screen).
+pub(crate) fn on_lost(make: impl FnOnce() -> Option<Box<dyn Fn(Arc<Subsurface>) + Send>>) {
+    with(|r| {
+        if r.lost.is_none() {
+            r.lost = make();
+        }
+    });
+}
+
 /// Render thread, before its GPU context goes (after `hardware::detach`): every imported
 /// buffer is freed. If a frame somewhere still draws one, `ctx` is abandoned, so that draw
-/// shows nothing and touches no freed memory.
-pub(crate) fn detach(ctx: &mut DirectContext, importer: &Importer) {
+/// shows nothing and touches no freed memory, and unless the renderer is `quitting` the
+/// surfaces whose views drew one are told to take their frame again.
+pub(crate) fn detach(ctx: &mut DirectContext, importer: &Importer, quitting: bool) {
     let (entries, requests) = with(|r| {
         r.wake = None;
         r.renderer = None;
@@ -489,17 +526,28 @@ pub(crate) fn detach(ctx: &mut DirectContext, importer: &Importer) {
     });
     // Their senders go: the decoders waiting convert their frame.
     drop(requests);
-    let mut shared = false;
-    for e in entries.iter().filter(|e| !e.image.can_send()) {
-        shared = true;
-        // Never released: the last reference to an image is also the last to its context,
-        // which must not be torn down on another thread after its device is gone.
+    if let Some(e) = entries.iter().find(|e| !e.image.can_send()) {
+        // One reference is never released: an image holds its context, and a Vulkan
+        // context frees its allocator's memory when it goes (`GrVkGpu::~GrVkGpu`, abandoned
+        // or not), which must not happen on another thread after the device is gone. One
+        // small object per context that goes with frames still drawn, not per decoder.
         std::mem::forget(e.image.clone());
-    }
-    if shared {
         ctx.abandon();
     }
+    let shown: Vec<Arc<Subsurface>> = entries
+        .iter()
+        .filter(|e| !quitting && e.frame.is_some())
+        .filter_map(|e| e.shown_on.upgrade())
+        .collect();
     destroy(ctx, importer, entries);
+    if !shown.is_empty() {
+        // The hook calls into the app: not under the lock.
+        let lost = with(|r| r.lost.take());
+        if let Some(lost) = lost {
+            shown.into_iter().for_each(&lost);
+            with(|r| r.lost = Some(lost));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -508,7 +556,6 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::display::Subsurface;
     use crate::ffmpeg::hwdec::frames::NV12;
 
     /// A picture of two planes in `file` (any open file: only its identity is looked at).
@@ -603,7 +650,7 @@ mod tests {
         assert_eq!(sub.gpu_frame().map(|(_, n)| n), Some(1));
         // Nothing reads pixels: nothing is copied, and no renderer has it either.
         assert_eq!(READ.load(Ordering::Relaxed), 0);
-        assert!(image(&sub.gpu_frame().unwrap().0).is_none());
+        assert!(image(&sub.gpu_frame().unwrap().0, &sub).is_none());
         // A reader gets the picture copied once, however often it reads.
         for _ in 0..2 {
             let seen = sub.read_frame(|data, size, n| (data[0], data.len(), size, n));

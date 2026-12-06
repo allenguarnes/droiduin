@@ -185,6 +185,8 @@ pub struct Subsurface {
     /// A view draws a texture surface's frames with the window renderer
     /// ([`Subsurface::set_drawn`]).
     drawn: AtomicBool,
+    /// An app's GLES latches a texture surface's frames ([`Subsurface::set_latched`]).
+    latched: AtomicBool,
     /// The next frame's presentation time, ns (`eglPresentationTimeANDROID`), or
     /// [`NO_TIMESTAMP`].
     timestamp: AtomicI64,
@@ -415,6 +417,7 @@ impl Subsurface {
             paced: AtomicBool::new(true),
             frames: AtomicU64::new(0),
             drawn: AtomicBool::new(false),
+            latched: AtomicBool::new(false),
             timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
             io: Mutex::new(Io {
@@ -513,9 +516,10 @@ impl Subsurface {
         }
     }
 
-    /// Makes `frame`, a decoder's picture the window renderer has imported, the latest
-    /// frame: held until the next one, drawn as it is by a view ([`Subsurface::gpu_frame`])
-    /// and converted only for a consumer that reads pixels ([`Subsurface::read_frame`]).
+    /// Makes `frame`, a decoder's picture its consumer's GPU API has imported, the latest
+    /// frame: held until the next one, drawn as it is by a view or sampled as it is by an
+    /// app's GLES ([`Subsurface::gpu_frame`]) and converted only for a consumer that reads
+    /// pixels ([`Subsurface::read_frame`]).
     /// Headless surfaces only (false otherwise).
     pub fn post_frame(&self, frame: Arc<Frame>) -> bool {
         if self.wl.is_some() {
@@ -593,6 +597,17 @@ impl Subsurface {
 
     pub fn set_drawn(&self, drawn: bool) {
         self.drawn.store(drawn, Ordering::Release);
+    }
+
+    /// Whether an app's GLES latches this texture surface's frames into a texture of its
+    /// own (a SurfaceTexture attached to a GL context), which then samples a decoder's
+    /// pictures as they are where the app's EGL display imports them.
+    pub fn is_latched(&self) -> bool {
+        self.latched.load(Ordering::Acquire)
+    }
+
+    pub fn set_latched(&self, latched: bool) {
+        self.latched.store(latched, Ordering::Release);
     }
 
     /// Buffer size producers draw at, px.
@@ -1244,6 +1259,7 @@ impl SurfaceFactory {
             paced: AtomicBool::new(true),
             frames: AtomicU64::new(0),
             drawn: AtomicBool::new(false),
+            latched: AtomicBool::new(false),
             timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
             io: Mutex::new(Io {

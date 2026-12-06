@@ -67,6 +67,7 @@ public class SurfaceTexture {
         this(singleBufferMode);
         mAttached = true;
         mTexName = texName;
+        nSetLatched(mHandle, true);
     }
 
     public SurfaceTexture(boolean singleBufferMode) {
@@ -84,6 +85,9 @@ public class SurfaceTexture {
             }
             mAttached = true;
             mTexName = texName;
+            if (mHandle != 0) {
+                nSetLatched(mHandle, true);
+            }
         }
     }
 
@@ -97,6 +101,9 @@ public class SurfaceTexture {
             mAttached = false;
             latch = mLatch;
             mLatch = 0;
+            if (mHandle != 0) {
+                nSetLatched(mHandle, false);
+            }
         }
         freeLatch(latch);
     }
@@ -256,6 +263,8 @@ public class SurfaceTexture {
     private static native void nFreeLatch(long latch);
 
     private static native void nSetDrawn(long handle, boolean drawn);
+
+    private static native void nSetLatched(long handle, boolean latched);
 
     private static native void nReleaseFrame(long handle);
 

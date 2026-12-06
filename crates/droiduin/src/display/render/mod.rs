@@ -581,7 +581,7 @@ impl Ctx {
                         drop(q);
                         backend.save_shaders();
                         // Before the windows' last pictures and the backend go.
-                        detach_textures(&mut *backend);
+                        detach_textures(&mut *backend, true);
                         return;
                     }
                     if let Some(Made(mut gpu, after)) = q.gpu.take() {
@@ -724,7 +724,7 @@ impl Ctx {
                     }
                     Err(e) => {
                         eprintln!("W/droiduin: render failed ({e}); trying the next renderer");
-                        detach_textures(&mut *backend);
+                        detach_textures(&mut *backend, false);
                         backend = self.select(kinds, &mut next);
                         self.attach_textures(&mut *backend);
                     }
@@ -1083,12 +1083,12 @@ impl Trace {
 
 /// Before `backend`'s GPU context goes: HARDWARE bitmaps get their pixels back and imported
 /// decoder pictures are freed.
-fn detach_textures(backend: &mut dyn Backend) {
+fn detach_textures(backend: &mut dyn Backend, quitting: bool) {
     if let Some(context) = backend.gpu() {
         hardware::detach(context);
     }
     if let Some((context, importer)) = backend.importer() {
-        frames::detach(context, &importer);
+        frames::detach(context, &importer, quitting);
     }
 }
 

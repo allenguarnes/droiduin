@@ -14,11 +14,13 @@
 //! A video decoder with a Surface keeps each decoded frame as it came out, in its output
 //! buffer's slot (`nHold`), and writes it into the `ByteBuffer` only if the app reads it
 //! (`nCopySlot`). Rendering (`nRenderSlot`) gives a GPU frame to the compositor as dmabufs
-//! where the surface is a compositor's and takes them (`display/dmabuf.rs`), and to the
-//! window renderer as it is where the surface is a SurfaceTexture that a TextureView draws
-//! and the renderer imports the decoder's pictures (`display/import`); any other frame or
-//! surface (a SurfaceTexture read as pixels, by an ImageReader or an app's GL; a headless
-//! surface; a compositor without the protocols) gets it converted to BGRA here.
+//! where the surface is a compositor's and takes them (`display/dmabuf.rs`), to the window
+//! renderer as it is where the surface is a SurfaceTexture that a TextureView draws and the
+//! renderer imports the decoder's pictures (`display/import`), and to an app's GLES as it is
+//! where the SurfaceTexture is attached to a GL context whose display imports them
+//! (`natives/egl/texture.rs`); any other frame or surface (a SurfaceTexture read as pixels,
+//! by an ImageReader; a headless surface; a compositor without the protocols) gets it
+//! converted to BGRA here.
 
 use std::ffi::c_void;
 
@@ -28,7 +30,7 @@ use jni::{
     sys::{jboolean, jint, jlong, jobject, jobjectArray, jstring},
 };
 
-use super::{audio::take_media, surface::subsurface};
+use super::{audio::take_media, egl, surface::subsurface};
 use crate::{
     display::{
         Subsurface,
@@ -41,7 +43,7 @@ use crate::{
         fdk,
         format::{Demuxer, Seek},
         hwdec,
-        to_bgra::{Matrix, i420_to_bgra, surface_default},
+        to_bgra::{Matrix, RANGE_FULL, i420_to_bgra, surface_default},
     },
 };
 
@@ -260,7 +262,18 @@ fn decoder<'a>(handle: jlong) -> &'a mut Decoder {
 /// `standard` and `range`, 0 for the Surface's default) or where the host reads them back
 /// faster than software decodes; any other consumer would need a download per frame that
 /// costs more than software decoding. A SurfaceTexture that a view draws takes them where
-/// the window renderer is proven to import them; the renderer is then the last value.
+/// the window renderer is proven to import them.
+struct Path {
+    family: Family,
+    /// Its frames are offered to the Surface as they are.
+    direct: bool,
+    /// The window renderer that draws them, for a SurfaceTexture.
+    renderer: Option<hwdec::Renderer>,
+    /// The GPU's device is not open yet, and opening it would hold the first pictures back:
+    /// software decodes until a key frame at which it is.
+    software_first: bool,
+}
+
 fn hardware_path(
     name: &str,
     surface: jlong,
@@ -268,36 +281,47 @@ fn hardware_path(
     height: jint,
     standard: jint,
     range: jint,
-) -> Result<(Family, bool, Option<hwdec::Renderer>), &'static str> {
+) -> Result<Path, &'static str> {
+    let path = |family, direct, renderer| Path {
+        family,
+        direct,
+        renderer,
+        software_first: direct && !hwdec::warm(family),
+    };
     let Some(sub) = subsurface(surface) else {
         return hwdec::for_buffers(name)
-            .map(|p| (p.family, false, None))
+            .map(|p| path(p.family, false, None))
             .ok_or("its output is read as buffers, which software decodes faster here");
     };
+    let default = surface_default(width, height);
+    let pick = |given: jint, default: i32| if given != 0 { given } else { default };
     if sub.is_texture() {
         if !sub.is_drawn() {
-            return Err("its SurfaceTexture is read as pixels, which software decodes faster");
+            if !sub.is_latched() {
+                return Err("its SurfaceTexture is read as pixels, which software decodes faster");
+            }
+            egl::lends()?;
+            let full = pick(range, default[1]) == RANGE_FULL;
+            let proven = hwdec::for_app_gl(name, full).ok_or(
+                "an app's GLES is not proven to sample this GPU's decoder frames in the \
+                 stream's colours",
+            )?;
+            return Ok(path(proven.family, true, None));
         }
         let renderer =
             frames::renderer().ok_or("the window renderer imports no decoder pictures")?;
         let proven = hwdec::for_renderer(name, renderer)
             .ok_or("this GPU's decoder frames are not proven to import into the renderer")?;
-        // Opening the device would start the stream late: software until it is open.
-        if !hwdec::warm(proven.family) {
-            return Err("the GPU's decoder is still starting");
-        }
-        return Ok((proven.family, true, Some(renderer)));
+        return Ok(path(proven.family, true, Some(renderer)));
     }
     let proven = hwdec::for_display(name)
         .ok_or("this GPU's decoder has no frames a compositor can show as they are")?;
-    let default = surface_default(width, height);
-    let pick = |given: jint, default: i32| if given != 0 { given } else { default };
     sub.takes_dmabuf(
         hwdec::frames::NV12,
         pick(standard, default[0]),
         pick(range, default[1]),
     )?;
-    Ok((proven.family, true, None))
+    Ok(path(proven.family, true, None))
 }
 
 /// A decoder for `mime` with `csd` buffers. With `hardware` (the app has the hardware decoder
@@ -341,13 +365,27 @@ extern "system" fn create(
             .and_then(|path| {
                 path.map_err(|why| {
                     eprintln!("I/droiduin: MediaCodec: {name} decodes in software: {why}");
+                    hwdec::say_unproven();
                 })
                 .ok()
             });
+        if codec.is_video() && listed {
+            hwdec::warm_ahead();
+        }
         let renderer = hardware
-            .and_then(|(family, _, renderer)| renderer.map(|r| (r, name, hwdec::accel(family))));
-        let hardware = hardware.map(|(family, direct, _)| (family, direct));
-        Decoder::new(codec, params, buffers, hardware).map(|d| (d, renderer))
+            .as_ref()
+            .and_then(|p| p.renderer.map(|r| (r, name, hwdec::accel(p.family))));
+        let software_first = hardware.as_ref().is_some_and(|p| p.software_first);
+        let hardware = hardware.map(|p| (p.family, p.direct));
+        let mut d = Decoder::new(codec, params, buffers, hardware)?;
+        if software_first {
+            eprintln!(
+                "I/droiduin: MediaCodec: {name} starts in software while the GPU's decoder \
+                 opens, which takes over at a key frame"
+            );
+            d.software_until(hwdec::warm);
+        }
+        Ok((d, renderer))
     })();
     match result {
         Ok((d, renderer)) => {
@@ -571,10 +609,10 @@ unsafe fn read_frame(frame: *mut c_void, standard: i32, range: i32, dst: &mut [u
 }
 
 /// Gives hardware `frame` of decoder `stream` to `sub`, a SurfaceTexture's surface, as a
-/// picture the window renderer draws from the decoder's own memory, with the conversion of
-/// MediaFormat `standard` and `range`: whether it is the surface's frame now, or the frame
-/// back and why the renderer refuses the decoder's pictures (`None`: only this one, for
-/// now).
+/// picture its consumer (the window renderer for a view, else the app's GLES) draws from the
+/// decoder's own memory, with the conversion of MediaFormat `standard` and `range`: whether
+/// it is the surface's frame now, or the frame back and why the consumer refuses the
+/// decoder's pictures (`None`: only this one, for now).
 fn import(
     d: &mut Decoder,
     sub: &Subsurface,
@@ -605,10 +643,38 @@ fn import(
         standard,
         range,
     };
-    let prepared = frames::prepare(&picture, map.chroma, stream);
+    let given = if sub.is_drawn() {
+        match frames::prepare(&picture, map.chroma, stream) {
+            Prepared::Ready(key) => Ok((key, None)),
+            Prepared::Later => Err(None),
+            Prepared::Refused(why) => Err(Some(why)),
+        }
+    } else if !sub.is_latched() {
+        Err(Some("its SurfaceTexture is read as pixels now"))
+    } else if !d
+        .accel()
+        .is_some_and(|api| hwdec::sampled(api, range == RANGE_FULL))
+    {
+        Err(Some(
+            "an app's GLES is not proven to sample them in the stream's colours",
+        ))
+    } else {
+        egl::lend(&picture, stream)
+            .map(|(key, image, first)| {
+                if first {
+                    eprintln!(
+                        "I/droiduin: MediaCodec: {} frames are sampled by the app's GLES from \
+                         the decoder's memory",
+                        d.accel().unwrap_or("hardware")
+                    );
+                }
+                (key, Some(image))
+            })
+            .map_err(Some)
+    };
     d.unmap();
-    match prepared {
-        Prepared::Ready(key) => {
+    match given {
+        Ok((key, image)) => {
             // SAFETY: an owned frame; FFmpeg's frame references are released from any
             // thread, and `read_frame` reads such a frame.
             let frame = unsafe {
@@ -621,10 +687,13 @@ fn import(
                     read_frame,
                 )
             };
+            let frame = match image {
+                Some(image) => frame.sampled_as(image),
+                None => frame,
+            };
             Ok(sub.post_frame(std::sync::Arc::new(frame)))
         }
-        Prepared::Later => Err((frame, None)),
-        Prepared::Refused(why) => Err((frame, Some(why))),
+        Err(why) => Err((frame, why)),
     }
 }
 
@@ -653,7 +722,7 @@ extern "system" fn render_slot(
         && let Some(frame) = d.take_hardware(slot)
     {
         match import(d, &sub, frame, handle as u64, standard, range) {
-            // Said by the renderer at its first import (`frames::prepare`).
+            // Said by the renderer at its first import (`frames::prepare`), if it draws it.
             Ok(shown) => return shown.into(),
             Err((frame, why)) => {
                 d.put_back(slot, frame);
@@ -713,6 +782,7 @@ extern "system" fn flush(_: JNIEnv, _: JClass, handle: jlong) {
 
 extern "system" fn free(_: JNIEnv, _: JClass, handle: jlong) {
     frames::forget(handle as u64);
+    egl::forget_lent(handle as u64);
     // SAFETY: from `create`, freed exactly once by Java.
     drop(unsafe { Box::from_raw(handle as *mut Decoder) });
 }
@@ -882,6 +952,10 @@ extern "system" fn track_format(
         track.color[1].into(),
         track.color[2].into(),
     ];
+    if track.video {
+        // A video track is about to be decoded: the GPU's decoder opens meanwhile.
+        hwdec::warm_ahead();
+    }
     let _ = env.set_long_array_region(&out, 0, &values);
     env.new_string(&track.mime)
         .map_or(std::ptr::null_mut(), |s| s.into_raw())

@@ -208,7 +208,8 @@ public class PlaybackActivity extends Activity {
                         c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                         inEos = true;
                     } else {
-                        c.queueInputBuffer(i, 0, n, ex.getSampleTime(), 0);
+                        // The sync flag is the key frame flag, as players pass it on.
+                        c.queueInputBuffer(i, 0, n, ex.getSampleTime(), ex.getSampleFlags());
                         ex.advance();
                     }
                 }

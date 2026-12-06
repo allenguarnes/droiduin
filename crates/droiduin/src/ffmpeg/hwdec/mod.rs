@@ -9,21 +9,25 @@
 //!   by the helper process with the encoders.
 //! - A decoder decodes on the GPU only where that pays (`natives/codec.rs` decides when it
 //!   is made): for a Surface the compositor shows its frames on, with the API that exports
-//!   them; for a SurfaceTexture whose consumer draws on this GPU (a TextureView in a window
-//!   the renderer draws with Vulkan or GL), with the API whose frames that renderer was
-//!   proven to import ([`Renderer`], `display/import`); and for output read as buffers with
-//!   the API that reads back faster than software. Every other output (an ImageReader, an
+//!   them; for a SurfaceTexture whose consumer draws on this GPU, with the API whose frames
+//!   that consumer was proven to import ([`Imports`], `display/import`): a TextureView in a
+//!   window the renderer draws with Vulkan or GL ([`Renderer`]), or an app's own GLES that
+//!   latches the frames into an external texture; and for output read as buffers with the
+//!   API that reads back faster than software. Every other output (an ImageReader, an
 //!   encoder's input, a compositor that can't take or colour the frames, a window drawn on
-//!   the CPU) is decoded in software, which costs less than a download per frame.
+//!   the CPU, an app's GL that can't import them) is decoded in software, which costs less
+//!   than a download per frame.
 //! - A decoder (`codec.rs`) opens the proven API on the device its encoders share
 //!   ([`encoders::use_device`]); nothing is opened before the first hardware decoder decodes,
 //!   and the device closes a while after the last one is gone unless an encoder has it. A decoder
 //!   whose hardware context fails here continues in software ([`Open`] is only where to
 //!   start).
-//! - Opening a device takes long (0.45 s on NVIDIA), which a stream shown in a view would
-//!   start late by. For those the device is opened ahead, when a view starts drawing a
-//!   SurfaceTexture ([`warm_for`]), and a decoder made before it is open decodes in software
-//!   ([`warm`]).
+//! - Opening a device takes long (0.45 s on NVIDIA), which a stream shown on screen would
+//!   start late by. For those the device is opened in the background at the first sign that
+//!   video is coming (a view drawing a SurfaceTexture, an extractor's video track, a video
+//!   decoder being made: [`warm_ahead`]), and a decoder made before it is open starts in
+//!   software and moves to the GPU at a key frame once it is ([`warm`],
+//!   `Decoder::software_until`).
 //! - `frames.rs`: a decoded hardware frame as dmabufs for the compositor or the renderer, or
 //!   downloaded.
 //! - `vaapi.rs`: the wait a driver needs after each picture so that it loses none.
@@ -111,6 +115,20 @@ pub(crate) enum Renderer {
     Gl,
 }
 
+/// What a decoder's frames, as dmabufs, were imported into and drawn right by on this GPU
+/// (`probe.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Imports {
+    /// Vulkan and GLES, plane by plane, as the window renderer draws them.
+    pub(crate) vulkan: bool,
+    pub(crate) gl: bool,
+    /// GLES sampling the picture whole as an external texture, as an app's own GLES does:
+    /// pictures in limited range, and those in full range (a driver may convert every
+    /// picture as limited).
+    pub(crate) external: bool,
+    pub(crate) external_full: bool,
+}
+
 /// What a proven decoder is used for. Decoding on the GPU pays where the frames stay there,
 /// or where reading them back still beats decoding in software; an API that does neither for
 /// a codec is not kept.
@@ -119,49 +137,45 @@ pub(crate) struct Role {
     /// Its frames map to dmabufs (`frames::map`): for a Surface the compositor shows them
     /// on.
     shows: bool,
-    /// Those dmabufs were imported into this GPU's Vulkan, or its EGL, and drawn there in
-    /// the right colours (`probe.rs`): for a SurfaceTexture whose consumer draws with that
-    /// API (a TextureView in a window the renderer draws so).
-    vulkan: bool,
-    gl: bool,
+    /// Where those dmabufs were imported and drawn in the right colours: for a
+    /// SurfaceTexture whose consumer draws with that API (a TextureView in a window the
+    /// renderer draws with Vulkan or GL; an app's GLES that latches the frames into an
+    /// external texture). Nothing unless `shows`.
+    imports: Imports,
     /// Reading its frames back was measured faster than the software decoder (the probe's
     /// textured stream): for output read as buffers.
     reads: bool,
 }
 
-/// Every role, for the cache's words.
-pub(crate) const ROLES: [Role; 9] = {
-    const fn role(shows: bool, vulkan: bool, gl: bool, reads: bool) -> Role {
-        Role {
-            shows,
-            vulkan,
-            gl,
-            reads,
-        }
-    }
-    [
-        role(true, false, false, false),
-        role(true, true, false, false),
-        role(true, false, true, false),
-        role(true, true, true, false),
-        role(false, false, false, true),
-        role(true, false, false, true),
-        role(true, true, false, true),
-        role(true, false, true, true),
-        role(true, true, true, true),
-    ]
-};
-
 impl Role {
-    /// For output read as buffers only.
-    pub(crate) const BUFFERS: Role = ROLES[4];
+    /// The words of a role in the cache, joined by `+` in this order: what [`Role::shows`],
+    /// each of [`Imports`], what [`Role::reads`].
+    pub(crate) const WORDS: [&str; 6] = [
+        "dmabuf",
+        "vulkan",
+        "gl",
+        "external",
+        "external-full",
+        "buffers",
+    ];
 
-    /// For frames that map to dmabufs, which `vulkan` and `gl` import or not.
-    pub(crate) const fn display(vulkan: bool, gl: bool) -> Role {
+    /// For output read as buffers only.
+    pub(crate) const BUFFERS: Role = Role {
+        shows: false,
+        imports: Imports {
+            vulkan: false,
+            gl: false,
+            external: false,
+            external_full: false,
+        },
+        reads: true,
+    };
+
+    /// For frames that map to dmabufs, which import as `imports`.
+    pub(crate) const fn display(imports: Imports) -> Role {
         Role {
             shows: true,
-            vulkan,
-            gl,
+            imports,
             reads: false,
         }
     }
@@ -174,18 +188,53 @@ impl Role {
         }
     }
 
-    pub(crate) const fn word(self) -> &'static str {
-        match (self.shows, self.vulkan, self.gl, self.reads) {
-            (true, false, false, false) => "dmabuf",
-            (true, true, false, false) => "dmabuf+vulkan",
-            (true, false, true, false) => "dmabuf+gl",
-            (true, true, true, false) => "dmabuf+vulkan+gl",
-            (true, false, false, true) => "dmabuf+buffers",
-            (true, true, false, true) => "dmabuf+vulkan+buffers",
-            (true, false, true, true) => "dmabuf+gl+buffers",
-            (true, true, true, true) => "dmabuf+vulkan+gl+buffers",
-            (false, ..) => "buffers",
+    /// Which of [`Role::WORDS`] it has.
+    fn flags(self) -> [bool; 6] {
+        let i = self.imports;
+        [
+            self.shows,
+            i.vulkan,
+            i.gl,
+            i.external,
+            i.external_full,
+            self.reads,
+        ]
+    }
+
+    /// The role's word in the cache (`dmabuf+vulkan+gl+buffers`).
+    pub(crate) fn word(self) -> String {
+        let mut word = String::new();
+        for (name, _) in Self::WORDS.iter().zip(self.flags()).filter(|(_, has)| *has) {
+            if !word.is_empty() {
+                word.push('+');
+            }
+            word.push_str(name);
         }
+        word
+    }
+
+    /// Parses [`word`](Self::word); `None` for anything it would not write.
+    pub(crate) fn from_word(word: &str) -> Option<Role> {
+        let mut flags = [false; 6];
+        let mut next = 0;
+        for part in word.split('+') {
+            let at = next + Self::WORDS[next..].iter().position(|w| *w == part)?;
+            flags[at] = true;
+            next = at + 1;
+        }
+        let [shows, vulkan, gl, external, external_full, reads] = flags;
+        let imports = Imports {
+            vulkan,
+            gl,
+            external,
+            external_full,
+        };
+        // Only frames that map to dmabufs are imported.
+        (shows || (reads && imports == Imports::default())).then_some(Role {
+            shows,
+            imports,
+            reads,
+        })
     }
 
     pub(crate) fn shows(self) -> bool {
@@ -199,8 +248,18 @@ impl Role {
     /// Whether `renderer` draws its frames as they are.
     pub(crate) fn imports(self, renderer: Renderer) -> bool {
         match renderer {
-            Renderer::Vulkan => self.vulkan,
-            Renderer::Gl => self.gl,
+            Renderer::Vulkan => self.imports.vulkan,
+            Renderer::Gl => self.imports.gl,
+        }
+    }
+
+    /// Whether an app's GLES samples its frames as they are, in the right colours: those in
+    /// full range if `full`, else those in limited range.
+    pub(crate) fn samples(self, full: bool) -> bool {
+        if full {
+            self.imports.external_full
+        } else {
+            self.imports.external
         }
     }
 }
@@ -241,7 +300,7 @@ impl Proven {
         let api = words.next()?;
         let family = FAMILIES.into_iter().find(|&f| accel(f) == api)?;
         let word = words.next()?;
-        let role = ROLES.into_iter().find(|r| r.word() == word)?;
+        let role = Role::from_word(word)?;
         let classes = words
             .map(|w| {
                 let (size, fps) = w.split_once('=')?;
@@ -286,6 +345,17 @@ pub(crate) fn available() -> &'static [Proven] {
     encoder_cache::probed().map_or(&[], |p| &p.decoders)
 }
 
+/// Says once per process what the probe could not prove of the hardware decoders' frames
+/// and why (the cache's notes), where a decoder decodes in software for want of a proof.
+pub(crate) fn say_unproven() {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        for note in encoder_cache::probed().map_or(&[][..], |p| &p.notes) {
+            eprintln!("I/droiduin: media codecs: {note}");
+        }
+    });
+}
+
 /// The decoder for FFmpeg codec `name` whose frames a compositor shows as they are.
 pub(crate) fn for_display(name: &str) -> Option<&'static Proven> {
     available()
@@ -299,6 +369,22 @@ pub(crate) fn for_buffers(name: &str) -> Option<&'static Proven> {
     available()
         .iter()
         .find(|p| p.codec.ffmpeg_name() == name && p.role.reads())
+}
+
+/// The decoder for FFmpeg codec `name` whose frames an app's GLES samples as they are, in
+/// full range if `full`.
+pub(crate) fn for_app_gl(name: &str, full: bool) -> Option<&'static Proven> {
+    available()
+        .iter()
+        .find(|p| p.codec.ffmpeg_name() == name && p.role.samples(full))
+}
+
+/// Whether an app's GLES samples the frames of the API named `api` ([`accel`]) as they are,
+/// in full range if `full`.
+pub(crate) fn sampled(api: &str, full: bool) -> bool {
+    available()
+        .iter()
+        .any(|p| accel(p.family) == api && p.role.samples(full))
 }
 
 /// The decoder for FFmpeg codec `name` whose frames `renderer` draws as they are.
@@ -385,19 +471,30 @@ fn keep_warm(family: Family) {
     }
 }
 
-/// A view starts drawing a SurfaceTexture with `renderer`: the device of the decoders whose
-/// frames it draws as they are is opened ahead, in the background.
-pub(crate) fn warm_for(renderer: Renderer) {
+/// Video is coming (a view draws a SurfaceTexture, an extractor has a video track, a video
+/// decoder is made): the devices of the decoders whose frames are shown as they are open
+/// ahead, in the background. Nothing where no such decoder is proven.
+pub(crate) fn warm_ahead() {
+    /// One look per this long: the signals come in bursts.
+    const EVERY: Duration = Duration::from_secs(2);
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| at.elapsed() < EVERY) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
     // The first look at what is proven may probe: not on the caller's thread.
     let _ = std::thread::Builder::new()
         .name("codec-device-warm".into())
-        .spawn(move || {
-            let mut families = [None; FAMILIES.len()];
-            for p in available().iter().filter(|p| p.role.imports(renderer)) {
-                if let Some(slot) = FAMILIES.iter().position(|f| *f == p.family)
-                    && families[slot].replace(p.family).is_none()
+        .spawn(|| {
+            for family in FAMILIES {
+                if available()
+                    .iter()
+                    .any(|p| p.family == family && p.role.shows())
                 {
-                    warm(p.family);
+                    warm(family);
                 }
             }
         });
@@ -456,7 +553,7 @@ mod tests {
                 .unwrap(),
             family,
             role: if family == Family::Vaapi {
-                Role::display(false, false)
+                Role::display(Imports::default())
             } else {
                 Role::BUFFERS
             },
@@ -504,26 +601,47 @@ mod tests {
     }
 
     #[test]
-    fn every_role_has_its_own_word() {
-        for (i, a) in ROLES.into_iter().enumerate() {
-            assert!(a.shows() || a.reads());
-            assert_eq!(
-                (a.imports(Renderer::Vulkan), a.imports(Renderer::Gl)),
-                (a.word().contains("vulkan"), a.word().contains("gl"))
-            );
-            // Only frames that map to dmabufs are imported.
-            assert!(a.shows() || !(a.imports(Renderer::Vulkan) || a.imports(Renderer::Gl)));
-            for b in &ROLES[i + 1..] {
-                assert_ne!(a.word(), b.word());
+    fn a_role_reads_back_from_its_word() {
+        assert_eq!(Role::BUFFERS.word(), "buffers");
+        assert_eq!(Role::display(Imports::default()).word(), "dmabuf");
+        let mut seen = Vec::new();
+        for bits in 0..16u8 {
+            let imports = Imports {
+                vulkan: bits & 1 != 0,
+                gl: bits & 2 != 0,
+                external: bits & 4 != 0,
+                external_full: bits & 8 != 0,
+            };
+            for role in [Role::display(imports), Role::display(imports).and_buffers()] {
+                let word = role.word();
+                assert_eq!(Role::from_word(&word), Some(role), "{word}");
+                assert!(!seen.contains(&word), "{word}");
+                seen.push(word);
             }
         }
-        assert_eq!(Role::BUFFERS.word(), "buffers");
-        assert_eq!(Role::display(false, false).word(), "dmabuf");
-        let both = Role::display(true, false).and_buffers();
-        assert_eq!(both.word(), "dmabuf+vulkan+buffers");
-        assert!(both.shows() && both.reads() && both.imports(Renderer::Vulkan));
-        let line = format!("hevc vaapi {} 1920x1080=500", both.word());
-        assert_eq!(Proven::from_text(&line).map(|p| p.role), Some(both));
+        let all = Role::display(Imports {
+            vulkan: true,
+            gl: false,
+            external: true,
+            external_full: false,
+        })
+        .and_buffers();
+        assert_eq!(all.word(), "dmabuf+vulkan+external+buffers");
+        assert!(all.shows() && all.reads() && all.imports(Renderer::Vulkan));
+        assert!(!all.imports(Renderer::Gl) && all.samples(false) && !all.samples(true));
+        let line = format!("hevc vaapi {} 1920x1080=500", all.word());
+        assert_eq!(Proven::from_text(&line).map(|p| p.role), Some(all));
+        // Only frames that map to dmabufs are imported; words come once, in order.
+        for bad in [
+            "",
+            "vulkan",
+            "gl+buffers",
+            "buffers+dmabuf",
+            "dmabuf+dmabuf",
+            "dmabuf+",
+        ] {
+            assert_eq!(Role::from_word(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

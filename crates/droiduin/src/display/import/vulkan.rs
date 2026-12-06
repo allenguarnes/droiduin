@@ -25,20 +25,26 @@ use super::PlaneFormat;
 
 /// The device extensions an [`Importer`] needs (`VK_KHR_image_format_list` is what the
 /// modifier extension requires of a Vulkan 1.1 device).
-pub(crate) const EXTENSIONS: [&CStr; 4] = [
+pub(crate) const EXTENSIONS: [&CStr; 5] = [
+    ext::queue_family_foreign::NAME,
     khr::external_memory_fd::NAME,
     ext::external_memory_dma_buf::NAME,
     khr::image_format_list::NAME,
     ext::image_drm_format_modifier::NAME,
 ];
 
-/// Whether a device with `available` extensions can have an [`Importer`].
-pub(crate) fn supported(available: &[vk::ExtensionProperties]) -> bool {
-    EXTENSIONS.iter().all(|want| {
-        available
+/// The first extension an [`Importer`] needs that is not among `available`.
+fn missing(available: &[vk::ExtensionProperties]) -> Option<&'static CStr> {
+    EXTENSIONS.into_iter().find(|want| {
+        !available
             .iter()
             .any(|e| e.extension_name_as_c_str() == Ok(*want))
     })
+}
+
+/// Whether a device with `available` extensions can have an [`Importer`].
+pub(crate) fn supported(available: &[vk::ExtensionProperties]) -> bool {
+    missing(available).is_none()
 }
 
 /// What a plane's image is made for: sampling. Skia takes no texture without the transfer
@@ -77,10 +83,14 @@ impl Plane {
                 self.image.as_raw() as _,
                 skvk::Alloc::default(),
                 skvk::ImageTiling::DRM_FORMAT_MODIFIER_EXT,
-                skvk::ImageLayout::UNDEFINED,
+                // What another API wrote is kept only when the image is taken over from the
+                // foreign queue family in the layout it was left in, which for memory from
+                // outside Vulkan is GENERAL (as compositors import dmabufs): Skia makes that
+                // transfer when it first samples the image.
+                skvk::ImageLayout::GENERAL,
                 std::mem::transmute::<vk::Format, skvk::Format>(self.format),
                 1,
-                None,
+                Some(vk::QUEUE_FAMILY_FOREIGN_EXT),
                 None,
                 None,
                 None,
@@ -325,8 +335,11 @@ impl Offscreen {
             let available = instance
                 .enumerate_device_extension_properties(physical)
                 .unwrap_or_default();
-            if !supported(&available) {
-                return Err("the Vulkan driver lacks the dmabuf import extensions".into());
+            if let Some(name) = missing(&available) {
+                return Err(format!(
+                    "the Vulkan driver lacks {}",
+                    name.to_string_lossy()
+                ));
             }
             let names = EXTENSIONS.map(CStr::as_ptr);
             let priority = [1.0];

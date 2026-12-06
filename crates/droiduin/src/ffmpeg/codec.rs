@@ -241,6 +241,9 @@ struct Hardware {
     /// Frames software still decodes before the GPU takes over at a key frame
     /// ([`Decoder::promote`]); 0 for a decoder that starts on the GPU.
     later: u32,
+    /// Whether the GPU's decoder would open at once now ([`Decoder::software_until`]):
+    /// the GPU takes over only at a key frame where it says so.
+    ready: Option<fn(Family) -> bool>,
 }
 
 impl Hardware {
@@ -251,6 +254,7 @@ impl Hardware {
             wait: None,
             device: None,
             later: 0,
+            ready: None,
             family: Some(family),
             name,
             format: None,
@@ -334,6 +338,17 @@ impl Decoder {
             d.hw = Some(hw);
         }
         Ok(d)
+    }
+
+    /// Starts a decoder that would decode on the GPU in software instead, because opening
+    /// the GPU's decoder now would hold the stream's first pictures back: the GPU takes over
+    /// at the first key frame that closes its group at which `ready` says its device is
+    /// open (asked at each such key frame).
+    pub(crate) fn software_until(&mut self, ready: fn(Family) -> bool) {
+        if let Some(hw) = &mut self.hw {
+            hw.later = hw.later.max(1);
+            hw.ready = Some(ready);
+        }
     }
 
     /// A decoder for `codec` that decodes with `family` or fails (the probe).
@@ -774,7 +789,13 @@ impl Decoder {
             && self
                 .hw
                 .as_ref()
-                .is_some_and(|hw| hw.family.is_some() && hw.format.is_none() && hw.later == 0)
+                .is_some_and(|hw| {
+                    hw.format.is_none()
+                        && hw.later == 0
+                        && hw
+                            .family
+                            .is_some_and(|family| hw.ready.is_none_or(|ready| ready(family)))
+                })
     }
 
     /// Before a key frame goes in: the GPU's decoder takes over from this packet on and the

@@ -110,7 +110,11 @@ public class HardwareActivity extends Activity {
                     }
                 }
                 textureSwap("hw-hd-avc.mp4");
-                gl("hw-hd-avc.mp4");
+                for (String asset : assets) {
+                    if (asset.endsWith("-avc.mp4") || asset.startsWith("tx-")) {
+                        gl(asset);
+                    }
+                }
             } catch (Throwable t) {
                 Log.e(TAG, "failed", t);
             } finally {
@@ -734,8 +738,8 @@ public class HardwareActivity extends Activity {
     /**
      * Decodes {@code asset} to a SurfaceTexture that the app's own GL samples: an external
      * texture in a pbuffer context, drawn and read back after {@code updateTexImage} for a
-     * red frame and a blue one; then {@code releaseTexImage}, after which the next frame
-     * still arrives.
+     * red frame and a blue one, each within 10 of the pure colour; then
+     * {@code releaseTexImage}, after which the next frame still arrives.
      */
     private void gl(String asset) throws Exception {
         final int w = 64;
@@ -799,6 +803,8 @@ public class HardwareActivity extends Activity {
         quad.asFloatBuffer().put(new float[] {-1, -1, 1, -1, -1, 1, 1, 1});
         ByteBuffer px = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder());
         String[] seen = new String[2];
+        int[][] pure = {{255, 0, 0}, {0, 0, 255}};
+        int off = 0;
         boolean stamped = true;
         for (int i = 0; i < 2; i++) {
             show(c, ex, i == 0 ? 5 : 20);
@@ -818,14 +824,17 @@ public class HardwareActivity extends Activity {
             GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px);
             int at = ((h / 2) * w + w / 2) * 4;
             seen[i] = name(px.get(at) & 0xff, px.get(at + 1) & 0xff, px.get(at + 2) & 0xff);
+            for (int ch = 0; ch < 3; ch++) {
+                off = Math.max(off, Math.abs((px.get(at + ch) & 0xff) - pure[i][ch]));
+            }
         }
         st.releaseTexImage();
         int after = show(c, ex, 3);
         st.updateTexImage();
-        Log.d(TAG, "gl " + asset + " first=" + seen[0] + " at25=" + seen[1] + " timestamp="
-                + stamped + " arrived=" + (arrived.get() > 0) + " afterRelease=" + after
+        Log.d(TAG, "gl " + asset + " first=" + seen[0] + " at25=" + seen[1] + " pure="
+                + (off <= 10) + " timestamp=" + stamped + " arrived=" + (arrived.get() > 0) + " afterRelease=" + after
                 + " err=" + GLES20.glGetError());
-        Log.d("HwInfo", "gl " + asset + " codec=" + c.getName());
+        Log.d("HwInfo", "gl " + asset + " off=" + off + " codec=" + c.getName());
         c.release();
         ex.release();
         surface.release();
