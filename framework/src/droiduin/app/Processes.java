@@ -326,12 +326,13 @@ public final class Processes {
     }
 
     /**
-     * This process showed a window (its task was shown, {@link BackgroundStarts}): tells the
-     * supervisor, which then counts a crash of it as the app's even when it started in the
-     * background.
+     * This process's activity task opened or ended ({@link ActivityTask}): tells the
+     * supervisor, which counts a crash of a process that had one as the app's even when it
+     * started in the background, and ends every process of an app whose background activity
+     * the user restricted once none has a task (crates/droiduin/src/supervisor.rs).
      */
-    static void shown() {
-        nShown();
+    static void task(boolean open) {
+        nTask(open);
     }
 
     private static int sRegistered;
@@ -540,7 +541,7 @@ public final class Processes {
 
     private static native void nExiting(boolean again, String call, String place, int status);
 
-    private static native void nShown();
+    private static native void nTask(boolean open);
 
     private static native void nEnd(int status);
 }

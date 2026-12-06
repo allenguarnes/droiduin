@@ -20,6 +20,10 @@
 //! (`crate::device`, fixed at launch) stops it the same way, through
 //! `Permissions.onIdentityChanged()`.
 //!
+//! A change of the app's background restriction (the hub's "Background activity" switch)
+//! goes to the supervisor (`supervisor::task_state`), which ends a restricted app's processes
+//! once none has a window.
+//!
 //! The app's own languages (`LocaleManager`) live in the permissions file too; a change of
 //! them, by the app or in the hub, reaches the framework like a settings change, as
 //! `SystemSettings.onChanged` with no keys, which applies it as a configuration change. So
@@ -160,6 +164,12 @@ pub(crate) fn refresh() -> io::Result<()> {
 /// The app's package, once [`set_package`] ran.
 pub(crate) fn package() -> Option<&'static str> {
     PACKAGE.get().map(String::as_str)
+}
+
+/// Whether the user restricted the app's background activity (the hub's "Background
+/// activity" switch off); false before the settings are read.
+pub(crate) fn background_restricted() -> bool {
+    with(|s| package().is_some_and(|p| s.permissions.background_restricted(p))).unwrap_or(false)
 }
 
 fn permissions_path() -> io::Result<PathBuf> {
@@ -323,7 +333,7 @@ fn revoked(package: &str, prev: &Permissions, next: &Permissions) -> Vec<Group> 
 
 /// Watcher-thread callback: swap in `next`, then tell the framework.
 fn on_change(next: &Snapshot) {
-    let (settings, revoked, identity, proxy) = {
+    let (settings, revoked, identity, proxy, restriction) = {
         let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
         // `next` was read before this lock: a `put` or permission edit that committed since
         // (it writes the file, then updates CURRENT under this lock) would be undone. Read the
@@ -354,12 +364,20 @@ fn on_change(next: &Snapshot) {
                 }),
                 package().is_some_and(|p| prev.permissions.device(p) != next.permissions.device(p)),
                 http_proxy_changed(&prev.permissions, &next.permissions),
+                package().is_some_and(|p| {
+                    prev.permissions.background_restricted(p)
+                        != next.permissions.background_restricted(p)
+                }),
             ),
-            None => (Some(Vec::new()), Vec::new(), false, false),
+            None => (Some(Vec::new()), Vec::new(), false, false, false),
         };
         *current = Some(next.clone());
         out
     };
+    // The supervisor ends a restricted app's processes once its windows are gone.
+    if restriction {
+        let _ = crate::supervisor::task_state(None);
+    }
     let Some(vm) = VM.get() else {
         return;
     };

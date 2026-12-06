@@ -90,7 +90,8 @@
 //! `background = "restricted"` is its "Background activity" switch turned off (Android's
 //! "Allow background usage" off: the app op `RUN_ANY_IN_BACKGROUND` denied), which
 //! `droiduin-system` reads: nothing starts the app in the background, and its alarms wait
-//! until it is opened. `vpn` is the
+//! until it is opened; and the app's processes read live, for its supervisor to end them all
+//! once its last window is gone. `vpn` is the
 //! user's consent to the app's VPN (`VpnService.prepare`'s dialog; Android's
 //! `OP_ACTIVATE_VPN`), which the hub can take back. `device` is the
 //! [`Identity`] the app sees (Droiduin's own or a phone profile), read at launch; the one in
