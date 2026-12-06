@@ -13,10 +13,15 @@
 //!   POST), applied to the main-frame navigation that follows;
 //! - navigations carry `X-Requested-With: <the app's package>` (from
 //!   `DROIDUIN_WEBVIEW_PACKAGE`) unless the page set it, as Android's WebView sends it. There
-//!   every request gets it, exempt from CORS; here it would make a cross-origin `fetch` or
-//!   font load need a preflight the server may refuse, also after a same-origin request
-//!   redirects to another origin (CEF cannot drop a header at a redirect), so only
-//!   navigations, which CORS does not check, get it;
+//!   every request gets it (frames and subresources, XHR and `fetch` too), as a CORS-exempt
+//!   header, unless the request already has one (`AwProxyingURLLoaderFactory::
+//!   SetRequestedWithHeader`, `android_webview/browser/network_service/
+//!   aw_proxying_url_loader_factory.cc` @ Chromium 158.0.8127.18, the version of our CEF; the
+//!   androidx allow-list, `setRequestedWithHeaderOriginAllowList`, no longer does anything).
+//!   CEF's request handler sets headers in front of CORS, with no way to mark one exempt: on
+//!   a cross-origin `fetch` or font load it would need a preflight the server may refuse, also
+//!   after a same-origin request redirects to another origin (CEF cannot drop a header at a
+//!   redirect), so only navigations, which CORS does not check, get it;
 //! - everything else goes to the network untouched.
 //!
 //! With detailed logs on (`diagnostics::enabled`), every request also reports its outcome to

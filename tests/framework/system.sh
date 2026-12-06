@@ -358,9 +358,27 @@ set -e
 got=$(echo "$kill" | grep '^D/System: ')
 if [ $code -ne 0 ] || [ "$got" != 'D/System: killing myself stored=1' ] ||
     ! echo "$kill" | grep -q '^I/droiduin: process com.example.system (pid [0-9]*) exited with 137$' ||
-    ! grep -qx 'status 0' "$root/data/data/com.example.system/.droiduin_exit"; then
-    echo "FAIL: killProcess: exit $code (want 0, the process 137), log:" >&2
+    ! grep -qx 'status 0' "$root/data/data/com.example.system/.droiduin_exit" ||
+    ! echo "$kill" | grep -q '^E/droiduin: process ended by Process.killProcess(myPid()) at com\.example\.system\.MainActivity\.onCreate(MainActivity\.java\(:[0-9]*\)\{0,1\})$'; then
+    echo "FAIL: killProcess: exit $code (want 0, the process 137, named), log:" >&2
     echo "$kill" >&2
+    exit 1
+fi
+
+# The app's own System.exit(3): clean for the app, as Android shows no crash for it, but the
+# log names the call and the app frames that made it.
+set +e
+quit=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dsystem.exit=3 "$apk" 2>&1)
+code=$?
+set -e
+want='E/droiduin: process ended by System.exit(3) at com.example.system.MainActivity.quit(MainActivity.java)
+	at com.example.system.MainActivity.onCreate(MainActivity.java)'
+got=$(echo "$quit" | grep -A1 '^E/droiduin: process ended by' | sed 's/java:[0-9]*)$/java)/')
+if [ $code -ne 0 ] || [ "$got" != "$(printf "$want")" ] ||
+    ! echo "$quit" | grep -q '^I/droiduin: process com.example.system (pid [0-9]*) exited with 3$'; then
+    echo "FAIL: System.exit: exit $code (want 0, the process 3, named), log:" >&2
+    echo "$quit" >&2
     exit 1
 fi
 
@@ -490,4 +508,4 @@ if [ -n "$left" ]; then
     kill $left 2> /dev/null || true
     exit 1
 fi
-echo "ok: system ($lines lines, crash, kill, network, identity)"
+echo "ok: system ($lines lines, crash, kill, exit, network, identity)"

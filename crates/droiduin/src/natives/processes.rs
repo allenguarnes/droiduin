@@ -36,7 +36,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(ILjava/lang/String;)Z",
                 start_isolated as *mut c_void,
             ),
-            native("nExiting", "(Z)V", exiting as *mut c_void),
+            native(
+                "nExiting",
+                "(ZLjava/lang/String;Ljava/lang/String;I)V",
+                exiting as *mut c_void,
+            ),
             native("nShown", "()V", shown as *mut c_void),
             native("nEnd", "(I)V", end as *mut c_void),
         ],
@@ -109,8 +113,26 @@ extern "system" fn shown(_: JNIEnv, _: JClass) {
 }
 
 /// Tells the supervisor that this process ends itself, to start again when `again`
-/// (`supervisor::exiting`).
-extern "system" fn exiting(_: JNIEnv, _: JClass, again: jboolean) {
+/// (`supervisor::exiting`). `call` (null when unknown) is the app's call that ends it, from
+/// `place` (where it was called, then the frames that led there, one a line): logged now
+/// when `status` is the one it ends with, else noted for the VM's exit, which knows it
+/// (-1: `jvm::ending_call`).
+extern "system" fn exiting(
+    mut env: JNIEnv,
+    _: JClass,
+    again: jboolean,
+    call: JString,
+    place: JString,
+    status: jint,
+) {
+    if !call.is_null() {
+        let mut text = |s: &JString| env.get_string(s).map(String::from).unwrap_or_default();
+        let (call, place) = (text(&call), text(&place));
+        match status {
+            -1 => crate::jvm::ending_call(call, place),
+            _ => crate::jvm::report_ended_by(status, &call, &place),
+        }
+    }
     let _ = supervisor::exiting(again != 0);
 }
 
