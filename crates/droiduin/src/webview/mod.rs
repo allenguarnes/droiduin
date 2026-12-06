@@ -147,8 +147,7 @@ pub fn start(
         Some(path)
     });
     let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
-    let mut vars: Vec<(&str, std::ffi::OsString)> =
-        vec![("DROIDUIN_WEBVIEW_PACKAGE", package.into())];
+    let mut vars: Vec<(&str, std::ffi::OsString)> = Vec::new();
     if let Some(path) = bridge_path {
         vars.push((bridge::ENV, path.into()));
     }
@@ -179,10 +178,6 @@ pub fn start(
     if renderer.as_deref() == Some("raster") {
         vars.push((::webview::GPU_ENV, "0".into()));
     }
-    // Pages get the app's fonts, as Android's WebView gets the system's.
-    if let Some(fonts) = crate::natives::graphics::text::fonts_dir() {
-        vars.push(("DROIDUIN_FONTS_DIR", fonts.into()));
-    }
     let helper = launcher::Helper {
         data_dir: data_dir.to_owned(),
         vars,
@@ -196,10 +191,11 @@ pub fn start(
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     // The reader thread starts the helper (see the module comment) and reports how that went.
     let (spawned, spawn_result) = mpsc::sync_channel(1);
+    let package = package.to_owned();
     std::thread::Builder::new()
         .name("webview-events".into())
         .spawn(move || {
-            let started = match helper.start() {
+            let started = match helper.start(&package) {
                 Ok((pid, started)) => {
                     _ = spawned.send(Ok(pid));
                     started

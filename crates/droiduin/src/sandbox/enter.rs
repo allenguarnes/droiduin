@@ -12,16 +12,17 @@ use std::{
 use super::{HOST_SOCKET_ENV, PROXIED, Setup, exposed, mounts, net, request_fd, syscalls};
 use crate::supervisor::{self, Isolation, Role};
 
-/// PID 1 of the app's namespace: see the module docs; `internet`: the app holds the
+/// PID 1 of the namespace of app `package`: see the module docs; `internet`: the app holds the
 /// INTERNET permission, `net` is its end of the network broker's channel, `isolated` what
 /// isolated processes don't see, `sealed` the view's mounts each process makes read-only
 /// ([`mounts::seal`]), `cpuinfo` what `/proc/cpuinfo` shows when not the host's
 /// (`exposed::finish_proc`). Returns in app processes only.
 pub(super) fn run_init(
     root: &Path,
+    package: &str,
     setup: &Setup,
     internet: bool,
-    net: Option<OwnedFd>,
+    net: OwnedFd,
     isolated: &mounts::IsolatedView,
     sealed: &[PathBuf],
     cpuinfo: Option<&str>,
@@ -33,10 +34,7 @@ pub(super) fn run_init(
     }
     // One for all the app's processes, its isolated ones too.
     let boot_id = exposed::boot_id().unwrap_or_default();
-    let entered = proc(root, &boot_id, cpuinfo).and_then(|()| match net {
-        Some(channel) => net::init(root, channel),
-        None => Ok(()),
-    });
+    let entered = proc(root, &boot_id, cpuinfo).and_then(|()| net::init(root, net));
     if let Err(e) = entered {
         eprintln!("E/droiduin: entering the sandbox failed: {e}");
         std::process::exit(1);
@@ -49,13 +47,14 @@ pub(super) fn run_init(
         setup.listener,
         |uid| match uid {
             Some(uid) => enter_isolated(root, uid, isolated, sealed, &boot_id, cpuinfo),
-            None => enter_app(root, internet, sealed),
+            None => enter_app(root, internet, sealed, package),
         },
     )
 }
 
-/// An app process (`internet`: holding the INTERNET permission): see the module docs.
-fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf]) -> io::Result<()> {
+/// An app process of `package` (`internet`: holding the INTERNET permission): see the
+/// module docs.
+fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf], package: &str) -> io::Result<()> {
     // SAFETY: unshare(2) of the mount namespace; single-threaded.
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
         return Err(io::Error::last_os_error());
@@ -69,8 +68,24 @@ fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf]) -> io::Result<()> 
     // Before the user namespace of the app process's own, so that it has one of its own
     // too, and keeps its mount table.
     let launcher = crate::webview::launcher::fork()?;
+    let entered = finish_app(internet, launcher.is_none());
+    match (launcher, entered) {
+        (None, entered) => entered,
+        (Some(socket), Ok(())) => crate::webview::launcher::serve(socket, package),
+        (Some(_), Err(e)) => {
+            // The app process goes on, without WebView: its requests find the launcher gone.
+            eprintln!("E/droiduin: the WebView launcher could not enter the sandbox: {e}");
+            // SAFETY: ends this process, a fork, without the app process's exit handlers.
+            unsafe { libc::_exit(1) }
+        }
+    }
+}
+
+/// The rest of [`enter_app`], in the app process (`app`) or its launcher, which keeps its
+/// mount table.
+fn finish_app(internet: bool, app: bool) -> io::Result<()> {
     mounts::lock()?;
-    if launcher.is_none() {
+    if app {
         crate::proc_view::keep_mounts()?;
         mounts::leave_table()?;
     }
@@ -82,11 +97,7 @@ fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf]) -> io::Result<()> 
     net::enter(internet)?;
     close_host_fds();
     drop_capabilities()?;
-    syscalls::install()?;
-    match launcher {
-        Some(socket) => crate::webview::launcher::serve(socket),
-        None => Ok(()),
-    }
+    syscalls::install()
 }
 
 /// An isolated process (isolated uid `uid`, the run's boot id `boot_id`, `cpuinfo` as in
