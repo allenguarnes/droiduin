@@ -174,7 +174,8 @@ pub fn install_apps(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Row {
 
 /// The "Background activity" row of `package` (Android's "Allow background usage": off
 /// denies the app op `RUN_ANY_IN_BACKGROUND`), on by default. `droiduin-system` reads it
-/// whenever it would start the app or deliver its alarms.
+/// whenever it would start the app or deliver its alarms, and the app's running processes
+/// read it live: off, they all end once its last window is gone.
 pub fn background_activity(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Row {
     const LABEL: &str = "Background activity";
     let on = !prefs.read(cx).permissions().background_restricted(package);
