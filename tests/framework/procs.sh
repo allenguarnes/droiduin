@@ -24,6 +24,8 @@
 # alone, its answer reaches the receivers :ping and :pong registered at runtime (not exported)
 # once each, and the two processes, bound to each other, both exit idle. droiduin-system's
 # start of :pong goes to the supervisor, which starts it itself: no main process runs.
+# A provider that throws an Error in its process's start, swallowed by the app's default
+# handler (tests/apks/legacy :prov): the process attached first, as on Android, and exits idle.
 # The AOT cache: a process other than the main one never records it (the :worker run leaves
 # no training data and no cache); in a run that began with :worker, the main process a later
 # launch starts does, and the cache is created once the run has ended.
@@ -42,6 +44,7 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/procs/build.sh > /dev/null
+sh tests/apks/legacy/build.sh > /dev/null
 sh tests/build.sh -p droiduin
 
 sh tests/build.sh -p system
@@ -288,6 +291,24 @@ check cycle "both bound" "[$pkg:ping] D/Procs: bound PongService
 check cycle "both exited idle, and no other process" "I/droiduin: process $pkg:ping exited with 0
 I/droiduin: process $pkg:pong exited with 0" \
     "$(grep 'I/droiduin: process .* exited' "$log" | sed 's/ (pid [0-9]*)//' | sort)"
+
+# A process whose provider throws an Error at its start, which the app's default handler
+# swallows, running the main looper itself (tests/apks/legacy :prov): attached before its
+# providers were installed, as on Android, it exits idle (only an attached process does)
+# with 0, as any idle process.
+log=$t/broken.log
+status=0
+DROIDUIN_ROOT="$root" "$d" install --framework "$fw" \
+    "$PWD/tests/apks/legacy/build/legacy.apk" > /dev/null 2>&1
+DROIDUIN_ROOT="$root" timeout 60 "$d" run --background --process com.example.legacy:prov \
+    --framework "$fw" -J-Ddroiduin.headless=1 com.example.legacy > "$log" 2>&1 || status=$?
+check broken "exit status" 0 "$status"
+check broken "the handler swallowed the provider's Error, then the process exited idle" \
+    "[com.example.legacy:prov] D/Legacy: swallowed java.lang.NoClassDefFoundError: com/example/legacy/Missing on main
+[com.example.legacy:prov] I/AppThread: Nothing runs: exiting
+I/droiduin: process com.example.legacy:prov exited with 0" \
+    "$(grep 'D/Legacy: swallowed\|I/AppThread: \|I/droiduin: process .* exited' "$log" \
+        | sed 's/ (pid [0-9]*)//')"
 
 # A run that begins with :worker; a launch then starts the main process (stage 2: its
 # activity finishes at once), which records the AOT cache.

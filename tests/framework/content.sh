@@ -14,7 +14,9 @@
 # as set in the permissions file: Don't allow with and without a rationale, notifications
 # denied and dropped; undeclared ones denied; requestPermissions results posted on the main
 # thread without a dialog), Intent.fillIn flags,
-# Intent.resolveType through the app's provider, recent search suggestions (a
+# Intent.resolveType through the app's provider, the provider's hidden IContentProvider
+# (ContentResolver.acquireProvider, ContentProvider.getIContentProvider) hooked through a
+# java.lang.reflect.Proxy whose query, call and insert reach it, recent search suggestions (a
 # SearchRecentSuggestionsProvider of the app: saved, suggested, cleared), Android's built-in providers (contract URIs;
 # empty cursors with the default or requested columns; contract MIME types; writes dropped;
 # files never found; its contacts, allowed privately, are an empty store of its own; with its
@@ -82,6 +84,7 @@ D/Content: permissions calendar=-1,true sms=-1,false notifications=-1,false post
 D/Content: permissions requested
 D/Content: fillIn plain=311 act x:/y [C] pkg=p cmp=null id=id bounds=[1,2][3,4] flags=10000000 k=own f=1 forced=317 act own:/z cmp=p/.A blocked=0 selector=64 sel setPackage=IllegalArgument
 D/Content: type content=vnd.content/item explicit=text/plain file=null ifNeeded=vnd.content/item,null
+D/Content: icp same=true query=9 call=ping:x insert=content://com.example.content.types/items/9/new hooked=createCancellationSignal,query,call,insert released=false,true
 D/Content: recentSuggestions suggested=lofi beats cleared=true
 D/Content: providers uris unset=0 content://com.android.contacts/contacts content://com.android.contacts/data/phones content://call_log/calls?allow_voicemails=true content://media/external/images/media content://media/external/file/3 content://media/external/audio/playlists/2/members internal content://com.android.calendar/instances/when content://sms/inbox content://com.android.contacts/contacts/lookup/key/4
 D/Content: providers query contacts=0,true phones=0,true lookup=0,true calls=null images=0,true words=0,true events=null blocked=0,true sms=0,true

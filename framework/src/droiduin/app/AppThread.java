@@ -60,9 +60,10 @@ import java.io.IOException;
  * background; once it has been for the background settle time
  * ({@code Settings.Global "activity_manager_constants"} {@code background_settle_time},
  * default 60 s, as ActivityManagerConstants), the started services of an app targeting API
- * 26 or later are stopped ("Stopping service due to app idle") and the process exits once
- * idle. Older targets keep their started services, as Android's background check exempts
- * them. Android also exempts apps on the battery-optimization allowlist; here that report is
+ * 26 or later, or of an app whose background activity the user restricted (any target, as
+ * AOSP's {@code appRestrictedInBackgroundLOSP}), are stopped ("Stopping service due to app
+ * idle") and the process exits once idle. Older targets otherwise keep their started
+ * services, as Android's background check exempts them. Android also exempts apps on the battery-optimization allowlist; here that report is
  * a stand-in every app gets, so no app is exempt.
  *
  * <p>Orphaned: a process that attached (or was asked to) and now has no broker to work for
@@ -107,6 +108,9 @@ public final class AppThread extends Binder {
     private static boolean sHadTask;
     /** The broker counts this process as idle (see the class doc); written on the main thread. */
     private static volatile boolean sIdleReported;
+
+    /** The process quit its main looper because nothing runs (main thread). */
+    private static boolean sEndedIdle;
 
     private final Runnable mIdleCheck = this::idleCheck;
     private static final Runnable sBusyCheck = AppThread::busyCheck;
@@ -169,6 +173,14 @@ public final class AppThread extends Binder {
             }
         }
         idle();
+    }
+
+    /**
+     * Whether the main looper ended because nothing runs (see the class doc), so the process
+     * ends with 0 even when an app's uncaught exception handler ran that looper.
+     */
+    static boolean endedIdle() {
+        return sEndedIdle;
     }
 
     /** Whether the process hosts components for others (it then outlives its task). */
@@ -334,6 +346,7 @@ public final class AppThread extends Binder {
         if (orphaned) {
             Log.i(TAG, "No droiduin-system to work for: exiting");
             exiting();
+            sEndedIdle = true;
             Looper.getMainLooper().quitSafely();
             return;
         }
@@ -378,14 +391,20 @@ public final class AppThread extends Binder {
         }
         Log.i(TAG, "Nothing runs: exiting");
         exiting();
+        sEndedIdle = true;
         Looper.getMainLooper().quitSafely();
     }
 
-    /** Whether background limits apply: the app targets API 26+ (AOSP's background check). */
+    /**
+     * Whether background limits apply: the app targets API 26+ (AOSP's background check), or
+     * the user restricted its background activity, whatever its target (AOSP
+     * {@code appRestrictedInBackgroundLOSP}: Settings denies {@code RUN_IN_BACKGROUND} too
+     * for an older app).
+     */
     private static boolean restrictedInBackground() {
         android.app.Application app = Services.application();
-        return app != null && app.getApplicationInfo().targetSdkVersion
-                >= android.os.Build.VERSION_CODES.O;
+        return app != null && (app.getApplicationInfo().targetSdkVersion
+                >= android.os.Build.VERSION_CODES.O || Processes.backgroundRestricted());
     }
 
     /**

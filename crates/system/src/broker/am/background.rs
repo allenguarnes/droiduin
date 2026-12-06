@@ -24,17 +24,16 @@
 //! exempt microG and most of Google's apps; companion devices, device admins, accessibility
 //! services and `USE_FULL_SCREEN_INTENT` notifications.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::{Caller, packages::SYSTEM_UID, parcel::Reader};
 use crate::broker::{Broker, Id};
 
 // Calls to the activity manager: `system::am`.
 pub(crate) use system::am::{MAY_START_ACTIVITY, VISIBILITY};
-
-/// How long an app may still start activities after it was last shown or the user acted on
-/// it (AOSP `ACTIVITY_BG_START_GRACE_PERIOD_MS`).
-const GRACE: Duration = Duration::from_secs(10);
+// How long an app may still start activities after it was last shown or the user acted on
+// it (AOSP `ACTIVITY_BG_START_GRACE_PERIOD_MS`).
+use system::am::VISIBLE_GRACE as GRACE;
 
 // `VISIBILITY` states.
 const HIDDEN: i32 = 0;

@@ -335,6 +335,20 @@ public final class Processes {
         nTask(open);
     }
 
+    /**
+     * Whether the user restricted the app's background activity now (the hub's "Background
+     * activity" switch off: Android's app op {@code RUN_ANY_IN_BACKGROUND} denied), from the
+     * process's live settings; false without natives.
+     */
+    @droiduin.Internal
+    public static boolean backgroundRestricted() {
+        try {
+            return nBackgroundRestricted();
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+    }
+
     private static int sRegistered;
 
     /** The name a binder in an envelope goes under ({@link #send}); "" for anything else. */
@@ -542,6 +556,8 @@ public final class Processes {
     private static native void nExiting(boolean again, String call, String place, int status);
 
     private static native void nTask(boolean open);
+
+    private static native boolean nBackgroundRestricted();
 
     private static native void nEnd(int status);
 }
