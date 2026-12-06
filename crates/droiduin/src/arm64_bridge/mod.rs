@@ -64,13 +64,14 @@
 //! `art/libnativebridge/native_bridge.cc`): `Build.CPU_ABI` is `arm64-v8a` and `os.arch`
 //! `aarch64`, while `Build.SUPPORTED_ABIS` and the system properties stay the device's; its
 //! `ApplicationInfo.primaryCpuAbi` is `arm64-v8a` (`crate::run` tells the framework with
-//! `droiduin.app_abi`). An app installed to use the bridge doesn't start without it
+//! `droiduin.app_abi`). Its `/proc/cpuinfo` shows the guest's CPU ([`cpuinfo`]). An app installed to use the bridge doesn't start without it
 //! ([`UNAVAILABLE`]); its libraries stay.
 //!
 //! A bridged process reserves tens of GB of address space, which makes a core dump take
 //! many seconds: its core size limit is set to 0 when the runtime starts.
 
 pub(crate) mod build;
+pub(crate) mod cpuinfo;
 mod guest_elf;
 
 use std::{

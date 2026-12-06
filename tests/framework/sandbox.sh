@@ -60,6 +60,7 @@
 #   have one too); unsandboxed, its
 #   environment (but DROIDUIN_ROOT, TMPDIR and the XDG dirs), working directory, user
 #   properties, mounts and map don't;
+# - the CPU's features agree: AT_HWCAP in /proc/self/auxv, CPUID and /proc/cpuinfo's flags;
 # - the empty path is no file (its Leaks probe, sandboxed and unsandboxed): new File("") does
 #   not exist and lists nothing, so a recursive delete of it walks nothing, and
 #   Os.remove("") fails with ENOENT, as on Android (the JDK takes it for the working dir, /);
@@ -313,6 +314,17 @@ grep -qE '^D/Leaks: raw [0-9]+/fd .*/data/(data|user/0)/com\.example\.sandbox/\.
 # before 6.8, without it).
 found=$(grep -E '^D/Leaks: raw [^ ]*/(mountinfo|mounts|mountstats) .' "$t/run-leaks.log" | head -3)
 [ -z "$found" ] || { echo "FAIL: the kernel lists the app's mounts:" >&2; echo "$found" >&2; fail=1; }
+# The CPU's features agree, however the app asks: AT_HWCAP in /proc/self/auxv is CPUID's
+# leaf 1 EDX, and /proc/cpuinfo (the host's: the app's code runs on it) names each. (Native
+# getauxval(AT_HWCAP) is glibc's, which on x86_64 gives its own HWCAP_X86_64, 2, not the
+# kernel's as bionic does: logged, not checked.)
+line=$(grep '^D/Leaks: cpu hwcap=' "$t/run-leaks.log")
+cpuid=$(echo "$line" | sed -n 's/.* cpuid=\([^ ]*\) .*/\1/p')
+case $line in
+    *" cpuid=0 "*|"") echo "FAIL: no CPU features: $line" >&2; fail=1 ;;
+    *" cpuid=$cpuid auxv=$cpuid cpuinfo-missing=[]") ;;
+    *) echo "FAIL: the CPU's features disagree: $line" >&2; fail=1 ;;
+esac
 grep -qE '^D/Leaks: native mounts (0|E38) E[0-9]+$' "$t/run-leaks.log" ||
     { echo "FAIL: listmount/statmount: $(grep '^D/Leaks: native mounts' "$t/run-leaks.log")" >&2; fail=1; }
 # The supervisor (PID 1: its command line and mounts are the host's) is not in the app's /proc.

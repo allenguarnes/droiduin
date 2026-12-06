@@ -15,7 +15,8 @@ use crate::supervisor::{self, Isolation, Role};
 /// PID 1 of the app's namespace: see the module docs; `internet`: the app holds the
 /// INTERNET permission, `net` is its end of the network broker's channel, `isolated` what
 /// isolated processes don't see, `sealed` the view's mounts each process makes read-only
-/// ([`mounts::seal`]). Returns in app processes only.
+/// ([`mounts::seal`]), `cpuinfo` what `/proc/cpuinfo` shows when not the host's
+/// (`exposed::finish_proc`). Returns in app processes only.
 pub(super) fn run_init(
     root: &Path,
     setup: &Setup,
@@ -23,6 +24,7 @@ pub(super) fn run_init(
     net: Option<OwnedFd>,
     isolated: &mounts::IsolatedView,
     sealed: &[PathBuf],
+    cpuinfo: Option<&str>,
 ) -> Role {
     // SAFETY: prctl(2) with integer arguments.
     unsafe {
@@ -31,7 +33,7 @@ pub(super) fn run_init(
     }
     // One for all the app's processes, its isolated ones too.
     let boot_id = exposed::boot_id().unwrap_or_default();
-    let entered = proc(root, &boot_id).and_then(|()| match net {
+    let entered = proc(root, &boot_id, cpuinfo).and_then(|()| match net {
         Some(channel) => net::init(root, channel),
         None => Ok(()),
     });
@@ -46,7 +48,7 @@ pub(super) fn run_init(
         Isolation::Namespaces,
         setup.listener,
         |uid| match uid {
-            Some(uid) => enter_isolated(root, uid, isolated, sealed, &boot_id),
+            Some(uid) => enter_isolated(root, uid, isolated, sealed, &boot_id, cpuinfo),
             None => enter_app(root, internet, sealed),
         },
     )
@@ -87,13 +89,15 @@ fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf]) -> io::Result<()> 
     }
 }
 
-/// An isolated process (isolated uid `uid`, the run's boot id `boot_id`): see the module docs.
+/// An isolated process (isolated uid `uid`, the run's boot id `boot_id`, `cpuinfo` as in
+/// [`run_init`]): see the module docs.
 fn enter_isolated(
     root: &Path,
     uid: u32,
     view: &mounts::IsolatedView,
     sealed: &[PathBuf],
     boot_id: &str,
+    cpuinfo: Option<&str>,
 ) -> io::Result<()> {
     // Before the host socket is out of sight.
     let binder = request_fd(&["binder", &uid.to_string()])?;
@@ -112,7 +116,7 @@ fn enter_isolated(
     mounts::seal(sealed)?;
     mounts::isolate(root, view)?;
     // Its own PID namespace's: the app's processes are not in it.
-    proc(root, boot_id)?;
+    proc(root, boot_id, cpuinfo)?;
     mounts::pivot(root)?;
     // SAFETY: prctl(2) with integer arguments.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) };
@@ -130,11 +134,11 @@ fn enter_isolated(
     syscalls::install()
 }
 
-/// Mounts a fresh `/proc` in the view at `root`, with what names the machine covered and the
-/// run's boot id `boot_id` (`exposed::finish_proc`).
-fn proc(root: &Path, boot_id: &str) -> io::Result<()> {
+/// Mounts a fresh `/proc` in the view at `root`, with what names the machine covered, the
+/// run's boot id `boot_id` and `cpuinfo` (`exposed::finish_proc`).
+fn proc(root: &Path, boot_id: &str, cpuinfo: Option<&str>) -> io::Result<()> {
     mounts::proc(root)?;
-    exposed::finish_proc(root, boot_id)
+    exposed::finish_proc(root, boot_id, cpuinfo)
 }
 
 /// Drops every capability the process holds in its user namespace (all of them, as the

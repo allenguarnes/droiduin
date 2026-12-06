@@ -827,6 +827,17 @@ impl Sandbox {
         entered
     }
 
+    /// What the view's `/proc/cpuinfo` shows when it is not the host's: the arm64 bridge's
+    /// guest CPU for an app whose native code all runs through it
+    /// (`crate::arm64_bridge::cpuinfo`). An app with code for this device keeps the host's,
+    /// which says what its code runs on, as its `AT_HWCAP` and CPUID do.
+    fn cpuinfo(&self) -> Option<String> {
+        let app_dir = self.prefix.join("data/app").join(&self.package);
+        crate::arm64_bridge::for_app(&app_dir)
+            .filter(|bridge| bridge.whole)
+            .map(|_| crate::arm64_bridge::cpuinfo::text())
+    }
+
     /// The rest of [`Self::enter_view`], with the paths the command line names.
     fn enter_built_view(
         &self,
@@ -853,6 +864,7 @@ impl Sandbox {
         for doc in &self.docs {
             bind_doc(&view.root, &doc.src, &doc.dst, doc.write)?;
         }
+        let cpuinfo = self.cpuinfo();
         let (broker, app) = net::channel()?;
         // SAFETY: fork(2) in a single-threaded process.
         let init = unsafe { libc::fork() };
@@ -870,6 +882,7 @@ impl Sandbox {
                 Some(app),
                 &isolated,
                 &sealed,
+                cpuinfo.as_deref(),
             ));
         }
         drop(app);
