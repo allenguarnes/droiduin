@@ -37,6 +37,13 @@ public final class AttributionSource implements android.os.Parcelable {
         mNext = next;
     }
 
+    /** AOSP's hidden constructor: no pid, the default device. Not public API. */
+    @droiduin.Internal
+    public AttributionSource(int uid, String packageName, String attributionTag) {
+        this(uid, android.os.Process.INVALID_PID, Context.DEVICE_ID_DEFAULT, packageName,
+                attributionTag, null);
+    }
+
     AttributionSource() {
         this(android.os.Process.INVALID_UID, android.os.Process.INVALID_PID,
                 Context.DEVICE_ID_DEFAULT, null, null, null);

@@ -6,7 +6,7 @@
 //! Mirrored in `framework/src/droiduin/app/AmClient.java` (codes, statuses, the intent
 //! summary) and `android.content.Intent.writeToParcel` (the intent parcel).
 
-use std::{io, os::fd::OwnedFd};
+use std::{io, os::fd::OwnedFd, time::Duration};
 
 use crate::{
     client,
@@ -85,6 +85,13 @@ pub const APP_CRASHED: u32 = 51;
 pub const CHECK_OP: u32 = 52;
 /// `Intent.ACTION_MY_PACKAGE_REPLACED`.
 pub const MY_PACKAGE_REPLACED: &str = "android.intent.action.MY_PACKAGE_REPLACED";
+
+/// How long an app counts as in use after its last visible window (or a user action on it):
+/// AOSP's grace after an app's last visible activity (`ACTIVITY_BG_START_GRACE_PERIOD_MS`).
+/// The broker lets it start activities and background work for that long
+/// (`broker::am::background`), and a restricted app's supervisor ends its processes after it
+/// (`droiduin`'s `supervisor`).
+pub const VISIBLE_GRACE: Duration = Duration::from_secs(10);
 
 /// Android's isolated uids (`Process.FIRST_ISOLATED_UID`..`LAST_ISOLATED_UID`, user 0): the
 /// broker gives one to each isolated service process it starts.

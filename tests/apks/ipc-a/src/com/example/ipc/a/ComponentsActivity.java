@@ -161,7 +161,8 @@ public class ComponentsActivity extends Activity {
                 null, null, null, null);
         log("own process " + answer[0] + ", its provider there "
                 + (ownPid != null && ownPid.moveToFirst() && ownPid.getString(0).equals(answer[1]))
-                + ", the main process's provider gave it " + answer[2]);
+                + ", the main process's provider gave it " + answer[2]
+                + ", through its IContentProvider " + answer[3]);
         unbindService(own);
 
         // Broadcasts: an ordered one through ipc-c's manifest receiver, and its PONG back to
