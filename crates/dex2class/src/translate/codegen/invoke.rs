@@ -95,11 +95,16 @@ impl Gen<'_, '_> {
             }
             desc = init::with_markers(&desc, markers);
         }
-        let redirect = redirect::call(kind, owner, &name, &desc).or_else(|| {
-            redirect::inherited(kind, &name, &desc)
-                .filter(|(base, _)| self.t.is_or_extends(owner, base))
-                .map(|(_, r)| r)
-        });
+        let redirect = redirect::call(kind, owner, &name, &desc)
+            .or_else(|| {
+                redirect::inherited(kind, &name, &desc)
+                    .filter(|(base, _)| self.t.is_or_extends(owner, base))
+                    .map(|(_, r)| r)
+            })
+            .or_else(|| {
+                redirect::get_class(kind, &name, &desc)
+                    .filter(|_| self.may_show_stand_in(i, pre, args[0]))
+            });
         if let Some(r) = redirect {
             self.c.invokestatic(r.owner, &name, r.desc);
             // A stand-in's result where the call has none is popped.
@@ -138,6 +143,24 @@ impl Gen<'_, '_> {
         }
         self.result(i, cat_of_desc(&d.type_desc(p.return_type)));
         Ok(())
+    }
+
+    /// Whether the `getClass()` call at instruction `i` on receiver `r` can give the app the
+    /// class of a stand-in (`redirect::new_class`), so that it goes through
+    /// `redirect::get_class`. Not when its result is unused (the null check javac and R8 make
+    /// of `getClass()`), nor when the receiver is known to be of a class the app defines
+    /// (`this.getClass()` in an `equals`): stand-ins extend JDK classes only. An app
+    /// interface as the receiver's type says nothing, since ART does not check those.
+    fn may_show_stand_in(&self, i: usize, pre: &[RegType], r: Reg) -> bool {
+        if !matches!(self.insns.get(i + 1), Some((_, Insn::MoveResult { .. }))) {
+            return false;
+        }
+        match Self::ref_type(pre, r) {
+            RefType::Known(ty) if ty.0 < self.dex.types.len() as u32 => {
+                self.t.app.class_of(self.t.dex_index, ty.0).is_none() || self.t.is_interface(ty.0)
+            }
+            _ => true,
+        }
     }
 
     /// Loads the receiver of an `invoke-direct` (not `<init>`) or `invoke-super`, cast to the
@@ -381,10 +404,24 @@ pub(super) fn method_handle(t: &Translator, h: u32) -> Result<JHandle> {
     };
     let interface = matches!(kind, HandleKind::InvokeStatic | HandleKind::InvokeSpecial)
         && t.is_interface(class);
+    let (owner, name) = (d.type_desc(class), d.str(name));
+    // `Object::getClass` is the stand-in's handle, which has the same type.
+    if kind == HandleKind::InvokeVirtual
+        && owner == "Ljava/lang/Object;"
+        && let Some(r) = redirect::get_class(InvokeKind::Virtual, &name, &desc)
+    {
+        return Ok(JHandle {
+            kind: HandleKind::InvokeStatic,
+            owner: r.owner.to_owned(),
+            name: name.into_owned(),
+            desc: r.desc.to_owned(),
+            interface: false,
+        });
+    }
     Ok(JHandle {
         kind,
-        owner: internal(&d.type_desc(class)).to_owned(),
-        name: d.str(name).into_owned(),
+        owner: internal(&owner).to_owned(),
+        name: name.into_owned(),
         desc,
         interface,
     })

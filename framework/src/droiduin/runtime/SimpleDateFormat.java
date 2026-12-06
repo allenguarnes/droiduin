@@ -26,7 +26,8 @@ import java.util.Locale;
  * formatted. Names come from the calendar's CLDR display names in the format's locale.
  * {@link #toPattern()} gives the pattern as the app wrote it.
  */
-public class SimpleDateFormat extends java.text.SimpleDateFormat {
+public class SimpleDateFormat extends java.text.SimpleDateFormat
+        implements StandIns.StandIn {
     private static final long serialVersionUID = 1L;
 
     /** The pattern as the app gave it. */
