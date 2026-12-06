@@ -50,7 +50,10 @@
 #   native code; the mounts are Android's, shared storage only as /storage/emulated/0 and
 #   nothing in /data/app, so apps that scan them for storage find Android's volume), its own and the android package's paths, its class loader, /etc/passwd and
 #   /home hold
-#   none of the user's name, home, the test's home or the prefix; unsandboxed, its
+#   none of the user's name, home, the test's home or the prefix, nor do the command line,
+#   environment, cgroup and status of its processes as the kernel gives them to a child
+#   program, and its /proc has no PID 1 (the supervisor, whose command line and mounts are
+#   the host's), as an Android app's has none; unsandboxed, its
 #   environment (but DROIDUIN_ROOT, TMPDIR and the XDG dirs), working directory, user
 #   properties, mounts and map don't;
 # - the empty path is no file (its Leaks probe, sandboxed and unsandboxed): new File("") does
@@ -290,7 +293,15 @@ session_env "$t/run-leaks.log"
 check "the app's data/system" "D/Leaks: system ls packages.list,permissions.toml,queryable
 D/Leaks: system package $pkg
 D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks.log")"
-leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log")"
+# (The kernel's own mounts, map, exe and fd links of the app's processes, read past the app's
+# libc, still name the prefix: the view binds it at its own path.)
+leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log" |
+    grep -vE '^D/Leaks: raw [^ ]*/(maps|mountinfo|mounts|mountstats|exe|fd) ')"
+# The supervisor (PID 1: its command line and mounts are the host's) is not in the app's /proc.
+found=$(grep -E -e '^D/Leaks: raw 1/[a-z]+ .' -e '^D/Leaks: raw pids (.* )?1( |$)' "$t/run-leaks.log" | head -3)
+[ -z "$found" ] || { echo "FAIL: the app's /proc shows PID 1:" >&2; echo "$found" >&2; fail=1; }
+grep -q '^D/Leaks: raw self/cmdline tr ' "$t/run-leaks.log" ||
+    { echo "FAIL: the raw /proc probe did not run" >&2; fail=1; }
 emptypath='emptypath exists=false walked=0 delete=false os=E2'
 for want in 'cwd /' "$emptypath" 'prop user.home=' 'prop user.dir=/' 'prop java.home=/apex/com.android.art' \
     'prop java.class.path=/system/framework/framework.jar' \
@@ -357,7 +368,7 @@ D/Sandbox: net /proc/sys/net/ipv4/conf=all,default,$l
 D/Sandbox: net java /sys/class/net=$l
 D/Sandbox: net /proc/net/dev=$l
 D/Sandbox: net /proc/self/net/dev=$l
-D/Sandbox: net /proc/1/net/dev=$l
+D/Sandbox: net /proc/1/net/dev=FileNotFoundException
 D/Sandbox: net /proc/thread-self/net/dev=$l
 D/Sandbox: net /proc/net/route=$route
 D/Sandbox: net /proc/net/if_inet6=$l

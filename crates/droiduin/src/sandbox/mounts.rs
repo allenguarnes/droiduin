@@ -8,7 +8,8 @@
 //!   [`View::hide`] (the home, `/mnt`, `/media`, the runtime dir, the prefix, ...), `/etc`,
 //!   `/var`, `/opt` and `/sys` reduced to what apps use (`super::exposed`), a private
 //!   `/tmp`, a `/dev` with only the basic and GPU nodes, a fresh `/proc` (mounted from
-//!   inside the app's PID namespace, what names the machine covered: `super::exposed`),
+//!   inside the app's PID namespace, without the processes the reader could not trace
+//!   ([`proc`]: the supervisor), what names the machine covered: `super::exposed`),
 //!   and [`View::ro`]/[`View::rw`] bound back at their own paths; the prefix's `data/app`
 //!   is a shared tmpfs holding the
 //!   app's own app dir and, read-only, those of the packages it sees ([`View::packages`],
@@ -849,13 +850,19 @@ pub(super) fn isolate(root: &Path, view: &IsolatedView) -> io::Result<()> {
 }
 
 /// Mounts a fresh `/proc` in the view; the caller must be in the app's PID namespace.
+///
+/// It shows a process only the processes it could trace (`hidepid=ptraceable`, Linux 5.8):
+/// itself and the children it starts, not the supervisor (PID 1, not dumpable), whose command
+/// line names the host's paths and whose mounts are the host's, nor the app's other processes
+/// (each in a user namespace of its own, [`lock`]). An Android app finds no `/proc/1` either:
+/// its `/proc` hides the processes of other uids.
 pub(super) fn proc(root: &Path) -> io::Result<()> {
     mount(
         Some(Path::new("proc")),
         &root.join("proc"),
         Some(c"proc"),
         libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
-        None,
+        Some(c"hidepid=ptraceable"),
     )
 }
 
