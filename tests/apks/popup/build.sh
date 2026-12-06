@@ -5,7 +5,7 @@
 # framework action bar, (with
 # -Dpopup.prefs) a PreferenceActivity, (with -Dpopup.fixed) a FixedSize-themed dialog and (with
 # -Dpopup.dialogactivity) a dialog-themed Activity and (with -Dpopup.translucent) a translucent
-# Activity showing a dialog.
+# Activity showing a dialog, and (with -Dpopup.cover) a dialog with an Activity started over it.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh

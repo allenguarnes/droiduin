@@ -49,6 +49,8 @@
 #    to be mapped (else the compositor sees no parent and maximizes it), then OK closes it.
 #    Again while a pre-draw listener holds the Activity's draws for 1.5 s (a splash screen's
 #    keep-on-screen condition): the hold ends, and the dialog shows over the Activity.
+#    Again with an opaque Activity started over it in the same message: after Back the
+#    dialog shows again and takes input, then the Activity does.
 # 4. The framework action bar (-Dpopup.actionbar=1, Theme.Material.Light): headless, the
 #    snapshot shows the bar (colorPrimary) with the up arrow, label title, subtitle, the "Add"
 #    action item and the overflow button; live, the up button reports android.R.id.home, the
@@ -600,6 +602,38 @@ target/debug/wl-inject --size 420x900 --log "$held" --script "$root/steps-held" 
     fail "dialog over held draws" "$held"
 cat "$held" >> "$log"
 
+# 3c. The dialog from onCreate with an opaque Activity started over this one in the same
+# message (-Dpopup.cover=create): Back finishes it, and the dialog, hidden while its Activity
+# was stopped, shows again over it (dimmed) and takes input; once dismissed, the Activity
+# takes input again (its Dialog button opens the dialog).
+covered=$root/covered.log
+cat > "$root/steps-covered" <<STEPS
+wait-log "^D/Popup: cover resumed" 30000
+wait 1000
+key Escape
+wait 1500
+screenshot $root/covered.png
+expect-pixel 60 380 #ffffff 4
+expect-pixel 60 300 #565656 6
+click 347 500
+wait-log "^D/Popup: dialog OK"
+wait-log "^D/Popup: dialog dismissed 1"
+wait 300
+click 124 52
+wait-log "^D/Popup: dialog shown"
+wait 500
+key Escape
+wait-log "^D/Popup: dialog dismissed 2"
+wait 300
+key Escape
+wait-exit 30000
+STEPS
+target/debug/wl-inject --size 420x900 --log "$covered" --script "$root/steps-covered" -- \
+    env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.density=1 -J-Dpopup.cover=create "$apk" ||
+    fail "dialog after a covering Activity" "$covered"
+cat "$covered" >> "$log"
+
 # ---- 4. the framework action bar ----
 DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.actionbar=1 \
@@ -1060,7 +1094,7 @@ fi
 shown=$(sed -n 's/^D\/Popup: toast hidden after \([0-9]*\) ms$/\1/p' "$log")
 [ "$shown" -ge 2500 ] && [ "$shown" -le 3200 ] || fail "toast shown for $shown ms" "$log"
 echo "ok: popup (headless dialog snapshot; dialog centered/dim/OK/Escape/outside click, dialog typing and Spinner popup, menu item/Escape, popup outside" \
-    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; $gpu_late; media controller headless/live; popup screen locations headless/live; FixedSize dialog size, dialog-themed activity window headless/live, title bar Back; dialog from onCreate; action bar; window decor layouts" \
+    "click, context menu item/Escape, right-click context menu, toast ${shown} ms; $gpu_late; media controller headless/live; popup screen locations headless/live; FixedSize dialog size, dialog-themed activity window headless/live, title bar Back; dialog from onCreate, again after a covering Activity; action bar; window decor layouts" \
     "snapshot, up/action/overflow item; date picker day/month/year, time picker clock and text input; wrapped dialog 320 dp;" \
     "preferences: defaults, inflation, listeners, dependency, headers, list dialog, nested screen, ringtone, Back, two panes;" \
     "permission dialog answers)"
