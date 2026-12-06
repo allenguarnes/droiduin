@@ -116,6 +116,7 @@ const TYPES: &[&str] = &[
     "cef_string_list_t",
     "cef_string_utf16_t",
     "cef_task_t",
+    "cef_touch_event_t",
     "cef_v8_context_t",
     "cef_v8_handler_t",
     "cef_v8_value_t",

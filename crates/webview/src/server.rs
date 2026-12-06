@@ -307,6 +307,7 @@ fn on_ui(request: Request) {
                 | Request::Evaluate { view, .. }
                 | Request::Configure { view, .. }
                 | Request::Mouse { view, .. }
+                | Request::Touch { view, .. }
                 | Request::Key { view, .. }
                 | Request::Focus { view, .. }
                 | Request::ClearCache { view }

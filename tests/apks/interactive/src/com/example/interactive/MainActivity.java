@@ -87,9 +87,17 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         // The system Resources follow the display's density, as the app's do: apps size
-        // bitmaps with one and draw them with the other (Instagram's icons).
-        Log.d("Density", "app=" + getResources().getDisplayMetrics().density + " system="
-                + android.content.res.Resources.getSystem().getDisplayMetrics().density);
+        // bitmaps with one and draw them with the other (Instagram's icons). A context for
+        // another locale (as apps with an in-app language make) has the display's metrics
+        // too: Lazada keeps its width for good to size its product gallery.
+        android.content.res.Configuration french = new android.content.res.Configuration();
+        french.setLocale(java.util.Locale.FRANCE);
+        android.util.DisplayMetrics app = getResources().getDisplayMetrics();
+        android.util.DisplayMetrics locale =
+                createConfigurationContext(french).getResources().getDisplayMetrics();
+        Log.d("Density", "app=" + app.density + "/" + app.widthPixels + " system="
+                + android.content.res.Resources.getSystem().getDisplayMetrics().density
+                + " locale=" + locale.density + "/" + locale.widthPixels);
         setContentView(R.layout.activity_main);
         status = (TextView) findViewById(R.id.status);
         findViewById(R.id.button).setOnClickListener(new View.OnClickListener() {

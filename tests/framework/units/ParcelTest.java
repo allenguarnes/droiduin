@@ -8,7 +8,10 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 
-/** Parcel wire layout, typed values, Parcelables through CREATOR, and Bundle round trips. */
+/**
+ * Parcel wire layout, typed values, Parcelables through CREATOR, and Bundle round trips (Icons
+ * among them).
+ */
 public class ParcelTest {
     static final class Point implements Parcelable {
         final int x;
@@ -189,6 +192,33 @@ public class ParcelTest {
         check(g.match(null, hit, false, "t") >= 0
                 && g.match(null, hit.setAction("a.b.NONE"), false, "t") < 0,
                 "filter parcel matching");
+        // Icons in a Bundle (Lazada's login page puts one in its saved state): resource with a
+        // tint and mode, bytes from an offset, and a URI, each read back whole.
+        android.graphics.drawable.Icon res = android.graphics.drawable.Icon
+                .createWithResource("com.example", 0x7f080001).setTint(0xff336699)
+                .setTintBlendMode(android.graphics.BlendMode.MULTIPLY);
+        android.graphics.drawable.Icon data = android.graphics.drawable.Icon
+                .createWithData(new byte[] {9, 1, 2, 3, 9}, 1, 3);
+        android.graphics.drawable.Icon uri = android.graphics.drawable.Icon
+                .createWithContentUri("content://example/icon");
+        Bundle icons = new Bundle();
+        icons.putParcelable("res", res);
+        icons.putParcelable("data", data);
+        icons.putParcelable("uri", uri);
+        Parcel ip = Parcel.obtain();
+        ip.writeBundle(icons);
+        ip.setDataPosition(0);
+        Bundle iconsBack = ip.readBundle(ParcelTest.class.getClassLoader());
+        check(ip.dataAvail() == 0, "icon parcel read whole");
+        ip.recycle();
+        android.graphics.drawable.Icon res2 = iconsBack.getParcelable("res");
+        android.graphics.drawable.Icon data2 = iconsBack.getParcelable("data");
+        android.graphics.drawable.Icon uri2 = iconsBack.getParcelable("uri");
+        check(res2.toString().equals(res.toString()) && res2.getResId() == 0x7f080001
+                && res2.getResPackage().equals("com.example"), "resource icon: " + res2);
+        check(data2.getType() == android.graphics.drawable.Icon.TYPE_DATA
+                && data2.toString().equals("Icon(typ=DATA len=3)"), "data icon: " + data2);
+        check(uri2.getUri().toString().equals("content://example/icon"), "uri icon: " + uri2);
         System.out.println("ok: ParcelTest");
     }
 }

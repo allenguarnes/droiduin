@@ -71,14 +71,37 @@ public final class ContextImpl extends Context {
     static final class SharedResources {
         private final String mApkPath;
         private final String mFrameworkResPath;
+        /** The launch default, until the window reports its own (the app's only). */
         private final android.util.DisplayMetrics mMetrics;
+        /** The app's own, whose display these share (another APK's); null for the app's. */
+        private final SharedResources mApp;
         private android.content.res.Resources mResources;
 
         SharedResources(String apkPath, String frameworkResPath,
                 android.util.DisplayMetrics metrics) {
+            this(apkPath, frameworkResPath, metrics, null);
+        }
+
+        private SharedResources(String apkPath, String frameworkResPath,
+                android.util.DisplayMetrics metrics, SharedResources app) {
             mApkPath = apkPath;
             mFrameworkResPath = frameworkResPath;
             mMetrics = metrics;
+            mApp = app;
+        }
+
+        /**
+         * The display's metrics now: the app's Resources' (the window's size and density, as
+         * the window configures them), or the launch default before those are loaded. As on
+         * Android, where every Resources of the process gets the display's.
+         */
+        private android.util.DisplayMetrics metrics() {
+            if (mApp != null) {
+                return mApp.metrics();
+            }
+            synchronized (this) {
+                return mResources != null ? mResources.getDisplayMetrics() : mMetrics;
+            }
         }
 
         synchronized android.content.res.Resources get() {
@@ -89,7 +112,7 @@ public final class ContextImpl extends Context {
                 }
                 try {
                     mResources = droiduin.res.AppResources.load(mApkPath, mFrameworkResPath,
-                            mMetrics);
+                            metrics());
                     android.app.ResourcesManager.getInstance().addResources(mResources);
                 } catch (java.io.IOException e) {
                     throw new IllegalStateException("loading resources of " + mApkPath, e);
@@ -100,7 +123,8 @@ public final class ContextImpl extends Context {
 
         /** Resources of another APK ({@code apkPath}) with the same framework and display. */
         SharedResources forApk(String apkPath) {
-            return new SharedResources(apkPath, mFrameworkResPath, mMetrics);
+            return new SharedResources(apkPath, mFrameworkResPath, mMetrics,
+                    mApp != null ? mApp : this);
         }
 
         /** The APK these resources are read from. */
@@ -141,7 +165,7 @@ public final class ContextImpl extends Context {
             android.content.res.Resources r = mVariants.get(config);
             if (r == null) {
                 try {
-                    r = droiduin.res.AppResources.load(mApkPath, mFrameworkResPath, mMetrics,
+                    r = droiduin.res.AppResources.load(mApkPath, mFrameworkResPath, metrics(),
                             config);
                 } catch (java.io.IOException e) {
                     throw new IllegalStateException("loading resources of " + mApkPath, e);
