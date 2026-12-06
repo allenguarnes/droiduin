@@ -417,7 +417,7 @@ extern "system" fn copy_frame(
 /// draws ([`NativeBitmap::show`]); its own pixels are left as they were. Returns the frame's
 /// number, or -1 if there is none or the size differs.
 extern "system" fn show_frame(
-    _: JNIEnv,
+    env: JNIEnv,
     _: JClass,
     handle: jlong,
     bitmap: jlong,
@@ -428,19 +428,33 @@ extern "system" fn show_frame(
     }
     // SAFETY: the Java Bitmap holds its handle across this call.
     let target = unsafe { from_handle(bitmap) };
-    show_pooled(borrow(handle), &FramePool::of(handle), target, opaque != 0)
+    let Some(sub) = subsurface(handle) else {
+        return -1;
+    };
+    if sub.gpu_frame().is_some() {
+        // Should the renderer lose its GPU, the view takes the picture again, converted.
+        frames::on_lost(|| {
+            let vm = env.get_java_vm().ok()?;
+            Some(Box::new(move |sub| {
+                if let Ok(mut env) = vm.attach_current_thread_as_daemon() {
+                    super::egl::notify_frame(&mut env, &sub);
+                }
+            }))
+        });
+    }
+    show_pooled(&sub, &FramePool::of(handle), target, opaque != 0)
 }
 
 /// [`show_frame`] of `sub`'s last frame through `target`, with buffers from `pool`.
 fn show_pooled(
-    sub: &Subsurface,
+    sub: &Arc<Subsurface>,
     pool: &Arc<FramePool>,
     target: &NativeBitmap,
     opaque: bool,
 ) -> jlong {
     // A decoder's picture the renderer has imported is drawn as it is.
     if let Some((frame, n)) = sub.gpu_frame()
-        && let Some(image) = frames::image(&frame)
+        && let Some(image) = frames::image(&frame, sub)
     {
         return if target.show_texture(image) {
             n as jlong
