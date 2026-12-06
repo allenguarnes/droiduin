@@ -21,7 +21,7 @@ pub(super) fn run_init(
     package: &str,
     setup: &Setup,
     internet: bool,
-    net: Option<OwnedFd>,
+    net: OwnedFd,
     isolated: &mounts::IsolatedView,
     sealed: &[PathBuf],
 ) -> Role {
@@ -32,10 +32,7 @@ pub(super) fn run_init(
     }
     // One for all the app's processes, its isolated ones too.
     let boot_id = exposed::boot_id().unwrap_or_default();
-    let entered = proc(root, &boot_id).and_then(|()| match net {
-        Some(channel) => net::init(root, channel),
-        None => Ok(()),
-    });
+    let entered = proc(root, &boot_id).and_then(|()| net::init(root, net));
     if let Err(e) = entered {
         eprintln!("E/droiduin: entering the sandbox failed: {e}");
         std::process::exit(1);

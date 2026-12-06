@@ -868,7 +868,7 @@ impl Sandbox {
                 &self.package,
                 setup,
                 internet,
-                Some(app),
+                app,
                 &isolated,
                 &sealed,
             ));
