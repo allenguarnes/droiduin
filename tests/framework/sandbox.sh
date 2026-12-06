@@ -54,8 +54,10 @@
 #   environment, cgroup and status of its processes as the kernel gives them to a child
 #   program, its /proc has no PID 1 (the supervisor, whose command line and mounts are
 #   the host's), as an Android app's has none, and the kernel lists its processes no mounts
-#   (their /proc files and listmount(2); Java and native code still read Android's list);
-#   unsandboxed, its
+#   (their /proc files and listmount(2); Java and native code still read Android's list,
+#   and the JDK's file stores are its mounts: the app's dirs, shared storage and / each have
+#   one, with StatFs's sizes, and the list has no host mount; unsandboxed, the prefix's paths
+#   have one too); unsandboxed, its
 #   environment (but DROIDUIN_ROOT, TMPDIR and the XDG dirs), working directory, user
 #   properties, mounts and map don't;
 # - the empty path is no file (its Leaks probe, sandboxed and unsandboxed): new File("") does
@@ -341,6 +343,21 @@ done
 found=$(grep -E '^D/Leaks: (java|native) /proc/self/mount(s|info) .* (/data/app|/data/media|/sdcard|/storage/self|/storage/emulated/0/)[^ ]* ' \
     "$t/run-leaks.log" | head -3)
 [ -z "$found" ] || { echo "FAIL: the app's mounts list non-Android mounts:" >&2; echo "$found" >&2; fail=1; }
+# The JDK's file stores (glibc's setmntent reads the mounts past the VM's file natives): of
+# the app's dirs, shared storage and /, with StatFs's sizes, and the list of them all, of
+# Android's mounts only (what names the user fails the leak check above).
+stores() { # stores <log> <what> <paths>: each path has a store, and the list is not empty
+    for dir in $3; do
+        grep -qE "^D/Leaks: store $dir name=[^ ]+ type=[^ ]+ total=[1-9][0-9]* statfs=true " "$1" ||
+            { echo "FAIL: $2 file store of $dir: $(grep "^D/Leaks: store $dir " "$1")" >&2; fail=1; }
+    done
+    grep -qE '^D/Leaks: stores count [1-9]' "$1" ||
+        { echo "FAIL: $2 file stores: $(grep '^D/Leaks: stores [^/]' "$1")" >&2; fail=1; }
+}
+stores "$t/run-leaks.log" sandboxed "/data/user/0/$pkg/files /data/user/0/$pkg/cache
+    /storage/emulated/0/Android/data/$pkg/files /storage/emulated/0 /"
+found=$(grep -E '^D/Leaks: stores /(home|run|tmp|mnt|usr|var|root|srv|boot)(/| )' "$t/run-leaks.log" | head -3)
+[ -z "$found" ] || { echo "FAIL: the app's file stores list host mounts:" >&2; echo "$found" >&2; fail=1; }
 grep -q '^D/Leaks: java /proc/self/environ .*[^ ]' "$t/run-leaks.log" &&
     { echo "FAIL: /proc/self/environ still holds the launcher's environment" >&2; fail=1; }
 
@@ -635,6 +652,7 @@ leaks unsandboxed "$(grep -e '^D/Leaks: env ' -e '^D/Leaks: cwd ' -e '^D/Leaks: 
 # here the test's own under target/.)
 grep -qx 'D/Leaks: java /proc/self/cmdline com\.example\.sandbox *' "$t/run-leaks-host.log" ||
     { echo "FAIL: unsandboxed leak probe: the command line is not the process name" >&2; fail=1; }
+stores "$t/run-leaks-host.log" unsandboxed "$root/data/data/$pkg/files /"
 grep -qx 'D/Leaks: cwd /' "$t/run-leaks-host.log" ||
     { echo "FAIL: unsandboxed leak probe: the working dir is not /" >&2; fail=1; }
 grep -qxF "D/Leaks: $emptypath" "$t/run-leaks-host.log" ||

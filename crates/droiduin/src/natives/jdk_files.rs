@@ -6,7 +6,10 @@
 //! that, for a file the view covers opened for reading, has the JDK's open the view instead
 //! (its copy, through `/proc/self/fd/<n>`) and otherwise calls the JDK's function as it is:
 //! `java.io.FileInputStream.open0` and `RandomAccessFile.open0` (`java.io`, `FileReader`,
-//! Kotlin's `readText`), and `sun.nio.fs.UnixNativeDispatcher.open0` (`java.nio.file.Files`).
+//! Kotlin's `readText`), `sun.nio.fs.UnixNativeDispatcher.open0` (`java.nio.file.Files`), and
+//! `sun.nio.fs.LinuxNativeDispatcher.setmntent0`, glibc's `setmntent` through which the
+//! JDK's `FileStore`s read the mounts (`/proc/mounts` to find a path's store, `/etc/mtab`,
+//! a link to `/proc/self/mounts`, to list them all).
 //! Where the JDK's functions can't be found (another JDK's library names), nothing is bound
 //! and Java code reads the kernel's files.
 
@@ -25,12 +28,14 @@ use jni::{
 type StreamOpen = unsafe extern "system" fn(*mut sys::JNIEnv, jobject, jstring);
 type RandomOpen = unsafe extern "system" fn(*mut sys::JNIEnv, jobject, jstring, jint);
 type NioOpen = unsafe extern "system" fn(*mut sys::JNIEnv, jobject, jlong, jint, jint) -> jint;
+type SetMntEnt = unsafe extern "system" fn(*mut sys::JNIEnv, jobject, jlong, jlong) -> jlong;
 
 /// The JDK's functions, found at registration.
 struct Jdk {
     stream: StreamOpen,
     random: RandomOpen,
     nio: NioOpen,
+    setmntent: SetMntEnt,
 }
 
 static JDK: OnceLock<Jdk> = OnceLock::new();
@@ -56,12 +61,17 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         let stream = jdk_symbol(java, c"Java_java_io_FileInputStream_open0")?;
         let random = jdk_symbol(java, c"Java_java_io_RandomAccessFile_open0")?;
         let nio = jdk_symbol(c"libnio.so", c"Java_sun_nio_fs_UnixNativeDispatcher_open0")?;
+        let setmntent = jdk_symbol(
+            c"libnio.so",
+            c"Java_sun_nio_fs_LinuxNativeDispatcher_setmntent0",
+        )?;
         // SAFETY: the JDK's JNI functions of these methods, whose signatures they have.
         unsafe {
             Some(Jdk {
                 stream: std::mem::transmute::<*mut c_void, StreamOpen>(stream),
                 random: std::mem::transmute::<*mut c_void, RandomOpen>(random),
                 nio: std::mem::transmute::<*mut c_void, NioOpen>(nio),
+                setmntent: std::mem::transmute::<*mut c_void, SetMntEnt>(setmntent),
             })
         }
     };
@@ -94,6 +104,10 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     env.register_native_methods(
         "sun/nio/fs/UnixNativeDispatcher",
         &[bind("open0", "(JII)I", nio_open as *mut c_void)],
+    )?;
+    env.register_native_methods(
+        "sun/nio/fs/LinuxNativeDispatcher",
+        &[bind("setmntent0", "(JJ)J", setmntent_open as *mut c_void)],
     )
 }
 
@@ -219,6 +233,42 @@ extern "system" fn nio_open(
                 r
             }
             None => (jdk.nio)(env, class, address, flags, mode),
+        }
+    }
+}
+
+/// `setmntent(path, type)`: of the view, when this process is sandboxed (its mounts were
+/// kept: unsandboxed, its paths are the host's, whose mounts the view leaves out) and `path`
+/// (or, like `/etc/mtab`, the file it links to) is a file the view covers. glibc opens the view's path itself (a descriptor of
+/// its own, which `endmntent` closes), so the view's descriptor is closed once it has.
+extern "system" fn setmntent_open(
+    env: *mut sys::JNIEnv,
+    class: jobject,
+    path: jlong,
+    kind: jlong,
+) -> jlong {
+    let Some(jdk) = JDK.get() else { return 0 };
+    // SAFETY: the dispatcher passes a NUL-terminated path at `path`.
+    let given = (path != 0 && crate::proc_view::mounts_kept())
+        .then(|| unsafe { CStr::from_ptr(path as *const c_char) });
+    let view = given
+        .and_then(|p| {
+            let p = p.to_bytes();
+            view_of(p).or_else(|| {
+                let real = std::fs::canonicalize(OsStr::from_bytes(p)).ok()?;
+                view_of(real.as_os_str().as_bytes())
+            })
+        })
+        .and_then(|(fd, v)| Some((fd, CString::new(v).ok()?)));
+    // SAFETY: as in `stream_open`, with the view's path in a C string that outlives the call.
+    unsafe {
+        match view {
+            Some((fd, view)) => {
+                let r = (jdk.setmntent)(env, class, view.as_ptr() as jlong, kind);
+                libc::close(fd);
+                r
+            }
+            None => (jdk.setmntent)(env, class, path, kind),
         }
     }
 }
