@@ -120,19 +120,40 @@ public final class Font {
     public java.io.File getFile() {
         return mFile;
     }
-    public float getGlyphBounds(int p0, android.graphics.Paint p1, android.graphics.RectF p2) {
-        throw new droiduin.NotImplemented("android.graphics.fonts.Font#getGlyphBounds(int,android.graphics.Paint,android.graphics.RectF)");
+    /**
+     * The advance of glyph {@code glyphId} at the paint's text size, scale X, skew, fake bold,
+     * hinting and other font flags (the paint's typeface and variation settings ignored), and
+     * its ink bounds into {@code outBoundingBox} when not null.
+     */
+    public float getGlyphBounds(int glyphId, android.graphics.Paint paint,
+            android.graphics.RectF outBoundingBox) {
+        return nGlyphBounds(mTypeface.nativeId(), glyphId, paint.getTextSize(),
+                paint.getTextScaleX(), paint.getTextSkewX(), fontFlags(paint), outBoundingBox);
     }
     public android.os.LocaleList getLocaleList() {
         return android.os.LocaleList.forLanguageTags(mLocales);
     }
-    /** The metrics of this font at the paint's size, scale and skew. */
-    public void getMetrics(android.graphics.Paint paint, android.graphics.Paint.FontMetrics out) {
-        android.graphics.Paint p = new android.graphics.Paint(paint);
-        p.setFontVariationSettings(null);
-        p.setTypeface(mTypeface);
-        p.getFontMetrics(out);
+    /**
+     * The metrics of this font at the paint's font settings (its typeface ignored) into
+     * {@code outMetrics} when not null.
+     */
+    public void getMetrics(android.graphics.Paint paint,
+            android.graphics.Paint.FontMetrics outMetrics) {
+        nMetrics(mTypeface.nativeId(), paint.getTextSize(), paint.getTextScaleX(),
+                paint.getTextSkewX(), fontFlags(paint), outMetrics);
     }
+
+    /** The paint's flags as its font sees them: hinting off measures as linear text. */
+    private static int fontFlags(android.graphics.Paint paint) {
+        int flags = paint.getFlags();
+        return paint.getHinting() == android.graphics.Paint.HINTING_OFF
+                ? flags | android.graphics.Paint.LINEAR_TEXT_FLAG : flags;
+    }
+
+    private static native float nGlyphBounds(int face, int glyph, float size, float scaleX,
+            float skewX, int flags, android.graphics.RectF out);
+    private static native void nMetrics(int face, float size, float scaleX, float skewX,
+            int flags, android.graphics.Paint.FontMetrics out);
     /** Equal for fonts of the same file; else the native face's id. */
     public int getSourceIdentifier() {
         return mFile != null ? mFile.getPath().hashCode() : mTypeface.nativeId();

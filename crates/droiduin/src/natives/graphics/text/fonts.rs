@@ -899,6 +899,82 @@ pub(crate) fn hinted_advance(width: f32) -> f32 {
     ((width * 64.0).round() + 32.0).div_euclid(64.0).max(0.0)
 }
 
+/// Text this many pixels or larger along a text-matrix axis Skia measures as paths
+/// (`SkStrikeSpec::ShouldDrawAsPath`, its memory limit).
+const PATH_LIMIT: f32 = 256.0;
+/// The size Skia measures text it handles as paths at (`kCanonicalTextSizeForPaths`).
+const PATH_SIZE: f32 = 64.0;
+
+/// Advances (into `widths`, when given) and ink bounds of `glyphs` in `font`, as Android's Skia
+/// gives them (`SkFont::getWidthsBounds`, AOSP external/skia @ android-15.0.0_r36): bounds are
+/// the glyph images' whole-pixel boxes; advances are hinted ([`hinted_advance`]) unless the
+/// font has linear metrics. Text too large for a glyph cache is measured as Skia does it, at
+/// 64 px unhinted and scaled. Fake bold grows the outline as Android's FreeType emboldening
+/// does ([`embolden_strength`]): rightwards and upwards, the advance unchanged.
+pub(crate) fn widths_bounds(
+    font: &Font,
+    glyphs: &[skia_safe::GlyphId],
+    mut widths: Option<&mut [f32]>,
+    bounds: &mut [skia_safe::Rect],
+) {
+    let size = font.size();
+    let (scale_x, skew_x) = (size * font.scale_x(), size * font.skew_x());
+    let limit = PATH_LIMIT * PATH_LIMIT;
+    let as_path = scale_x * scale_x > limit || skew_x * skew_x + size * size > limit;
+    // A changed copy only when needed: this runs per glyph per frame for some apps.
+    let mut changed;
+    let f = if as_path || font.is_embolden() {
+        changed = font.clone();
+        if as_path {
+            // `SkFont::setupForAsPaths`.
+            changed
+                .set_size(PATH_SIZE)
+                .set_hinting(FontHinting::None)
+                .set_subpixel(true)
+                .set_embedded_bitmaps(false);
+        }
+        // The host's Skia emboldens otherwise (by stroking): measured unemboldened, grown below.
+        changed.set_embolden(false);
+        &changed
+    } else {
+        font
+    };
+    let bold = font.is_embolden().then(|| embolden_strength(f.size()));
+    f.get_widths_bounds(glyphs, widths.as_deref_mut(), Some(bounds), None);
+    if let Some(s) = bold {
+        // Skia's glyph bounds are the emboldened outline's, rounded out.
+        for (b, &g) in bounds.iter_mut().zip(glyphs) {
+            if let Some(path) = f.get_path(g) {
+                let o = path.bounds();
+                *b = skia_safe::Rect::new(
+                    o.left.floor(),
+                    (o.top - s).floor(),
+                    (o.right + s).ceil(),
+                    o.bottom.ceil(),
+                );
+            }
+        }
+    }
+    if as_path {
+        let scale = size / PATH_SIZE;
+        for b in bounds.iter_mut() {
+            *b = skia_safe::Rect::new(
+                b.left * scale,
+                b.top * scale,
+                b.right * scale,
+                b.bottom * scale,
+            );
+        }
+        for w in widths.into_iter().flatten() {
+            *w *= scale;
+        }
+    } else if hints(f) {
+        for w in widths.into_iter().flatten() {
+            *w = hinted_advance(*w);
+        }
+    }
+}
+
 /// Whether `typeface` has color bitmap glyphs (a `CBDT` table, as minikin checks), remembered
 /// per thread: shaping asks for every run, and a table lookup goes through FreeType.
 fn is_color_bitmap(typeface: &Typeface) -> bool {
@@ -1006,6 +1082,46 @@ pub(super) mod tests {
         // Mono has no bold face: synthesized.
         let mono_bold = typeface_id("monospace", 700, false).unwrap();
         assert!(table().faces[mono_bold as usize].fake_bold);
+    }
+
+    #[test]
+    fn widths_bounds_past_the_glyph_cache() {
+        if !bundled() {
+            eprintln!("skipped: run framework/fonts/build.sh");
+            return;
+        }
+        let at = |size: f32, flags: i32| {
+            let f = font(FontKey {
+                typeface: 0,
+                size,
+                scale_x: 1.0,
+                skew_x: 0.0,
+                flags,
+            })
+            .unwrap();
+            let g = f.unichar_to_glyph('n' as i32);
+            let (mut w, mut b) = ([0.0], [skia_safe::Rect::default()]);
+            widths_bounds(&f, &[g], Some(&mut w), &mut b);
+            (w[0], b[0])
+        };
+        // Up to 256 px: hinted advance, whole-pixel bounds.
+        let (w, b) = at(256.0, ANTI_ALIAS);
+        assert_eq!((w.fract(), b.left.fract(), b.top.fract()), (0.0, 0.0, 0.0));
+        // Past it: Skia's 64 px unhinted measurement, scaled (fake bold too).
+        for flags in [ANTI_ALIAS, ANTI_ALIAS | FAKE_BOLD] {
+            let (w64, b64) = at(64.0, flags | LINEAR_TEXT);
+            let (w, b) = at(640.0, flags);
+            assert_eq!(w, w64 * 10.0);
+            assert_eq!(
+                b,
+                skia_safe::Rect::new(
+                    b64.left * 10.0,
+                    b64.top * 10.0,
+                    b64.right * 10.0,
+                    b64.bottom * 10.0
+                )
+            );
+        }
     }
 
     #[test]

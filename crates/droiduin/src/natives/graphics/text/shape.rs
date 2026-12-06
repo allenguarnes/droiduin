@@ -166,27 +166,7 @@ impl Shaped {
             let glyphs = &self.glyphs[r.start..r.end];
             bounds.clear();
             bounds.resize(glyphs.len(), Rect::default());
-            let mut f = self.layout_font(r);
-            // Android's Skia emboldens with FreeType ([`fonts::embolden_strength`]): the outline
-            // grows by the strength rightwards and upwards. The host's Skia emboldens otherwise,
-            // so bounds are taken unemboldened and grown here.
-            let bold = f.is_embolden().then(|| fonts::embolden_strength(f.size()));
-            f.set_embolden(false);
-            f.get_bounds(glyphs, bounds, None);
-            if let Some(s) = bold {
-                // Skia's glyph bounds are the emboldened outline's, rounded out.
-                for (b, &g) in bounds.iter_mut().zip(glyphs) {
-                    if let Some(path) = f.get_path(g) {
-                        let o = path.bounds();
-                        *b = Rect::new(
-                            o.left.floor(),
-                            (o.top - s).floor(),
-                            (o.right + s).ceil(),
-                            o.bottom.ceil(),
-                        );
-                    }
-                }
-            }
+            fonts::widths_bounds(&self.layout_font(r), glyphs, None, bounds);
             for (b, p) in bounds.iter().zip(&self.pos[r.start..r.end]) {
                 if !b.is_empty() {
                     out.join(b.with_offset(*p));

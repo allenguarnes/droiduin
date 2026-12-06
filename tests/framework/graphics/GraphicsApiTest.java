@@ -23,6 +23,7 @@ import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.Region;
 import android.graphics.RegionIterator;
 import android.graphics.Shader;
@@ -82,6 +83,7 @@ public class GraphicsApiTest {
         camera();
         movie();
         glyphs();
+        glyphBounds();
         animatedImage();
         exifOrientation();
         decodedColorSpaces();
@@ -454,9 +456,99 @@ public class GraphicsApiTest {
     }
 
     /**
+     * Font.getGlyphBounds and getMetrics of a shaped font: per glyph id, the advance and ink
+     * bounds Paint gives for the character (getRunAdvance, getTextBounds) at two sizes, with
+     * scale X, skew and fake bold; the paint's typeface ignored; AOSP's argument handling; the
+     * cost of a call.
+     */
+    static void glyphBounds() {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        String text = "Hg/";
+        PositionedGlyphs g = TextRunShaper.shapeTextRun(text, 0, 3, 0, 3, 0, 0, false, p);
+        Font f = g.getFont(0);
+        RectF b = new RectF();
+        Rect want = new Rect();
+        for (float size : new float[] {20, 37}) {
+            p.setTextSize(size);
+            for (float[] style : new float[][] {{1, 0, 0}, {2, 0, 0}, {1, -0.25f, 0}, {1, 0, 1}}) {
+                p.setTextScaleX(style[0]);
+                p.setTextSkewX(style[1]);
+                p.setFakeBoldText(style[2] != 0);
+                for (int i = 0; i < 3; i++) {
+                    float adv = f.getGlyphBounds(g.getGlyphId(i), p, b);
+                    // FreeType's hinted advance: the unhinted one (linear text's) rounded in
+                    // 26.6 at the scaled size, whatever the skew.
+                    p.setLinearText(true);
+                    float linear = p.getRunAdvance(text, i, i + 1, i, i + 1, false, i + 1);
+                    float linearAdv = f.getGlyphBounds(g.getGlyphId(i), p, null);
+                    p.setLinearText(false);
+                    float hinted = Math.floorDiv(Math.round(linear * 64) + 32, 64);
+                    p.getTextBounds(text, i, i + 1, want);
+                    check("glyph bounds " + size + Arrays.toString(style) + " " + text.charAt(i)
+                            + " " + adv + " " + linearAdv + " " + b + " / " + linear + " "
+                            + want, adv == hinted && Math.abs(linearAdv - linear) < 1e-3f
+                            && b.left == want.left && b.top == want.top
+                            && b.right == want.right && b.bottom == want.bottom);
+                }
+            }
+        }
+        p.setTextScaleX(1);
+        p.setTextSkewX(0);
+        p.setFakeBoldText(false);
+        int h = g.getGlyphId(0);
+        float plain = f.getGlyphBounds(h, p, b);
+        RectF upright = new RectF(b);
+        p.setTextScaleX(2);
+        float wide = f.getGlyphBounds(h, p, b);
+        check("glyph scaleX " + plain + " " + upright + " / " + wide + " " + b,
+                Math.abs(wide - 2 * plain) <= 1 && b.width() > 1.8f * upright.width());
+        p.setTextScaleX(1);
+        p.setTextSkewX(-0.5f);
+        float skewed = f.getGlyphBounds(h, p, b);
+        check("glyph skew " + skewed + " " + b + " / " + upright, skewed == plain && b.left == upright.left
+                && b.right > upright.right + 5 && Math.abs(b.top - upright.top) <= 1);
+        p.setTextSkewX(0);
+        p.setTypeface(Typeface.MONOSPACE);
+        p.setFontVariationSettings("'wght' 900");
+        check("glyph paint typeface ignored", f.getGlyphBounds(h, p, b) == plain
+                && b.equals(upright));
+        Paint.FontMetrics fm = new Paint.FontMetrics();
+        f.getMetrics(p, fm);
+        f.getMetrics(p, null);
+        p.setTypeface(null);
+        p.setFontVariationSettings(null);
+        Paint.FontMetrics pm = p.getFontMetrics();
+        check("font metrics " + fm.ascent + " " + fm.descent + " / " + pm.ascent + " "
+                + pm.descent, fm.top == pm.top && fm.ascent == pm.ascent
+                && fm.descent == pm.descent && fm.bottom == pm.bottom && fm.leading == pm.leading);
+        check("glyph without box", f.getGlyphBounds(h, p, null) == plain);
+        b.set(1, 2, 3, 4);
+        // Glyph ids are 16-bit natively: -1 is 65535, past the font's glyphs.
+        check("glyph out of range " + b, f.getGlyphBounds(-1, p, b) == 0 && b.isEmpty()
+                && f.getGlyphBounds(65536 + h, p, b) == plain);
+        try {
+            f.getGlyphBounds(h, null, b);
+            check("glyph null paint throws", false);
+        } catch (NullPointerException expected) {
+        }
+        int n = 1_000_000;
+        float sum = 0;
+        for (int k = 0; k < 2; k++) {
+            long t0 = System.nanoTime();
+            for (int i = 0; i < n; i++) {
+                sum += f.getGlyphBounds(g.getGlyphId(i % 3), p, b);
+            }
+            if (k == 1) {
+                System.out.println("getGlyphBounds " + (System.nanoTime() - t0) / n + " ns/call "
+                        + (sum > 0));
+            }
+        }
+    }
+
+    /**
      * Glyph-level text: TextRunShaper's glyphs and fonts (a fallback font for CJK when the
      * system has one), drawGlyphs of them drawing exactly what drawText draws, and MeasuredText
-     * widths and drawTextRun.
+     * widths and drawTextRun. {@link #glyphBounds} checks Font's per-glyph measurement.
      */
     static void glyphs() {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);

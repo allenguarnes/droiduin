@@ -6,7 +6,8 @@
 # and graphics-layer shadows) follow the drawing's alpha and spread past unclipped nodes, and
 # prints record/replay/measure timings. GraphicsApiTest.java then checks the
 # API around the core canvas (regions, extra draws, text and fill paths, bitmap pixels and
-# configs, Camera, Movie, glyph-level text (TextRunShaper, drawGlyphs, MeasuredText),
+# configs, Camera, Movie, glyph-level text (TextRunShaper, drawGlyphs, MeasuredText,
+# Font.getGlyphBounds and getMetrics),
 # decodes into an existing bitmap (BitmapFactory and BitmapRegionDecoder inBitmap, AOSP's sizes
 # for inSampleSize, RGB_565), AnimatedImageDrawable frames, ImageDecoder EXIF orientation,
 # decoded color spaces (a Display P3 PNG kept in P3, read and drawn as sRGB), PdfDocument,
