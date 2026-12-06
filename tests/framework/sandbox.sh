@@ -56,7 +56,8 @@
 #   the host's), as an Android app's has none, and the kernel lists its processes no mounts
 #   (their /proc files and listmount(2); Java and native code still read Android's list,
 #   and the JDK's file stores are its mounts: the app's dirs, shared storage and / each have
-#   one, with StatFs's sizes, and the list has no host mount; unsandboxed, the prefix's paths
+#   one, with StatFs's sizes, and the list has no host mount, nor the sandbox's own: no
+#   single-file binds, covers in /proc or binds in /dev and /sys; unsandboxed, the prefix's paths
 #   have one too); unsandboxed, its
 #   environment (but DROIDUIN_ROOT, TMPDIR and the XDG dirs), working directory, user
 #   properties, mounts and map don't;
@@ -368,6 +369,15 @@ stores() { # stores <log> <what> <paths>: each path has a store, and the list is
 }
 stores "$t/run-leaks.log" sandboxed "/data/user/0/$pkg/files /data/user/0/$pkg/cache
     /storage/emulated/0/Android/data/$pkg/files /storage/emulated/0 /"
+# Only Android's mounts (no single-file binds, nothing over /proc, none of the sandbox's binds
+# in /dev and /sys), so few stores: an Android 15 app lists about 40, mostly APEXes.
+n=$(sed -n 's/^D\/Leaks: stores count //p' "$t/run-leaks.log")
+[ "${n:-99}" -le 20 ] || { echo "FAIL: $n file stores:" >&2
+    grep '^D/Leaks: stores /' "$t/run-leaks.log" >&2; fail=1; }
+found=$(grep -E -e '^D/Leaks: (java|native) /proc/self/mountinfo [0-9]+ [0-9]+ [^ ]+ [^ ]+ (/proc/|/dev/|/sys/|/system/etc/fonts\.xml)' \
+    -e '^D/Leaks: java /proc/self/mounts [^ ]+ (/proc/|/dev/|/sys/|/system/etc/fonts\.xml)' \
+    "$t/run-leaks.log" | grep -vE ' /sys/fs/cgroup ' | head -3)
+[ -z "$found" ] || { echo "FAIL: the app's mounts list the sandbox's own binds:" >&2; echo "$found" >&2; fail=1; }
 found=$(grep -E '^D/Leaks: stores /(home|run|tmp|mnt|usr|var|root|srv|boot)(/| )' "$t/run-leaks.log" | head -3)
 [ -z "$found" ] || { echo "FAIL: the app's file stores list host mounts:" >&2; echo "$found" >&2; fail=1; }
 grep -q '^D/Leaks: java /proc/self/environ .*[^ ]' "$t/run-leaks.log" &&
