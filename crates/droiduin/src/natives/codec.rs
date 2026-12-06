@@ -404,9 +404,11 @@ extern "system" fn to_argb(
 }
 
 /// Draws an I420 frame from a direct buffer into the native surface `surface` (a reference
-/// the caller holds): a SurfaceTexture's at the frame's own size, as Android's codecs set
-/// their buffers' size, any other stretched to its buffer size. One pass, straight into the
-/// surface's buffer. Whether the frame was stored or shown.
+/// the caller holds) at the frame's own size, as Android's codecs set their buffers' size:
+/// a SurfaceTexture's consumer and, for any other surface, the compositor scale it to the
+/// view. Where the compositor can't (no `wp_viewport`, or headless), the frame is stretched
+/// to the surface's buffer size here. One pass, straight into the surface's buffer. Whether
+/// the frame was stored or shown.
 extern "system" fn render(
     env: JNIEnv,
     _: JClass,
@@ -439,7 +441,7 @@ extern "system" fn render(
         });
         return stored.into();
     }
-    let posted = sub.post_pixels(|dst, (dw, dh)| {
+    let posted = sub.post_pixels(Some((w as i32, h as i32)), |dst, (dw, dh)| {
         i420_to_bgra(src, w, h, dst, dw as usize, dh as usize);
     });
     match posted {

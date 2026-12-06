@@ -1080,9 +1080,9 @@ public final class MediaCodec {
 
     /**
      * Draws an I420 frame into the Surface's native surface in one native pass (YUV to BGRA
-     * straight into its buffer): a SurfaceTexture gets it at the video's size, as Android's
-     * codecs size their buffers, and its consumer scales; a SurfaceView's buffer gets it
-     * stretched.
+     * straight into its buffer), at the video's size, as Android's codecs size their buffers:
+     * a SurfaceTexture's consumer scales it, and a SurfaceView's the compositor (stretched in
+     * that pass instead where the compositor can't scale buffers, or headless).
      */
     private void render(java.nio.ByteBuffer frame) {
         int w = mWidth;

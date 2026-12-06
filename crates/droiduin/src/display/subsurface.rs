@@ -33,7 +33,9 @@
 //!
 //! Sizes: producers draw at the buffer size (the view's size in px, or
 //! `SurfaceHolder.setFixedSize`); `wp_viewport` maps the buffer to the view's size in logical
-//! units, else the integer buffer scale is used. Headless subsurfaces have no protocol objects:
+//! units, else the integer buffer scale is used. A decoder's pictures are committed at their
+//! own size where there is a viewport ([`Subsurface::post_pixels`]), so the compositor scales
+//! them. Headless subsurfaces have no protocol objects:
 //! software frames go to a heap buffer and EGL uses a pbuffer, each swap read back into it;
 //! their placement is kept ([`Subsurface::placement`]) so a window snapshot can composite
 //! them.
@@ -556,21 +558,31 @@ impl Subsurface {
     /// `dirty`, only that rect (px) is drawn and damaged, and the rest keeps the last frame.
     /// `Ok(false)`: the surface is gone or no buffer came free; the frame is dropped.
     pub fn post(&self, picture: &Picture, dirty: Option<IRect>) -> io::Result<bool> {
-        self.post_with(Pacing::Display, dirty, |pixels, size, dirty| {
+        self.post_with(Pacing::Display, None, dirty, |pixels, size, dirty| {
             draw(pixels, size, picture, dirty)
         })
     }
 
-    /// Writes the next frame's pixels (BGRA premultiplied rows of the buffer size, top first;
-    /// `fill` gets the rows and the size) and commits it, as [`Subsurface::post`] does with a
-    /// picture, but as a stream ([`Pacing::Mailbox`]: camera and decoder frames).
-    pub fn post_pixels(&self, fill: impl FnOnce(&mut [u8], (i32, i32))) -> io::Result<bool> {
-        self.post_with(Pacing::Mailbox, None, |pixels, size, _| fill(pixels, size))
+    /// Writes the next frame's pixels (BGRA premultiplied rows, top first; `fill` gets the
+    /// rows and their size) and commits it, as [`Subsurface::post`] does with a picture, but
+    /// as a stream ([`Pacing::Mailbox`]: camera and decoder frames). The rows are of the
+    /// buffer size, or with `own` (a decoder's picture size) of that size where the
+    /// compositor scales buffers to the view (`wp_viewport`): Android's codecs size a
+    /// Surface's buffers to the video and SurfaceFlinger scales them, filtered.
+    pub fn post_pixels(
+        &self,
+        own: Option<(i32, i32)>,
+        fill: impl FnOnce(&mut [u8], (i32, i32)),
+    ) -> io::Result<bool> {
+        self.post_with(Pacing::Mailbox, own, None, |pixels, size, _| {
+            fill(pixels, size)
+        })
     }
 
     fn post_with(
         &self,
         pacing: Pacing,
+        own: Option<(i32, i32)>,
         dirty: Option<IRect>,
         paint: impl FnOnce(&mut [u8], (i32, i32), Option<IRect>),
     ) -> io::Result<bool> {
@@ -578,7 +590,7 @@ impl Subsurface {
             return Ok(false);
         }
         let (w, h) = self.size();
-        let size = (w as i32, h as i32);
+        let mut size = (w as i32, h as i32);
         let mut io = self.lock();
         let io = &mut *io;
         let Some(wl) = &self.wl else {
@@ -586,6 +598,9 @@ impl Subsurface {
             self.frames.fetch_add(1, Ordering::AcqRel);
             return Ok(true);
         };
+        if let Some(own) = own.filter(|o| o.0 > 0 && o.1 > 0 && wl.viewport.is_some()) {
+            size = own;
+        }
         let queue = io.queue.as_mut().expect("wl subsurface has a queue");
         match pacing {
             Pacing::Display => wait(

@@ -205,7 +205,7 @@ extern "system" fn to_surface(
         return 0;
     }
     let start = Instant::now();
-    let posted = sub.post_pixels(|pixels, (w, hh)| {
+    let posted = sub.post_pixels(None, |pixels, (w, hh)| {
         let (w, hh) = (w as usize, hh as usize);
         let sensor = if sensor_w > 0 && sensor_h > 0 {
             (sensor_w as usize, sensor_h as usize)

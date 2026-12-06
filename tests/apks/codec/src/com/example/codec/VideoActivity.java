@@ -40,7 +40,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * into a SurfaceView: while it plays, the hidden window's Activity keeps running and its
  * surface stays; paused while hidden, the Activity stops and the surface is destroyed after
  * the grace. It sets the display again and plays on when the surface comes back, and checks
- * the position moved on and the picture shows again.
+ * the position moved on and the picture shows again. With {@code -Dvideo.scale=1} (live, the
+ * test reads the screen) it shows edge.mp4, 32x24 with the left half black and the right half
+ * white, in the 320x240 SurfaceView for the test to check how it was scaled up.
  */
 public class VideoActivity extends Activity {
     private static final String TAG = "Video";
@@ -71,12 +73,15 @@ public class VideoActivity extends Activity {
         mCallbacks = new Handler(ht.getLooper());
         boolean hidden = "1".equals(System.getProperty("video.hidden"));
         boolean stop = "1".equals(System.getProperty("video.stop"));
+        boolean scale = "1".equals(System.getProperty("video.scale"));
         new Thread(() -> {
             try {
                 if (hidden) {
                     hidden(root);
                 } else if (stop) {
                     stopped();
+                } else if (scale) {
+                    scaled();
                 } else {
                     surfaces();
                     videoView();
@@ -249,6 +254,29 @@ public class VideoActivity extends Activity {
         }
         Log.d(TAG, "hidden valid=" + mSurfaceB.getHolder().getSurface().isValid()
                 + " fullRate=" + (hidden * 10 >= shown * 7));
+    }
+
+    /**
+     * A video smaller than its SurfaceView: the buffers are the video's size and the compositor
+     * scales them to the view, filtered, as SurfaceFlinger does. Stays up for the test's pixels.
+     */
+    private void scaled() throws Exception {
+        awaitSurface(mSurfaceA);
+        CountDownLatch prepared = new CountDownLatch(1);
+        MediaPlayer mp = new MediaPlayer();
+        mp.setLooping(true);
+        mp.setOnPreparedListener(p -> prepared.countDown());
+        try (AssetFileDescriptor afd = getAssets().openFd("edge.mp4")) {
+            mp.setDataSource(afd);
+        }
+        mp.setDisplay(mSurfaceA.getHolder());
+        mp.prepareAsync();
+        prepared.await(10, TimeUnit.SECONDS);
+        mp.start();
+        waitPosition(mp, 300);
+        Log.d(TAG, "scale shown " + mp.getVideoWidth() + "x" + mp.getVideoHeight());
+        SystemClock.sleep(3000);
+        mp.release();
     }
 
     @Override

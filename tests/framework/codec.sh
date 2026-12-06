@@ -8,6 +8,8 @@
 # MediaExtractor seeks; a flush before the output format was dequeued still reports it
 # before the next output buffer; H.264 decodes to frames of the right size with the right YUV planes,
 # drawn to a Surface, and again after a flush at the end of stream and a seek to 0 (a loop);
+# a video smaller than its SurfaceView reaches the compositor at its own size and is scaled
+# there, filtered (live, pixels read from the screen);
 # a released codec's buffers give their memory back at once (an input and an output the app
 # still holds read as zeros) and stay harmless to read and write;
 # asynchronous callback mode matches the synchronous output; MediaPlayer
@@ -136,6 +138,10 @@ gen colors.mp4 -filter_complex "$colors" -f lavfi \
     -i "aevalsrc=0.5*sin(440*2*PI*t):s=44100:d=4" -map "[v]" -map 0:a $x264 -c:a aac -b:a 32k
 # shellcheck disable=SC2086
 gen colors-v.mp4 -filter_complex "$colors" -map "[v]" $x264
+# Left half black, right half white, 32x24: the edge is on a macroblock boundary, so it's sharp.
+edge="color=c=black:s=16x24:r=10:d=1[l];color=c=white:s=16x24:r=10:d=1[r];[l][r]hstack[v]"
+# shellcheck disable=SC2086
+gen edge.mp4 -filter_complex "$edge" -map "[v]" $x264
 sh tests/apks/codec/build.sh "$fx" > /dev/null
 
 # A fresh prefix, so the translation is never a stale cached one.
@@ -373,6 +379,27 @@ if ! grep -qx 'D/Video: stop surfaceDestroyed playing=false paused=true graced=t
     grep '^D/Video: \|^E/\|Exception' "$slog" >&2 || cat "$slog" >&2
     exit 1
 fi
+# A 32x24 video in a 320x240 SurfaceView (live): the compositor scales the video-sized buffer,
+# so the black/white edge at x=160 is a ramp, not the step a nearest-pixel stretch gives.
+elog=$root/scale.log
+cat > "$root/scale.steps" <<'STEPS'
+wait-log "^D/Video: scale shown 32x24" 30000
+wait 500
+expect-pixel 80 120 #000000 24
+expect-pixel 157 120 #3d3d3d 40
+expect-pixel 162 120 #bdbdbd 40
+expect-pixel 240 120 #ffffff 24
+wait-log "^D/Video: done" 30000
+wait-exit 30000
+STEPS
+timeout -k 10 120 target/debug/wl-inject --size 420x900 --log "$elog" \
+    --script "$root/scale.steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.density=1 -J-Dvideo.scale=1 \
+    tests/apks/codec/build/codec.apk --component .VideoActivity || {
+    echo "FAIL: a video scaled up in a SurfaceView isn't filtered:" >&2
+    grep '^D/Video: \|^E/\|Exception' "$elog" >&2 || cat "$elog" >&2
+    exit 1
+}
 # Feed-style playback (live, in a headless cage): 1080x1920 at 30 fps through MediaCodec into
 # a TextureView for 5 s, beside two preloaded decoders of which one is replaced each second;
 # frames must reach the view and decoders must have been replaced. Its frame counts, release-to-view latency,
