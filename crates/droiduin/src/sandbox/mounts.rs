@@ -379,8 +379,8 @@ fn hide_su(root: &Path) -> io::Result<()> {
 /// toybox's plain file tools, which take the same common options on the host (file managers
 /// and cleanup code run `rm -rf`, `chmod 755`, `ls`...). Not `su`, `which` or `busybox`,
 /// which a phone without root lacks; not tools whose output names the host (`id`, `df`,
-/// `mount`); nor Android's own tools (`getprop` and `logcat` run in the app's VM from Java,
-/// `droiduin.runtime.ProcessLauncher`; `pm`, `am` and `cmd` have no counterpart).
+/// `mount`); nor Android's own tools (`getprop`, `logcat` and `pm` run in the app's VM from
+/// Java, `droiduin.runtime.ProcessLauncher`; `am` and `cmd` have no counterpart).
 const SYSTEM_BIN: [&str; 12] = [
     "sh", "cat", "ps", "ls", "rm", "cp", "mv", "mkdir", "rmdir", "chmod", "ln", "touch",
 ];
