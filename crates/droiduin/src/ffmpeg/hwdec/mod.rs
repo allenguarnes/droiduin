@@ -20,10 +20,12 @@
 //!   and the device closes a while after the last one is gone unless an encoder has it. A decoder
 //!   whose hardware context fails here continues in software ([`Open`] is only where to
 //!   start).
-//! - Opening a device takes long (0.45 s on NVIDIA), which a stream shown in a view would
-//!   start late by. For those the device is opened ahead, when a view starts drawing a
-//!   SurfaceTexture ([`warm_for`]), and a decoder made before it is open decodes in software
-//!   ([`warm`]).
+//! - Opening a device takes long (0.45 s on NVIDIA), which a stream shown on screen would
+//!   start late by. For those the device is opened in the background at the first sign that
+//!   video is coming (a view drawing a SurfaceTexture, an extractor's video track, a video
+//!   decoder being made: [`warm_ahead`]), and a decoder made before it is open starts in
+//!   software and moves to the GPU at a key frame once it is ([`warm`],
+//!   `Decoder::software_until`).
 //! - `frames.rs`: a decoded hardware frame as dmabufs for the compositor or the renderer, or
 //!   downloaded.
 //! - `vaapi.rs`: the wait a driver needs after each picture so that it loses none.
@@ -385,19 +387,30 @@ fn keep_warm(family: Family) {
     }
 }
 
-/// A view starts drawing a SurfaceTexture with `renderer`: the device of the decoders whose
-/// frames it draws as they are is opened ahead, in the background.
-pub(crate) fn warm_for(renderer: Renderer) {
+/// Video is coming (a view draws a SurfaceTexture, an extractor has a video track, a video
+/// decoder is made): the devices of the decoders whose frames are shown as they are open
+/// ahead, in the background. Nothing where no such decoder is proven.
+pub(crate) fn warm_ahead() {
+    /// One look per this long: the signals come in bursts.
+    const EVERY: Duration = Duration::from_secs(2);
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|at| at.elapsed() < EVERY) {
+            return;
+        }
+        *last = Some(Instant::now());
+    }
     // The first look at what is proven may probe: not on the caller's thread.
     let _ = std::thread::Builder::new()
         .name("codec-device-warm".into())
-        .spawn(move || {
-            let mut families = [None; FAMILIES.len()];
-            for p in available().iter().filter(|p| p.role.imports(renderer)) {
-                if let Some(slot) = FAMILIES.iter().position(|f| *f == p.family)
-                    && families[slot].replace(p.family).is_none()
+        .spawn(|| {
+            for family in FAMILIES {
+                if available()
+                    .iter()
+                    .any(|p| p.family == family && p.role.shows())
                 {
-                    warm(p.family);
+                    warm(family);
                 }
             }
         });

@@ -260,7 +260,18 @@ fn decoder<'a>(handle: jlong) -> &'a mut Decoder {
 /// `standard` and `range`, 0 for the Surface's default) or where the host reads them back
 /// faster than software decodes; any other consumer would need a download per frame that
 /// costs more than software decoding. A SurfaceTexture that a view draws takes them where
-/// the window renderer is proven to import them; the renderer is then the last value.
+/// the window renderer is proven to import them.
+struct Path {
+    family: Family,
+    /// Its frames are offered to the Surface as they are.
+    direct: bool,
+    /// The window renderer that draws them, for a SurfaceTexture.
+    renderer: Option<hwdec::Renderer>,
+    /// The GPU's device is not open yet, and opening it would hold the first pictures back:
+    /// software decodes until a key frame at which it is.
+    software_first: bool,
+}
+
 fn hardware_path(
     name: &str,
     surface: jlong,
@@ -268,10 +279,16 @@ fn hardware_path(
     height: jint,
     standard: jint,
     range: jint,
-) -> Result<(Family, bool, Option<hwdec::Renderer>), &'static str> {
+) -> Result<Path, &'static str> {
+    let path = |family, direct, renderer| Path {
+        family,
+        direct,
+        renderer,
+        software_first: direct && !hwdec::warm(family),
+    };
     let Some(sub) = subsurface(surface) else {
         return hwdec::for_buffers(name)
-            .map(|p| (p.family, false, None))
+            .map(|p| path(p.family, false, None))
             .ok_or("its output is read as buffers, which software decodes faster here");
     };
     if sub.is_texture() {
@@ -282,11 +299,7 @@ fn hardware_path(
             frames::renderer().ok_or("the window renderer imports no decoder pictures")?;
         let proven = hwdec::for_renderer(name, renderer)
             .ok_or("this GPU's decoder frames are not proven to import into the renderer")?;
-        // Opening the device would start the stream late: software until it is open.
-        if !hwdec::warm(proven.family) {
-            return Err("the GPU's decoder is still starting");
-        }
-        return Ok((proven.family, true, Some(renderer)));
+        return Ok(path(proven.family, true, Some(renderer)));
     }
     let proven = hwdec::for_display(name)
         .ok_or("this GPU's decoder has no frames a compositor can show as they are")?;
@@ -297,7 +310,7 @@ fn hardware_path(
         pick(standard, default[0]),
         pick(range, default[1]),
     )?;
-    Ok((proven.family, true, None))
+    Ok(path(proven.family, true, None))
 }
 
 /// A decoder for `mime` with `csd` buffers. With `hardware` (the app has the hardware decoder
@@ -344,10 +357,23 @@ extern "system" fn create(
                 })
                 .ok()
             });
+        if codec.is_video() && listed {
+            hwdec::warm_ahead();
+        }
         let renderer = hardware
-            .and_then(|(family, _, renderer)| renderer.map(|r| (r, name, hwdec::accel(family))));
-        let hardware = hardware.map(|(family, direct, _)| (family, direct));
-        Decoder::new(codec, params, buffers, hardware).map(|d| (d, renderer))
+            .as_ref()
+            .and_then(|p| p.renderer.map(|r| (r, name, hwdec::accel(p.family))));
+        let software_first = hardware.as_ref().is_some_and(|p| p.software_first);
+        let hardware = hardware.map(|p| (p.family, p.direct));
+        let mut d = Decoder::new(codec, params, buffers, hardware)?;
+        if software_first {
+            eprintln!(
+                "I/droiduin: MediaCodec: {name} starts in software while the GPU's decoder \
+                 opens, which takes over at a key frame"
+            );
+            d.software_until(hwdec::warm);
+        }
+        Ok((d, renderer))
     })();
     match result {
         Ok((d, renderer)) => {
@@ -882,6 +908,10 @@ extern "system" fn track_format(
         track.color[1].into(),
         track.color[2].into(),
     ];
+    if track.video {
+        // A video track is about to be decoded: the GPU's decoder opens meanwhile.
+        hwdec::warm_ahead();
+    }
     let _ = env.set_long_array_region(&out, 0, &values);
     env.new_string(&track.mime)
         .map_or(std::ptr::null_mut(), |s| s.into_raw())

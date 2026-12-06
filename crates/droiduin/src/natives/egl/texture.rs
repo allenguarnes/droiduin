@@ -126,10 +126,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
 extern "system" fn set_drawn(_: JNIEnv, _: JClass, handle: jlong, drawn: jboolean) {
     if let Some(sub) = subsurface(handle) {
         sub.set_drawn(drawn != 0);
-        if drawn != 0
-            && let Some(renderer) = frames::renderer()
-        {
-            hwdec::warm_for(renderer);
+        if drawn != 0 && frames::renderer().is_some() {
+            hwdec::warm_ahead();
         }
     }
 }
