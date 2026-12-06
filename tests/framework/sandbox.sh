@@ -40,6 +40,7 @@
 #   without namespaces;
 # - Full access: nothing hidden but su, no proxy; at Android's paths, /data/media is still
 #   empty and other apps' Android/data dirs hidden (the prefix's path is the user's to reach);
+#   the JDK's file stores and StatFs work;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
 # - the desktop session's variables (toolkit, compositor, overlay switches) never reach the
@@ -638,6 +639,10 @@ D/Sandbox: escape mount=0 E1${shm:+
 D/Sandbox: escape shm=}
 D/Sandbox: escape appdir classes.jar=0 components=0 new=0 host-cache=0" \
     "$(escapes "$t/run-allow-full.log" | grep -e keyctl -e mount -e shm -e appdir)"
+# Full access (still in permissions.toml): the JDK's file stores and StatFs work.
+leak_run "$t/run-leaks-full.log"
+stores "$t/run-leaks-full.log" "Full access" "/data/user/0/$pkg/files /data/user/0/$pkg/cache
+    /storage/emulated/0/Android/data/$pkg/files /storage/emulated/0 /"
 
 # Unsandboxed, what can be cleaned without namespaces.
 DROIDUIN_NO_USERNS=1 leak_run "$t/run-leaks-host.log"
