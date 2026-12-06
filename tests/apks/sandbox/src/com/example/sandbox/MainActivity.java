@@ -104,6 +104,17 @@ public class MainActivity extends Activity {
         Log.d(TAG, "download write=" + javaWrite(dl + "java.txt", "j") + ","
                 + nativeWrite(dl + "native.txt", "n") + " read=" + javaRead(dl + "native.txt")
                 + "," + nativeRead(dl + "java.txt"));
+        // The JDK's file store of a file in it (a mapped host folder, maybe on another file
+        // system than the volume): shared storage is one mount, as on Android.
+        try {
+            java.nio.file.FileStore s = java.nio.file.Files.getFileStore(
+                    java.nio.file.Paths.get("/storage/emulated/0/Download/java.txt"));
+            Log.d("Stores", "download " + s + " type=" + s.type() + " total="
+                    + s.getTotalSpace() + " statfs="
+                    + (s.getTotalSpace() == new android.os.StatFs(dl).getTotalBytes()));
+        } catch (Exception e) {
+            Log.d("Stores", "download " + e);
+        }
 
         File ext = getExternalFilesDir(null);
         String extWrite = javaWrite(new File(ext, "ext.txt").getPath(), "x");
@@ -555,6 +566,7 @@ public class MainActivity extends Activity {
             }
         }
         Log.d(tag, "native mounts " + nativeEscape("mounts", ""));
+        cpu(tag);
         android.content.pm.ApplicationInfo ai = getApplicationInfo();
         Log.d(tag, "app source=" + ai.sourceDir + " public=" + ai.publicSourceDir + " data="
                 + ai.dataDir + " lib=" + ai.nativeLibraryDir + " code=" + getPackageCodePath());
@@ -597,6 +609,53 @@ public class MainActivity extends Activity {
         }
         fileStores(tag);
         Log.d(tag, "done");
+    }
+
+    /**
+     * The CPU's features by each way an app asks: native code's {@code getauxval} and CPUID,
+     * Java's {@code /proc/self/auxv} ({@code AT_HWCAP}, 16) and {@code /proc/cpuinfo}'s
+     * flags; whether every feature bit of {@code AT_HWCAP} cpuinfo names is there.
+     */
+    private void cpu(String tag) {
+        String[] nat = nativeEscape("cpu", "").split(" ");
+        long auxv = 0;
+        try {
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get("/proc/self/auxv")))
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            while (b.remaining() >= 16) {
+                long type = b.getLong(), value = b.getLong();
+                if (type == 16) auxv = value;
+            }
+        } catch (Exception e) {
+            Log.d(tag, "cpu auxv " + e);
+        }
+        String flags = "";
+        try {
+            for (String line : java.nio.file.Files.readAllLines(
+                    java.nio.file.Paths.get("/proc/cpuinfo"))) {
+                if (line.startsWith("flags") || line.startsWith("Features")) {
+                    flags = " " + line.substring(line.indexOf(':') + 1).trim() + " ";
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            Log.d(tag, "cpu cpuinfo " + e);
+        }
+        // x86's CPUID leaf 1 EDX bits, as the kernel names them in cpuinfo (cpufeatures.h).
+        String[] names = {"fpu", "vme", "de", "pse", "tsc", "msr", "pae", "mce", "cx8", "apic",
+            null, "sep", "mtrr", "pge", "mca", "cmov", "pat", "pse36", "pn", "clflush", null,
+            "dts", "acpi", "mmx", "fxsr", "sse", "sse2", "ss", "ht", "tm", "ia64", "pbe"};
+        StringBuilder missing = new StringBuilder();
+        for (int bit = 0; bit < names.length; bit++) {
+            if ((auxv >> bit & 1) != 0 && names[bit] != null
+                    && !flags.contains(" " + names[bit] + " ")) {
+                missing.append(' ').append(names[bit]);
+            }
+        }
+        Log.d(tag, "cpu hwcap=" + nat[0] + " hwcap2=" + nat[1] + " cpuid=" + nat[2]
+                + " auxv=" + Long.toHexString(auxv) + " cpuinfo-missing=["
+                + missing.toString().trim() + "]");
     }
 
     /**

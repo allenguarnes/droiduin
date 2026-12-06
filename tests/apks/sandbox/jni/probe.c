@@ -33,6 +33,7 @@ void *opendir(const char *path);
 struct dirent *readdir(void *dir);
 int closedir(void *dir);
 int __system_property_get(const char *name, char *value);
+unsigned long getauxval(unsigned long type);
 
 static char out[512];
 
@@ -495,6 +496,24 @@ static const char *wayland_probe(void) {
     return summary;
 }
 
+// "<AT_HWCAP> <AT_HWCAP2> <CPUID leaf 1 EDX>", in hex: what the CPU features this code may
+// use are, by the auxiliary vector and by the CPU itself.
+static const char *cpu_probe(void) {
+    unsigned a = 1, b, c = 0, d;
+    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+    unsigned long v[3] = { getauxval(16), getauxval(26), d };
+    static const char hex[] = "0123456789abcdef";
+    int j = 0;
+    for (int k = 0; k < 3; k++) {
+        if (k) out[j++] = ' ';
+        int shift = 60;
+        while (shift > 0 && !(v[k] >> shift)) shift -= 4;
+        for (; shift >= 0; shift -= 4) out[j++] = hex[(v[k] >> shift) & 15];
+    }
+    out[j] = 0;
+    return out;
+}
+
 jstring Java_com_example_sandbox_MainActivity_nativeEscape(JNIEnv *env, jclass c, jstring what,
                                                           jstring arg) {
     const char *w = Chars(env, what), *x = Chars(env, arg);
@@ -539,6 +558,8 @@ jstring Java_com_example_sandbox_MainActivity_nativeEscape(JNIEnv *env, jclass c
         r = statvfs(x, st) < 0 ? err() : st[9] & 1 ? "ro" : "rw"; // f_flag, ST_RDONLY
     } else if (!strcmp(w, "wayland")) {
         r = wayland_probe();
+    } else if (!strcmp(w, "cpu")) {
+        r = cpu_probe();
     }
     jstring s = NewStringUTF(env, r);
     Release(env, what, w);

@@ -22,7 +22,9 @@
 //! machine is covered when it is mounted ([`finish_proc`]): its disks, devices, sound cards,
 //! the kernel's command line (the root file system's UUID) and modules, the GPUs' UUIDs and
 //! the monitors' EDIDs NVIDIA's driver lists ([`PROC`]), and the boot id, which an Android
-//! app reads, has a stand-in of the run's own.
+//! app reads, has a stand-in of the run's own. `cpuinfo` is the host's, as the CPU the app's
+//! code runs on is, but for an app whose code all runs through the arm64 bridge, which reads
+//! its guest CPU's (`crate::arm64_bridge::cpuinfo`).
 //!
 //! `/sys/fs/cgroup` is a cgroup2 mount of the app's own cgroup namespace (the caller made
 //! one), rooted at the app's cgroup, so the host's units (the user's services and running
@@ -552,21 +554,32 @@ pub(super) fn boot_id() -> io::Result<String> {
 }
 
 /// Covers in the `/proc` just mounted at `root`'s `proc` what names the machine ([`PROC`])
-/// and binds `boot_id` ([`boot_id`]) on its [`BOOT_ID`], all read-only. The files bound are
-/// staged in the view's `/tmp`, writable here, and removed from there once bound.
-pub(super) fn finish_proc(root: &Path, boot_id: &str) -> io::Result<()> {
+/// and binds `boot_id` ([`boot_id`]) on its [`BOOT_ID`], and `cpuinfo` on its `cpuinfo` when
+/// given (the CPU an app's code runs on is not the host's: `crate::arm64_bridge::cpuinfo`),
+/// all read-only. The files bound are staged in the view's `/tmp`, writable here, and
+/// removed from there once bound.
+pub(super) fn finish_proc(root: &Path, boot_id: &str, cpuinfo: Option<&str>) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     let tmp = root.join("tmp");
     let (empty, stand_in) = (tmp.join(".proc-empty"), tmp.join(".proc-boot_id"));
+    let cpus = tmp.join(".proc-cpuinfo");
     let covered = fs::write(&empty, "")
         .and_then(|()| fs::write(&stand_in, format!("{boot_id}\n")))
+        .and_then(|()| cpuinfo.map_or(Ok(()), |text| fs::write(&cpus, text)))
         .and_then(|()| {
-            for file in [&empty, &stand_in] {
-                fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
+            for file in [&empty, &stand_in, &cpus] {
+                if file.exists() {
+                    fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
+                }
             }
-            cover_proc(&root.join("proc"), &empty, &stand_in)
+            let proc = root.join("proc");
+            cover_proc(&proc, &empty, &stand_in)?;
+            match cpuinfo {
+                Some(_) => bind_ro(&cpus, &proc.join("cpuinfo")),
+                None => Ok(()),
+            }
         });
-    for file in [&empty, &stand_in] {
+    for file in [&empty, &stand_in, &cpus] {
         let _ = fs::remove_file(file);
     }
     covered

@@ -6,7 +6,8 @@
 # a fake XDG user-dirs whose Download folder lies under target/. Per storage permission:
 # - Allow: Java and native code can't read the secret or see the home (none of /home is
 #   there but the paths the view binds, and /home can't be listed); /sdcard/Download is
-#   the mapped host folder (files land there); getExternalFilesDir works; getObbDir reads an
+#   the mapped host folder (files land there; it lies on another file system, /dev/shm, and
+#   a file in it has the volume's file store, with StatFs's sizes); getExternalFilesDir works; getObbDir reads an
 #   expansion file in data/media/0 and other apps' OBB dirs are hidden; /data/media can't
 #   be entered and another app's Android/data dir is out of reach (by /storage/emulated/0
 #   and by the prefix's path), as on Android 11+; the opened file
@@ -56,10 +57,12 @@
 #   the host's), as an Android app's has none, and the kernel lists its processes no mounts
 #   (their /proc files and listmount(2); Java and native code still read Android's list,
 #   and the JDK's file stores are its mounts: the app's dirs, shared storage and / each have
-#   one, with StatFs's sizes, and the list has no host mount; unsandboxed, the prefix's paths
+#   one, with StatFs's sizes, and the list has no host mount, nor the sandbox's own: no
+#   single-file binds, covers in /proc or binds in /dev and /sys; unsandboxed, the prefix's paths
 #   have one too); unsandboxed, its
 #   environment (but DROIDUIN_ROOT, TMPDIR and the XDG dirs), working directory, user
 #   properties, mounts and map don't;
+# - the CPU's features agree: AT_HWCAP in /proc/self/auxv, CPUID and /proc/cpuinfo's flags;
 # - the empty path is no file (its Leaks probe, sandboxed and unsandboxed): new File("") does
 #   not exist and lists nothing, so a recursive delete of it walks nothing, and
 #   Os.remove("") fails with ENOENT, as on Android (the JDK takes it for the working dir, /);
@@ -129,9 +132,9 @@ bus=$rt/bus
 dbus-daemon --config-file=tests/hub/bus.conf --address="unix:path=$bus" --nofork \
     > /dev/null 2>&1 &
 daemon=$!
-fake= first= second= server= kwin= shm=
+fake= first= second= server= kwin= shm= other=
 trap 'kill $daemon $fake $first $second $server $kwin 2>/dev/null || true
-    [ -z "$shm" ] || ipcrm -m "$shm" 2>/dev/null || true; rm -rf "$rt"' EXIT
+    [ -z "$shm" ] || ipcrm -m "$shm" 2>/dev/null || true; rm -rf "$rt" ${other:+"$other"}' EXIT
 for _ in $(seq 50); do [ -S "$bus" ] && break; sleep 0.1; done
 DBUS_SESSION_BUS_ADDRESS=unix:path=$bus target/debug/examples/fake_notifications \
     > "$t/fake.log" &
@@ -255,12 +258,22 @@ printf o > "$root/data/media/0/Android/obb/$pkg/main.1.obb"
 mkdir -p "$root/data/media/0/Android/data/com.example.other"
 printf x > "$root/data/media/0/Android/data/com.example.other/o.txt"
 
+# Download is mapped to a folder on another file system than the volume (/dev/shm, a
+# tmpfs): a file in it has the volume's file store (the JDK walks up past the folder's mount,
+# which the list leaves out), with the folder's sizes (StatFs's).
+other=$(mktemp -d /dev/shm/sbx-dl.XXXXXX)
+echo "XDG_DOWNLOAD_DIR=\"$other\"" > "$t/home/.config/user-dirs.dirs"
 got=$(run_app allow)
+echo "XDG_DOWNLOAD_DIR=\"$t/Downloads\"" > "$t/home/.config/user-dirs.dirs"
 check "storage Allow" "$(sandboxed granted)" "$got"
 check "escapes, Allow" "$sandboxed_escapes" "$(escapes "$t/run-allow.log")"
 identity "$t/run-allow.log"
-[ "$(cat "$t/Downloads/java.txt" "$t/Downloads/native.txt" 2>&1)" = jn ] ||
+[ "$(cat "$other/java.txt" "$other/native.txt" 2>&1)" = jn ] ||
     { echo "FAIL: Allow: files did not land in the mapped Download folder" >&2; fail=1; }
+grep -qE '^D/Stores: download /storage/emulated/0 \(.* total=[1-9][0-9]* statfs=true$' \
+    "$t/run-allow.log" || { echo "FAIL: the mapped Download folder's file store:" \
+    "$(grep '^D/Stores: ' "$t/run-allow.log")" >&2; fail=1; }
+rm -r "$other"; other=
 [ -f "$ext" ] || { echo "FAIL: Allow: no $ext" >&2; fail=1; }
 grep -q '^GetCapabilities' "$t/fake.log" ||
     { echo "FAIL: the allowed call did not reach the notifications service" >&2; fail=1; }
@@ -315,6 +328,17 @@ grep -qE '^D/Leaks: raw [0-9]+/fd .*/data/(data|user/0)/com\.example\.sandbox/\.
 # before 6.8, without it).
 found=$(grep -E '^D/Leaks: raw [^ ]*/(mountinfo|mounts|mountstats) .' "$t/run-leaks.log" | head -3)
 [ -z "$found" ] || { echo "FAIL: the kernel lists the app's mounts:" >&2; echo "$found" >&2; fail=1; }
+# The CPU's features agree, however the app asks: AT_HWCAP in /proc/self/auxv is CPUID's
+# leaf 1 EDX, and /proc/cpuinfo (the host's: the app's code runs on it) names each. (Native
+# getauxval(AT_HWCAP) is glibc's, which on x86_64 gives its own HWCAP_X86_64, 2, not the
+# kernel's as bionic does: logged, not checked.)
+line=$(grep '^D/Leaks: cpu hwcap=' "$t/run-leaks.log")
+cpuid=$(echo "$line" | sed -n 's/.* cpuid=\([^ ]*\) .*/\1/p')
+case $line in
+    *" cpuid=0 "*|"") echo "FAIL: no CPU features: $line" >&2; fail=1 ;;
+    *" cpuid=$cpuid auxv=$cpuid cpuinfo-missing=[]") ;;
+    *) echo "FAIL: the CPU's features disagree: $line" >&2; fail=1 ;;
+esac
 grep -qE '^D/Leaks: native mounts (0|E38) E[0-9]+$' "$t/run-leaks.log" ||
     { echo "FAIL: listmount/statmount: $(grep '^D/Leaks: native mounts' "$t/run-leaks.log")" >&2; fail=1; }
 # The supervisor (PID 1: its command line and mounts are the host's) is not in the app's /proc.
@@ -358,6 +382,15 @@ stores() { # stores <log> <what> <paths>: each path has a store, and the list is
 }
 stores "$t/run-leaks.log" sandboxed "/data/user/0/$pkg/files /data/user/0/$pkg/cache
     /storage/emulated/0/Android/data/$pkg/files /storage/emulated/0 /"
+# Only Android's mounts (no single-file binds, nothing over /proc, none of the sandbox's binds
+# in /dev and /sys), so few stores: an Android 15 app lists about 40, mostly APEXes.
+n=$(sed -n 's/^D\/Leaks: stores count //p' "$t/run-leaks.log")
+[ "${n:-99}" -le 20 ] || { echo "FAIL: $n file stores:" >&2
+    grep '^D/Leaks: stores /' "$t/run-leaks.log" >&2; fail=1; }
+found=$(grep -E -e '^D/Leaks: (java|native) /proc/self/mountinfo [0-9]+ [0-9]+ [^ ]+ [^ ]+ (/proc/|/dev/|/sys/|/system/etc/fonts\.xml)' \
+    -e '^D/Leaks: java /proc/self/mounts [^ ]+ (/proc/|/dev/|/sys/|/system/etc/fonts\.xml)' \
+    "$t/run-leaks.log" | grep -vE ' /sys/fs/cgroup ' | head -3)
+[ -z "$found" ] || { echo "FAIL: the app's mounts list the sandbox's own binds:" >&2; echo "$found" >&2; fail=1; }
 found=$(grep -E '^D/Leaks: stores /(home|run|tmp|mnt|usr|var|root|srv|boot)(/| )' "$t/run-leaks.log" | head -3)
 [ -z "$found" ] || { echo "FAIL: the app's file stores list host mounts:" >&2; echo "$found" >&2; fail=1; }
 grep -q '^D/Leaks: java /proc/self/environ .*[^ ]' "$t/run-leaks.log" &&

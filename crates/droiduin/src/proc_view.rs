@@ -23,7 +23,14 @@
 //! on Android, `/data/media` is out of an app's reach) and what is mounted inside that (the
 //! app's own dirs, mapped host folders). Apps that scan the list for writable volumes (to
 //! put their files in `<volume>/Android/data/<pkg>`) then find Android's one: Spotify put
-//! its cache in `host-cache`, then in `/data/media/0`.
+//! its cache in `host-cache`, then in `/data/media/0`. Nor are the sandbox's own mounts
+//! ([`listed`]): its single-file binds, what it covers in `/proc`, its binds in `/dev` and
+//! `/sys`, and the mounts its own cover (the host's `/sys` and those under it).
+//!
+//! The JDK's `Files.getFileStore` still finds a store for every path: it walks up from the
+//! path to the first listed mount where the device changes, so a file under a mount left out
+//! is in the store of the listed one above (a mapped folder on another disk in the volume's,
+//! as Android's shared storage is one mount).
 //!
 //! A sandboxed process's own mount list is empty (it left its mount table,
 //! `crate::sandbox`), so its views of the mounts are made once, before it leaves
@@ -79,9 +86,12 @@ static KEPT: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
 /// from there on. Only the views are kept, never the kernel's text, which names host paths
 /// and would lie in the app's memory.
 pub(crate) fn keep_mounts() -> io::Result<()> {
-    let info = view(File::MountInfo, &fs::read("/proc/self/mountinfo")?);
-    let mounts = view(File::Mounts, &fs::read("/proc/self/mounts")?);
-    let _ = KEPT.set((info, mounts));
+    let info = fs::read("/proc/self/mountinfo")?;
+    let mounts = fs::read("/proc/self/mounts")?;
+    let _ = KEPT.set((
+        view(File::MountInfo, &info, &info, is_dir),
+        view(File::Mounts, &mounts, &info, is_dir),
+    ));
     Ok(())
 }
 
@@ -98,7 +108,17 @@ pub(crate) fn open(path: &Path, file: File, cloexec: bool) -> Option<c_int> {
     let text = match (file, KEPT.get()) {
         (File::MountInfo, Some((info, _))) => info.clone(),
         (File::Mounts, Some((_, mounts))) => mounts.clone(),
-        _ => view(file, &fs::read(path).ok()?),
+        (File::Map, _) => view(file, &fs::read(path).ok()?, &[], is_dir),
+        // The mounts' text says which mount points are whole file systems, `mountinfo`'s
+        // only: of the same process, read just after.
+        (File::MountInfo | File::Mounts, _) => {
+            let text = fs::read(path).ok()?;
+            let info = match file {
+                File::MountInfo => text.clone(),
+                _ => fs::read("/proc/self/mountinfo").ok()?,
+            };
+            view(file, &text, &info, is_dir)
+        }
     };
     let flags = if cloexec { libc::MFD_CLOEXEC } else { 0 };
     // SAFETY: memfd_create with a static name; the descriptor is ours until returned.
@@ -115,18 +135,38 @@ pub(crate) fn open(path: &Path, file: File, cloexec: bool) -> Option<c_int> {
     Some(fd)
 }
 
-/// The view of `file`'s content `text`.
-fn view(file: File, text: &[u8]) -> Vec<u8> {
+/// The view of `file`'s content `text`; for the mounts, `info` is the same process's
+/// `mountinfo`, and `is_dir` says whether a mount point is a directory.
+fn view(file: File, text: &[u8], info: &[u8], is_dir: fn(&[u8]) -> bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
-    for line in text.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-        let kept = match file {
-            File::Map => Some(map_line(line).to_vec()),
-            File::MountInfo => mountinfo_line(line),
-            File::Mounts => mounts_line(line).then(|| line.to_vec()),
-        };
-        if let Some(kept) = kept {
-            out.extend_from_slice(&kept);
-            out.push(b'\n');
+    let mut push = |line: &[u8]| {
+        out.extend_from_slice(line);
+        out.push(b'\n');
+    };
+    match file {
+        File::Map => text_lines(text).for_each(|line| push(map_line(line))),
+        File::MountInfo => {
+            let shown = shown_mounts(text, is_dir);
+            for (line, _) in text_lines(text).zip(shown).filter(|(_, s)| *s) {
+                push(&mountinfo_line(line));
+            }
+        }
+        File::Mounts => {
+            // Line for line the mounts of `info`, but when the table changed between the
+            // reads: then by mount point.
+            let shown = shown_mounts(info, is_dir);
+            let same = text_lines(text).count() == shown.len();
+            let points: Vec<&[u8]> = text_lines(info)
+                .zip(&shown)
+                .filter(|(_, s)| **s)
+                .filter_map(|(line, _)| line.split(|&b| b == b' ').nth(4))
+                .collect();
+            for (i, line) in text_lines(text).enumerate() {
+                let point = line.split(|&b| b == b' ').nth(1).unwrap_or_default();
+                if (same && shown[i]) || (!same && points.contains(&point)) {
+                    push(line);
+                }
+            }
         }
     }
     out
@@ -209,38 +249,154 @@ fn android_mount(point: &[u8]) -> bool {
             && !inside_volume)
 }
 
-/// One line of `mountinfo` (`id parent dev root point options ... - type source super`):
-/// `None` for a mount the view leaves out, else the line with its root as `/`.
-fn mountinfo_line(line: &[u8]) -> Option<Vec<u8>> {
-    let fields: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
-    let (root, point) = (fields.get(3)?, fields.get(4)?);
-    if !android_mount(point) {
-        return None;
+/// The mount points an Android 15 process lists in the kernel's dirs `/dev` and `/sys`, each
+/// a file system of its own (`system/core/rootdir/init.rc`, first-stage init and
+/// `cgroups.json`): the sandbox's binds of parts of the host's (`/dev/dri`, the CPUs' and
+/// batteries' dirs in `/sys`) and the empty dirs covering the rest are not listed, and a path
+/// under them is in `/dev`'s or `/sys`'s file store.
+const KERNEL_MOUNTS: [&[u8]; 15] = [
+    b"/dev",
+    b"/dev/pts",
+    b"/dev/binderfs",
+    b"/dev/blkio",
+    b"/dev/cpuctl",
+    b"/dev/cpuset",
+    b"/dev/memcg",
+    b"/sys",
+    b"/sys/fs/bpf",
+    b"/sys/fs/cgroup",
+    b"/sys/fs/fuse/connections",
+    b"/sys/fs/pstore",
+    b"/sys/fs/selinux",
+    b"/sys/kernel/debug",
+    b"/sys/kernel/tracing",
+];
+
+/// Whether a mount at `point` is one an Android process's list has: an Android mount point
+/// ([`android_mount`]), nothing under `/proc` (where Android mounts nothing, and the sandbox
+/// covers what names the machine, `crate::sandbox`), one of [`KERNEL_MOUNTS`] in `/dev` and
+/// `/sys`, and a directory (`is_dir`; the sandbox's single-file binds, the font list and
+/// time zone database at Android's paths, are not).
+fn listed(point: &[u8], is_dir: fn(&[u8]) -> bool) -> bool {
+    let kernel = |dir: &[u8]| under(point, dir);
+    android_mount(point)
+        && !(kernel(b"/proc") && point != b"/proc")
+        && (!(kernel(b"/dev") || kernel(b"/sys")) || KERNEL_MOUNTS.contains(&point))
+        && is_dir(point)
+}
+
+/// The non-empty lines of `text`.
+fn text_lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    text.split(|&b| b == b'\n').filter(|l| !l.is_empty())
+}
+
+/// Which mounts of `mountinfo`'s text `info` the view lists, line for line: those
+/// [`listed`] that no other covers (the host's `/sys` and its mounts under the sandbox's
+/// `/sys`, a bind under another at the same point), as no path reaches them.
+fn shown_mounts(info: &[u8], is_dir: fn(&[u8]) -> bool) -> Vec<bool> {
+    // (id, parent, point) of each mount.
+    let mounts: Vec<(&[u8], &[u8], &[u8])> = text_lines(info)
+        .map(|line| {
+            let mut fields = line.split(|&b| b == b' ');
+            let mut next = || fields.next().unwrap_or_default();
+            let (id, parent) = (next(), next());
+            next();
+            next();
+            (id, parent, next())
+        })
+        .collect();
+    (0..mounts.len())
+        .map(|m| listed(mounts[m].2, is_dir) && !covered(&mounts, m))
+        .collect()
+}
+
+/// Whether a mount of `mounts` ((id, parent, point), in mount order) covers mount `m`: one
+/// mounted at `m`'s point or above it, on a mount `m` lies on (or `m` itself), and not
+/// covered there by the mount of `m`'s way on the same parent (mounted at its point or above
+/// it, and later when at the same point).
+fn covered(mounts: &[(&[u8], &[u8], &[u8])], m: usize) -> bool {
+    // The mounts `m` lies on, `m` first, as indexes.
+    let mut way = vec![m];
+    while let Some(p) = mounts
+        .iter()
+        .position(|n| n.0 == mounts[*way.last().unwrap_or(&m)].1)
+        .filter(|p| !way.contains(p))
+    {
+        way.push(p);
     }
+    mounts.iter().enumerate().any(|(n, &(_, parent, point))| {
+        if way.contains(&n) || !under(mounts[m].2, point) {
+            return false;
+        }
+        let Some(at) = way.iter().position(|&w| mounts[w].0 == parent) else {
+            return false;
+        };
+        // The mount of `m`'s way on the same parent (none when `m` is the parent).
+        match at.checked_sub(1).map(|i| way[i]) {
+            None => true,
+            Some(d) if mounts[d].2 == point => n > d,
+            Some(d) => !under(point, mounts[d].2),
+        }
+    })
+}
+
+/// Whether the mount point `point` (octal-escaped, as the mount files write it) is a
+/// directory in this process's view.
+fn is_dir(point: &[u8]) -> bool {
+    let mut path = Vec::with_capacity(point.len());
+    let mut i = 0;
+    while i < point.len() {
+        let octal = point
+            .get(i + 1..i + 4)
+            .filter(|d| point[i] == b'\\' && d.iter().all(|c| (b'0'..=b'7').contains(c)));
+        match octal {
+            Some(d) => {
+                path.push(d.iter().fold(0u8, |n, c| n.wrapping_mul(8) + (c - b'0')));
+                i += 4;
+            }
+            None => {
+                path.push(point[i]);
+                i += 1;
+            }
+        }
+    }
+    use std::os::unix::ffi::OsStrExt as _;
+    fs::metadata(std::ffi::OsStr::from_bytes(&path)).is_ok_and(|m| m.is_dir())
+}
+
+/// One line of `mountinfo` (`id parent dev root point options ... - type source super`) with
+/// its root as `/`.
+fn mountinfo_line(line: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(line.len());
-    for (i, field) in fields.iter().enumerate() {
+    for (i, field) in line.split(|&b| b == b' ').enumerate() {
         if i > 0 {
             out.push(b' ');
         }
-        match i == 3 && root.first() == Some(&b'/') {
+        match i == 3 && field.first() == Some(&b'/') {
             true => out.push(b'/'),
             false => out.extend_from_slice(field),
         }
     }
-    Some(out)
-}
-
-/// Whether the view keeps a line of `mounts` (`source point type options 0 0`).
-fn mounts_line(line: &[u8]) -> bool {
-    line.split(|&b| b == b' ').nth(1).is_some_and(android_mount)
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// In the tests, mount points named like files are files.
+    fn test_is_dir(point: &[u8]) -> bool {
+        ![&b".xml"[..], b"cmdline", b"null", b"soft"]
+            .iter()
+            .any(|f| point.ends_with(f))
+    }
+
     fn lines(file: File, text: &str) -> Vec<String> {
-        String::from_utf8(view(file, text.as_bytes()))
+        viewed(file, text, text)
+    }
+
+    fn viewed(file: File, text: &str, info: &str) -> Vec<String> {
+        String::from_utf8(view(file, text.as_bytes(), info.as_bytes(), test_is_dir))
             .unwrap()
             .lines()
             .map(str::to_owned)
@@ -276,7 +432,6 @@ Size:                  4 kB
 2 1 0:36 /@home/u/.droiduin/data /data rw,noatime - btrfs /dev/sda2 rw,subvol=/@home
 3 1 0:36 /@home/u/.droiduin/data/app/a.b /home/u/.droiduin/data/app/a.b rw - btrfs /dev/sda2 rw
 4 1 0:36 /@/usr /usr ro - btrfs /dev/sda2 rw
-5 1 0:7 net:[4026533263] /proc/x rw - nsfs nsfs rw
 6 1 0:36 /@home/u/.jdks/jdk /apex/com.android.art ro - btrfs /dev/sda2 rw
 7 1 0:36 / /datax rw - tmpfs tmpfs rw
 8 2 0:36 /@home/u/.droiduin/data/app/a.b /data/app/a.b ro - btrfs /dev/sda2 rw
@@ -287,13 +442,26 @@ Size:                  4 kB
             [
                 "1 0 0:50 / / rw - tmpfs tmpfs rw",
                 "2 1 0:36 / /data rw,noatime - btrfs /dev/sda2 rw,subvol=/@home",
-                "5 1 0:7 net:[4026533263] /proc/x rw - nsfs nsfs rw",
                 "6 1 0:36 / /apex/com.android.art ro - btrfs /dev/sda2 rw",
             ]
         );
+        let info = "\
+1 0 0:50 / / rw - tmpfs tmpfs rw
+2 1 0:36 /h/data /data rw - btrfs /dev/sda2 rw
+3 1 0:36 /h/fw /system/framework ro - btrfs /dev/sda2 rw
+4 2 0:36 /h/data/app/a.b/host-cache /data/app/a.b/host-cache rw - btrfs /dev/sda2 rw
+5 2 0:36 /h/apps /data/apps rw - btrfs /dev/sda2 rw
+6 2 0:36 /h/data/data/a.b /data/data/a.b rw - btrfs /dev/sda2 rw
+7 2 0:36 /h/media/0 /data/media/0 rw - btrfs /dev/sda2 rw
+8 1 0:36 /h/media/0 /sdcard rw - btrfs /dev/sda2 rw
+9 1 0:36 /h/media/0 /storage/emulated/0 rw - btrfs /dev/sda2 rw
+10 9 0:36 /h/media/0/Android/data/a.b /storage/emulated/0/Android/data/a.b rw - btrfs /dev/sda2 rw
+11 9 0:40 /dl /storage/emulated/0/Download rw - ext4 /dev/sdb1 rw
+12 1 0:36 /h/media/0 /storage/self/primary rw - btrfs /dev/sda2 rw
+";
         let mounts = "\
 tmpfs / tmpfs rw 0 0
-/dev/sda2 /home/u/.droiduin/data btrfs rw 0 0
+/dev/sda2 /data btrfs rw 0 0
 /dev/sda2 /system/framework btrfs ro 0 0
 /dev/sda2 /data/app/a.b/host-cache btrfs rw 0 0
 /dev/sda2 /data/apps btrfs rw 0 0
@@ -302,18 +470,62 @@ tmpfs / tmpfs rw 0 0
 /dev/sda2 /sdcard btrfs rw 0 0
 /dev/sda2 /storage/emulated/0 btrfs rw 0 0
 /dev/sda2 /storage/emulated/0/Android/data/a.b btrfs rw 0 0
-/dev/sda2 /storage/emulated/0/Download btrfs rw 0 0
+/dev/sdb1 /storage/emulated/0/Download ext4 rw 0 0
 /dev/sda2 /storage/self/primary btrfs rw 0 0
 ";
         assert_eq!(
-            lines(File::Mounts, mounts),
+            viewed(File::Mounts, mounts, info),
             [
                 "tmpfs / tmpfs rw 0 0",
+                "/dev/sda2 /data btrfs rw 0 0",
                 "/dev/sda2 /system/framework btrfs ro 0 0",
                 "/dev/sda2 /data/apps btrfs rw 0 0",
                 "/dev/sda2 /data/data/a.b btrfs rw 0 0",
                 "/dev/sda2 /storage/emulated/0 btrfs rw 0 0"
             ]
+        );
+        // A table changed between the reads: by mount point.
+        assert_eq!(
+            viewed(
+                File::Mounts,
+                mounts,
+                &info[..info.find("\n3 ").unwrap() + 1]
+            ),
+            ["tmpfs / tmpfs rw 0 0", "/dev/sda2 /data btrfs rw 0 0"]
+        );
+    }
+
+    #[test]
+    fn mounts_leave_out_single_files_covers_and_what_is_covered() {
+        let info = "\
+1 0 0:50 / / rw - tmpfs tmpfs rw
+20 1 0:22 / /sys rw - sysfs sys rw
+21 20 0:30 / /sys/firmware/efi/efivars rw - efivarfs efivarfs rw
+22 20 0:31 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw
+23 20 0:60 / /sys rw - tmpfs tmpfs rw
+24 23 0:22 /devices/system/cpu /sys/devices/system/cpu ro - sysfs sys rw
+25 24 0:61 / /sys/devices/system/cpu/cpufreq ro - tmpfs tmpfs rw
+26 23 0:22 /class/rfkill/rfkill0/soft /sys/class/rfkill/rfkill0/soft ro - sysfs sys rw
+27 23 0:62 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw
+30 1 0:63 / /dev rw - tmpfs tmpfs rw
+31 30 0:5 /null /dev/null rw - devtmpfs dev rw
+32 30 0:5 /dri /dev/dri rw - devtmpfs dev rw
+33 30 0:64 / /dev/shm rw - tmpfs tmpfs rw
+40 1 0:36 /h/fw /system/framework ro - btrfs /dev/sda2 rw
+41 1 0:36 /h/fw /system/framework ro - btrfs /dev/sda2 rw
+42 1 0:36 /h/fonts.xml /system/etc/fonts.xml ro - btrfs /dev/sda2 rw
+50 1 0:70 / /proc rw - proc proc rw
+51 50 0:60 /.proc-empty /proc/cmdline ro - tmpfs tmpfs rw
+52 50 0:71 / /proc/scsi ro - tmpfs tmpfs rw
+";
+        let points: Vec<String> = lines(File::MountInfo, info)
+            .iter()
+            .map(|l| l.split(' ').take(2).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            points,
+            ["1 0", "23 20", "27 23", "30 1", "41 1", "50 1"],
+            "/, the view's /sys and cgroup, /dev, the framework on top, /proc"
         );
     }
 
