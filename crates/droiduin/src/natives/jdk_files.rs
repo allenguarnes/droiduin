@@ -239,8 +239,9 @@ extern "system" fn nio_open(
 
 /// `setmntent(path, type)`: of the view, when this process is sandboxed (its mounts were
 /// kept: unsandboxed, its paths are the host's, whose mounts the view leaves out) and `path`
-/// (or, like `/etc/mtab`, the file it links to) is a file the view covers. glibc opens the view's path itself (a descriptor of
-/// its own, which `endmntent` closes), so the view's descriptor is closed once it has.
+/// (or, like `/etc/mtab`, the file it links to) is a file the view covers. glibc opens the
+/// view's path itself (a descriptor of its own, which `endmntent` closes), so the view's
+/// descriptor is closed once it has.
 extern "system" fn setmntent_open(
     env: *mut sys::JNIEnv,
     class: jobject,
