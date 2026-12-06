@@ -24,8 +24,10 @@ import android.view.ViewParent;
  * stop, back/forward, clearing the cache and history, URL, title and progress,
  * {@code evaluateJavascript}, {@code addJavascriptInterface} ({@link JavascriptBridge}), the
  * settings {@link WebViewSettings} lists, the main {@link WebViewClient} and
- * {@link WebChromeClient} callbacks, pointer, wheel, touchpad scroll (with Chromium's own
- * fling) and key input (and {@code <select>}
+ * {@link WebChromeClient} callbacks, touch (fingers, and the primary button's finger
+ * gestures, as touches whose taps, drag scrolls and flings Chromium makes, as Android's
+ * WebView forwards any tool type but a mouse: {@link #onTouchEvent}), mouse, wheel, touchpad
+ * scroll (with Chromium's own fling) and key input (and {@code <select>}
  * popups, drawn into the page's frames), the page's cursor (as the view's
  * {@link PointerIcon}), focus, size and density, copy, cut, paste and select all through
  * the app's clipboard (the keys, and a right click's context menu: see {@link #onEditKey}), a height that wraps the page's content
@@ -1509,14 +1511,22 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             touchpadScroll(event);
             return true;
         }
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            if (!isFocused()) {
+                requestFocus();
+            }
+            hitTest(event.getX(), event.getY());
+        }
+        // As Chromium's EventForwarder: a mouse tool type is a mouse, anything else touches.
+        if (event.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) {
+            forwardTouch(event);
+            return true;
+        }
         int x = (int) event.getX();
         int y = (int) event.getY();
         int meta = event.getMetaState();
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                if (!isFocused()) {
-                    requestFocus();
-                }
                 mButton = button(event.getButtonState());
                 long now = event.getEventTime();
                 boolean again = now - mLastDownTime < 500
@@ -1527,7 +1537,6 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 mLastDownX = event.getX();
                 mLastDownY = event.getY();
                 WebViewHost.nMouse(mId, WebViewHost.MOUSE_DOWN, x, y, mButton, mClicks, meta, 0, 0);
-                hitTest(event.getX(), event.getY());
                 break;
             case MotionEvent.ACTION_MOVE:
                 WebViewHost.nMouse(mId, WebViewHost.MOUSE_MOVE, x, y, mButton, 0, meta, 0, 0);
@@ -1540,6 +1549,41 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 break;
         }
         return true;
+    }
+
+    /**
+     * Fingers as touch points: a press or lift for the pointer that went down or up, every
+     * pointer's position for a move, all of them cancelled for a cancel.
+     */
+    private void forwardTouch(MotionEvent event) {
+        int meta = event.getMetaState();
+        int action = event.getActionMasked();
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN:
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP: {
+                int i = event.getActionIndex();
+                int kind = action == MotionEvent.ACTION_DOWN
+                        || action == MotionEvent.ACTION_POINTER_DOWN
+                        ? WebViewHost.TOUCH_PRESSED : WebViewHost.TOUCH_RELEASED;
+                WebViewHost.nTouch(mId, kind, event.getPointerId(i), event.getX(i),
+                        event.getY(i), meta);
+                break;
+            }
+            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_CANCEL: {
+                int kind = action == MotionEvent.ACTION_MOVE
+                        ? WebViewHost.TOUCH_MOVED : WebViewHost.TOUCH_CANCELLED;
+                for (int i = 0; i < event.getPointerCount(); i++) {
+                    WebViewHost.nTouch(mId, kind, event.getPointerId(i), event.getX(i),
+                            event.getY(i), meta);
+                }
+                break;
+            }
+            default:
+                break;
+        }
     }
 
     /**

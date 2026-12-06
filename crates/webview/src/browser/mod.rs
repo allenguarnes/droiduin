@@ -26,7 +26,7 @@ use std::{
     },
 };
 
-use webview::protocol::{Event, FRAME_SLOTS, Request, Settings, key, mouse, nav, settings};
+use webview::protocol::{Event, FRAME_SLOTS, Request, Settings, key, mouse, nav, settings, touch};
 
 mod client;
 mod editing;
@@ -526,6 +526,14 @@ impl View {
                 dy,
                 ..
             } => self.mouse(kind, x, y, button, clicks, meta, dx, dy),
+            Request::Touch {
+                kind,
+                id,
+                x,
+                y,
+                meta,
+                ..
+            } => self.touch(kind, id, x, y, meta),
             Request::Key {
                 kind,
                 key_code,
@@ -608,6 +616,24 @@ impl View {
             ),
             _ => {}
         }
+    }
+
+    /// A finger, as Chromium gets one from a touchscreen: its own gesture detection makes
+    /// taps, drag scrolls and flings of it, as in Android's WebView. `x`/`y` in px.
+    fn touch(&self, kind: u8, id: u32, x: f32, y: f32, meta: u32) {
+        let Some(host) = self.host() else { return };
+        let scale = self.geometry.lock().unwrap().scale;
+        let event = cef_touch_event_t {
+            id: id as i32,
+            x: x / scale,
+            y: y / scale,
+            pressure: if kind == touch::RELEASED { 0.0 } else { 1.0 },
+            type_: cef_touch_event_type_t::from(kind),
+            modifiers: keys::modifiers(meta),
+            pointer_type: CEF_POINTER_TYPE_TOUCH,
+            ..Default::default()
+        };
+        call!(host.get(), send_touch_event, &event);
     }
 
     fn key(&self, kind: u8, key_code: u32, character: u32, meta: u32) {

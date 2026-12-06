@@ -389,6 +389,14 @@ pub mod mouse {
     pub const RIGHT: u8 = 2;
 }
 
+/// [`Request::Touch`] kinds: CEF's `cef_touch_event_type_t`.
+pub mod touch {
+    pub const RELEASED: u8 = 0;
+    pub const PRESSED: u8 = 1;
+    pub const MOVED: u8 = 2;
+    pub const CANCELLED: u8 = 3;
+}
+
 /// [`Request::Key`] kinds.
 pub mod key {
     pub const DOWN: u8 = 0;
@@ -549,6 +557,9 @@ messages! {
         /// The answer to [`Event::PermissionRequest`]: every requested resource granted, or
         /// the request denied.
         35 PermissionReply { id: u32, granted: bool },
+        /// One of [`touch`] for the finger `id` at `x`, `y` (px): a finger's press, motion
+        /// and release reach the page as touches, as Android's WebView forwards a finger.
+        36 Touch { view: u32, kind: u8, id: u32, x: f32, y: f32, meta: u32 },
     }
 }
 
@@ -717,6 +728,14 @@ mod tests {
                 meta: meta::SHIFT,
                 dx: 0,
                 dy: -120,
+            },
+            Request::Touch {
+                view: 3,
+                kind: touch::MOVED,
+                id: 1,
+                x: 10.5,
+                y: -2.25,
+                meta: meta::CTRL,
             },
             Request::AssetReply {
                 id: 9,
@@ -907,7 +926,7 @@ mod tests {
         e.encode(&mut buf);
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
-        assert_eq!(Request::KINDS.len(), 35);
+        assert_eq!(Request::KINDS.len(), 36);
         assert_eq!(Event::KINDS.len(), 29);
     }
 

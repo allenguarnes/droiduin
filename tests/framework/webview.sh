@@ -75,6 +75,8 @@
 #    CookieManager calls made meanwhile still apply in call order, each seen by the next
 #    (set then get, removeAllCookies then hasCookies, a removeAllCookies callback after it);
 #    a URL without a scheme (as apps pass them) means http, and setCookie's callback says true.
+#    The drag run (MainActivity -> scroll) drags the page with the primary button: a finger,
+#    forwarded as touches, so it scrolls and flings as on a phone.
 #    The scripts run (MainActivity -> Scripts) turns JavaScript on after evaluateJavascript has
 #    brought up the browser (the page's script runs), then off for a reload (it does not, and
 #    the page's <noscript> shows).
@@ -1068,6 +1070,26 @@ for stall in 0 150; do
         fail "touchpad swipe (stall $stall ms): page rests at '$rest', want a fling past 600" "$log"
     echo "ok: webview touchpad swipe (300 px, main thread stalled $stall ms, fling to $rest)"
 done
+
+# Drag scrolling (MainActivity.scroll): a primary-button drag is a finger (tool type finger),
+# which Android's WebView forwards as touches, so a 400 px drag up scrolls the page and flings
+# on, where mouse events would only select.
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: scroll ready$" 60000
+wait 1000
+drag 640 600 640 200 200 60
+wait-log "^D/WebTest: scroll rest " 10000
+key Escape
+wait-exit 15000
+EOF
+log=$root/drag.log
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    -J-Dwebtest.mode=scroll "$apk" || fail "wl-inject failed (drag)" "$log"
+rest=$(sed -n 's/^D.WebTest: scroll rest \([0-9]*\)$/\1/p' "$log" | head -1)
+[ "${rest:-0}" -gt 400 ] || fail "drag scroll: page rests at '$rest', want past 400" "$log"
+echo "ok: webview drag scroll (400 px finger drag, rests at $rest)"
 
 # Repaints: three 100x100 boxes at (0,0), (400,300) and the bottom-right corner of the
 # 1280x720 output end blue, yellow and cyan over white.

@@ -1096,7 +1096,34 @@ pub struct _cef_mouse_event_t {
     pub modifiers: u32,
 }
 pub type cef_mouse_event_t = _cef_mouse_event_t;
-pub type cef_touch_event_t = __BindgenOpaqueArray<[u32; 10usize]>;
+pub const CEF_TET_RELEASED: cef_touch_event_type_t = 0;
+pub const CEF_TET_PRESSED: cef_touch_event_type_t = 1;
+pub const CEF_TET_MOVED: cef_touch_event_type_t = 2;
+pub const CEF_TET_CANCELLED: cef_touch_event_type_t = 3;
+pub type cef_touch_event_type_t = ::std::os::raw::c_uint;
+#[repr(C)]
+pub struct _cef_touch_event_t {
+    pub id: ::std::os::raw::c_int,
+    pub x: f32,
+    pub y: f32,
+    pub radius_x: f32,
+    pub radius_y: f32,
+    pub rotation_angle: f32,
+    pub pressure: f32,
+    pub type_: cef_touch_event_type_t,
+    pub modifiers: u32,
+    pub pointer_type: cef_pointer_type_t,
+}
+impl Default for _cef_touch_event_t {
+    fn default() -> Self {
+        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
+        unsafe {
+            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
+            s.assume_init()
+        }
+    }
+}
+pub type cef_touch_event_t = _cef_touch_event_t;
 pub const PET_VIEW: cef_paint_element_type_t = 0;
 pub const PET_POPUP: cef_paint_element_type_t = 1;
 pub type cef_paint_element_type_t = ::std::os::raw::c_uint;
