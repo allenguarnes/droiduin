@@ -28,7 +28,8 @@ import android.widget.TextView;
  * their static-transformation alpha) and ViewGroup's deprecated drawing-cache flags, the circular reveal, the magnifier (never shown), a floating
  * window's title layout with its pixel format, drag and drop (refused; DragEvent and the
  * shadow builder as values), display cutouts and rounded corners (none on a window; app-made
- * values), ContentInfo, an ActionProvider's defaults, temporary detach, overscroll clamping,
+ * values), no status or navigation bar in any source an app can ask (the framework's bar
+ * dimens by name, the window's insets, stable insets, its metrics and visible frame), ContentInfo, an ActionProvider's defaults, temporary detach, overscroll clamping,
  * fading edges, visible rects, views by content description, ImageView.setFrame from a
  * subclass, a KeyEvent through a Parcel, and dirty state, the transparent region, content
  * sensitivity, scroll bar drawables and the root surface control (none),
@@ -62,6 +63,7 @@ final class ViewMembersCheck {
         dialogTitle(a);
         drag(a);
         cutout(a);
+        systemBars(a);
         contentInfo();
         actionProvider(a);
         detachAndScroll(a);
@@ -506,6 +508,46 @@ final class ViewMembersCheck {
                 + " built=" + built.equals(c) + "," + (built.getCutoutPath() == path)
                 + " corner=" + corner.getPosition() + "," + corner.getRadius() + ","
                 + corner.getCenter());
+    }
+
+    /**
+     * The window shows no status or navigation bar, so every source an app can ask agrees:
+     * the bar heights and width read by name (as Grab's and Instagram's headers do), the root
+     * insets (shown, ignoring visibility, stable, legacy system window), the window metrics'
+     * insets, the cutout and the visible display frame.
+     */
+    private static void systemBars(MainActivity a) {
+        android.content.res.Resources res = a.getResources();
+        StringBuilder dimens = new StringBuilder();
+        for (String name : new String[] {"status_bar_height", "status_bar_height_portrait",
+                "status_bar_height_landscape", "navigation_bar_height",
+                "navigation_bar_height_landscape", "navigation_bar_width",
+                "navigation_bar_frame_height"}) {
+            int id = res.getIdentifier(name, "dimen", "android");
+            dimens.append(dimens.length() == 0 ? "" : ",")
+                    .append(id == 0 ? "missing" : String.valueOf(res.getDimensionPixelSize(id)));
+        }
+        int showNav = res.getIdentifier("config_showNavigationBar", "bool", "android");
+        View decor = a.getWindow().getDecorView();
+        android.view.WindowInsets root = decor.getRootWindowInsets();
+        int status = android.view.WindowInsets.Type.statusBars();
+        int nav = android.view.WindowInsets.Type.navigationBars();
+        int bars = android.view.WindowInsets.Type.systemBars()
+                | android.view.WindowInsets.Type.displayCutout();
+        android.view.WindowInsets metrics =
+                a.getWindowManager().getCurrentWindowMetrics().getWindowInsets();
+        android.graphics.Rect frame = new android.graphics.Rect();
+        decor.getWindowVisibleDisplayFrame(frame);
+        Log.d(TAG, "systemBars dimens=" + dimens + " showNav="
+                + (showNav != 0 && res.getBoolean(showNav))
+                + " root=" + root.getInsets(status) + "," + root.getInsets(nav) + ","
+                + root.getInsetsIgnoringVisibility(bars).equals(android.graphics.Insets.NONE)
+                + " stable=" + root.getStableInsets().equals(android.graphics.Insets.NONE)
+                + " system=" + root.getSystemWindowInsets().equals(android.graphics.Insets.NONE)
+                + " metrics=" + metrics.getInsetsIgnoringVisibility(bars)
+                        .equals(android.graphics.Insets.NONE)
+                + " cutout=" + a.getDisplay().getCutout() + "," + root.getDisplayCutout()
+                + " frame=" + (frame.top == 0 && frame.bottom == decor.getHeight()));
     }
 
     private static void contentInfo() {
