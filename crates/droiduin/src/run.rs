@@ -292,11 +292,10 @@ pub fn run(args: &[String]) -> Result<()> {
         scope = crate::app_scope::enter(&manifest.package);
     }
     // The log file is this run's only once it opened it: without, it is an earlier run's.
+    let logged = log_file.is_some();
     supervisor::record_exit(supervisor::ExitRecord {
-        path: last_exit,
-        log: log_file
-            .is_some()
-            .then(|| prefix.log_file(&manifest.package)),
+        path: last_exit.clone(),
+        log: logged.then(|| prefix.log_file(&manifest.package)),
         jvm_error,
         crash_report: prefix.crash_report(&manifest.package),
     });
@@ -415,7 +414,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let user = android_user(uid.unwrap_or(packages::FIRST_UID - 1));
     // On the host: inside, `/etc/passwd` names the app (`sandbox`).
     let hidden = app_env::Hidden::capture(&prefix.root);
-    let (entered, role) = sandbox.enter(sandbox::Setup {
+    let entered = sandbox.enter(sandbox::Setup {
         ro,
         jdk: &java_home,
         framework: &framework,
@@ -432,6 +431,8 @@ pub fn run(args: &[String]) -> Result<()> {
             .iter()
             .any(|p| p == "android.permission.INTERNET"),
     });
+    let (entered, role) =
+        entered.map_err(|why| not_started(&manifest.package, why, &last_exit, logged))?;
     if role.index != 0 || !role.fresh {
         cds.not_recording();
     }
@@ -616,6 +617,21 @@ pub fn run(args: &[String]) -> Result<()> {
     live_settings::attach_vm(env.get_java_vm()?);
     exec::run_main(&mut env, LAUNCHER_CLASS, &launcher_args)?;
     exit_vm(&mut env)
+}
+
+/// The error of a run that did not start `package` (its sandbox could not be set up:
+/// `sandbox::refusal`), after recording `why` as its last exit at `record`, for the hub (also
+/// of a launch from the app menu, which shows no terminal); `logged`: the run opened its log.
+fn not_started(package: &str, why: String, record: &Path, logged: bool) -> String {
+    let exit = prefix::last_exit::LastExit {
+        status: 1,
+        reason: Some(why.clone()),
+        logged,
+    };
+    if let Err(e) = exit.write(record) {
+        eprintln!("W/droiduin: exit not recorded at {}: {e}", record.display());
+    }
+    format!("{package}: {why}")
 }
 
 /// The paths the app's VM uses for host paths (see `sandbox::paths`): where the sandbox maps

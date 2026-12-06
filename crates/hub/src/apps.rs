@@ -14,7 +14,8 @@
 //! Each app shows whether it runs (`running`): its Launch button reads "Launching…" until
 //! its window is up, then "Show" (a launch of a running app brings it forward); a badge on its
 //! icon in the list and the grid (a tag on its page) says Running or Crashed, and a crashed
-//! app's page says why, with its log; a run that kept no log (started from a terminal without
+//! app's page says why, with its log (or that it didn't start: its sandbox could not be set
+//! up, `prefix::last_exit::NOT_STARTED`); a run that kept no log (started from a terminal without
 //! `--log`, or ended before starting it) says so instead of offering an earlier run's log, and
 //! how to keep one. A running (or
 //! launching) app's page has Force stop, which after a confirmation ends all its processes
@@ -63,7 +64,7 @@ use gpui_component::{
 use gpui_kit_assets::IconName as Lucide;
 
 use prefix::{
-    Prefix, microg,
+    Prefix, last_exit, microg,
     native_code::NativeCode,
     packages::{self, Package},
 };
@@ -956,10 +957,13 @@ impl AppsPage {
         });
         Some(
             Card::new().child(
-                Row::new("The app crashed")
-                    .leading(Icon::new(Lucide::TriangleAlert).text_color(cx.theme().danger))
-                    .description(crash_note(&crash, &p.name))
-                    .control(buttons),
+                Row::new(match crash.why.starts_with(last_exit::NOT_STARTED) {
+                    true => "The app didn't start",
+                    false => "The app crashed",
+                })
+                .leading(Icon::new(Lucide::TriangleAlert).text_color(cx.theme().danger))
+                .description(crash_note(&crash, &p.name))
+                .control(buttons),
             ),
         )
     }

@@ -70,7 +70,7 @@ Droiduin needs Linux on **x86_64** (64-bit Intel or AMD) with a **Wayland** desk
   sudo tar -xf droiduin-0.1.0-x86_64-linux.tar.zst -C /usr/local --strip-components 2
   ```
 
-  The tarball can't install the AppArmor profile the `.deb` brings. Where AppArmor restricts user namespaces (Ubuntu 24.04 and newer), the app sandbox needs it, so use the `.deb` there.
+  The tarball can't install the AppArmor profile the `.deb` brings. Where AppArmor restricts user namespaces (Ubuntu 24.04 and newer), the app sandbox needs it (without it, only apps you give Full access start), so use the `.deb` there.
 
 Each release has a `SHA256SUMS` file. To check your download, run `sha256sum --check --ignore-missing SHA256SUMS` in the folder you downloaded to.
 
