@@ -163,8 +163,28 @@ public class SurfaceTexture {
         }
     }
 
+    /**
+     * Lets go of the latest frame: a decoder's picture goes back to its decoder, and the
+     * texture keeps what was uploaded until the next {@link #updateTexImage}.
+     */
     public void releaseTexImage() {
-        throw new droiduin.NotImplemented("android.graphics.SurfaceTexture#releaseTexImage()");
+        long handle = nativeHandle();
+        if (handle != 0) {
+            nReleaseFrame(handle);
+        }
+    }
+
+    /**
+     * A view draws the frames with the window renderer (a TextureView), or no longer does:
+     * decoders configured for the surface meanwhile may hand it their pictures in GPU
+     * memory instead of converting each.
+     */
+    @Internal
+    public void setDrawnByView(boolean drawn) {
+        long handle = nativeHandle();
+        if (handle != 0) {
+            nSetDrawn(handle, drawn);
+        }
     }
 
     /** The size producers draw at (a TextureView sets its own size). */
@@ -234,6 +254,10 @@ public class SurfaceTexture {
     private static native long nLatch(long handle, int texName, long latch);
 
     private static native void nFreeLatch(long latch);
+
+    private static native void nSetDrawn(long handle, boolean drawn);
+
+    private static native void nReleaseFrame(long handle);
 
     /** The native texture surface, 0 once released. */
     @Internal

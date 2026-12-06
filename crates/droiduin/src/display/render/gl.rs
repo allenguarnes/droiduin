@@ -18,6 +18,7 @@ use wayland_client::{Proxy, protocol::wl_surface::WlSurface};
 use wayland_egl::WlEglSurface;
 
 use super::{Backend, shaders::ShaderCache};
+use crate::display::import::{self, Importer};
 
 type Egl = egl::DynamicInstance<egl::EGL1_5>;
 type SwapWithDamage = unsafe extern "system" fn(
@@ -48,6 +49,8 @@ pub(super) struct Gl {
     rects: Vec<egl::Int>,
     /// Outlives the Skia context (dropped by hand in `Drop`).
     shaders: ShaderCache,
+    /// Imports decoder pictures, where EGL and GLES have the entry points for it.
+    importer: Option<import::egl::Importer>,
 }
 
 struct Window {
@@ -75,6 +78,12 @@ impl Gl {
             Ok((config, context, skia, swap_with_damage, name, shaders)) => {
                 // Released, so the thread that draws can make it current (`adopt`).
                 egl.make_current(display, None, None, None).ok();
+                let importer = import::egl::Importer::load(|name| {
+                    name.to_str()
+                        .ok()
+                        .and_then(|name| egl.get_proc_address(name))
+                        .map_or(ptr::null(), |f| f as *const c_void)
+                });
                 Ok((
                     Gl {
                         windows: Vec::new(),
@@ -86,6 +95,7 @@ impl Gl {
                         swap_with_damage,
                         rects: Vec::with_capacity(32),
                         shaders,
+                        importer,
                     },
                     name,
                 ))
@@ -331,6 +341,12 @@ impl Backend for Gl {
 
     fn gpu(&mut self) -> Option<&mut DirectContext> {
         Some(&mut self.skia)
+    }
+
+    fn importer(&mut self) -> Option<(&mut DirectContext, Importer<'_>)> {
+        let importer = self.importer.as_ref()?;
+        let display = self.display.as_ptr();
+        Some((&mut self.skia, Importer::Egl(importer, display)))
     }
 
     fn save_shaders(&mut self) {

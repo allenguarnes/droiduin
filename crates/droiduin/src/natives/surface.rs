@@ -32,7 +32,7 @@ use skia_safe::{AlphaType, ColorType, Data, IRect, ISize, ImageInfo, Picture, im
 
 use super::display::with_display;
 use super::graphics::bitmap::{NativeBitmap, external_handle, from_handle};
-use crate::display::{SubPlacement, Subsurface, SurfaceFactory};
+use crate::display::{SubPlacement, Subsurface, SurfaceFactory, import::frames};
 
 const CLASS: &str = "droiduin/display/Subsurface";
 
@@ -383,8 +383,8 @@ extern "system" fn frame_size(_: JNIEnv, _: JClass, handle: jlong) -> jlong {
         return 0;
     }
     borrow(handle)
-        .read_frame(|_, (w, h), _| (w as jlong) << 32 | h as jlong)
-        .unwrap_or(0)
+        .frame_size()
+        .map_or(0, |(w, h)| (w as jlong) << 32 | h as jlong)
 }
 
 /// Copies the last frame into the bitmap `bitmap` (its size), alpha forced to opaque when
@@ -438,6 +438,16 @@ fn show_pooled(
     target: &NativeBitmap,
     opaque: bool,
 ) -> jlong {
+    // A decoder's picture the renderer has imported is drawn as it is.
+    if let Some((frame, n)) = sub.gpu_frame()
+        && let Some(image) = frames::image(&frame)
+    {
+        return if target.show_texture(image) {
+            n as jlong
+        } else {
+            -1
+        };
+    }
     let frame = sub.read_frame(|data, (w, h), n| {
         let len = w as usize * h as usize * 4;
         if w <= 0 || h <= 0 || data.len() < len {

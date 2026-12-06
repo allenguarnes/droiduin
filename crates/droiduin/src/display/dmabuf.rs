@@ -103,6 +103,11 @@ impl Hold {
         Hold { ptr, free }
     }
 
+    /// The owner, still held.
+    pub fn ptr(&self) -> *mut c_void {
+        self.ptr
+    }
+
     /// Gives the owner back unreleased.
     pub fn into_raw(self) -> *mut c_void {
         let ptr = self.ptr;
@@ -290,7 +295,7 @@ fn ask(conn: &Connection) -> Option<Globals> {
 
 /// Which memory a `wl_buffer` was made for: the planes' dmabufs by inode, and their layout.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) struct Key {
+pub(crate) struct Key {
     format: u32,
     modifier: u64,
     size: (i32, i32),
@@ -300,7 +305,7 @@ pub(super) struct Key {
 impl Key {
     /// `None` for a picture this module doesn't post (not [`PLANES`] planes, a closed
     /// descriptor).
-    pub(super) fn of(picture: &Picture) -> Option<Key> {
+    pub(crate) fn of(picture: &Picture) -> Option<Key> {
         if picture.planes.len() != PLANES || picture.size.0 <= 0 || picture.size.1 <= 0 {
             return None;
         }

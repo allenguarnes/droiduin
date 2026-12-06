@@ -259,6 +259,20 @@ impl NativeBitmap {
             return false;
         }
         p.image = Some(image);
+        p.texture = None;
+        true
+    }
+
+    /// [`Self::show`] for an image of the window renderer's GPU (a decoder's picture,
+    /// `display::import::frames`): drawing it on the CPU reads it back, as for a HARDWARE
+    /// bitmap.
+    pub fn show_texture(&self, image: Image) -> bool {
+        let mut p = self.lock();
+        if (image.width(), image.height()) != (p.bitmap.width(), p.bitmap.height()) {
+            return false;
+        }
+        p.image = None;
+        p.texture = Some(image);
         true
     }
 

@@ -9,15 +9,23 @@
 //!   by the helper process with the encoders.
 //! - A decoder decodes on the GPU only where that pays (`natives/codec.rs` decides when it
 //!   is made): for a Surface the compositor shows its frames on, with the API that exports
-//!   them, and for output read as buffers with the API that reads back faster than software.
-//!   Every other output (a SurfaceTexture, an ImageReader, a compositor that can't take or
-//!   colour the frames) is decoded in software, which costs less than a download per frame.
+//!   them; for a SurfaceTexture whose consumer draws on this GPU (a TextureView in a window
+//!   the renderer draws with Vulkan or GL), with the API whose frames that renderer was
+//!   proven to import ([`Renderer`], `display/import`); and for output read as buffers with
+//!   the API that reads back faster than software. Every other output (an ImageReader, an
+//!   encoder's input, a compositor that can't take or colour the frames, a window drawn on
+//!   the CPU) is decoded in software, which costs less than a download per frame.
 //! - A decoder (`codec.rs`) opens the proven API on the device its encoders share
 //!   ([`encoders::use_device`]); nothing is opened before the first hardware decoder decodes,
 //!   and the device closes a while after the last one is gone unless an encoder has it. A decoder
 //!   whose hardware context fails here continues in software ([`Open`] is only where to
 //!   start).
-//! - `frames.rs`: a decoded hardware frame as dmabufs for the compositor, or downloaded.
+//! - Opening a device takes long (0.45 s on NVIDIA), which a stream shown in a view would
+//!   start late by. For those the device is opened ahead, when a view starts drawing a
+//!   SurfaceTexture ([`warm_for`]), and a decoder made before it is open decodes in software
+//!   ([`warm`]).
+//! - `frames.rs`: a decoded hardware frame as dmabufs for the compositor or the renderer, or
+//!   downloaded.
 //! - `vaapi.rs`: the wait a driver needs after each picture so that it loses none.
 //!
 //! `DROIDUIN_VIDEO_DECODE=software` turns hardware decoding off ([`forced_software`]): no
@@ -42,6 +50,8 @@ pub(crate) mod vaapi;
 use std::{
     ffi::{CStr, c_int},
     fmt::Write as _,
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -94,39 +104,104 @@ impl Class {
     }
 }
 
+/// A GPU API the window renderer draws with, into which a decoder's frames are imported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Renderer {
+    Vulkan,
+    Gl,
+}
+
 /// What a proven decoder is used for. Decoding on the GPU pays where the frames stay there,
 /// or where reading them back still beats decoding in software; an API that does neither for
 /// a codec is not kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Role {
-    /// Its frames map to dmabufs a compositor can import (`frames::map`): for a Surface the
-    /// compositor shows them on.
-    Display,
+pub(crate) struct Role {
+    /// Its frames map to dmabufs (`frames::map`): for a Surface the compositor shows them
+    /// on.
+    shows: bool,
+    /// Those dmabufs were imported into this GPU's Vulkan, or its EGL, and drawn there in
+    /// the right colours (`probe.rs`): for a SurfaceTexture whose consumer draws with that
+    /// API (a TextureView in a window the renderer draws so).
+    vulkan: bool,
+    gl: bool,
     /// Reading its frames back was measured faster than the software decoder (the probe's
     /// textured stream): for output read as buffers.
-    Buffers,
-    /// Both of these.
-    Both,
+    reads: bool,
 }
 
 /// Every role, for the cache's words.
-pub(crate) const ROLES: [Role; 3] = [Role::Display, Role::Buffers, Role::Both];
+pub(crate) const ROLES: [Role; 9] = {
+    const fn role(shows: bool, vulkan: bool, gl: bool, reads: bool) -> Role {
+        Role {
+            shows,
+            vulkan,
+            gl,
+            reads,
+        }
+    }
+    [
+        role(true, false, false, false),
+        role(true, true, false, false),
+        role(true, false, true, false),
+        role(true, true, true, false),
+        role(false, false, false, true),
+        role(true, false, false, true),
+        role(true, true, false, true),
+        role(true, false, true, true),
+        role(true, true, true, true),
+    ]
+};
 
 impl Role {
+    /// For output read as buffers only.
+    pub(crate) const BUFFERS: Role = ROLES[4];
+
+    /// For frames that map to dmabufs, which `vulkan` and `gl` import or not.
+    pub(crate) const fn display(vulkan: bool, gl: bool) -> Role {
+        Role {
+            shows: true,
+            vulkan,
+            gl,
+            reads: false,
+        }
+    }
+
+    /// This role, for output read as buffers too.
+    pub(crate) const fn and_buffers(self) -> Role {
+        Role {
+            reads: true,
+            ..self
+        }
+    }
+
     pub(crate) const fn word(self) -> &'static str {
-        match self {
-            Role::Display => "dmabuf",
-            Role::Buffers => "buffers",
-            Role::Both => "dmabuf+buffers",
+        match (self.shows, self.vulkan, self.gl, self.reads) {
+            (true, false, false, false) => "dmabuf",
+            (true, true, false, false) => "dmabuf+vulkan",
+            (true, false, true, false) => "dmabuf+gl",
+            (true, true, true, false) => "dmabuf+vulkan+gl",
+            (true, false, false, true) => "dmabuf+buffers",
+            (true, true, false, true) => "dmabuf+vulkan+buffers",
+            (true, false, true, true) => "dmabuf+gl+buffers",
+            (true, true, true, true) => "dmabuf+vulkan+gl+buffers",
+            (false, ..) => "buffers",
         }
     }
 
     pub(crate) fn shows(self) -> bool {
-        self != Role::Buffers
+        self.shows
     }
 
     pub(crate) fn reads(self) -> bool {
-        self != Role::Display
+        self.reads
+    }
+
+    /// Whether `renderer` draws its frames as they are.
+    pub(crate) fn imports(self, renderer: Renderer) -> bool {
+        match renderer {
+            Renderer::Vulkan => self.vulkan,
+            Renderer::Gl => self.gl,
+        }
     }
 }
 
@@ -226,6 +301,108 @@ pub(crate) fn for_buffers(name: &str) -> Option<&'static Proven> {
         .find(|p| p.codec.ffmpeg_name() == name && p.role.reads())
 }
 
+/// The decoder for FFmpeg codec `name` whose frames `renderer` draws as they are.
+pub(crate) fn for_renderer(name: &str, renderer: Renderer) -> Option<&'static Proven> {
+    available()
+        .iter()
+        .find(|p| p.codec.ffmpeg_name() == name && p.role.imports(renderer))
+}
+
+/// How long a device opened ahead stays open after the last view or decoder asked for it.
+const KEEP_WARM: Duration = Duration::from_secs(30);
+
+/// A device opened ahead of the decoders of views ([`warm`]).
+struct Warm {
+    family: Family,
+    /// Open, and kept so until `until`.
+    held: Option<encoders::DeviceUse>,
+    /// A thread is opening it or keeping it.
+    kept: bool,
+    until: Instant,
+}
+
+static WARM: Mutex<Vec<Warm>> = Mutex::new(Vec::new());
+
+/// Whether `family`'s device is open already, so that a decoder on it starts at once. It is
+/// opened in the background otherwise, and stays open [`KEEP_WARM`] past the last call.
+pub(crate) fn warm(family: Family) -> bool {
+    let mut all = WARM.lock().unwrap_or_else(|e| e.into_inner());
+    let until = Instant::now() + KEEP_WARM;
+    let at = match all.iter().position(|w| w.family == family) {
+        Some(at) => at,
+        None => {
+            all.push(Warm {
+                family,
+                held: None,
+                kept: false,
+                until,
+            });
+            all.len() - 1
+        }
+    };
+    let w = &mut all[at];
+    w.until = until;
+    if !w.kept {
+        w.kept = std::thread::Builder::new()
+            .name("codec-device-warm".into())
+            .spawn(move || keep_warm(family))
+            .is_ok();
+    }
+    w.held.is_some()
+}
+
+/// Opens `family`'s device and holds it until nothing has asked for it for [`KEEP_WARM`].
+fn keep_warm(family: Family) {
+    let device = encoders::use_device(family);
+    let lock = || WARM.lock().unwrap_or_else(|e| e.into_inner());
+    let mut wait = {
+        let mut all = lock();
+        let Some(w) = all.iter_mut().find(|w| w.family == family) else {
+            return;
+        };
+        w.kept = device.is_some();
+        w.held = device;
+        if !w.kept {
+            return;
+        }
+        w.until.saturating_duration_since(Instant::now())
+    };
+    loop {
+        std::thread::sleep(wait);
+        let mut all = lock();
+        let Some(w) = all.iter_mut().find(|w| w.family == family) else {
+            return;
+        };
+        wait = w.until.saturating_duration_since(Instant::now());
+        if wait.is_zero() {
+            w.kept = false;
+            let gone = w.held.take();
+            drop(all);
+            // Closed outside the lock, by its owner's rules (`encoders`).
+            drop(gone);
+            return;
+        }
+    }
+}
+
+/// A view starts drawing a SurfaceTexture with `renderer`: the device of the decoders whose
+/// frames it draws as they are is opened ahead, in the background.
+pub(crate) fn warm_for(renderer: Renderer) {
+    // The first look at what is proven may probe: not on the caller's thread.
+    let _ = std::thread::Builder::new()
+        .name("codec-device-warm".into())
+        .spawn(move || {
+            let mut families = [None; FAMILIES.len()];
+            for p in available().iter().filter(|p| p.role.imports(renderer)) {
+                if let Some(slot) = FAMILIES.iter().position(|f| *f == p.family)
+                    && families[slot].replace(p.family).is_none()
+                {
+                    warm(p.family);
+                }
+            }
+        });
+}
+
 /// The hardware decoders as apps see them: one per codec, the one for display where there are
 /// two (its API names the codec; which API an instance decodes with follows its output).
 pub(crate) fn listed() -> impl Iterator<Item = &'static Proven> {
@@ -279,9 +456,9 @@ mod tests {
                 .unwrap(),
             family,
             role: if family == Family::Vaapi {
-                Role::Display
+                Role::display(false, false)
             } else {
-                Role::Buffers
+                Role::BUFFERS
             },
             classes: classes
                 .iter()
@@ -324,6 +501,29 @@ mod tests {
         ] {
             assert_eq!(Proven::from_text(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn every_role_has_its_own_word() {
+        for (i, a) in ROLES.into_iter().enumerate() {
+            assert!(a.shows() || a.reads());
+            assert_eq!(
+                (a.imports(Renderer::Vulkan), a.imports(Renderer::Gl)),
+                (a.word().contains("vulkan"), a.word().contains("gl"))
+            );
+            // Only frames that map to dmabufs are imported.
+            assert!(a.shows() || !(a.imports(Renderer::Vulkan) || a.imports(Renderer::Gl)));
+            for b in &ROLES[i + 1..] {
+                assert_ne!(a.word(), b.word());
+            }
+        }
+        assert_eq!(Role::BUFFERS.word(), "buffers");
+        assert_eq!(Role::display(false, false).word(), "dmabuf");
+        let both = Role::display(true, false).and_buffers();
+        assert_eq!(both.word(), "dmabuf+vulkan+buffers");
+        assert!(both.shows() && both.reads() && both.imports(Renderer::Vulkan));
+        let line = format!("hevc vaapi {} 1920x1080=500", both.word());
+        assert_eq!(Proven::from_text(&line).map(|p| p.role), Some(both));
     }
 
     #[test]

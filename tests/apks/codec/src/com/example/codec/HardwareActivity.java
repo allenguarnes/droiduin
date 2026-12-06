@@ -2,6 +2,7 @@ package com.example.codec;
 
 import android.app.Activity;
 import android.content.res.AssetFileDescriptor;
+import android.graphics.Bitmap;
 import android.graphics.SurfaceTexture;
 import android.media.Image;
 import android.media.MediaCodec;
@@ -9,16 +10,26 @@ import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.Range;
 import android.view.Surface;
 import android.view.SurfaceView;
+import android.view.TextureView;
 import android.widget.LinearLayout;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -46,7 +57,12 @@ public class HardwareActivity extends Activity {
     /** How long a frame stays up for the test to read the screen. */
     private static final long HOLD_MS = 900;
 
+    private static final int GL_TEXTURE_EXTERNAL_OES = 0x8D65;
+
     private SurfaceView mView;
+    private LinearLayout mRoot;
+    /** Under {@link #mView}, from {@link #addTexture}. */
+    private TextureView mTexture;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -62,6 +78,7 @@ public class HardwareActivity extends Activity {
                 root.addView(v, new LinearLayout.LayoutParams(320, 240));
             }
         }
+        mRoot = root;
         setContentView(root);
         new Thread(() -> {
             try {
@@ -86,6 +103,14 @@ public class HardwareActivity extends Activity {
                     }
                 }
                 swap("hw-sd-avc.mp4");
+                addTexture();
+                for (String asset : assets) {
+                    if (asset.startsWith("hw-") || asset.startsWith("tx-")) {
+                        texture(asset);
+                    }
+                }
+                textureSwap("hw-hd-avc.mp4");
+                gl("hw-hd-avc.mp4");
             } catch (Throwable t) {
                 Log.e(TAG, "failed", t);
             } finally {
@@ -597,6 +622,218 @@ public class HardwareActivity extends Activity {
         ex.release();
         other.release();
         texture.release();
+    }
+
+    /**
+     * Adds a TextureView under the SurfaceView and waits for its SurfaceTexture, then long
+     * enough for the GPU decoder's device, which a view's first draw starts opening, to be
+     * open: a decoder made for the view before that decodes in software.
+     */
+    private void addTexture() throws Exception {
+        CountDownLatch ready = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            mTexture = new TextureView(this);
+            mTexture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                @Override
+                public void onSurfaceTextureAvailable(SurfaceTexture st, int w, int h) {
+                    ready.countDown();
+                }
+
+                @Override
+                public boolean onSurfaceTextureDestroyed(SurfaceTexture st) {
+                    return true;
+                }
+
+                @Override
+                public void onSurfaceTextureSizeChanged(SurfaceTexture st, int w, int h) {
+                }
+
+                @Override
+                public void onSurfaceTextureUpdated(SurfaceTexture st) {
+                }
+            });
+            mRoot.addView(mTexture, new LinearLayout.LayoutParams(320, 240));
+        });
+        if (!ready.await(10, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("no SurfaceTexture");
+        }
+        SystemClock.sleep(2000);
+    }
+
+    /** The colour at the centre of the TextureView's frame, from {@code getBitmap}. */
+    private String bitmapColor() throws Exception {
+        Bitmap[] out = new Bitmap[1];
+        CountDownLatch done = new CountDownLatch(1);
+        runOnUiThread(() -> {
+            out[0] = mTexture.getBitmap(32, 24);
+            done.countDown();
+        });
+        if (!done.await(10, TimeUnit.SECONDS) || out[0] == null) {
+            return "none";
+        }
+        int p = out[0].getPixel(16, 12);
+        return name((p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff);
+    }
+
+    /**
+     * Decodes {@code asset} to the TextureView and holds a red frame, a green one, a blue one
+     * and, after a flush and a seek to the start, a red one again, each for the test to read
+     * the screen; {@code getBitmap} gives each one's colour too.
+     */
+    private void texture(String asset) throws Exception {
+        MediaExtractor ex = extractor(asset);
+        MediaFormat f = format(ex);
+        Surface surface = new Surface(mTexture.getSurfaceTexture());
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, surface, null, 0);
+        c.start();
+        int shown = 0;
+        String[] colors = {"red", "green", "blue"};
+        for (int i = 0; i < colors.length; i++) {
+            shown += show(c, ex, i == 0 ? 5 : 10);
+            Log.d(TAG, "texture " + asset + " shown=" + colors[i] + " frames=" + shown
+                    + " bitmap=" + bitmapColor());
+            SystemClock.sleep(HOLD_MS);
+        }
+        c.flush();
+        ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+        shown = show(c, ex, 3);
+        Log.d(TAG, "texture " + asset + " replay=red frames=" + shown + " bitmap="
+                + bitmapColor());
+        SystemClock.sleep(HOLD_MS);
+        Log.d("HwInfo", "texture " + asset + " codec=" + c.getName());
+        c.release();
+        ex.release();
+        surface.release();
+    }
+
+    /**
+     * Decodes {@code asset} to the TextureView, then with setOutputSurface to the SurfaceView
+     * and to the TextureView again, which then holds a blue frame for the test to read.
+     */
+    private void textureSwap(String asset) throws Exception {
+        MediaExtractor ex = extractor(asset);
+        MediaFormat f = format(ex);
+        Surface surface = new Surface(mTexture.getSurfaceTexture());
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, surface, null, 0);
+        c.start();
+        int texture = show(c, ex, 5);
+        c.setOutputSurface(mView.getHolder().getSurface());
+        int view = show(c, ex, 10);
+        c.setOutputSurface(surface);
+        int back = show(c, ex, 10);
+        Log.d(TAG, "texswap " + asset + " texture=" + texture + " view=" + view + " back=" + back
+                + " bitmap=" + bitmapColor());
+        SystemClock.sleep(HOLD_MS);
+        c.release();
+        ex.release();
+        surface.release();
+    }
+
+    /**
+     * Decodes {@code asset} to a SurfaceTexture that the app's own GL samples: an external
+     * texture in a pbuffer context, drawn and read back after {@code updateTexImage} for a
+     * red frame and a blue one; then {@code releaseTexImage}, after which the next frame
+     * still arrives.
+     */
+    private void gl(String asset) throws Exception {
+        final int w = 64;
+        final int h = 48;
+        EGLDisplay display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        int[] version = new int[2];
+        int[] attrs = {EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_NONE};
+        EGLConfig[] configs = new EGLConfig[1];
+        int[] n = new int[1];
+        if (!EGL14.eglInitialize(display, version, 0, version, 1)
+                || !EGL14.eglChooseConfig(display, attrs, 0, configs, 0, 1, n, 0) || n[0] == 0) {
+            Log.d(TAG, "gl " + asset + " no EGL config");
+            return;
+        }
+        EGLContext context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
+                new int[] {EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+        EGLSurface pbuffer = EGL14.eglCreatePbufferSurface(display, configs[0],
+                new int[] {EGL14.EGL_WIDTH, w, EGL14.EGL_HEIGHT, h, EGL14.EGL_NONE}, 0);
+        if (!EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context)) {
+            Log.d(TAG, "gl " + asset + " no EGL context");
+            return;
+        }
+        int[] tex = new int[1];
+        GLES20.glGenTextures(1, tex, 0);
+        GLES20.glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex[0]);
+        GLES20.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER,
+                GLES20.GL_NEAREST);
+        GLES20.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER,
+                GLES20.GL_NEAREST);
+        int program = GLES20.glCreateProgram();
+        String[] src = {
+            "attribute vec2 p; uniform mat4 m; varying vec2 t;"
+                    + "void main() { t = (m * vec4((p + 1.0) * 0.5, 0.0, 1.0)).xy;"
+                    + " gl_Position = vec4(p, 0.0, 1.0); }",
+            "#extension GL_OES_EGL_image_external : require\n"
+                    + "precision mediump float; varying vec2 t; uniform samplerExternalOES s;"
+                    + "void main() { gl_FragColor = texture2D(s, t); }"};
+        for (int i = 0; i < 2; i++) {
+            int sh = GLES20.glCreateShader(i == 0 ? GLES20.GL_VERTEX_SHADER
+                    : GLES20.GL_FRAGMENT_SHADER);
+            GLES20.glShaderSource(sh, src[i]);
+            GLES20.glCompileShader(sh);
+            GLES20.glAttachShader(program, sh);
+        }
+        GLES20.glBindAttribLocation(program, 0, "p");
+        GLES20.glLinkProgram(program);
+        SurfaceTexture st = new SurfaceTexture(tex[0]);
+        AtomicInteger arrived = new AtomicInteger();
+        st.setOnFrameAvailableListener(t -> arrived.incrementAndGet(),
+                new android.os.Handler(getMainLooper()));
+        Surface surface = new Surface(st);
+        MediaExtractor ex = extractor(asset);
+        MediaFormat f = format(ex);
+        MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+        c.configure(f, surface, null, 0);
+        c.start();
+        ByteBuffer quad = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder());
+        quad.asFloatBuffer().put(new float[] {-1, -1, 1, -1, -1, 1, 1, 1});
+        ByteBuffer px = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder());
+        String[] seen = new String[2];
+        boolean stamped = true;
+        for (int i = 0; i < 2; i++) {
+            show(c, ex, i == 0 ? 5 : 20);
+            st.updateTexImage();
+            stamped &= st.getTimestamp() > 0;
+            float[] m = new float[16];
+            st.getTransformMatrix(m);
+            GLES20.glViewport(0, 0, w, h);
+            GLES20.glUseProgram(program);
+            GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "m"), 1, false, m, 0);
+            GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "s"), 0);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            GLES20.glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex[0]);
+            GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad);
+            GLES20.glEnableVertexAttribArray(0);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px);
+            int at = ((h / 2) * w + w / 2) * 4;
+            seen[i] = name(px.get(at) & 0xff, px.get(at + 1) & 0xff, px.get(at + 2) & 0xff);
+        }
+        st.releaseTexImage();
+        int after = show(c, ex, 3);
+        st.updateTexImage();
+        Log.d(TAG, "gl " + asset + " first=" + seen[0] + " at25=" + seen[1] + " timestamp="
+                + stamped + " arrived=" + (arrived.get() > 0) + " afterRelease=" + after
+                + " err=" + GLES20.glGetError());
+        Log.d("HwInfo", "gl " + asset + " codec=" + c.getName());
+        c.release();
+        ex.release();
+        surface.release();
+        st.release();
+        EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE,
+                EGL14.EGL_NO_CONTEXT);
+        EGL14.eglDestroySurface(display, pbuffer);
+        EGL14.eglDestroyContext(display, context);
     }
 
     /** Decodes and renders the next {@code count} frames; how many came out. */

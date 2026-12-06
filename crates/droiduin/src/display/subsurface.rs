@@ -116,6 +116,7 @@ use wayland_egl::WlEglSurface;
 use super::{
     Display, NoEvents, WindowId,
     dmabuf::{self, Hold, Posted},
+    import::frames::Frame,
     metrics::{SCALE_DENOM, px_to_logical},
     reader,
     window::px_to_logical_signed,
@@ -181,6 +182,9 @@ pub struct Subsurface {
     paced: AtomicBool,
     /// Frames stored so far (texture surfaces).
     frames: AtomicU64,
+    /// A view draws a texture surface's frames with the window renderer
+    /// ([`Subsurface::set_drawn`]).
+    drawn: AtomicBool,
     /// The next frame's presentation time, ns (`eglPresentationTimeANDROID`), or
     /// [`NO_TIMESTAMP`].
     timestamp: AtomicI64,
@@ -212,6 +216,9 @@ struct Io {
     crop: Crop,
     /// The alpha multiplier last sent ([`OPAQUE_ALPHA`] until one is).
     alpha: u32,
+    /// A texture surface's latest frame while it is a decoder's picture on the GPU
+    /// ([`Subsurface::post_frame`]), and whether `pixels` holds a copy of it.
+    gpu: Option<(Arc<Frame>, bool)>,
 }
 
 /// The part of the buffer a clipped surface shows: set by the main thread, sent as the
@@ -407,6 +414,7 @@ impl Subsurface {
             texture,
             paced: AtomicBool::new(true),
             frames: AtomicU64::new(0),
+            drawn: AtomicBool::new(false),
             timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
             io: Mutex::new(Io {
@@ -416,6 +424,7 @@ impl Subsurface {
                 egl: None,
                 crop: Crop::default(),
                 alpha: OPAQUE_ALPHA,
+                gpu: None,
             }),
         };
         s.set_size(width, height);
@@ -499,18 +508,91 @@ impl Subsurface {
         let mut io = self.lock();
         let data = heap(&mut io.pixels, (width, height));
         if fill(data) {
+            io.gpu = None;
             self.frames.fetch_add(1, Ordering::AcqRel);
         }
     }
 
-    /// Runs `f` on the last frame of a headless surface (BGRA premultiplied rows, its size)
-    /// and the frame count; `None` before the first frame.
-    pub fn read_frame<R>(&self, f: impl FnOnce(&[u8], (i32, i32), u64) -> R) -> Option<R> {
+    /// Makes `frame`, a decoder's picture the window renderer has imported, the latest
+    /// frame: held until the next one, drawn as it is by a view ([`Subsurface::gpu_frame`])
+    /// and converted only for a consumer that reads pixels ([`Subsurface::read_frame`]).
+    /// Headless surfaces only (false otherwise).
+    pub fn post_frame(&self, frame: Arc<Frame>) -> bool {
+        if self.wl.is_some() {
+            return false;
+        }
+        // The frame it replaces goes outside the lock.
+        let old = self.lock().gpu.replace((frame, false));
+        self.frames.fetch_add(1, Ordering::AcqRel);
+        drop(old);
+        true
+    }
+
+    /// The latest frame when it is a decoder's picture on the GPU, and the frame count.
+    pub fn gpu_frame(&self) -> Option<(Arc<Frame>, u64)> {
         let io = self.lock();
+        let (frame, _) = io.gpu.as_ref()?;
+        Some((frame.clone(), self.frames()))
+    }
+
+    /// Drops the latest frame (`SurfaceTexture.releaseTexImage`): a picture on the GPU goes
+    /// back to its decoder, and readers see nothing until the next frame.
+    pub fn release_frame(&self) {
+        let mut io = self.lock();
+        let old = io.gpu.take();
+        if self.wl.is_none() {
+            io.pixels = None;
+        }
+        drop(io);
+        drop(old);
+    }
+
+    /// The size of the last frame of a headless surface; `None` before the first.
+    pub fn frame_size(&self) -> Option<(i32, i32)> {
+        let io = self.lock();
+        match (&io.gpu, &io.pixels) {
+            (Some((frame, _)), _) => {
+                let (w, h) = frame.size();
+                Some((w as i32, h as i32))
+            }
+            (None, Some(Pixels::Heap { size, .. })) => Some(*size),
+            _ => None,
+        }
+    }
+
+    /// Runs `f` on the last frame of a headless surface (BGRA premultiplied rows, its size)
+    /// and the frame count; `None` before the first frame. A picture on the GPU is copied
+    /// into system memory for it, once.
+    pub fn read_frame<R>(&self, f: impl FnOnce(&[u8], (i32, i32), u64) -> R) -> Option<R> {
+        let mut io = self.lock();
+        let io = &mut *io;
+        if let Some((frame, copied)) = &mut io.gpu
+            && !*copied
+        {
+            let (w, h) = frame.size();
+            let data = heap(&mut io.pixels, (w as i32, h as i32));
+            if !frame.read(data) {
+                // Unreadable: black rather than whatever the buffer held.
+                for px in data.as_chunks_mut::<4>().0 {
+                    *px = [0, 0, 0, 0xff];
+                }
+            }
+            *copied = true;
+        }
         match &io.pixels {
             Some(Pixels::Heap { data, size }) => Some(f(data, *size, self.frames())),
             _ => None,
         }
+    }
+
+    /// Whether a view draws this texture surface's frames with the window renderer, which
+    /// then takes a decoder's pictures as they are.
+    pub fn is_drawn(&self) -> bool {
+        self.drawn.load(Ordering::Acquire)
+    }
+
+    pub fn set_drawn(&self, drawn: bool) {
+        self.drawn.store(drawn, Ordering::Release);
     }
 
     /// Buffer size producers draw at, px.
@@ -1161,6 +1243,7 @@ impl SurfaceFactory {
             texture: false,
             paced: AtomicBool::new(true),
             frames: AtomicU64::new(0),
+            drawn: AtomicBool::new(false),
             timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
             io: Mutex::new(Io {
@@ -1170,6 +1253,7 @@ impl SurfaceFactory {
                 egl: None,
                 crop: Crop::default(),
                 alpha: OPAQUE_ALPHA,
+                gpu: None,
             }),
         });
         sub.set_size(width, height);

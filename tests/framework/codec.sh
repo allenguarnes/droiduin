@@ -74,7 +74,14 @@
 # decodes); each decodes to a SurfaceView showing the right colour
 # on screen (read from the compositor) for a red frame, a blue one and, after a flush and a
 # seek, the first again; and one decoder's output moves with setOutputSurface from the
-# SurfaceView to a SurfaceTexture and back, frames arriving at each. All of it runs twice: as
+# SurfaceView to a SurfaceTexture and back, frames arriving at each. Then into a TextureView
+# under the SurfaceView (which the window's renderer draws: a GPU decoder's pictures as they
+# are where the renderer imports them, else converted): each clip and two more in full range
+# (BT.601 and BT.709) show red, green, blue and, after a flush and a seek, red again within
+# 10 of the pure colour on screen, and getBitmap gives the same; one decoder's output moves
+# from the TextureView to the SurfaceView and back; and one decodes into a SurfaceTexture that
+# the app's own GL samples as an external texture (red, then blue, read back with
+# glReadPixels), which still gets frames after releaseTexImage. All of it runs twice: as
 # the machine is, and with DROIDUIN_VIDEO_DECODE=software, where no hardware decoder may be
 # listed or used. A listed hardware decoder decodes on the GPU only where that pays: for a
 # Surface the compositor shows its frames on as dmabufs (here the 640x480 clip, BT.601, on a
@@ -177,6 +184,17 @@ gen hw-hd-avc.mp4 -filter_complex "$(hw_colors 1280x720)$to709[v]" -map "[v]" $x
 optional hw-hd-hevc.mp4 -filter_complex "$(hw_colors 1280x720)$to709[v]" -map "[v]" \
     -c:v libx265 -preset ultrafast -pix_fmt yuv420p $bt709 -x265-params \
     log-level=error:keyint=20:min-keyint=20:scenecut=0:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=limited
+# The same colours in full range, BT.601 and BT.709, for the TextureView (tx-*: shown there
+# only).
+pc601=",scale=out_color_matrix=bt601:out_range=pc,format=yuvj420p"
+pc709=",scale=out_color_matrix=bt709:out_range=pc,format=yuvj420p"
+x264pc="-c:v libx264 -pix_fmt yuvj420p -x264-params keyint=20:min-keyint=20:scenecut=0"
+# shellcheck disable=SC2086
+gen tx-601-full.mp4 -filter_complex "$(hw_colors 640x480)$pc601[v]" -map "[v]" $x264pc \
+    -colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range pc
+# shellcheck disable=SC2086
+gen tx-709-full.mp4 -filter_complex "$(hw_colors 1280x720)$pc709[v]" -map "[v]" $x264pc \
+    -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range pc
 sh tests/apks/codec/build.sh "$fx" > /dev/null
 
 # A fresh prefix, so the translation is never a stale cached one.
@@ -463,6 +481,7 @@ fi
 hw_clips="hw-hd-avc.mp4"
 [ ! -s "$fx/hw-hd-hevc.mp4" ] || hw_clips="$hw_clips hw-hd-hevc.mp4"
 hw_clips="$hw_clips hw-sd-avc.mp4"
+tx_clips="$hw_clips tx-601-full.mp4 tx-709-full.mp4"
 {
     for clip in $hw_clips; do
         for shown in "shown=red #ff0000" "shown=blue #0000ff" "replay=red #ff0000"; do
@@ -471,6 +490,18 @@ hw_clips="$hw_clips hw-sd-avc.mp4"
             echo "expect-pixel 160 120 ${shown#* } 24"
         done
     done
+    # The TextureView, under the SurfaceView: drawn by Droiduin's renderer, so within 10.
+    for clip in $tx_clips; do
+        for shown in "shown=red #ff0000" "shown=green #00ff00" "shown=blue #0000ff" \
+            "replay=red #ff0000"; do
+            echo "wait-log \"^D/Hw: texture $clip ${shown% *}\" 60000"
+            echo "wait 300"
+            echo "expect-pixel 160 360 ${shown#* } 10"
+        done
+    done
+    echo 'wait-log "^D/Hw: texswap " 60000'
+    echo "wait 300"
+    echo "expect-pixel 160 360 #0000ff 10"
     echo 'wait-log "^D/Hw: done" 60000'
     echo 'wait-exit 30000'
 } > "$root/hw.steps"
@@ -489,12 +520,20 @@ hw_want=$(
         echo "D/Hw: surface $clip replay=red frames=3"
     done
     echo "D/Hw: swap hw-sd-avc.mp4 view=5 texture=25 arrived=true back=5"
+    for clip in $tx_clips; do
+        echo "D/Hw: texture $clip shown=red frames=5 bitmap=red"
+        echo "D/Hw: texture $clip shown=green frames=15 bitmap=green"
+        echo "D/Hw: texture $clip shown=blue frames=25 bitmap=blue"
+        echo "D/Hw: texture $clip replay=red frames=3 bitmap=red"
+    done
+    echo "D/Hw: texswap hw-hd-avc.mp4 texture=5 view=10 back=10 bitmap=blue"
+    echo "D/Hw: gl hw-hd-avc.mp4 first=red at25=blue timestamp=true arrived=true afterRelease=3 err=0"
     echo "D/Hw: done"
 )
 # hw_run <renderer> <log> <DROIDUIN_VIDEO_DECODE>: HardwareActivity in a cage on that renderer
 # (only "software" turns hardware decoding off).
 hw_run() {
-    timeout -k 10 180 target/debug/wl-inject --renderer "$1" --size 420x900 --log "$2" \
+    timeout -k 10 300 target/debug/wl-inject --renderer "$1" --size 420x900 --log "$2" \
         --script "$root/hw.steps" -- env DROIDUIN_ROOT="$root" \
         DROIDUIN_VIDEO_DECODE="$3" target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
         tests/apks/codec/build/codec.apk --component .HardwareActivity
