@@ -25,7 +25,8 @@ use super::PlaneFormat;
 
 /// The device extensions an [`Importer`] needs (`VK_KHR_image_format_list` is what the
 /// modifier extension requires of a Vulkan 1.1 device).
-pub(crate) const EXTENSIONS: [&CStr; 4] = [
+pub(crate) const EXTENSIONS: [&CStr; 5] = [
+    ext::queue_family_foreign::NAME,
     khr::external_memory_fd::NAME,
     ext::external_memory_dma_buf::NAME,
     khr::image_format_list::NAME,
@@ -77,10 +78,14 @@ impl Plane {
                 self.image.as_raw() as _,
                 skvk::Alloc::default(),
                 skvk::ImageTiling::DRM_FORMAT_MODIFIER_EXT,
-                skvk::ImageLayout::UNDEFINED,
+                // What another API wrote is kept only when the image is taken over from the
+                // foreign queue family in the layout it was left in, which for memory from
+                // outside Vulkan is GENERAL (as compositors import dmabufs): Skia makes that
+                // transfer when it first samples the image.
+                skvk::ImageLayout::GENERAL,
                 std::mem::transmute::<vk::Format, skvk::Format>(self.format),
                 1,
-                None,
+                Some(vk::QUEUE_FAMILY_FOREIGN_EXT),
                 None,
                 None,
                 None,
