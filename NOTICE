@@ -166,6 +166,7 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/view/animation/{Animation,AnimationSet,AlphaAnimation,TranslateAnimation,ScaleAnimation,RotateAnimation,Transformation,LayoutAnimationController,GridLayoutAnimationController}.java  frameworks/base core/java/android/view/animation/
   framework/src/android/widget/Scroller.java  frameworks/base core/java/android/widget/Scroller.java
   framework/src/android/app/LoaderManager.java  frameworks/base core/java/android/app/LoaderManager.java
+  framework/src/android/app/ResourcesManager.java  frameworks/base core/java/android/app/ResourcesManager.java
   framework/src/android/content/{Loader,AsyncTaskLoader,CursorLoader}.java  frameworks/base core/java/android/content/
   framework/src/android/content/UriMatcher.java  frameworks/base core/java/android/content/UriMatcher.java
   framework/src/android/app/IntentService.java  frameworks/base core/java/android/app/IntentService.java
