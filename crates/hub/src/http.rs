@@ -1,7 +1,14 @@
 //! The hub's HTTP client, for its components' downloads: TLS checked against the platform's
-//! roots, a connect timeout, no overall timeout (large downloads on slow links).
+//! roots, a connect timeout, no overall timeout (large downloads on slow links); and copying
+//! a download to its file with its size and SHA-256 checked as it arrives ([`copy_checked`]).
 
-use std::{io::Read, time::Duration};
+use std::{
+    io::{self, Read, Write},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+
+use sha2::{Digest as _, Sha256};
 
 pub fn agent() -> ureq::Agent {
     agent_with(false)
@@ -41,6 +48,77 @@ fn open_with(agent: ureq::Agent, url: &str) -> Result<Box<dyn Read>, String> {
             .limit(u64::MAX)
             .reader(),
     ))
+}
+
+/// What a download must be: its size and SHA-256 (lowercase hex), and what names it in
+/// errors.
+pub struct Want<'a> {
+    pub name: &'a str,
+    pub size: u64,
+    pub sha256: &'a str,
+}
+
+/// The error a cancelled [`copy_checked`] ends with.
+pub const CANCELLED: &str = "cancelled";
+
+/// Copies `body` to `out`, checking `want`'s size and SHA-256; reports bytes done every
+/// 4 MiB and at the end; stops with [`CANCELLED`] once `cancel` is set.
+pub fn copy_checked(
+    mut body: impl Read,
+    out: &mut impl Write,
+    want: &Want,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+) -> Result<(), String> {
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0; 1 << 16];
+    let mut n: u64 = 0;
+    let mut reported = 0;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CANCELLED.into());
+        }
+        let read = match body.read(&mut buf) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("{}: {e}", want.name)),
+        };
+        n += read as u64;
+        if n > want.size {
+            return Err(format!("{}: larger than {} bytes", want.name, want.size));
+        }
+        hasher.update(&buf[..read]);
+        out.write_all(&buf[..read]).map_err(|e| e.to_string())?;
+        if n - reported >= 4 << 20 {
+            reported = n;
+            progress(n);
+        }
+    }
+    progress(n);
+    check(want, n, &hex(&hasher.finalize()))
+}
+
+/// Whether `size` bytes with SHA-256 `sha256` are what `want` says; the error names both.
+pub fn check(want: &Want, size: u64, sha256: &str) -> Result<(), String> {
+    if size != want.size {
+        return Err(format!(
+            "{}: {size} bytes, expected {}",
+            want.name, want.size
+        ));
+    }
+    if sha256 != want.sha256 {
+        return Err(format!(
+            "{}: SHA-256 {sha256}, expected {}",
+            want.name, want.sha256
+        ));
+    }
+    Ok(())
+}
+
+/// Lowercase hex.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Serves `files` (path, body) over HTTP on 127.0.0.1 until the test process ends; returns
@@ -93,5 +171,24 @@ mod tests {
             .unwrap();
         assert_eq!(text, "body");
         assert!(open(&format!("{base}/missing")).is_err());
+    }
+
+    #[test]
+    fn checks_size_and_digest() {
+        let sha256 = hex(&Sha256::digest(b"apk"));
+        let want = Want {
+            name: "a.apk",
+            size: 3,
+            sha256: &sha256,
+        };
+        let cancel = AtomicBool::new(false);
+        let copy = |body: &[u8]| copy_checked(body, &mut Vec::new(), &want, &cancel, &mut |_| {});
+        assert_eq!(copy(b"apk"), Ok(()));
+        let e = copy(b"apl").unwrap_err();
+        assert!(e.starts_with("a.apk: SHA-256 ") && e.ends_with(&format!("expected {sha256}")));
+        assert!(copy(b"ap").unwrap_err().contains("2 bytes"));
+        assert!(copy(b"apk!").unwrap_err().contains("larger"));
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(copy(b"apk"), Err(CANCELLED.into()));
     }
 }

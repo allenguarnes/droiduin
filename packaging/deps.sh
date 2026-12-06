@@ -28,10 +28,11 @@ apt_retry update -q
 # Compilers and pkg-config, libclang for pipewire's bindgen, the headers of the libraries
 # the binaries link (PipeWire, Wayland, xkbcommon, fontconfig/FreeType for Skia and GPUI),
 # Python 3 (hyphenation patterns), the packaging tools (dpkg-deb, bsdtar for the Arch
-# package's .MTREE, zstd) and FFmpeg's headers for the struct layout test.
+# package's .MTREE, zstd), FFmpeg's headers for the struct layout test, and make and patch
+# for ARM translation's build (its Clang comes from apt.llvm.org, below).
 apt_retry install -y -q --no-install-recommends \
-    build-essential clang libclang-dev pkg-config ca-certificates curl git unzip zstd xz-utils \
-    python3 file binutils dpkg-dev libarchive-tools \
+    build-essential clang libclang-dev make patch pkg-config ca-certificates curl git unzip \
+    zstd xz-utils python3 file binutils dpkg-dev libarchive-tools \
     libpipewire-0.3-dev libwayland-dev libxkbcommon-dev libfontconfig-dev libfreetype-dev \
     libegl-dev libgl-dev libgles-dev libvulkan-dev libx11-dev libx11-xcb-dev libxcb1-dev \
     libavcodec-dev libavformat-dev libavutil-dev
@@ -43,6 +44,18 @@ fetch() { # fetch <url> <sha256> <file>: into the cache, checked
         mv "$cache/$3.part" "$cache/$3"
     fi
 }
+
+# Clang and LLVM's tools for ARM translation's component (packaging/build.sh puts
+# /usr/lib/llvm-$LLVM_MAJOR/bin first on its PATH): apt.llvm.org's, signed with its key.
+if [ ! -x "/usr/lib/llvm-$LLVM_MAJOR/bin/clang" ]; then
+    fetch "$LLVM_APT_KEY_URL" "$LLVM_APT_KEY_SHA256" apt.llvm.org.asc
+    mkdir -p /etc/apt/keyrings
+    cp "$cache/apt.llvm.org.asc" /etc/apt/keyrings/apt.llvm.org.asc
+    echo "deb [signed-by=/etc/apt/keyrings/apt.llvm.org.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM_MAJOR main" \
+        > /etc/apt/sources.list.d/apt.llvm.org.list
+    apt_retry update -q
+    apt_retry install -y -q --no-install-recommends "clang-$LLVM_MAJOR" "llvm-$LLVM_MAJOR"
+fi
 
 # JDK 25 (javac, jar, jlink, and the runtime the build itself runs).
 if [ ! -x "$opt/jdk/bin/javac" ]; then

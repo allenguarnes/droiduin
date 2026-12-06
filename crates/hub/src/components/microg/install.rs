@@ -14,15 +14,12 @@
 //! `DROIDUIN_MICROG_RELEASE` names a file of `<package> <size> <sha256> <url>` lines that
 //! stands in for the pinned downloads, for tests (small test-signed APKs served locally).
 
-use std::{
-    fs,
-    io::{self, Read, Write as _},
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::{fs, io, io::Read, path::Path, sync::atomic::AtomicBool};
 
 use prefix::{Prefix, components::Component, microg, packages};
 use sha2::{Digest as _, Sha256};
+
+use crate::http::{Want, check, copy_checked, hex};
 
 /// The microG release this hub installs (GitHub microg/GmsCore tag `v<VERSION>`).
 pub const VERSION: &str = "0.3.18.252432";
@@ -143,7 +140,7 @@ pub enum Progress {
 }
 
 /// The error a cancelled install ends with.
-pub const CANCELLED: &str = "cancelled";
+pub use crate::http::CANCELLED;
 
 /// Runs `droiduin` with these arguments; `Err` is why it failed.
 pub type Cli<'a> = dyn FnMut(&[&str]) -> Result<(), String> + 'a;
@@ -179,7 +176,7 @@ pub fn install(
                     total,
                 })
             };
-            copy_checked(body, &mut out, d, cancel, &mut report)?;
+            copy_checked(body, &mut out, &d.want(), cancel, &mut report)?;
             done += d.size;
         }
         for d in &downloads {
@@ -200,55 +197,14 @@ pub fn install(
     result
 }
 
-/// Copies `body` to `out`, checking `d`'s size and SHA-256; reports bytes done every 4 MiB.
-fn copy_checked(
-    mut body: Box<dyn Read>,
-    out: &mut fs::File,
-    d: &Download,
-    cancel: &AtomicBool,
-    progress: &mut dyn FnMut(u64),
-) -> Result<(), String> {
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0; 1 << 16];
-    let mut n: u64 = 0;
-    let mut reported = 0;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(CANCELLED.into());
-        }
-        let read = match body.read(&mut buf) {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(format!("{}: {e}", d.url)),
-        };
-        n += read as u64;
-        if n > d.size {
-            return Err(format!("{}: larger than {} bytes", d.url, d.size));
-        }
-        hasher.update(&buf[..read]);
-        out.write_all(&buf[..read]).map_err(|e| e.to_string())?;
-        if n - reported >= 4 << 20 {
-            reported = n;
-            progress(n);
+impl Download {
+    fn want(&self) -> Want<'_> {
+        Want {
+            name: &self.package,
+            size: self.size,
+            sha256: &self.sha256,
         }
     }
-    progress(n);
-    check(&d.package, n, &hex(&hasher.finalize()), d)
-}
-
-fn check(what: &str, size: u64, sha256: &str, d: &Download) -> Result<(), String> {
-    if size != d.size {
-        return Err(format!("{what}: {size} bytes, expected {}", d.size));
-    }
-    if sha256 != d.sha256 {
-        return Err(format!("{what}: SHA-256 {sha256}, expected {}", d.sha256));
-    }
-    Ok(())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Checks that both packages are installed from the component and that their APKs are the
@@ -269,7 +225,7 @@ pub fn verify(prefix: &Prefix, component: &Component) -> Result<(), String> {
         let mut hasher = Sha256::new();
         let size =
             io::copy(&mut file, &mut hasher).map_err(|e| format!("{}: {e}", apk.display()))?;
-        check(&d.package, size, &hex(&hasher.finalize()), &d)?;
+        check(&d.want(), size, &hex(&hasher.finalize()))?;
     }
     Ok(())
 }
@@ -360,25 +316,6 @@ mod tests {
             parse("com.example.app 1 00 http://x").is_err(),
             "not microG's"
         );
-    }
-
-    #[test]
-    fn checks_size_and_digest() {
-        let d = download("com.google.android.gms", b"apk");
-        let p = prefix("check");
-        let to = p.root.join("out.apk");
-        let cancel = AtomicBool::new(false);
-        let copy = |body: &'static [u8]| {
-            let mut out = fs::File::create(&to).unwrap();
-            copy_checked(Box::new(body), &mut out, &d, &cancel, &mut |_| {})
-        };
-        assert_eq!(copy(b"apk"), Ok(()));
-        assert!(copy(b"apl").unwrap_err().contains("SHA-256"));
-        assert!(copy(b"ap").unwrap_err().contains("2 bytes"));
-        assert!(copy(b"apk!").unwrap_err().contains("larger"));
-        cancel.store(true, Ordering::Relaxed);
-        assert_eq!(copy(b"apk"), Err(CANCELLED.into()));
-        fs::remove_dir_all(p.root).unwrap();
     }
 
     /// Installs through a stand-in CLI that records the install in packages.list as
