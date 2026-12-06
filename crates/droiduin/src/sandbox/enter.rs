@@ -17,6 +17,7 @@ use crate::supervisor::{self, Isolation, Role};
 /// isolated processes don't see, `sealed` the view's mounts each process makes read-only
 /// ([`mounts::seal`]), `cpuinfo` what `/proc/cpuinfo` shows when not the host's
 /// (`exposed::finish_proc`). Returns in app processes only.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_init(
     root: &Path,
     package: &str,

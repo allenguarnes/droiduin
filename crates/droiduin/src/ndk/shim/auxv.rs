@@ -65,7 +65,9 @@ fn auxv() -> &'static [(c_ulong, c_ulong)] {
 /// The (type, value) pairs of a raw auxv, up to `AT_NULL` or the end of `raw`.
 fn parse(raw: &[u8]) -> Box<[(c_ulong, c_ulong)]> {
     const WORD: usize = size_of::<c_ulong>();
-    raw.chunks_exact(2 * WORD)
+    raw.as_chunks::<{ 2 * WORD }>()
+        .0
+        .iter()
         .map(|e| {
             let word = |i: usize| c_ulong::from_ne_bytes(e[i..i + WORD].try_into().unwrap());
             (word(0), word(WORD))
