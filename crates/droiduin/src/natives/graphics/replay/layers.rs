@@ -28,6 +28,14 @@
 //! Elevation shadows inside a kept layer use the light where the layer was when it was
 //! rendered, as hwui's.
 //!
+//! Holes (`PUNCH_HOLE`, a SurfaceView's), as hwui's (`RenderNodeDrawable::drawContent`,
+//! `TransformCanvas`): a layer whose content punches holes (a list in it starts its node's
+//! prologue with `HOLES`, hwui's `hasHolePunches`) first replays that content on the canvas it
+//! is drawn onto, drawing nothing but the holes ([`Replayer::punching`]): under the content's
+//! own matrices and clips, round ones too, so each hole is cut there exactly as where it was
+//! punched, on every frame, the first included. A layer inside does the same in turn, so a
+//! hole goes through every layer around it, down to the window, and the surface below shows.
+//!
 //! With `-Ddroiduin.no_layer_cache=1` (`droiduin.graphics.Debug.KEEP_LAYERS`) the `LAYER` op
 //! says not to keep (slot 3), and every layer is drawn in place, as before caching.
 
@@ -44,7 +52,7 @@ use skia_safe::{
 };
 
 use super::reader::R;
-use super::{Light, List, MAX_DEPTH, Replayer};
+use super::{Light, List, MAX_DEPTH, Replayer, op};
 
 /// Bytes of kept images (4 per pixel) before the least recently drawn are dropped. Also the
 /// floor of Skia's resource cache, where the raster backend keeps rendered hardware layers.
@@ -172,22 +180,31 @@ impl Replayer {
         layer: Layer,
         canvas: &Canvas,
     ) -> R<()> {
+        if self.punching {
+            // An enclosing layer's holes pre-pass: the holes go through this layer too.
+            return self.run_nested(frame, node, canvas);
+        }
         let (w, h) = (layer.width.ceil() as i32, layer.height.ceil() as i32);
         if w <= 0 || h <= 0 {
             return Ok(());
         }
-        let plan = if layer.keep
-            && w <= MAX_SIDE
-            && h <= MAX_SIDE
-            && (w as usize * h as usize * 4) <= BUDGET / 2
-        {
-            match signature(frame, target, self.frame_light, &mut self.layers.stack) {
-                Some(signature) => self.layers.plan(node.id, signature, (w, h), layer.software),
-                None => Plan::InPlace,
+        let scanned = scan(frame, target, self.frame_light, &mut self.layers.stack);
+        let plan = match scanned {
+            Some(scanned)
+                if layer.keep
+                    && w <= MAX_SIDE
+                    && h <= MAX_SIDE
+                    && (w as usize * h as usize * 4) <= BUDGET / 2 =>
+            {
+                self.layers
+                    .plan(node.id, scanned.signature, (w, h), layer.software)
             }
-        } else {
-            Plan::InPlace
+            _ => Plan::InPlace,
         };
+        // Content too large to scan may punch holes too.
+        if scanned.is_none_or(|s| s.holes) {
+            self.punch_through(frame, node, canvas)?;
+        }
         let image = match plan {
             Plan::Reuse(image) => {
                 REUSED.fetch_add(1, Ordering::Relaxed);
@@ -211,6 +228,15 @@ impl Replayer {
         };
         composite(canvas, &image, &layer.paint, (w, h));
         Ok(())
+    }
+
+    /// hwui's holes pre-pass (`TransformCanvas`): replays `node`'s content on `canvas`, in the
+    /// node's context where its layer is about to be drawn, drawing only the holes it punches.
+    fn punch_through(&mut self, frame: &[List], node: &List, canvas: &Canvas) -> R<()> {
+        let outer = std::mem::replace(&mut self.punching, true);
+        let result = self.run_nested(frame, node, canvas);
+        self.punching = outer;
+        result
     }
 
     /// Renders `node`'s content into a new `size` image: a picture-backed one the renderer
@@ -371,14 +397,24 @@ fn init_raster_budget() {
     });
 }
 
-/// The content signature of frame list `target`'s layer (see the module docs); `None` when it
-/// draws more than [`MAX_SIGNED`] lists.
-fn signature(
+/// What frame list `target`'s layer draws, read before it is drawn.
+#[derive(Clone, Copy)]
+struct Scanned {
+    /// The content signature (see the module docs).
+    signature: u64,
+    /// A list in it punches holes.
+    holes: bool,
+}
+
+/// Scans the content of frame list `target`'s layer; `None` when it draws more than
+/// [`MAX_SIGNED`] lists.
+fn scan(
     frame: &[List],
     target: usize,
     light: Option<Light>,
     stack: &mut Vec<(usize, usize)>,
-) -> Option<u64> {
+) -> Option<Scanned> {
+    let mut holes = false;
     let mut h = Mix(0);
     // Shadows of the nodes inside are drawn under the frame's light.
     if let Some(l) = light {
@@ -396,6 +432,7 @@ fn signature(
             return None;
         }
         let l = frame.get(k)?;
+        holes |= l.prologue.first() == Some(&op::HOLES);
         h.word(u64::from(l.id as u32) | u64::from(l.version as u32) << 32);
         h.word(l.ops.len() as u64);
         if k != target {
@@ -412,7 +449,10 @@ fn signature(
             }
         }
     }
-    Some(h.0)
+    Some(Scanned {
+        signature: h.0,
+        holes,
+    })
 }
 
 /// A 64-bit mix: each step is a bijection of the state, injective in the word, so sequences

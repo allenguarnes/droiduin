@@ -3,8 +3,10 @@
 //!
 //! The broker resolves the intent (explicit; or implicit, `CATEGORY_DEFAULT` filters, the
 //! highest priority first, an app's above 0 counting as 0 (`Packages::resolve`), exported
-//! ones only for a caller targeting Android 14: no chooser; a web link only to an app approved for its host, as
-//! Android 12+'s App Links, else to nothing, which leaves it to the browser), checks `exported` and `android:permission`, and asks
+//! ones only for a caller targeting Android 14: no chooser, so the first the caller may start
+//! (exported or its own uid's, `Package::reachable_by`, with `android:permission` held); a web
+//! link only to an app approved for its host, as
+//! Android 12+'s App Links, else to nothing, which leaves it to the browser), and asks
 //! the target's process to start the activity ([`SCHEDULE_ACTIVITY`](super::SCHEDULE_ACTIVITY),
 //! starting the app in the background if needed, with the caller's display environment, which
 //! then opens its window), in the process its `android:process` names, as the app's own
@@ -99,9 +101,11 @@ impl Broker {
     }
 
     /// The activity `intent` from `caller` starts (explicit; or implicit, the first default
-    /// one; for a web link, the approved app's, `Packages::approved`): its package and class,
-    /// or the status refusing it. Apps a web link finds with domain checks due are checked
-    /// again in the background, for later links.
+    /// one `caller` may start; for a web link, the approved app's, `Packages::approved`): its
+    /// package and class, or the status refusing it: not found, or denied when every match is
+    /// another uid's unexported activity or needs a permission `caller` lacks (a web link: not
+    /// found, so the browser opens it). Apps a web link
+    /// finds with domain checks due are checked again in the background, for later links.
     pub(super) fn am_resolve_activity(
         &mut self,
         caller: &Caller,
@@ -110,27 +114,35 @@ impl Broker {
         let packages = &self.am.packages;
         let implicit = intent.component.is_none();
         let mut found = packages.resolve(Kind::Activity, intent, implicit, None);
-        // Android 14: an implicit intent of an app targeting it reaches exported activities
-        // only, its own too, so another app can't steer one of its PendingIntents (sent as
-        // it) to an activity it keeps to itself.
+        // Android 14: an implicit intent (no component, no package) of an app targeting it
+        // reaches exported activities only, its own too, so another app can't steer one of its
+        // PendingIntents (sent as it) to an activity it keeps to itself (AOSP's
+        // `SaferIntentUtils.filterNonExportedComponents`).
         let sdk = packages
             .get(&caller.package)
             .map_or(0, |p| p.index.target_sdk);
-        if implicit && sdk >= SDK_U {
+        if implicit && intent.package.is_none() && sdk >= SDK_U {
             found.retain(|(_, c)| c.exported());
         }
-        let (target, due) = match domains::web_host(intent) {
+        // What the caller may start, as Android's resolver offers it (`ResolverListController.
+        // filterIneligibleActivities`) and its start checks a single match.
+        let matched = !found.is_empty();
+        found.retain(|(p, c)| {
+            p.reachable_by(caller.uid, c)
+                && packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name))
+        });
+        // A web link no app may take goes to the browser (not found), never a denial.
+        let web = domains::web_host(intent);
+        let denied = matched && found.is_empty() && web.is_none();
+        let (target, due) = match web {
             Some(host) => packages.approved(&found, &host),
             None => (found.first().copied(), Vec::new()),
         };
-        let result = target.ok_or(RESULT_NOT_FOUND).and_then(|(p, c)| {
-            let allowed = (p.name == caller.package || c.exported())
-                && packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name));
-            match allowed {
-                true => Ok((p.name.clone(), c.name.clone())),
-                false => Err(RESULT_DENIED),
-            }
-        });
+        let result = match target {
+            Some((p, c)) => Ok((p.name.clone(), c.name.clone())),
+            None if denied => Err(RESULT_DENIED),
+            None => Err(RESULT_NOT_FOUND),
+        };
         for package in due {
             self.am_check_links(&package);
         }

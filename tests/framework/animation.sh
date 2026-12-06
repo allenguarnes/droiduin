@@ -41,11 +41,13 @@ sh tests/build.sh -p droiduin -p wl-inject
 
 # A fresh prefix, so the translation is never a stale cached one.
 root=target/framework-tests/animation
-rm -rf "$root" && mkdir -p "$root"
+# The renders go to a folder of their own: the sandbox shows the app no folder that holds its
+# prefix.
+rm -rf "$root" && mkdir -p "$root/out"
 apk=tests/apks/animation/build/animation.apk
 log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.headless=1 -J-Ddroiduin.density=2 \
-    -J-Danimation.out="$PWD/$root" "$apk" 2>&1) || {
+    -J-Danimation.out="$PWD/$root/out" "$apk" 2>&1) || {
     echo "FAIL: droiduin run exited nonzero:" >&2
     echo "$log" >&2
     exit 1

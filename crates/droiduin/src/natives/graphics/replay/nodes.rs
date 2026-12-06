@@ -287,7 +287,7 @@ impl Replayer {
                 &mut rd,
                 canvas,
                 arg,
-                true,
+                !self.punching,
                 self.light.as_ref(),
                 self.frame_light.as_ref(),
             )?;
@@ -577,6 +577,9 @@ fn outside_clip(prologue: &[u8], matrix: &Matrix, clip: &Rect) -> bool {
     let mut read = || -> R<bool> {
         loop {
             match peek(&rd) {
+                Some(op::HOLES) => {
+                    rd.i()?;
+                }
                 Some(op::PROJECTION) => {
                     rd.i()?;
                     skip_projection(&mut rd)?;
@@ -624,6 +627,9 @@ fn map_rect(m: &Matrix, r: &Rect) -> Rect {
 fn prologue_transforms(rd: &mut Reader, canvas: &Canvas) -> R<()> {
     loop {
         match peek(rd) {
+            Some(op::HOLES) => {
+                rd.i()?;
+            }
             Some(op::PROJECTION) => {
                 rd.i()?;
                 skip_projection(rd)?;
@@ -641,9 +647,19 @@ fn prologue_transforms(rd: &mut Reader, canvas: &Canvas) -> R<()> {
     }
 }
 
+/// Where a node's `PROJECTION` op would be: first in its prologue, after `HOLES`.
+fn projection_at(prologue: &[u8]) -> usize {
+    if prologue.first() == Some(&op::HOLES) {
+        4
+    } else {
+        0
+    }
+}
+
 /// The flags of the `PROJECTION` op a node's prologue starts with, or 0.
 fn projection_flags(prologue: &[u8]) -> i32 {
-    match prologue.get(..8) {
+    let at = projection_at(prologue);
+    match prologue.get(at..at + 8) {
         Some(w) if w[0] == op::PROJECTION => i32::from_le_bytes([w[4], w[5], w[6], w[7]]),
         _ => 0,
     }
@@ -656,7 +672,7 @@ fn projection_outline(prologue: &[u8]) -> R<Option<Path>> {
     }
     let mut rd = Reader {
         buf: prologue,
-        pos: 8,
+        pos: projection_at(prologue) + 8,
     };
     read_outline(&mut rd).map(Some)
 }

@@ -79,6 +79,10 @@ pub const PACKAGE_REPLACED: u32 = 50;
 /// abort hook, sends it before the process dies), so its death counts as a crash (the
 /// broker's `crashes`).
 pub const APP_CRASHED: u32 = 51;
+/// `CHECK_OP(permission, uid)`: whether the caller may hand app uid `uid` what runtime
+/// `permission` guards, as an app-op check for another app asks (`AppOpsManager`; microG
+/// checks its clients' location so): 0 yes, -1 no (`Packages::may_pass`).
+pub const CHECK_OP: u32 = 52;
 /// `Intent.ACTION_MY_PACKAGE_REPLACED`.
 pub const MY_PACKAGE_REPLACED: &str = "android.intent.action.MY_PACKAGE_REPLACED";
 

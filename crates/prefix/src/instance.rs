@@ -177,6 +177,19 @@ fn forward_within(sock: &str, message: &[String], timeout: Duration) -> io::Resu
 }
 
 impl Primary {
+    /// Opens the lock file again in `dir`, where a process that entered a view of the file
+    /// system finds it, in place of the descriptor it inherited, whose link in `/proc` names
+    /// the host's path. The lock stays with the processes that keep the first descriptor
+    /// (the `run` that waits for the app); this one still says whether the primary is ending
+    /// ([`Primary::set_ending`]).
+    pub fn reopen(&mut self, dir: &Path, name: &str) -> io::Result<()> {
+        self.lock = File::options()
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join(format!("{name}.lock")))?;
+        Ok(())
+    }
+
     /// Says whether this primary is ending (see the module docs): every process sharing the
     /// lock (a forked child holds it too) writes the same file.
     pub fn set_ending(&self, ending: bool) -> io::Result<()> {

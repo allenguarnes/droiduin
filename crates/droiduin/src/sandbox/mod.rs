@@ -19,22 +19,36 @@
 //!   the app's processes (`crate::supervisor`), which never pivots and is not dumpable (an
 //!   app process could otherwise trace it, and it still sees the host).
 //! - each app process (the main one is PID 2): pivots into the view (working dir `/`), seals
-//!   it, becomes dumpable again, leaves the terminal's session, sets no-new-privileges,
-//!   closes inherited directory descriptors, drops its capabilities, installs the syscall
+//!   it, becomes dumpable again, forks its WebView launcher, leaves its mount table (the
+//!   view stays its root, but the kernel lists it no mounts, which would name the host's
+//!   paths: `mounts::leave_table`), leaves the terminal's session, sets no-new-privileges,
+//!   closes inherited directory descriptors and points those of the host's files (the
+//!   prefix's lock files) at `/dev/null`, drops its capabilities, installs the syscall
 //!   filter ([`syscalls`]), and returns to `run` to start its VM.
+//! - each app process's WebView launcher (`crate::webview::launcher`): a fork that enters
+//!   the sandbox the same way but keeps its mount table, in a user namespace of its own (the
+//!   app can't trace it or read its `/proc` files), and starts the process's WebView helper
+//!   when asked: a process that left its mount table can't create the user namespaces
+//!   Chromium's sandbox is made of.
 //! - an isolated service's process (`android:isolatedProcess`; PID 1 of PID, network and IPC
 //!   namespaces of its own, `crate::supervisor`) first gets its broker connection from the
 //!   host process (`binder <uid>`, the isolated uid droiduin-system gave it), then does what
-//!   an app process does in a view without the app's data dir (an empty one in its place),
+//!   an app process does (without a WebView launcher: a WebView there would run without
+//!   Chromium's sandbox and load no remote page) in a view without the app's data dir (an
+//!   empty one in its place),
 //!   shared storage, the per-run and runtime dirs (the host socket, bus proxies, display
 //!   sockets) and the app's `/tmp` and `/dev/shm`, with the app dir read-only and its own
 //!   `/proc`; it has no network (`lo` alone, down) and never meets the network broker. That
 //!   is Android's boundary: the app's files and components are reached only through the
 //!   binder it was bound with. Without a sandbox it is only a process of its own.
 //!
-//! The view shows the host's dirs read-only and hides the home, `/mnt`, `/media`, `/run`
-//! (but the resolver), `/tmp`, `/var/tmp`, the system's logs and core dumps ([`HIDDEN`]),
-//! the prefix (but this app's dirs) and most of `/dev` (no sound devices); its `/etc` files
+//! The view shows the host's dirs read-only and hides the home, `/root`, `/mnt`, `/media`,
+//! `/boot`, `/srv`, `/run` (but the resolver), `/tmp` ([`HIDDEN`]), the prefix (but this
+//! app's dirs) and most of `/dev` (no sound devices); of `/etc`, `/var`, `/opt` and `/sys`
+//! it shows only what apps use ([`exposed`]: no machine or user ids, package database, logs,
+//! services, firmware or hardware serials), with a cgroup namespace of the app's own; an
+//! app process writes only what is bound back writable (its data dir, storage and cache),
+//! its own `/tmp` and `/dev/shm`, device nodes and its sockets; its `/etc` files
 //! that name the machine or the user are its own ([`identity`]). Audio and cameras come only
 //! through PipeWire connections the host process restricts to what the app's permissions
 //! allow ([`pipewire`]); the daemon's own socket and PulseAudio's stay hidden. The display
@@ -66,23 +80,29 @@
 //! `data/media/private/<pkg>`. The app's own dirs ([`OWN_DIRS`]: `Android/data/<pkg>`,
 //! `Android/obb/<pkg>`) stay in `data/media/0` in every mode, other apps' are hidden. Either
 //! storage gets Android's standard folders on first use, and where the Android paths are
-//! mapped the app is told those, not the prefix's ([`paths`]).
+//! mapped the app is told those, not the prefix's ([`paths`]). The view shows it only at
+//! Android's storage paths (`/storage/emulated/0`, `/sdcard`); `/data/media` is closed, as
+//! on Android 11 and later.
 //!
-//! Without unprivileged user namespaces (or with `DROIDUIN_NO_USERNS=1`, for tests) the app
-//! runs on the host with a warning, with no-new-privileges and the syscall filter (as with
-//! Full access), the `run` process supervising its processes, the framework maps storage
-//! from properties
-//! (`droiduin.storage`, `droiduin.storage.<Folder>`), and `data/system/sandbox_status`
-//! tells the hub.
+//! The sandbox fails closed: when it can't be set up (no unprivileged user namespaces, a
+//! kernel that can't hide the host's network interfaces, any step of building the view), an
+//! app without Full access is not started ([`refusal`]: `run` exits with that error and
+//! records it as the app's last exit for the hub), and `data/system/sandbox_status` tells the
+//! hub why. An app with Full access runs on the host when even the Android paths can't be
+//! mapped, as with `DROIDUIN_NO_USERNS=1` (tests): with a warning, no-new-privileges and the
+//! syscall filter, the `run` process supervising its processes, and the framework mapping
+//! storage from properties (`droiduin.storage`, `droiduin.storage.<Folder>`).
 
 pub(crate) mod confine;
 mod enter;
+mod exposed;
 mod host;
 mod identity;
 mod mounts;
 pub(crate) mod net;
 pub(crate) mod paths;
 mod pipewire;
+mod relay;
 mod request;
 mod syscalls;
 mod system_view;
@@ -120,22 +140,83 @@ pub(crate) const OWN_DIRS: [&str; 2] = ["Android/data", "Android/obb"];
 pub(crate) const APP_CACHE: &str = "host-cache";
 
 /// Host directories a sandboxed view covers with an empty tmpfs, besides the home and the
-/// prefix: other users' homes, mounted disks, the runtime dirs and shared temporary files,
-/// and what the user's groups may read of the system's: its journal and logs (the `wheel`
-/// and `adm` groups), the core dumps of the user's crashed programs (readable by their
-/// owner) and mail.
-const HIDDEN: [&str; 10] = [
+/// prefix: other users' homes (root's too: some distros leave it readable), mounted disks,
+/// the runtime dirs, and what apps have no use for: the boot files and server data. (`/etc`,
+/// `/var`, `/opt` and `/sys` keep only what apps use: `exposed`.)
+const HIDDEN: [&str; 8] = [
     "/home",
+    "/root",
     "/mnt",
     "/media",
+    "/boot",
+    "/srv",
     "/run/media",
-    "/var/tmp",
     "/run",
-    "/var/log",
-    "/var/lib/systemd/coredump",
-    "/var/spool/mail",
-    "/var/mail",
 ];
+
+/// Dirs a sandboxed app may pass through but not list ([`mounts::View::unlisted`]): `/home`
+/// (its entries name the machine's users), and of `/data` those whose entries name the
+/// installed apps, as Android's modes keep an app from listing them (AOSP init.rc and vold:
+/// `/data`, `/data/data`, `/data/app` and `/data/user/0` are 0771 and `/data/user` 0511, of
+/// `system`; `/data/local` 0751 of `root`). Those the view lacks are skipped.
+const UNLISTED: [&str; 6] = [
+    "/home",
+    "/data",
+    "/data/data",
+    "/data/user",
+    "/data/app",
+    "/data/local",
+];
+
+/// Moves what `package` stored as its own shared-storage dirs ([`OWN_DIRS`]) in its
+/// host-library cache `cache` ([`APP_CACHE`]) into the prefix's shared storage `media`
+/// (`data/media/0`), where Android keeps them.
+///
+/// Apps that scan their mount list for storage volumes took the cache's mount for one while
+/// the list showed it (`crate::proc_view` leaves it out now) and stored paths in it. Once
+/// moved, `cache/Android` links to `/storage/emulated/0/Android`, so those paths still lead
+/// to the files in the view: an app that missed its stored dir would take the volume for
+/// removed (Spotify then shuts down once and starts over on its volumes).
+fn adopt_shared_storage(cache: &Path, media: &Path, package: &str) -> io::Result<()> {
+    let dir = cache.join("Android");
+    if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    for own in OWN_DIRS.map(|d| Path::new(d).join(package)) {
+        merge_into(&cache.join(&own), &media.join(&own))?;
+    }
+    for kind in ["data", "obb"] {
+        _ = fs::remove_dir(dir.join(kind));
+    }
+    fs::remove_dir(&dir)?;
+    std::os::unix::fs::symlink("/storage/emulated/0/Android", &dir)
+}
+
+/// Moves `from` (missing: nothing) to `to`, into what is there already. `from` is what the
+/// app used: its entries replace those of the same name.
+fn merge_into(from: &Path, to: &Path) -> io::Result<()> {
+    let Ok(meta) = fs::symlink_metadata(from) else {
+        return Ok(());
+    };
+    match fs::symlink_metadata(to) {
+        Ok(have) if have.is_dir() && meta.is_dir() => {
+            for entry in fs::read_dir(from)? {
+                let entry = entry?;
+                merge_into(&entry.path(), &to.join(entry.file_name()))?;
+            }
+            return fs::remove_dir(from);
+        }
+        Ok(have) if have.is_dir() => fs::remove_dir_all(to)?,
+        Ok(_) if meta.is_dir() => fs::remove_file(to)?,
+        Ok(_) => {}
+        Err(_) => {
+            if let Some(dir) = to.parent() {
+                fs::create_dir_all(dir)?;
+            }
+        }
+    }
+    fs::rename(from, to)
+}
 
 /// Where a sandboxed app finds the host socket.
 pub(crate) const HOST_SOCKET_ENV: &str = "DROIDUIN_HOST_SOCKET";
@@ -211,6 +292,25 @@ struct Doc {
     /// Its path in the sandbox (in the per-run dir).
     dst: PathBuf,
     write: bool,
+}
+
+/// The paths the command line names, as the view binds them back ([`Sandbox::outputs`]).
+#[derive(Default)]
+struct Outputs {
+    paths: Vec<PathBuf>,
+    /// The files of `paths` created empty to be bound, removed after the run if still empty
+    /// ([`Self::clean`]), so a run that wrote nothing leaves nothing (scripts check for them).
+    created: Vec<PathBuf>,
+}
+
+impl Outputs {
+    fn clean(&self) {
+        for file in &self.created {
+            if fs::metadata(file).is_ok_and(|m| m.is_file() && m.len() == 0) {
+                let _ = fs::remove_file(file);
+            }
+        }
+    }
 }
 
 /// The per-run dir of `package` run from `prefix`: `$XDG_RUNTIME_DIR/droiduin/<id>` (else
@@ -412,9 +512,10 @@ impl Sandbox {
 
     /// Enters the sandbox (or the Android paths only, with Full access) and starts the app's
     /// processes under their supervisor. Returns in each app process with its role; the
-    /// supervisor and the other processes of a sandboxed run never return. Single-threaded
-    /// callers only.
-    pub(crate) fn enter(self, setup: Setup) -> (Entered, Role) {
+    /// supervisor and the other processes of a sandboxed run never return. Without Full
+    /// access, the [`refusal`] when the sandbox can't be set up: nothing of the app ran.
+    /// Single-threaded callers only.
+    pub(crate) fn enter(self, setup: Setup) -> Result<(Entered, Role), String> {
         let unconfined = |setup: &Setup| {
             supervisor::supervise(
                 setup.processes,
@@ -425,7 +526,7 @@ impl Sandbox {
                 |_| syscalls::confine_unsandboxed(),
             )
         };
-        let host = |setup: &Setup| (Entered::Host, unconfined(setup));
+        let host = |setup: &Setup| Ok((Entered::Host, unconfined(setup)));
         if let Err(e) = paths::default_folders(&self.prefix, &self.storage().root) {
             eprintln!("W/droiduin: shared storage folders: {e}");
         }
@@ -454,55 +555,42 @@ impl Sandbox {
             );
         }
         if self.full_access {
-            let view = self.view(&setup, false, Vec::new());
-            let result = mounts::unshare_user(libc::CLONE_NEWNS)
+            let view = self.view(&setup, false, Vec::new(), Vec::new());
+            let result = mounts::try_unshare_user(libc::CLONE_NEWNS)
                 .and_then(|()| mounts::build(&view))
-                .and_then(|()| mounts::pivot(&view.root));
+                .and_then(|_| mounts::pivot(&view.root));
             if let Err(e) = result {
                 eprintln!("W/droiduin: Android paths not mapped (host root): {e}");
                 return host(&setup);
             }
             paths::set_mapped(&self.prefix);
-            return (Entered::FullAccess, unconfined(&setup));
+            return Ok((Entered::FullAccess, unconfined(&setup)));
         }
         match self.sandbox(&setup) {
             Ok(role) => {
                 paths::set_mapped(&self.prefix);
-                (Entered::Sandboxed, role)
+                Ok((Entered::Sandboxed, role))
             }
             Err(e) => {
                 self.status(Err(&e.to_string()));
-                eprintln!(
-                    "W/droiduin: not sandboxed on this system ({e}); the app runs with your \
-                     full access"
-                );
-                host(&setup)
+                Err(refusal(&e))
             }
         }
     }
 
     /// The view; sandboxed, `packages` are the app dirs of the packages the app sees, bound in
-    /// read-only.
-    fn view(&self, setup: &Setup, sandboxed: bool, packages: Vec<PathBuf>) -> mounts::View {
+    /// read-only, and `outputs` the paths the command line names ([`Self::outputs`]), bound
+    /// back read-write.
+    fn view(
+        &self,
+        setup: &Setup,
+        sandboxed: bool,
+        packages: Vec<PathBuf>,
+        outputs: Vec<PathBuf>,
+    ) -> mounts::View {
         let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let p = &self.prefix;
         let mut ro = setup.ro.clone();
-        // Paths the command line names (VM properties, the frame stats file), read-write: the
-        // user named them, often as output (a snapshot); a missing one gets its directory.
-        let mut named: Vec<PathBuf> = setup
-            .vm_opts
-            .iter()
-            .filter_map(|o| o.split_once('=').map(|(_, v)| PathBuf::from(v)))
-            .collect();
-        named.extend(env::var_os("DROIDUIN_FRAMESTATS").map(PathBuf::from));
-        let mut outputs = Vec::new();
-        for path in named.into_iter().filter(|p| p.is_absolute()) {
-            if path.exists() {
-                outputs.push(path);
-            } else if let Some(dir) = path.parent().filter(|d| d.is_dir()) {
-                outputs.push(dir.to_owned());
-            }
-        }
         ro.extend(
             [
                 "system",
@@ -522,7 +610,8 @@ impl Sandbox {
         ro.extend(system::client::wayland_socket(
             &system::client::display_env(),
         ));
-        ro.extend(["udev", "opengl-driver", "current-system"].map(|d| Path::new("/run").join(d)));
+        // NixOS's graphics drivers and system profile, which its library paths name.
+        ro.extend(["opengl-driver", "current-system"].map(|d| Path::new("/run").join(d)));
         // systemd-resolved's resolver socket (nss-resolve), for apps that may use the
         // network; not its directory, whose resolv.conf files name the search domains.
         if self.internet(setup) {
@@ -546,6 +635,9 @@ impl Sandbox {
         if let Err(e) = fs::create_dir_all(&cache) {
             eprintln!("W/droiduin: {}: {e}", cache.display());
         }
+        if let Err(e) = adopt_shared_storage(&cache, &p.join("data/media/0"), &self.package) {
+            eprintln!("W/droiduin: {}: {e}", cache.join("Android").display());
+        }
         rw.extend([cache, app_dir.join(crate::cds::TRAINING_DATA)]);
         // What read-only directories link to elsewhere (a --framework dir of symlinks, a CEF
         // version linked from a cache).
@@ -564,15 +656,11 @@ impl Sandbox {
                 .collect();
             list.extend(canonical);
         }
-        // All of /home: its entries name the machine's users.
-        let mut hide: Vec<PathBuf> = HIDDEN.map(PathBuf::from).into();
-        hide.push(home.canonicalize().unwrap_or(home.clone()));
-        hide.push(p.clone());
         mounts::View {
             root: p.join(".root"),
             prefix: p.clone(),
             sandboxed,
-            hide,
+            hide: self.hidden(&home),
             ro,
             rw,
             shared: sandboxed.then(|| self.run_dir.join("docs")),
@@ -581,10 +669,79 @@ impl Sandbox {
             storage: self.storage(),
             elsewhere: self.elsewhere(setup, sandboxed, &home),
             unlisted: match sandboxed {
-                true => vec![PathBuf::from("/home")],
+                true => UNLISTED.map(PathBuf::from).into(),
                 false => Vec::new(),
             },
         }
+    }
+
+    /// The host dirs a sandboxed view hides ([`mounts::View::hide`]): [`HIDDEN`] (all of
+    /// /home: its entries name the machine's users), the dirs it shows only part of
+    /// ([`exposed::COVERED`]), the home and the prefix.
+    fn hidden(&self, home: &Path) -> Vec<PathBuf> {
+        let mut hide: Vec<PathBuf> = HIDDEN.map(PathBuf::from).into();
+        hide.extend(exposed::COVERED.map(PathBuf::from));
+        hide.push(home.canonicalize().unwrap_or(home.to_owned()));
+        hide.push(self.prefix.clone());
+        hide
+    }
+
+    /// The paths the command line names (absolute values of VM properties, the frame stats
+    /// file), which the view binds back read-write: the user named them, often as output (a
+    /// snapshot). Only what was named: a file, created empty when missing (its folder must
+    /// exist) so that it alone is bound, never the folder beside it; a folder, unless it is or
+    /// holds a dir the view hides (the home, the prefix, the runtime dir, [`HIDDEN`]), which
+    /// would uncover it: that one is left out, with a warning.
+    fn outputs(&self, setup: &Setup) -> Outputs {
+        let mut named: Vec<PathBuf> = setup
+            .vm_opts
+            .iter()
+            .filter_map(|o| o.split_once('=').map(|(_, v)| PathBuf::from(v)))
+            .collect();
+        named.extend(env::var_os("DROIDUIN_FRAMESTATS").map(PathBuf::from));
+        let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let mut guarded = self.hidden(&home);
+        guarded.extend(env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from));
+        let guarded: Vec<PathBuf> = guarded
+            .into_iter()
+            .map(|g| g.canonicalize().unwrap_or(g))
+            .collect();
+        let mut outputs = Outputs::default();
+        for path in named.into_iter().filter(|p| p.is_absolute()) {
+            if path.is_dir() {
+                let dir = path.canonicalize().unwrap_or_else(|_| path.clone());
+                if let Some(hidden) = guarded.iter().find(|g| g.starts_with(&dir)) {
+                    eprintln!(
+                        "W/droiduin: {} is not shown to the app: it holds {}, which the \
+                         sandbox hides; name a file or a folder inside it",
+                        path.display(),
+                        hidden.display()
+                    );
+                    continue;
+                }
+                outputs.paths.push(path);
+            } else if path.exists() {
+                outputs.paths.push(path);
+            } else if path.parent().is_some_and(Path::is_dir) {
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                {
+                    Ok(_) => {
+                        outputs.created.push(path.clone());
+                        outputs.paths.push(path);
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "W/droiduin: {} is not shown to the app: {e}",
+                            path.display()
+                        )
+                    }
+                }
+            }
+        }
+        outputs
     }
 
     /// What the view shows at other paths than the host's ([`mounts::View::elsewhere`]):
@@ -652,16 +809,8 @@ impl Sandbox {
         identity::write(&self.run_dir, setup.user, &self.package)?;
         self.start_host(setup)?;
         // Kept open while the app runs (this process waits for it, and never returns).
-        let display = self.restrict_display();
-        let entered = self.enter_view(setup, packages, t0);
-        if entered.is_err()
-            && let Some((_, desktop)) = &display
-        {
-            // The app runs unsandboxed, on the desktop's socket: this one closes now.
-            // SAFETY: the process is single-threaded here.
-            unsafe { env::set_var("WAYLAND_DISPLAY", desktop) };
-        }
-        entered
+        let _display = self.restrict_display();
+        self.enter_view(setup, packages, t0)
     }
 
     /// The rest of [`Self::sandbox`]: builds the view (with the app dirs of `packages`, the
@@ -672,21 +821,55 @@ impl Sandbox {
         packages: Vec<PathBuf>,
         t0: std::time::Instant,
     ) -> io::Result<Role> {
-        let view = self.view(setup, true, packages);
+        let outputs = self.outputs(setup);
+        let entered = self.enter_built_view(setup, packages, &outputs, t0);
+        if entered.is_err() {
+            // The app won't start: nothing written to them.
+            outputs.clean();
+        }
+        entered
+    }
+
+    /// What the view's `/proc/cpuinfo` shows when it is not the host's: the arm64 bridge's
+    /// guest CPU for an app whose native code all runs through it
+    /// (`crate::arm64_bridge::cpuinfo`). An app with code for this device keeps the host's,
+    /// which says what its code runs on, as its `AT_HWCAP` and CPUID do.
+    fn cpuinfo(&self) -> Option<String> {
+        let app_dir = self.prefix.join("data/app").join(&self.package);
+        crate::arm64_bridge::for_app(&app_dir)
+            .filter(|bridge| bridge.whole)
+            .map(|_| crate::arm64_bridge::cpuinfo::text())
+    }
+
+    /// The rest of [`Self::enter_view`], with the paths the command line names.
+    fn enter_built_view(
+        &self,
+        setup: &Setup,
+        packages: Vec<PathBuf>,
+        outputs: &Outputs,
+        t0: std::time::Instant,
+    ) -> io::Result<Role> {
+        let view = self.view(setup, true, packages, outputs.paths.clone());
         fs::create_dir_all(&view.root)?;
         mounts::unshare_user(
-            libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWIPC | libc::CLONE_NEWUTS,
+            libc::CLONE_NEWNS
+                | libc::CLONE_NEWPID
+                | libc::CLONE_NEWIPC
+                | libc::CLONE_NEWUTS
+                | libc::CLONE_NEWCGROUP,
         )?;
         // Android's host name, not the machine's.
         // SAFETY: sethostname(2) with a buffer of the given length.
         if unsafe { libc::sethostname(c"localhost".as_ptr(), 9) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        mounts::build(&view)?;
+        let sealed = mounts::build(&view)?;
         for doc in &self.docs {
             bind_doc(&view.root, &doc.src, &doc.dst, doc.write)?;
         }
-        let (broker, app) = net::channel()?.unzip();
+        let cpuinfo = self.cpuinfo();
+        let (broker, app) = net::channel()?;
+        let mut relay = relay::Relay::new()?;
         // SAFETY: fork(2) in a single-threaded process.
         let init = unsafe { libc::fork() };
         if init < 0 {
@@ -694,26 +877,38 @@ impl Sandbox {
         }
         if init == 0 {
             drop(broker);
+            if let Err(e) = relay.child() {
+                eprintln!("E/droiduin: entering the sandbox failed: {e}");
+                std::process::exit(1);
+            }
             let isolated = self.isolated_view();
             let internet = self.internet(setup);
-            return Ok(enter::run_init(&view.root, setup, internet, app, &isolated));
+            return Ok(enter::run_init(
+                &view.root,
+                &self.package,
+                setup,
+                internet,
+                app,
+                &isolated,
+                &sealed,
+                cpuinfo.as_deref(),
+            ));
         }
         drop(app);
+        relay.parent();
         self.status(Ok(()));
         if crate::run::verbose() {
             eprintln!("I/droiduin: sandboxed in {} us", t0.elapsed().as_micros());
         }
-        let broker = broker.map(|channel| {
-            net::Broker::new(
-                channel,
-                setup.internet,
-                self.run_dir.join(identity::RESOLV_CONF),
-                listening_dir(),
-                &self.prefix,
-                &self.package,
-            )
-        });
-        self.wait(init, &view.root, broker)
+        let broker = net::Broker::new(
+            broker,
+            setup.internet,
+            self.run_dir.join(identity::RESOLV_CONF),
+            listening_dir(),
+            &self.prefix,
+            &self.package,
+        );
+        self.wait(init, &view.root, broker, relay, outputs)
     }
 
     /// Whether the app holds the INTERNET permission at launch: its manifest declares it and
@@ -727,16 +922,10 @@ impl Sandbox {
         let p = &self.prefix;
         let data = Path::new("data/data").join(&self.package);
         let app = Path::new("data/app").join(&self.package);
-        let mut hide: Vec<PathBuf> = [
-            "/sdcard",
-            "/storage",
-            "/data/media",
-            "/run",
-            "/tmp",
-            "/dev/shm",
-        ]
-        .map(PathBuf::from)
-        .into();
+        // (`/data/media` is closed already.)
+        let mut hide: Vec<PathBuf> = ["/sdcard", "/storage", "/run", "/tmp", "/dev/shm"]
+            .map(PathBuf::from)
+            .into();
         hide.push(p.join("data/media"));
         hide.push(self.run_dir.clone());
         hide.extend(
@@ -816,11 +1005,10 @@ impl Sandbox {
     /// (`system::security_context`) and points this process's `WAYLAND_DISPLAY` at it; nothing
     /// for a run without a display or a compositor without the protocol (the app then gets
     /// the desktop's socket, and the hub says so: `display_status`), and no display at all
-    /// where the compositor has it but making the context failed. Returns the context and
-    /// the desktop's `WAYLAND_DISPLAY`.
-    fn restrict_display(&self) -> Option<(system::security_context::Context, std::ffi::OsString)> {
+    /// where the compositor has it but making the context failed. Returns the context.
+    fn restrict_display(&self) -> Option<system::security_context::Context> {
         let display = system::client::wayland_socket(&system::client::display_env())?;
-        let desktop = env::var_os("WAYLAND_DISPLAY")?;
+        env::var_os("WAYLAND_DISPLAY")?;
         let socket = self.run_dir.join("wayland");
         let app_id = crate::desktop::app_id(&self.package);
         // SAFETY: getpid cannot fail.
@@ -834,7 +1022,7 @@ impl Sandbox {
                 // SAFETY: the process is single-threaded here (no other thread reads the
                 // environment).
                 unsafe { env::set_var("WAYLAND_DISPLAY", &context.socket) };
-                Some((context, desktop))
+                Some(context)
             }
             Ok(None) => {
                 eprintln!(
@@ -886,8 +1074,16 @@ impl Sandbox {
     }
 
     /// The `run` process of a sandboxed app: forwards signals to PID 1, binds files that
-    /// later runs pass in, serves the network `broker`, and exits with PID 1's status.
-    fn wait(&self, init: libc::pid_t, root: &Path, mut broker: Option<net::Broker>) -> ! {
+    /// later runs pass in, serves the network `broker`, copies the app's output (`relay`), and
+    /// exits with PID 1's status.
+    fn wait(
+        &self,
+        init: libc::pid_t,
+        root: &Path,
+        mut broker: net::Broker,
+        mut relay: relay::Relay,
+        outputs: &Outputs,
+    ) -> ! {
         supervisor::set_signal_target(init);
         supervisor::forward_signals(true);
         let _ = fs::remove_file(&self.attach);
@@ -908,11 +1104,11 @@ impl Sandbox {
                     revents: 0,
                 });
             }
+            let relayed = fds.len();
+            fds.extend(relay.poll_fds());
             let brokered = fds.len();
-            if let Some(b) = &broker {
-                fds.extend(b.poll_fds());
-            }
-            let timeout = broker.as_ref().map_or(-1, net::Broker::timeout);
+            fds.extend(broker.poll_fds());
+            let timeout = broker.timeout();
             if pidfd >= 0 {
                 // SAFETY: poll(2) on a live array.
                 unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
@@ -922,17 +1118,17 @@ impl Sandbox {
                 // SAFETY: waitpid(2) for our child.
                 let r = unsafe { libc::waitpid(init, &mut status, 0) };
                 if r == init {
-                    if let Some(b) = &broker {
-                        b.finish();
-                    }
+                    // Before anything this process writes itself.
+                    relay.drain();
+                    broker.finish();
                     let _ = fs::remove_file(&self.attach);
+                    outputs.clean();
                     supervisor::finish(supervisor::exit_code(status));
                 }
                 continue;
             }
-            if let Some(b) = &mut broker {
-                b.serve(&fds[brokered..]);
-            }
+            relay.serve(&fds[relayed..brokered]);
+            broker.serve(&fds[brokered..]);
             if let Some(l) = &listener
                 && fds.get(1).is_some_and(|f| f.revents != 0)
                 && let Ok((mut stream, _)) = l.accept()
@@ -1037,6 +1233,18 @@ fn cstr(p: &Path) -> std::ffi::CString {
     std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap_or_default()
 }
 
+/// Why an app without Full access was not started: the sandbox can't be set up (`cause`),
+/// and the way out, the app's Full access switch as the hub shows it. Also its last exit's
+/// reason in the hub, which tells it from a crash by [`prefix::last_exit::NOT_STARTED`].
+pub(crate) fn refusal(cause: &io::Error) -> String {
+    format!(
+        "{} its sandbox could not be set up on this system ({cause}). To run it without the \
+         sandbox, with your full access, turn on Full access on its page in the Hub (Special \
+         access).",
+        prefix::last_exit::NOT_STARTED
+    )
+}
+
 fn no_userns() -> bool {
     env::var_os("DROIDUIN_NO_USERNS").is_some_and(|v| v == "1")
 }
@@ -1071,6 +1279,35 @@ mod tests {
         let long = "x".repeat(200);
         assert_eq!(ra.as_os_str().len(), run_dir(&a, &long).as_os_str().len());
         assert_eq!(attach_socket(&a, pkg), ra.with_extension("attach"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shared_storage_in_the_cache_moves_out_and_its_paths_lead_there() {
+        let dir = std::env::temp_dir().join(format!("droiduin-adopt-{}", std::process::id()));
+        let (cache, media) = (dir.join("host-cache"), dir.join("media"));
+        let from = cache.join("Android/data/a.b/files");
+        let to = media.join("Android/data/a.b/files");
+        fs::create_dir_all(from.join("c")).unwrap();
+        fs::create_dir_all(cache.join("nvidia")).unwrap();
+        fs::write(from.join("c/live"), "live").unwrap();
+        fs::write(from.join("both"), "in use").unwrap();
+        fs::create_dir_all(&to).unwrap();
+        fs::write(to.join("both"), "stale").unwrap();
+        fs::write(to.join("other"), "kept").unwrap();
+        fs::write(to.join("c"), "a file where the app had a dir").unwrap();
+        adopt_shared_storage(&cache, &media, "a.b").unwrap();
+        for (file, text) in [("c/live", "live"), ("both", "in use"), ("other", "kept")] {
+            assert_eq!(fs::read_to_string(to.join(file)).unwrap(), text);
+        }
+        // The old dir leads to where the view shows shared storage; the libraries' cache stays.
+        assert_eq!(
+            fs::read_link(cache.join("Android")).unwrap(),
+            Path::new("/storage/emulated/0/Android")
+        );
+        assert!(cache.join("nvidia").is_dir());
+        // Done once: nothing more to do.
+        adopt_shared_storage(&cache, &media, "a.b").unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 }

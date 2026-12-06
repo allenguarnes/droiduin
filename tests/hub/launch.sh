@@ -14,6 +14,9 @@
 # Run 4 (no mode): an app started outside the hub (headless, by this script)
 # shows as running; Show hands a launch to it (still running); SIGTERM to it
 # (a PID this script started) stops it without a crash.
+# Run 5 (mode crash, outside the hub, without --log, as from a terminal): the exit record
+# says it kept no log, and the hub says it crashed without offering the earlier runs' log
+# (no View log on its page).
 #
 # The hub and the apps it starts get a private D-Bus session with no service
 # activation (tests/hub/bus.conf). Skips when cage is missing. Not part of
@@ -148,4 +151,21 @@ wait "$app" || true
 wait "$hub"
 grep -qx 'status 143' "$data/.droiduin_exit" || fail "SIGTERM not recorded as status 143"
 ! grep -q '^hub: com.example.exits crashed' "$root/outside.log" || fail "a stopped app showed as crashed"
+
+echo crash > "$data/files/mode"
+# shellcheck disable=SC2086 # env_vars is a list of assignments
+env -u WAYLAND_DISPLAY $env_vars target/debug/droiduin run com.example.exits > "$root/app-terminal.log" 2>&1 || true
+grep -qx 'log none' "$data/.droiduin_exit" || fail "a run without --log not recorded so: $(cat "$data/.droiduin_exit")"
+cat > "$root/terminal.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait-log "^hub: com.example.exits crashed, no log kept: " 30000
+click 600 240
+wait-log "^hub: app page com.example.exits"
+wait 300
+click 937 195
+wait 500
+screenshot $root/crashed-no-log.png
+EOF
+run_hub terminal
+! grep -q '^hub: com.example.exits crash log' "$root/terminal.log" || fail "an earlier run's log offered as the crash's"
 echo "ok: hub launch states"

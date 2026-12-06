@@ -19,8 +19,8 @@ mod webview;
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    Context, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _, Window, canvas,
-    point, prelude::FluentBuilder as _, px,
+    Context, EventEmitter, IntoElement, ParentElement as _, Render, Window,
+    prelude::FluentBuilder as _,
 };
 use prefix::Prefix;
 
@@ -147,32 +147,7 @@ impl ComponentsPage {
         self.toc
             .section(i, card.highlighted(focused))
             .when(focused && reveal.get(), |d| {
-                // Measures the entry where it is drawn, and scrolls so it starts near the top.
-                d.child(
-                    canvas(
-                        move |bounds, window, _| {
-                            let viewport = scroll.bounds();
-                            if viewport.size.height <= px(0.) {
-                                window.refresh();
-                                return;
-                            }
-                            reveal.set(false);
-                            let offset = scroll.offset();
-                            let max = scroll.max_offset().y;
-                            let y = offset.y - (bounds.top() - viewport.top() - px(16.));
-                            let y = y.min(px(0.)).max(-max);
-                            scroll.set_offset(point(offset.x, y));
-                            window.refresh();
-                        },
-                        |_, _, _, _| {},
-                    )
-                    // At the entry's top: an absolute child without insets would sit after
-                    // the card.
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full(),
-                )
+                d.child(crate::ui::reveal(scroll, reveal))
             })
     }
 }

@@ -1002,6 +1002,184 @@ fn effect_layers_draw_past_the_node() {
     }
 }
 
+#[test]
+fn holes_reach_the_canvas_under_their_layers() {
+    let _counts = LAYER_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    // A white window; a layer at x 16 drawing a second layer: red, a hole at (4,4)-(28,28)
+    // punched under a clip to the top half, then a small blue square inside the hole. As
+    // hwui, the hole goes through both layers to the window, where the clip let it, and
+    // spares what the layer draws after it, from the first frame on.
+    let mut root = Ops::default();
+    root.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut outer = Ops::default();
+    outer.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut inner = filled(0xFFFF0000);
+    inner.op(op::SAVE, 0);
+    inner
+        .op(op::CLIP_RECT, 0)
+        .f(0.0)
+        .f(0.0)
+        .f(32.0)
+        .f(16.0)
+        .i(1);
+    inner.op(op::PUNCH_HOLE, 0).f(4.0).f(4.0).f(28.0).f(28.0);
+    inner.f(0.0).f(0.0).f(1.0);
+    inner.op(op::RESTORE, 0);
+    inner.paint(1, 0xFF0000FF, None);
+    inner.op(op::DRAW_RECT, 1).f(10.0).f(8.0).f(14.0).f(12.0);
+    let (moved, still) = (layer_prologue(16.0, 255), holed(&layer_prologue(0.0, 255)));
+    for pass in ["in place", "rendered", "kept"] {
+        let (r, px) = render_frame(&[
+            List {
+                id: 40,
+                ..list(&root, &[1], &Ops::default())
+            },
+            List {
+                id: 41,
+                version: 1,
+                ..list(&outer, &[2], &moved)
+            },
+            List {
+                id: 42,
+                version: 1,
+                ..list(&inner, &[], &still)
+            },
+        ]);
+        assert_eq!(r, Ok(()));
+        let at = |x: usize, y: usize| px[y * 64 + x];
+        assert_eq!(at(4, 6), 0xFFFFFFFF, "{pass}: the window beside the layers");
+        assert_eq!(at(18, 6), 0xFFFF0000, "{pass}: the layer around the hole");
+        assert_eq!(at(28, 10), 0xFF0000FF, "{pass}: drawn after the hole");
+        assert_eq!(
+            at(32, 20),
+            0xFFFF0000,
+            "{pass}: the hole's part outside the clip"
+        );
+        assert_eq!(at(32, 6), 0, "{pass}: the hole, through to the window");
+    }
+}
+
+/// `prologue` of a node whose list punches holes: `HOLES` first.
+fn holed(prologue: &Ops) -> Ops {
+    let mut p = Ops::default();
+    p.op(op::HOLES, 0);
+    p.0.extend_from_slice(&prologue.0);
+    p
+}
+
+#[test]
+fn holes_keep_the_round_clips_around_them() {
+    let _counts = LAYER_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    // A white window; a red layer at x 16 drawing a card clipped to a round rect of radius
+    // 12, which draws a surface punching its whole 32x32 bounds. As hwui, the hole in the
+    // window is round too: the layer's corners stay red, not the window's white.
+    let mut root = Ops::default();
+    root.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut layer = filled(0xFFFF0000);
+    layer.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut card = Ops::default();
+    card.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut round = Ops::default();
+    round
+        .op(op::CLIP_RRECT, 0)
+        .f(0.0)
+        .f(0.0)
+        .f(32.0)
+        .f(32.0)
+        .f(12.0);
+    let mut surface = Ops::default();
+    surface.op(op::PUNCH_HOLE, 0).f(0.0).f(0.0).f(32.0).f(32.0);
+    surface.f(0.0).f(0.0).f(1.0);
+    let moved = layer_prologue(16.0, 255);
+    let holes = holed(&Ops::default());
+    for pass in ["in place", "rendered", "kept"] {
+        let (r, px) = render_frame(&[
+            List {
+                id: 50,
+                ..list(&root, &[1], &Ops::default())
+            },
+            List {
+                id: 51,
+                version: 1,
+                ..list(&layer, &[2], &moved)
+            },
+            List {
+                id: 52,
+                version: 1,
+                ..list(&card, &[3], &round)
+            },
+            List {
+                id: 53,
+                version: 1,
+                ..list(&surface, &[], &holes)
+            },
+        ]);
+        assert_eq!(r, Ok(()));
+        let at = |x: usize, y: usize| px[y * 64 + x];
+        assert_eq!(at(32, 16), 0, "{pass}: the hole");
+        assert_eq!(at(17, 1), 0xFFFF0000, "{pass}: the card's round corner");
+        assert_eq!(at(46, 30), 0xFFFF0000, "{pass}: the card's round corner");
+        assert_eq!(at(8, 16), 0xFFFFFFFF, "{pass}: the window beside the layer");
+    }
+}
+
+#[test]
+fn a_new_hole_in_a_kept_layer_shows_on_its_first_frame() {
+    let _counts = LAYER_COUNTS.lock().unwrap_or_else(|e| e.into_inner());
+    // A blue layer, kept over two frames; then its node records a surface punching its left
+    // half. That first frame already shows the window's hole (hwui's pre-pass), then kept.
+    let mut root = Ops::default();
+    root.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    root.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let plain = filled(0xFF0000FF);
+    let mut punched = filled(0xFF0000FF);
+    punched.op(op::PUNCH_HOLE, 0).f(0.0).f(0.0).f(16.0).f(32.0);
+    punched.f(0.0).f(0.0).f(1.0);
+    let prologue = layer_prologue(0.0, 255);
+    let holes = holed(&prologue);
+    for (version, node, prologue, hole) in [
+        (1, &plain, &prologue, false),
+        (1, &plain, &prologue, false),
+        (2, &punched, &holes, true),
+        (2, &punched, &holes, true),
+        (2, &punched, &holes, true),
+    ] {
+        let (r, px) = render_frame(&[
+            List {
+                id: 60,
+                ..list(&root, &[1], &Ops::default())
+            },
+            List {
+                id: 61,
+                version,
+                ..list(node, &[], prologue)
+            },
+        ]);
+        assert_eq!(r, Ok(()));
+        let left = if hole { 0 } else { 0xFF0000FF };
+        assert_eq!(px[16 * 64 + 8], left, "version {version}: the left half");
+        assert_eq!(
+            px[16 * 64 + 24],
+            0xFF0000FF,
+            "version {version}: the right half"
+        );
+    }
+}
+
+#[test]
+fn a_hole_outside_layers_erases_by_its_alpha() {
+    let mut o = Ops::default();
+    o.op(op::DRAW_COLOR, 0).i(0xFFFFFFFFu32 as i32).i(3);
+    o.op(op::PUNCH_HOLE, 0).f(0.0).f(0.0).f(32.0).f(64.0);
+    o.f(0.0).f(0.0).f(0.5);
+    let (r, px) = render(&o.0);
+    assert_eq!(r, Ok(()));
+    assert!((0x7E..=0x81).contains(&(px[16 * 64 + 16] >> 24)));
+    assert_eq!(px[16 * 64 + 48], 0xFFFFFFFF);
+}
+
 /// Replays `ops` onto a 64x64 white surface as `target`; returns the ARGB pixels.
 fn render_on_white(ops: &[u8], images: &[Option<Image>], target: Target) -> Vec<u32> {
     let mut s = surfaces::raster_n32_premul((64, 64)).unwrap();

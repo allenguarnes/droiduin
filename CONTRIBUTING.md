@@ -206,6 +206,7 @@ The [README](README.md#how-it-works) has the overview; this is where each step l
   - a syscall filter after Android's app policy (`sandbox/syscalls.rs`);
   - a Wayland socket with a security context, so the compositor withholds its privileged globals (`crates/system/src/security_context.rs`; the broker also uses it for display connections it hands to apps started without one);
   - Android paths: the framework reports the paths the view maps, such as `/data/user/0/<pkg>` and `/storage/emulated/0`, never the prefix's. Shared storage gets Android's standard folders on first use (`sandbox/paths.rs`).
+  - It fails closed: when any of this can't be set up, an app without Full access isn't started. `run` exits with the reason and records it as the app's last exit, which the Hub shows (`sandbox::refusal`).
 - **Sandbox host:** `run` starts `droiduin sandbox-host`. It holds the real D-Bus connections behind a filter (`dbus_proxy.rs`), does the app's few host requests, and opens the permission and account dialogs in a process of their own (`consent.rs`, `droiduin system-dialog`).
 - **Processes:** PID 1 of the namespace (or `run` itself without one) supervises the app's processes (`supervisor.rs`):
   - one per `android:process` name of its activities, services and providers (up to 16), each with its own JVM, started on demand through `droiduin-system` (`droiduin run --background --process <name>`);

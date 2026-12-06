@@ -613,7 +613,13 @@ for i in 1 2; do
                 fail "setup $i: no MIME type for .$b"
         done
     fi
-    echo "$out" | grep -q "^Add $DROIDUIN_ROOT/bin to PATH" || fail "setup $i: no PATH hint: $out"
+    # The hint names a release package's /usr/bin/droiduin when the machine has one.
+    if other=$(PATH=/usr/bin:/bin command -v droiduin); then
+        hint="^$other comes first on PATH and is not this installation"
+    else
+        hint="^Add $DROIDUIN_ROOT/bin to PATH"
+    fi
+    echo "$out" | grep -q "$hint" || fail "setup $i: no PATH hint: $out"
     # setup starts the shared AOT base archive's build in the background (cds/base.rs), which
     # may still be writing its aot-base-*.jsa.tmp: only setup's own files must be done.
     [ -z "$(find "$DROIDUIN_ROOT" "$XDG_DATA_HOME/applications" -name '*.tmp' ! -name 'aot-base-*.jsa.tmp')" ] ||

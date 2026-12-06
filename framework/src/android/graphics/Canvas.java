@@ -755,6 +755,29 @@ public class Canvas {
         }
     }
 
+    /**
+     * AOSP's hidden {@code Canvas.punchHole}: erases the round rect from this canvas (by
+     * {@code alpha}) and, in a window's frame, from what the compositing layers around the
+     * drawing view are drawn onto, so a surface below the window shows through.
+     */
+    @droiduin.Internal
+    public void punchHole(float left, float top, float right, float bottom, float radiusX,
+            float radiusY, float alpha) {
+        synchronized (mLock) {
+            DisplayList dl = mList;
+            dl.op(Op.PUNCH_HOLE, 0, 28);
+            dl.f(left);
+            dl.f(top);
+            dl.f(right);
+            dl.f(bottom);
+            dl.f(radiusX);
+            dl.f(radiusY);
+            dl.f(alpha);
+            dl.markHoles();
+            drawn();
+        }
+    }
+
     public void drawPaint(Paint paint) {
         synchronized (mLock) {
             int s = slot(paint);

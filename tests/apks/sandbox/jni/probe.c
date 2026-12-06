@@ -33,6 +33,7 @@ void *opendir(const char *path);
 struct dirent *readdir(void *dir);
 int closedir(void *dir);
 int __system_property_get(const char *name, char *value);
+unsigned long getauxval(unsigned long type);
 
 static char out[512];
 
@@ -89,6 +90,38 @@ jstring Java_com_example_sandbox_MainActivity_nativeProp(JNIEnv *env, jclass c, 
     jstring r = NewStringUTF(env, out);
     Release(env, name, n);
     return r;
+}
+
+long sysconf(int name);
+long syscall(long nr, ...);
+
+// The calling thread's CPU affinity mask, saved while nativeCpus pins it.
+static unsigned long cpus_saved[16];
+
+// pin: narrows the calling thread to the first CPU of its affinity mask (sched_setaffinity,
+// so the JDK's processor count drops) and returns libc's "<conf> <online>" CPU counts
+// (bionic's _SC_NPROCESSORS_CONF, _SC_NPROCESSORS_ONLN); else restores the mask, "".
+jstring Java_com_example_sandbox_MainActivity_nativeCpus(JNIEnv *env, jclass c, unsigned char pin) {
+    if (!pin) {
+        syscall(203, 0, sizeof cpus_saved, cpus_saved);
+        return NewStringUTF(env, "");
+    }
+    if (syscall(204, 0, sizeof cpus_saved, cpus_saved) < 0) return NewStringUTF(env, err());
+    unsigned long one[16] = {0};
+    for (int i = 0; i < 16 * 64; i++) {
+        if (cpus_saved[i / 64] >> (i % 64) & 1) {
+            one[i / 64] = 1UL << (i % 64);
+            break;
+        }
+    }
+    if (syscall(203, 0, sizeof one, one) < 0) return NewStringUTF(env, err());
+    char r[32];
+    int n = 0;
+    for (const char *a = num((int)sysconf(0x60)); *a;) r[n++] = *a++;
+    r[n++] = ' ';
+    for (const char *a = num((int)sysconf(0x61)); *a;) r[n++] = *a++;
+    r[n] = 0;
+    return NewStringUTF(env, r);
 }
 
 jstring Java_com_example_sandbox_MainActivity_nativeList(JNIEnv *env, jclass c, jstring path) {
@@ -373,7 +406,6 @@ jstring Java_com_example_sandbox_MainActivity_nativeNet(JNIEnv *env, jclass c, j
 
 // Escapes a malicious app's native code would try (x86-64 syscall numbers): each result is
 // the call's return value as a number, or "E<errno>".
-long syscall(long nr, ...);
 int fork(void);
 int pipe(int fds[2]);
 void _exit(int code) __attribute__((noreturn));
@@ -415,6 +447,27 @@ static const char *mount_probe(void) {
     waitpid(pid, &status, 0);
     out[n > 0 ? n : 0] = 0;
     return out;
+}
+
+// The kernel's list of this process's mounts, past its /proc files: listmount(2) from the
+// namespace's root, then statmount(2) of the mount "/" is on, by its id (statx(2)):
+// "<mounts listed> <statmount>" (E38 on kernels before 6.8).
+static const char *mounts_probe(void) {
+    static char r[64];
+    unsigned long long ids[64], stx[32] = {0}, st[64];
+    // struct mnt_id_req (24 bytes): size, mnt_id (LSMT_ROOT), param.
+    unsigned long long list[3] = {24, ~0ULL, 0};
+    const char *a = ret(syscall(458, list, ids, 64, 0));
+    int n = 0;
+    while (*a) r[n++] = *a++;
+    r[n++] = ' ';
+    // STATX_MNT_ID_UNIQUE; stx_mnt_id is at byte 144. Then STATMOUNT_MNT_BASIC.
+    syscall(332, -100, "/", 0, 0x4000, stx);
+    unsigned long long one[3] = {24, stx[18], 2};
+    const char *b = ret(syscall(457, one, st, sizeof st, 0));
+    while (*b) r[n++] = *b++;
+    r[n] = 0;
+    return r;
 }
 
 // The Wayland globals the app's display offers that only trusted clients should get, by
@@ -474,6 +527,57 @@ static const char *wayland_probe(void) {
     return summary;
 }
 
+// "<AT_HWCAP> <AT_HWCAP2> <CPUID leaf 1 EDX>", in hex: what the CPU features this code may
+// use are, by the auxiliary vector and by the CPU itself.
+static const char *cpu_probe(void) {
+    unsigned a = 1, b, c = 0, d;
+    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+    unsigned long v[3] = { getauxval(16), getauxval(26), d };
+    static const char hex[] = "0123456789abcdef";
+    int j = 0;
+    for (int k = 0; k < 3; k++) {
+        if (k) out[j++] = ' ';
+        int shift = 60;
+        while (shift > 0 && !(v[k] >> shift)) shift -= 4;
+        for (; shift >= 0; shift -= 4) out[j++] = hex[(v[k] >> shift) & 15];
+    }
+    out[j] = 0;
+    return out;
+}
+
+int getsockname(int fd, void *addr, unsigned *len);
+int getpeername(int fd, void *addr, unsigned *len);
+
+// The Unix socket addresses of every descriptor this process holds (its own name and its
+// peer's: a socket a host process bound or connected names the path it used there), as
+// "<fd>:<name>><peer>" entries, an abstract name with a leading @: "-" for none.
+static const char *socknames_probe(void) {
+    names_n = 0; names[0] = 0;
+    for (int fd = 0; fd < 1024; fd++) {
+        char e[260];
+        int n = 0;
+        for (const char *p = num(fd); *p; ) e[n++] = *p++;
+        e[n++] = ':';
+        int unix_socket = 0;
+        for (int peer = 0; peer < 2; peer++) {
+            struct { unsigned short family; char path[108]; } a = { 0 };
+            unsigned len = sizeof a;
+            int r = peer ? getpeername(fd, &a, &len) : getsockname(fd, &a, &len);
+            if (peer) e[n++] = '>';
+            if (r == 0 && a.family == 1) unix_socket = 1;
+            if (r == 0 && a.family == 1 && len > 2) {
+                int from = 0;
+                if (!a.path[0]) { e[n++] = '@'; from = 1; }
+                for (int i = from; i < (int)len - 2 && i < 108 && a.path[i]; i++) e[n++] = a.path[i];
+            } else {
+                e[n++] = '-';
+            }
+        }
+        if (unix_socket) add(e, n);
+    }
+    return names_n ? names : "-";
+}
+
 jstring Java_com_example_sandbox_MainActivity_nativeEscape(JNIEnv *env, jclass c, jstring what,
                                                           jstring arg) {
     const char *w = Chars(env, what), *x = Chars(env, arg);
@@ -495,6 +599,8 @@ jstring Java_com_example_sandbox_MainActivity_nativeEscape(JNIEnv *env, jclass c
         r = ret(syscall(16, 0, 0x5412, &ch)); // ioctl(0, TIOCSTI)
     } else if (!strcmp(w, "mount")) {
         r = mount_probe();
+    } else if (!strcmp(w, "mounts")) {
+        r = mounts_probe();
     } else if (!strcmp(w, "shm")) {
         int id = 0;
         for (const char *p = x; *p >= '0' && *p <= '9'; p++) id = id * 10 + *p - '0';
@@ -516,6 +622,10 @@ jstring Java_com_example_sandbox_MainActivity_nativeEscape(JNIEnv *env, jclass c
         r = statvfs(x, st) < 0 ? err() : st[9] & 1 ? "ro" : "rw"; // f_flag, ST_RDONLY
     } else if (!strcmp(w, "wayland")) {
         r = wayland_probe();
+    } else if (!strcmp(w, "cpu")) {
+        r = cpu_probe();
+    } else if (!strcmp(w, "socknames")) {
+        r = socknames_probe();
     }
     jstring s = NewStringUTF(env, r);
     Release(env, what, w);

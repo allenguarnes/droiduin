@@ -427,6 +427,7 @@ fn serve(pipe: OwnedFd, mut control: UnixStream, mut file: fs::File, full: bool)
                     let crashed = last_exit::LastExit {
                         status: i32::from_le_bytes(status),
                         reason: None,
+                        logged: true,
                     }
                     .crashed();
                     filter.end(crashed, &mut out);

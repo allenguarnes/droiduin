@@ -170,7 +170,7 @@ pids="$pids $app"
 wait_for "$root/private.log" '^D/Location: done'
 standin='35.6812,139.7671 acc=10 alt=none speed=false bearing=false time=T'
 same private "D/Location: providers all=[passive, network, fused, gps] enabled=[passive, network, fused, gps] location=true
-D/Location: best=fused last=Location[gps 35.681200,139.767100 hAcc=10.0 et=T {Bundle[{satellites=0, meanCn0=0, maxCn0=0}]}]
+D/Location: best=fused last=Location[gps 35.681200,139.767100 hAcc=10.0 et=T {Bundle[{satellites=0, maxCn0=0, meanCn0=0}]}]
 D/Location: distance=340895 bearing=-29.53 convert=48:51:30.24
 D/Location: requested gps
 D/Location: fix gps $standin satellites=0

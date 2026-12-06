@@ -125,8 +125,22 @@ final class OsServices {
         Log.d(MainActivity.TAG, "osServices shm size=" + copy.getSize() + " shared=" + seen
                 + " readOnly=" + readOnly + " copy=" + copy.mapReadOnly().getInt(0));
         copy.close();
+        // Android's Bundle is an ArrayMap: removing keys while iterating keySet() never throws
+        // (apps do it, e.g. to strip extras); a removed slot reads as a null key.
+        android.os.Bundle strip = new android.os.Bundle();
+        strip.putInt("a", 1);
+        strip.putInt("b", 2);
+        strip.putInt("c", 3);
+        for (String key : strip.keySet()) {
+            if (!"b".equals(key)) {
+                strip.remove(key);
+            }
+        }
+        Log.d(MainActivity.TAG, "osServices bundle strip=" + new java.util.ArrayList<>(strip.keySet()));
         absent(context);
         logcat();
+        pm(context);
+        shell(context);
     }
 
     /** The authenticator this app declares; never bound here. */
@@ -303,6 +317,39 @@ final class OsServices {
                 + " otherPid=" + otherPid + " crash=" + crash + " bad=" + bad.waitFor() + ","
                 + badErr + " follow=" + followed + " destroyed=" + forever.waitFor() + ","
                 + forever.getInputStream().read());
+    }
+
+    /**
+     * {@code pm} as apps run it: its own package's path, a package it can't see, the packages
+     * it sees (third-party ones with their paths too), and a command that needs the shell.
+     */
+    static void pm(Context context) throws Exception {
+        Runtime rt = Runtime.getRuntime();
+        String self = output(rt.exec("pm path " + context.getPackageName()));
+        String none = output(rt.exec(new String[] {"/system/bin/pm", "path", "com.example.none"}));
+        String list = output(rt.exec("pm list packages"));
+        String third = output(new ProcessBuilder("pm", "list", "packages", "-f", "-3").start());
+        Process install = rt.exec("pm install x.apk");
+        String installErr = readAll(install.getErrorStream()).trim().replace('\n', '|');
+        Log.d(MainActivity.TAG, "osServices pm path=" + self + " none=" + none + " list=" + list
+                + " third=" + third + " install=" + install.waitFor() + "," + installErr);
+    }
+
+    /**
+     * Android's tools run by a shell, as apps and SDKs start them ({@code sh -c "..."}): getprop
+     * (the SDK level), logcat (the app's own line) and pm (its own path).
+     */
+    static void shell(Context context) throws Exception {
+        Runtime rt = Runtime.getRuntime();
+        String sdk = output(rt.exec(new String[] {"sh", "-c", "getprop ro.build.version.sdk"}));
+        Log.i("SysShell", "line");
+        String log = output(new ProcessBuilder("/system/bin/sh", "-c",
+                "logcat -d -v tag -s 'SysShell:I'").start());
+        String path = output(rt.exec(new String[] {"/system/bin/sh", "-c",
+                "pm path \"" + context.getPackageName() + "\""}));
+        Log.d(MainActivity.TAG, "osServices shell getprop="
+                + sdk.equals(android.os.Build.VERSION.SDK_INT + "|0") + " logcat=" + log
+                + " pm=" + path);
     }
 
     /** A process's output, its lines joined with {@code |}, then its exit status. */

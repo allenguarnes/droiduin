@@ -50,7 +50,8 @@
 //! - `uiMode = UI_MODE_TYPE_NORMAL | effective.ui_mode_night()`;
 //! - `fontScale = effective.font_scale`;
 //! - `setLocales(LocaleList.forLanguageTags(effective.locales.join(",")))`;
-//! - `densityDpi = 160 × output scale × effective.density_factor` (replaces the
+//! - `densityDpi` = the `DisplayMetrics.DENSITY_*` bucket nearest `160 × output scale ×
+//!   effective.density_factor` (replaces the
 //!   `DROIDUIN_DENSITY_FACTOR` environment variable).
 //!
 //! **`android.provider.Settings`.** Serve `Settings.{Global,Secure,System}.getString(key)`

@@ -8,8 +8,10 @@
 //! darkening change live (DevTools overrides); DOM storage is applied by the
 //! renderer at each new page (`renderer`), and the network blocks by `resource` at each
 //! request; images and the minimum font sizes apply from
-//! creation only (Chromium fixes them per browser). Browsers are created with DOM storage on
-//! so that turning it on later works. `onPause` hides the view; `pauseTimers` freezes every
+//! creation only (Chromium fixes them per browser). Browsers are created with JavaScript and
+//! DOM storage on so that turning them on later works: a DevTools override can turn off what
+//! the browser allows, never turn on what it does not, so JavaScript off is that override,
+//! in place before the first page (`gate`). `onPause` hides the view; `pauseTimers` freezes every
 //! page (timers and tasks stop) until `resumeTimers`. The session history goes to the app
 //! with each state change (`history`); what pages ask the app is `prompts` and
 //! `permissions`; copy, paste and
@@ -258,7 +260,8 @@ impl View {
         let mut browser_settings = cef_browser_settings_t {
             size: size_of::<cef_browser_settings_t>(),
             windowless_frame_rate: 60,
-            javascript: state(settings.has(settings::JAVASCRIPT)),
+            // JavaScript off is a DevTools override (`created`), which can be lifted later.
+            javascript: STATE_ENABLED,
             local_storage: STATE_ENABLED,
             image_loading: state(settings.has(settings::LOAD_IMAGES)),
             default_font_size: size(settings.default_font_size),
@@ -460,9 +463,11 @@ impl View {
                 let old = std::mem::replace(&mut *self.settings.lock().unwrap(), settings.clone());
                 let javascript = settings.has(settings::JAVASCRIPT);
                 if old.has(settings::JAVASCRIPT) != javascript {
-                    self.hold(Some(self.devtools_call(|id| {
-                        devtools::set_script_execution_disabled(id, !javascript)
-                    })));
+                    let sessions = self.frame_sessions.lock().unwrap().clone();
+                    for session in &sessions {
+                        self.apply_javascript(javascript, Some(session));
+                    }
+                    self.hold(Some(self.apply_javascript(javascript, None)));
                 }
                 if old.user_agent != settings.user_agent {
                     self.hold(self.apply_user_agent(&settings.user_agent));
@@ -705,6 +710,15 @@ impl View {
         self.devtools_call_in(session, |id| devtools::set_color_scheme(id, dark || force))
     }
 
+    /// Turns script execution on or off for the page, or the frame of DevTools session
+    /// `session`; the call id. As on Android, it applies at once: scripts already running
+    /// finish, and new ones (the next page's too) run only while it is on.
+    fn apply_javascript(&self, on: bool, session: Option<&str>) -> i32 {
+        self.devtools_call_in(session, |id| {
+            devtools::set_script_execution_disabled(id, !on)
+        })
+    }
+
     /// DevTools attached a new target of the page (see `devtools::auto_attach`), which waits
     /// to start: a cross-site frame first gets what the page has (the user agent, no
     /// `window.chrome`) and attaches its own subframes.
@@ -717,6 +731,9 @@ impl View {
             };
             self.apply_user_agent_to(&user_agent, s);
             self.apply_color_scheme(flags, s);
+            if flags & settings::JAVASCRIPT == 0 {
+                self.apply_javascript(false, s);
+            }
             self.devtools_call_in(s, devtools::enable_page);
             self.devtools_call_in(s, devtools::remove_window_chrome);
             self.devtools_call_in(s, devtools::auto_attach);

@@ -24,9 +24,17 @@ import java.nio.charset.StandardCharsets;
  * the {@code leaks} extra it only logs (tag Leaks) what could name the host's user: its
  * environment, system properties, working directory, mounts and memory map (read from Java
  * and from native code), its own and the {@code android} package's paths, its class
- * loader, {@code /etc/passwd} and {@code /home}; and what {@code /data/system} tells it of
+ * loader, {@code /etc/passwd} and {@code /home}, and what the kernel's {@code /proc} gives a
+ * child program of PID 1 and of the app's processes; and what {@code /data/system} tells it of
  * other apps: its files, the packages {@code packages.list} names and the apps
- * {@code permissions.toml} has tables for.
+ * {@code permissions.toml} has tables for. With the {@code writable} extra it only logs its
+ * mounts and every path it may write (access(2) W_OK, links not followed, {@code /proc}
+ * skipped): a writable path once, not its writable children on the same file system. With
+ * the {@code readable} extra it only logs what it reads of the machine's {@code /proc} files
+ * the {@code proc} extra names and of the boot id, which {@code /data} dirs it can list, and
+ * every path it may read (access(2) R_OK, links not followed, {@code /proc} skipped; under
+ * the trees of programs and of its own data only to the depth {@link #READ_DEPTH} gives),
+ * after its cgroup.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Sandbox";
@@ -50,6 +58,8 @@ public class MainActivity extends Activity {
 
     static native String nativeEscape(String what, String arg);
 
+    static native String nativeCpus(boolean pin);
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -60,6 +70,19 @@ public class MainActivity extends Activity {
         }
         if (getIntent().getStringExtra("wayland") != null) {
             Log.d(TAG, "escape wayland=" + nativeEscape("wayland", ""));
+            finish();
+            return;
+        }
+        if (getIntent().getStringExtra("readable") != null) {
+            proc(getIntent().getStringExtra("proc"));
+            dataDirs();
+            readable();
+            finish();
+            return;
+        }
+        if (getIntent().getStringExtra("writable") != null) {
+            output(getIntent().getStringExtra("prefix"));
+            writable();
             finish();
             return;
         }
@@ -83,6 +106,17 @@ public class MainActivity extends Activity {
         Log.d(TAG, "download write=" + javaWrite(dl + "java.txt", "j") + ","
                 + nativeWrite(dl + "native.txt", "n") + " read=" + javaRead(dl + "native.txt")
                 + "," + nativeRead(dl + "java.txt"));
+        // The JDK's file store of a file in it (a mapped host folder, maybe on another file
+        // system than the volume): shared storage is one mount, as on Android.
+        try {
+            java.nio.file.FileStore s = java.nio.file.Files.getFileStore(
+                    java.nio.file.Paths.get("/storage/emulated/0/Download/java.txt"));
+            Log.d("Stores", "download " + s + " type=" + s.type() + " total="
+                    + s.getTotalSpace() + " statfs="
+                    + (s.getTotalSpace() == new android.os.StatFs(dl).getTotalBytes()));
+        } catch (Exception e) {
+            Log.d("Stores", "download " + e);
+        }
 
         File ext = getExternalFilesDir(null);
         String extWrite = javaWrite(new File(ext, "ext.txt").getPath(), "x");
@@ -127,6 +161,14 @@ public class MainActivity extends Activity {
         Log.d(TAG, "obb java=" + javaRead(new File(getObbDir(), "main.1.obb").getPath())
                 + " os=" + osRead(obb) + " native=" + nativeRead(obb)
                 + " others=" + nativeList("/sdcard/Android/obb"));
+        // Shared storage as Android 11+ shows it: /data/media out of reach, and another app's
+        // Android/data dir hidden, by Android's paths and by the prefix's (the test's extra).
+        String prefix = getIntent().getStringExtra("prefix");
+        String other = "/Android/data/com.example.other/o.txt";
+        Log.d(TAG, "shared media=" + nativeList("/data/media") + " media0="
+                + nativeList("/data/media/0") + " data=" + nativeList("/sdcard/Android/data")
+                + " other=" + nativeRead("/storage/emulated/0" + other) + " prefix="
+                + (prefix == null ? "-" : nativeRead(prefix + "/data/media/0" + other)));
 
         Log.d(TAG, "permission storage=" + (checkSelfPermission(
                 "android.permission.READ_EXTERNAL_STORAGE") == 0 ? "granted" : "denied"));
@@ -143,15 +185,23 @@ public class MainActivity extends Activity {
         // shell (the host's would wait for a password).
         Log.d(TAG, "su exec=" + suExec() + " sh=" + suShell());
         // Android's /system: the shell and tools apps start by path, the bundled fonts and
-        // their fonts.xml, read-only; and plain getprop's list.
+        // their fonts.xml, read-only; and getprop.
         Log.d(TAG, "system sh=" + run("/system/bin/sh", "-c", "echo ok") + " cat="
                 + (run("/system/bin/cat", "/system/etc/fonts.xml").startsWith("<?xml") ? "ok"
                         : "failed") + " ps=" + (run("/system/bin/ps").isEmpty() ? "empty" : "ok")
+                + " tools=" + systemTools()
                 + " fonts=" + new File("/system/fonts/Roboto-Regular.ttf").isFile() + ","
                 + new File("/system/fonts/NotoSansCJK-Regular.ttc").isFile() + " fontsxml="
                 + fontsXml() + " write=" + nativeWrite("/system/new.txt", "x") + ","
                 + nativeWrite("/system/fonts/new.txt", "x"));
         Log.d(TAG, "getprop " + getpropList());
+        // getprop NAME by its system path, as native code reads the property, and getprop
+        // NAME DEFAULT for an unset one.
+        String sdk = run("/system/bin/getprop", "ro.build.version.sdk");
+        Log.d(TAG, "getprop name " + (sdk.isEmpty() ? "empty"
+                : same(sdk, nativeProp("ro.build.version.sdk"))) + " default="
+                + run("getprop", "ro.example.unset", "fallback"));
+        Log.d(TAG, "cpus " + cpus());
         // What native time code reads: the zone and locale properties (the VM's), libc++'s
         // temp dir (there, not writable), Android's tzdata file with the zone's TZif data.
         String zone = java.util.TimeZone.getDefault().getID();
@@ -394,6 +444,37 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * Toybox's plain file tools by their /system/bin paths, in the app's cache dir: touch,
+     * mkdir, cp, mv, ln -s, chmod, ls, rm -r and rmdir; "ok" or the first that failed.
+     */
+    private String systemTools() {
+        File dir = new File(getCacheDir(), "tools");
+        String d = dir.getPath();
+        String[][] steps = {
+            {"mkdir", "-p", d + "/sub"}, {"touch", d + "/a"}, {"cp", d + "/a", d + "/b"},
+            {"mv", d + "/b", d + "/sub/c"}, {"ln", "-s", "a", d + "/link"},
+            {"chmod", "600", d + "/a"}, {"rm", "-r", d + "/sub"}, {"rm", d + "/link"},
+            {"rmdir", d + "/empty"},
+        };
+        new File(dir, "empty").mkdirs();
+        for (String[] step : steps) {
+            String[] command = step.clone();
+            command[0] = "/system/bin/" + step[0];
+            try {
+                if (new ProcessBuilder(command).start().waitFor() != 0) return step[0];
+            } catch (Exception e) {
+                return step[0] + ":" + e.getClass().getSimpleName();
+            }
+        }
+        String listed = run("/system/bin/ls", d);
+        boolean modes = new File(d, "a").canRead() && !new File(d, "a").canExecute();
+        String result = listed.equals("a") && modes && !new File(d, "sub").exists()
+                && !new File(d, "empty").exists() ? "ok" : "ls=" + listed;
+        run("/system/bin/rm", "-rf", d);
+        return new File(d).exists() ? "rm -rf" : result;
+    }
+
+    /**
      * /system/etc/fonts.xml parsed: its first family's name, and whether every font file it
      * names is in /system/fonts ({@code files=ok}), or the exception's name.
      */
@@ -416,6 +497,23 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             return e.getClass().getSimpleName();
         }
+    }
+
+    /**
+     * Whether Os.sysconf's CPU counts are libc's, as the app's native code reads them, also
+     * while the thread's affinity mask (which the JDK's count follows) is one CPU:
+     * {@code same}, or both answers.
+     */
+    private static String cpus() {
+        String nat = nativeCpus(true);
+        String java;
+        try {
+            java = Os.sysconf(OsConstants._SC_NPROCESSORS_CONF) + " "
+                    + Os.sysconf(OsConstants._SC_NPROCESSORS_ONLN);
+        } finally {
+            nativeCpus(false);
+        }
+        return nat.equals(java) ? "same" : "java=" + java + " native=" + nat;
     }
 
     /**
@@ -488,6 +586,19 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             Log.d(tag, "cwd " + e);
         }
+        // The empty path does not exist, as on Android: a recursive delete of it (an app's
+        // lookup that gave "") must find nothing to walk, also through android.system.Os.
+        File empty = new File("");
+        File[] under = empty.isDirectory() ? empty.listFiles() : null;
+        String os;
+        try {
+            android.system.Os.remove("");
+            os = "ok";
+        } catch (android.system.ErrnoException e) {
+            os = "E" + e.errno;
+        }
+        Log.d(tag, "emptypath exists=" + empty.exists() + " walked="
+                + (under == null ? 0 : under.length) + " delete=" + empty.delete() + " os=" + os);
         for (String file : new String[] {"/proc/self/mountinfo", "/proc/self/mounts",
                 "/proc/self/maps", "/proc/self/environ", "/proc/self/cmdline", "/etc/passwd"}) {
             try {
@@ -512,6 +623,8 @@ public class MainActivity extends Activity {
                 Log.d(tag, "native " + file + " " + line);
             }
         }
+        Log.d(tag, "native mounts " + nativeEscape("mounts", ""));
+        cpu(tag);
         android.content.pm.ApplicationInfo ai = getApplicationInfo();
         Log.d(tag, "app source=" + ai.sourceDir + " public=" + ai.publicSourceDir + " data="
                 + ai.dataDir + " lib=" + ai.nativeLibraryDir + " code=" + getPackageCodePath());
@@ -535,7 +648,166 @@ public class MainActivity extends Activity {
         }
         String[] home = new File("/home").list();
         Log.d(tag, "home " + (home == null ? "null" : String.join(",", home)));
+        // Descriptors host processes hand the app (the sandbox host's answers), held open for
+        // the probes below: their links and socket names must not name the host's paths.
+        Uri doc = getIntent().getData();
+        if (doc != null) {
+            try {
+                HELD.add(new FileInputStream(doc.getPath()));
+                Log.d(tag, "doc " + doc.getPath());
+            } catch (Exception e) {
+                Log.d(tag, "doc " + e);
+            }
+        }
+        for (String request : new String[] {"binder", "speech"}) {
+            Log.d(tag, "hostfd " + request + " " + hostFd(request));
+        }
+        Log.d(tag, "native socknames " + nativeEscape("socknames", ""));
+        // The kernel's own files, read by a child program (past the app's libc and the VM):
+        // the supervisor's (PID 1), the child's, this process's and its threads'.
+        try {
+            Process p = new ProcessBuilder("/system/bin/sh", "-c", RAW_PROC)
+                    .redirectErrorStream(true).start();
+            p.getOutputStream().close();
+            try (java.io.BufferedReader in = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream(),
+                            StandardCharsets.ISO_8859_1))) {
+                for (String line; (line = in.readLine()) != null; ) {
+                    Log.d(tag, "raw " + line);
+                }
+            }
+            p.waitFor();
+        } catch (Exception e) {
+            Log.d(tag, "raw " + e);
+        }
+        fileStores(tag);
         Log.d(tag, "done");
+    }
+
+    /**
+     * The CPU's features by each way an app asks: native code's {@code getauxval} and CPUID,
+     * Java's {@code /proc/self/auxv} ({@code AT_HWCAP}, 16) and {@code /proc/cpuinfo}'s
+     * flags; whether every feature bit of {@code AT_HWCAP} cpuinfo names is there.
+     */
+    private void cpu(String tag) {
+        String[] nat = nativeEscape("cpu", "").split(" ");
+        long auxv = 0;
+        try {
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(java.nio.file.Files.readAllBytes(
+                    java.nio.file.Paths.get("/proc/self/auxv")))
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            while (b.remaining() >= 16) {
+                long type = b.getLong(), value = b.getLong();
+                if (type == 16) auxv = value;
+            }
+        } catch (Exception e) {
+            Log.d(tag, "cpu auxv " + e);
+        }
+        String flags = "";
+        try {
+            for (String line : java.nio.file.Files.readAllLines(
+                    java.nio.file.Paths.get("/proc/cpuinfo"))) {
+                if (line.startsWith("flags") || line.startsWith("Features")) {
+                    flags = " " + line.substring(line.indexOf(':') + 1).trim() + " ";
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            Log.d(tag, "cpu cpuinfo " + e);
+        }
+        // x86's CPUID leaf 1 EDX bits, as the kernel names them in cpuinfo (cpufeatures.h).
+        String[] names = {"fpu", "vme", "de", "pse", "tsc", "msr", "pae", "mce", "cx8", "apic",
+            null, "sep", "mtrr", "pge", "mca", "cmov", "pat", "pse36", "pn", "clflush", null,
+            "dts", "acpi", "mmx", "fxsr", "sse", "sse2", "ss", "ht", "tm", "ia64", "pbe"};
+        StringBuilder missing = new StringBuilder();
+        for (int bit = 0; bit < names.length; bit++) {
+            if ((auxv >> bit & 1) != 0 && names[bit] != null
+                    && !flags.contains(" " + names[bit] + " ")) {
+                missing.append(' ').append(names[bit]);
+            }
+        }
+        Log.d(tag, "cpu hwcap=" + nat[0] + " hwcap2=" + nat[1] + " cpuid=" + nat[2]
+                + " auxv=" + Long.toHexString(auxv) + " cpuinfo-missing=["
+                + missing.toString().trim() + "]");
+    }
+
+    /**
+     * The JDK's file stores (as desugared {@code j$.nio.file}, commons-io and microG ask for
+     * them): of the app's dirs, shared storage and {@code /}, each with whether its sizes are
+     * {@link android.os.StatFs}'s of the same path, and the list of them all.
+     */
+    private void fileStores(String tag) {
+        File ext = getExternalFilesDir(null);
+        for (File dir : new File[] {getFilesDir(), getCacheDir(), ext,
+                new File("/storage/emulated/0"), new File("/")}) {
+            try {
+                java.nio.file.FileStore s = java.nio.file.Files.getFileStore(dir.toPath());
+                android.os.StatFs fs = new android.os.StatFs(dir.getPath());
+                // Free space moves while the probe runs: the same within a MiB.
+                boolean same = s.getTotalSpace() == fs.getTotalBytes()
+                        && Math.abs(s.getUsableSpace() - fs.getAvailableBytes()) < (1 << 20)
+                        && Math.abs(s.getUnallocatedSpace() - fs.getFreeBytes()) < (1 << 20);
+                Log.d(tag, "store " + dir + " name=" + s.name() + " type=" + s.type()
+                        + " total=" + s.getTotalSpace() + " statfs=" + same + " " + s);
+            } catch (Exception e) {
+                Log.d(tag, "store " + dir + " " + e);
+            }
+        }
+        int n = 0;
+        try {
+            for (java.nio.file.FileStore s
+                    : java.nio.file.FileSystems.getDefault().getFileStores()) {
+                Log.d(tag, "stores " + s + " " + s.type());
+                n++;
+            }
+            Log.d(tag, "stores count " + n);
+        } catch (Exception e) {
+            Log.d(tag, "stores " + e);
+        }
+    }
+
+    /**
+     * Prints what the kernel's /proc says of PID 1, the shell itself, its parent (the app
+     * process), one of the parent's threads and every process /proc lists (none may be the
+     * WebView launcher, whose mount table is the view's), each line with the file's name
+     * first; a file that can't be read prints nothing.
+     */
+    private static final String RAW_PROC = "echo pids $(ls /proc | grep '^[0-9]' | tr '\\n' ' ')\n"
+            + "thread=$(ls /proc/$PPID/task | tail -n 1)\n"
+            + "for p in 1 self $PPID $PPID/task/$thread $(ls /proc | grep '^[0-9]'); do\n"
+            + "  for f in cmdline environ maps mountinfo mounts mountstats cgroup status; do\n"
+            + "    tr '\\0' ' ' < /proc/$p/$f 2>/dev/null | sed \"s|^|$p/$f |\"; echo\n"
+            + "  done\n"
+            + "  for f in exe cwd root; do echo \"$p/$f $(readlink /proc/$p/$f 2>/dev/null)\"; done\n"
+            + "  echo \"$p/fd $(ls -l /proc/$p/fd 2>/dev/null | sed 's/.* -> //' | tr '\\n' ' ')\"\n"
+            + "done\n"
+            + "for f in sys/kernel/hostname sys/kernel/domainname sys/kernel/core_pattern "
+            + "sys/kernel/osrelease version; do echo \"$f $(cat /proc/$f 2>&1)\"; done\n";
+
+    /** Descriptors (and streams) the leak probe holds open while it reads their links. */
+    private static final java.util.List<Object> HELD = new java.util.ArrayList<>();
+
+    /**
+     * Asks the sandbox host for a descriptor the way the framework's natives do (each string
+     * ended by a NUL, then the end of the stream): its reply and how many descriptors came.
+     */
+    private static String hostFd(String request) {
+        try (android.net.LocalSocket s = new android.net.LocalSocket()) {
+            s.connect(new android.net.LocalSocketAddress(System.getenv("DROIDUIN_HOST_SOCKET"),
+                    android.net.LocalSocketAddress.Namespace.FILESYSTEM));
+            s.getOutputStream().write((request + "\0").getBytes(StandardCharsets.UTF_8));
+            s.shutdownOutput();
+            byte[] b = new byte[512];
+            int n = s.getInputStream().read(b);
+            java.io.FileDescriptor[] fds = s.getAncillaryFileDescriptors();
+            if (fds != null) {
+                HELD.addAll(java.util.Arrays.asList(fds));
+            }
+            return new String(b, 0, Math.max(n, 0), StandardCharsets.UTF_8) + " fds="
+                    + (fds == null ? 0 : fds.length);
+        } catch (Exception e) {
+            return e.toString();
+        }
     }
 
     private static String javaRead(String path) {
@@ -599,6 +871,12 @@ public class MainActivity extends Activity {
         // system's logs and the user's core dumps are hidden.
         Log.d(TAG, "escape identity hostname=" + javaRead("/etc/hostname").trim()
                 + " machine-id=" + nativeRead("/etc/machine-id").trim());
+        // The other files that would name the machine, its user or its networks, as the app
+        // reads them (its own: the test checks they hold nothing of the host's).
+        for (String f : new String[] {"/etc/passwd", "/etc/group", "/etc/hosts",
+                "/etc/resolv.conf", "/var/lib/dbus/machine-id"}) {
+            Log.d(TAG, "escape identity file " + f + " " + javaRead(f).trim().replace('\n', '|'));
+        }
         Log.d(TAG, "escape hostdirs etc=" + nativeEscape("readonly", "/etc")
                 + " var=" + nativeEscape("readonly", "/var") + " log=" + nativeList("/var/log")
                 + " cores=" + nativeList("/var/lib/systemd/coredump"));
@@ -628,6 +906,181 @@ public class MainActivity extends Activity {
             return String.valueOf(m.invoke(null, group, answer));
         } catch (ReflectiveOperationException | RuntimeException e) {
             return e.getClass().getSimpleName();
+        }
+    }
+
+    /**
+     * With {@code -Dsandbox.output=<path>} (an output path the command line names, in a folder
+     * that holds the prefix {@code prefix}): writes it, and tries what of the prefix it must not
+     * uncover: another app's data, the real data/system (the app's view lacks the access log)
+     * and data/app (the app's shared one holds its own dir only).
+     */
+    private static void output(String prefix) {
+        String out = System.getProperty("sandbox.output");
+        if (out == null) {
+            return;
+        }
+        Log.d(TAG, "output write=" + nativeWrite(out, "out") + " other="
+                + nativeRead(prefix + "/data/data/com.example.other/o.txt") + " access="
+                + nativeRead(prefix + "/data/system/permission_access.toml") + " apps="
+                + nativeList(prefix + "/data/app") + " ghost="
+                + nativeList(prefix + "/data/app/com.example.ghost"));
+    }
+
+    private static void writable() {
+        for (String line : javaRead("/proc/self/mountinfo").split("\n")) {
+            Log.d(TAG, "mountinfo " + line);
+        }
+        final java.util.Set<java.nio.file.Path> shown = new java.util.HashSet<>();
+        try {
+            java.nio.file.Files.walkFileTree(java.nio.file.Paths.get("/"),
+                    new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                @Override
+                public java.nio.file.FileVisitResult preVisitDirectory(java.nio.file.Path dir,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    if (dir.toString().equals("/proc")) {
+                        return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                    }
+                    visit(dir, attrs);
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFile(java.nio.file.Path file,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    if (!attrs.isSymbolicLink()) {
+                        visit(file, attrs);
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFileFailed(java.nio.file.Path file,
+                        java.io.IOException e) {
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                private void visit(java.nio.file.Path p,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    if (!java.nio.file.Files.isWritable(p)) {
+                        return;
+                    }
+                    java.nio.file.Path parent = p.getParent();
+                    if (parent != null && shown.contains(parent) && sameDevice(parent, p)) {
+                        shown.add(p);
+                        return;
+                    }
+                    shown.add(p);
+                    Log.d(TAG, "writable " + p);
+                }
+            });
+        } catch (java.io.IOException e) {
+            Log.d(TAG, "writable failed " + e);
+        }
+        Log.d(TAG, "writable done");
+    }
+
+    /**
+     * What native code reads of each of {@code paths} (comma-separated: the machine's
+     * {@code /proc} files and dirs the view covers): a file's length or a dir's entry count,
+     * else the error; then the boot id and what writing it gives.
+     */
+    private static void proc(String paths) {
+        for (String p : paths == null ? new String[0] : paths.split(",")) {
+            if (p.isEmpty()) {
+                continue;
+            }
+            String text = new File(p).isDirectory() ? null : nativeRead(p);
+            String got = text == null ? nativeList(p)
+                    : text.matches("E[0-9]+") ? text : String.valueOf(text.length());
+            Log.d(TAG, "proc " + p + "=" + got);
+        }
+        String boot = "/proc/sys/kernel/random/boot_id";
+        Log.d(TAG, "proc boot_id=" + nativeRead(boot).trim() + " write="
+                + nativeWrite(boot, "x"));
+    }
+
+    /**
+     * Which {@code /data} dirs native code can list (Android's modes let an app pass through
+     * them only), that its own data dir still works by both its paths, and that another
+     * app's can't be opened.
+     */
+    private static void dataDirs() {
+        StringBuilder b = new StringBuilder("datadirs");
+        for (String d : new String[] {"/data", "/data/data", "/data/user", "/data/user/0",
+                "/data/app", "/data/local", "/data/local/tmp"}) {
+            b.append(' ').append(d).append('=').append(nativeList(d));
+        }
+        for (String d : new String[] {"/data/data/com.example.sandbox",
+                "/data/user/0/com.example.sandbox"}) {
+            String n = nativeList(d);
+            b.append(" own=").append(n.matches("[0-9]+") ? "ok" : n);
+        }
+        b.append(" other=").append(nativeList("/data/data/com.example.other"));
+        Log.d(TAG, b.toString());
+    }
+
+    /** Trees logged only this deep ({@link #readable}): programs, and the app's own data. */
+    private static final String[][] READ_DEPTH = {
+        {"/usr", "3"}, {"/opt", "2"}, {"/nix", "2"}, {"/gnu", "2"}, {"/apex", "2"},
+        {"/system", "3"}, {"/data", "4"}, {"/storage", "3"}, {"/sdcard", "1"},
+    };
+
+    private static void readable() {
+        Log.d(TAG, "readable cgroup " + javaRead("/proc/self/cgroup").trim());
+        try {
+            java.nio.file.Files.walkFileTree(java.nio.file.Paths.get("/"),
+                    new java.nio.file.SimpleFileVisitor<java.nio.file.Path>() {
+                @Override
+                public java.nio.file.FileVisitResult preVisitDirectory(java.nio.file.Path dir,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    String s = dir.toString();
+                    if (s.equals("/proc")) {
+                        return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                    }
+                    visit(dir);
+                    for (String[] cut : READ_DEPTH) {
+                        if ((s.equals(cut[0]) || s.startsWith(cut[0] + "/"))
+                                && dir.getNameCount() >= Integer.parseInt(cut[1])) {
+                            return java.nio.file.FileVisitResult.SKIP_SUBTREE;
+                        }
+                    }
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFile(java.nio.file.Path file,
+                        java.nio.file.attribute.BasicFileAttributes attrs) {
+                    visit(file);
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public java.nio.file.FileVisitResult visitFileFailed(java.nio.file.Path file,
+                        java.io.IOException e) {
+                    return java.nio.file.FileVisitResult.CONTINUE;
+                }
+
+                private void visit(java.nio.file.Path p) {
+                    if (java.nio.file.Files.isSymbolicLink(p)
+                            || java.nio.file.Files.isReadable(p)) {
+                        Log.d(TAG, "readable " + p);
+                    }
+                }
+            });
+        } catch (java.io.IOException e) {
+            Log.d(TAG, "readable failed " + e);
+        }
+        Log.d(TAG, "readable done");
+    }
+
+    private static boolean sameDevice(java.nio.file.Path a, java.nio.file.Path b) {
+        try {
+            java.nio.file.LinkOption no = java.nio.file.LinkOption.NOFOLLOW_LINKS;
+            return java.nio.file.Files.getAttribute(a, "unix:dev", no)
+                    .equals(java.nio.file.Files.getAttribute(b, "unix:dev", no));
+        } catch (java.io.IOException | RuntimeException e) {
+            return false;
         }
     }
 }

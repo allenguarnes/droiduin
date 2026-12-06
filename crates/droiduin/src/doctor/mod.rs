@@ -11,8 +11,9 @@
 //! - `installation.rs`: the prefix, its framework and binaries (required), and what setup
 //!   puts on the desktop and in systemd (install);
 //! - `components.rs`: the hub's components (CEF, the natural voices, microG, ARM
-//!   translation), installed or not, broken installs, and ARM translation on without its
-//!   component; doctor never installs them (the hub's Components page does);
+//!   translation), installed or not, broken installs, system libraries the WebView needs
+//!   that aren't found, and ARM translation on without its component; doctor never installs
+//!   them (the hub's Components page does);
 //! - `apps.rs`: installed apps' files, desktop entries and caches, and data
 //!   left by uninstalled apps (reported, never deleted).
 //!

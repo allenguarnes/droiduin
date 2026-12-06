@@ -6,8 +6,11 @@
 # a fake XDG user-dirs whose Download folder lies under target/. Per storage permission:
 # - Allow: Java and native code can't read the secret or see the home (none of /home is
 #   there but the paths the view binds, and /home can't be listed); /sdcard/Download is
-#   the mapped host folder (files land there); getExternalFilesDir works; getObbDir reads an
-#   expansion file in data/media/0 and other apps' OBB dirs are hidden; the opened file
+#   the mapped host folder (files land there; it lies on another file system, /dev/shm, and
+#   a file in it has the volume's file store, with StatFs's sizes); getExternalFilesDir works; getObbDir reads an
+#   expansion file in data/media/0 and other apps' OBB dirs are hidden; /data/media can't
+#   be entered and another app's Android/data dir is out of reach (by /storage/emulated/0
+#   and by the prefix's path), as on Android 11+; the opened file
 #   reaches the app, also when the app already runs; su fails at once, run from Java
 #   (missing) or a shell (the host's su is covered); D-Bus through the proxy allows
 #   notifications, refuses another name, and the real bus socket is out of reach;
@@ -28,15 +31,21 @@
 # - in every run with namespaces (sandboxed or Full access), the app is told Android's paths
 #   (/storage/emulated/0, /data/user/0/<pkg>, ...), never the prefix's, and they work; shared
 #   storage has Android's standard folders (Download, DCIM, ...);
-#   /system is read-only and has /system/bin/sh, cat and ps (they run), the bundled fonts in
-#   /system/fonts and /system/etc/fonts.xml (it parses, and every font it names is there);
-#   plain getprop lists the properties sorted, as [name]: [value] lines; native code reads
+#   /system is read-only and has /system/bin/sh, cat, ps and the plain file tools (they
+#   run), the bundled fonts in /system/fonts and /system/etc/fonts.xml (it parses, and every font it names is there);
+#   plain getprop lists the properties sorted, as [name]: [value] lines, getprop NAME (by
+#   name or /system/bin path) prints what native code reads of it and getprop NAME DEFAULT
+#   the default for an unset one; Os.sysconf's CPU
+#   counts are those native code's sysconf gives, also while the thread's affinity mask
+#   (which the JDK's count follows) is one CPU; native code reads
 #   the VM's time zone and locale as persist.sys.timezone and persist.sys.locale, finds an
 #   empty, read-only /data/local/tmp, and Android's tzdata file (at its module path and the
 #   old /system one) with the app's zone in it; temporary files (java.io.tmpdir,
 #   File.createTempFile, the TMPDIR a child shell sees) go to the app's cache dir, as
 #   without namespaces;
-# - Full access: nothing hidden but su, no proxy;
+# - Full access: nothing hidden but su, no proxy; at Android's paths, /data/media is still
+#   empty and other apps' Android/data dirs hidden (the prefix's path is the user's to reach);
+#   the JDK's file stores and StatFs work;
 # - two prefixes running the app at once: each run keeps its own per-run dir and host
 #   process, so "open with" and host requests (a setting) of each reach its own prefix;
 # - the desktop session's variables (toolkit, compositor, overlay switches) never reach the
@@ -44,23 +53,61 @@
 # - nothing names the host's user (an installed copy of the app, its Leaks probe): in a
 #   sandboxed run its environment, system properties (Android's user.home, user.name, user.dir
 #   and java.home), working directory, command line, mounts and memory map (read from Java and
-#   native code), its own and the android package's paths, its class loader, /etc/passwd and
-#   /home hold
-#   none of the user's name, home, the test's home or the prefix; unsandboxed, its
+#   native code; the mounts are Android's, shared storage only as /storage/emulated/0 and
+#   nothing in /data/app, so apps that scan them for storage find Android's volume), its
+#   descriptors (a run's output to a file reaches it as a pipe; the opened document, at its
+#   per-run path; what the sandbox host hands it: sockets) and the Unix socket names of
+#   both ends of each, its own and the android package's paths, its class loader,
+#   /etc/passwd and /home hold
+#   none of the user's name, home, the test's home or the prefix, nor do the command line,
+#   environment, cgroup and status of its processes as the kernel gives them to a child
+#   program, its /proc has no PID 1 (the supervisor, whose command line and mounts are
+#   the host's), as an Android app's has none, and the kernel lists its processes no mounts
+#   (their /proc files and listmount(2); Java and native code still read Android's list,
+#   and the JDK's file stores are its mounts: the app's dirs, shared storage and / each have
+#   one, with StatFs's sizes, and the list has no host mount, nor the sandbox's own: no
+#   single-file binds, covers in /proc or binds in /dev and /sys; unsandboxed, the prefix's paths
+#   have one too); unsandboxed, its
 #   environment (but DROIDUIN_ROOT, TMPDIR and the XDG dirs), working directory, user
 #   properties, mounts and map don't;
+# - the CPU's features agree: AT_HWCAP in /proc/self/auxv, CPUID and /proc/cpuinfo's flags;
+# - the empty path is no file (its Leaks probe, sandboxed and unsandboxed): new File("") does
+#   not exist and lists nothing, so a recursive delete of it walks nothing, and
+#   Os.remove("") fails with ENOENT, as on Android (the JDK takes it for the working dir, /);
 # - escapes a malicious app's native code would try, in every sandboxed run: the kernel
-#   keyrings, perf events, setns, TIOCSTI and mounting (after making a user and mount
-#   namespace, which is allowed) fail (the syscall filter, also with Full access and
-#   unsandboxed), and io_uring (the network filter's); a SysV shared memory segment of the host's is out of reach (the app's IPC
+#   keyrings, perf events, setns, TIOCSTI and mounting fail (the syscall filter, also with
+#   Full access and unsandboxed, where making a user and mount namespace first is allowed;
+#   a sandboxed process can make none: it left its mount table), and io_uring (the network
+#   filter's); a SysV shared memory segment of the host's is out of reach (the app's IPC
 #   namespace) and the host name is localhost; the app dir is read-only but host-cache, and so
 #   are the per-run dir where opened files are bound and the host's dirs (/etc, /var), and
-#   the system's logs and core dumps are hidden; /etc/hostname says localhost and
-#   /etc/machine-id is the app's own; a Secure setting write past the
+#   the system's logs and core dumps are hidden; /etc/hostname says localhost,
+#   /etc/machine-id (and D-Bus's) is the app's own, and its passwd, group, hosts and
+#   resolv.conf name no user, host or search domain of the machine's; a Secure setting write past the
 #   framework is refused by the sandbox host;
 # - with a compositor that has security contexts (a headless KWin, when installed), the app's
 #   display offers none of the privileged globals (input injection, screen capture, clipboard
 #   reads, window management) the compositor offers its other clients;
+# - sandboxed (storage Allow and app-only): nothing is writable but the app's own dirs, its
+#   storage, its /tmp and /dev/shm, the basic and GPU devices and its per-run sockets (a walk
+#   of every path from inside): not /, /dev, /data, the host's dirs or the empty mounts that
+#   hide them (the one that lists the cpufreq policies too); with an output path the command
+#   line names in a folder that holds the prefix, that file is written and nothing else of
+#   the folder, and the prefix stays hidden;
+# - sandboxed (both storages): nothing is readable of /etc, /var, /opt and /sys but what apps
+#   use (no machine or user ids, package database, logs, services, firmware or hardware
+#   serials; a walk of every path from inside against an allowlist), and the view's cgroup
+#   is the app's own; of /proc, what names the machine (the kernel's command line and
+#   modules, disks, devices, sound cards, the GPUs' UUIDs and the monitors' EDIDs NVIDIA's
+#   driver lists) reads empty, and the boot id is a stand-in, not the host's, that can't be
+#   written; /data, /data/data, /data/user(/0), /data/app, /data/local and /data/local/tmp
+#   can't be listed (as Android's modes keep an app from it), while the app's own data dir
+#   works by both its paths and another app's can't be opened;
+# - where setting the sandbox up fails (a user namespace whose limit allows no further one):
+#   the app isn't started (no code of it runs), the error names the cause and Full access,
+#   and its exit record says so for the hub; a run whose errors nobody reads (as from the app
+#   menu) tells it in a desktop notification too, one whose errors go to a pipe (the hub, a
+#   script) doesn't; with Full access it runs;
 # - DROIDUIN_NO_USERNS=1: unsandboxed, with the warning and the hub's status file; getObbDir
 #   and the hand-built /sdcard/Android/obb/<pkg> path (through android.system.Os) still read
 #   the expansion file; the paths reported are the prefix's (nothing is mapped).
@@ -76,7 +123,7 @@ unset WAYLAND_DISPLAY DISPLAY
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -f target/framework/fonts/fonts.xml ] || sh framework/fonts/build.sh > /dev/null
 sh tests/apks/sandbox/build.sh > /dev/null
-sh tests/build.sh -p droiduin
+sh tests/build.sh -p droiduin -p system
 sh tests/build.sh -p dbus-lite --example fake_notifications
 
 t=$PWD/target/framework-tests/sandbox
@@ -93,9 +140,9 @@ bus=$rt/bus
 dbus-daemon --config-file=tests/hub/bus.conf --address="unix:path=$bus" --nofork \
     > /dev/null 2>&1 &
 daemon=$!
-fake= first= second= server= kwin= shm=
+fake= first= second= server= kwin= shm= other=
 trap 'kill $daemon $fake $first $second $server $kwin 2>/dev/null || true
-    [ -z "$shm" ] || ipcrm -m "$shm" 2>/dev/null || true; rm -rf "$rt"' EXIT
+    [ -z "$shm" ] || ipcrm -m "$shm" 2>/dev/null || true; rm -rf "$rt" ${other:+"$other"}' EXIT
 for _ in $(seq 50); do [ -S "$bus" ] && break; sleep 0.1; done
 DBUS_SESSION_BUS_ADDRESS=unix:path=$bus target/debug/examples/fake_notifications \
     > "$t/fake.log" &
@@ -120,7 +167,8 @@ run_app() {
         > "$root/data/system/permissions.toml"
     log=$(target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
         "$apk" --view "$t/home/doc.txt" --extra "secret=$t/home/secret.txt" \
-        --extra "home=$t/home" --extra "bus=$bus" ${shm:+--extra "shm=$shm"} 2>&1) || {
+        --extra "home=$t/home" --extra "bus=$bus" --extra "prefix=$root" \
+        ${shm:+--extra "shm=$shm"} 2>&1) || {
         echo "FAIL: droiduin run ($1) exited nonzero:" >&2
         echo "$log" >&2
         exit 1
@@ -134,7 +182,7 @@ escapes() { # escapes <run log>: its escape probes' lines (but the machine id, s
         grep -v '^D/Sandbox: escape identity ' || true
 }
 identity() { # identity <run log>: fails unless the app had /etc files of its own
-    line=$(grep '^D/Sandbox: escape identity ' "$1")
+    line=$(grep '^D/Sandbox: escape identity hostname=' "$1")
     if [ -f /etc/hostname ]; then
         case $line in *" hostname=localhost "*) ;;
             *) echo "FAIL: the app sees the host's name: $line" >&2; fail=1 ;; esac
@@ -144,6 +192,20 @@ identity() { # identity <run log>: fails unless the app had /etc files of its ow
     if [ -n "$host_id" ] && { [ "$id" = "$host_id" ] || ! echo "$id" | grep -qx '[0-9a-f]\{32\}'; }; then
         echo "FAIL: the app's machine id is not its own: $line" >&2; fail=1
     fi
+    # passwd, group and hosts name no user or host of the machine's, resolv.conf no search
+    # domain, and D-Bus's machine id is the app's (FileNotFoundException where none).
+    files=$(grep '^D/Sandbox: escape identity file ' "$1")
+    names="$user $(cat /etc/hostname 2>/dev/null || true) $(uname -n)"
+    for name in $names; do
+        [ "$name" = localhost ] && continue
+        echo "$files" | grep -E '/etc/(passwd|group|hosts) ' | grep -qwF -- "$name" &&
+            { echo "FAIL: the app's /etc names the host's $name:" >&2; echo "$files" >&2; fail=1; }
+    done
+    echo "$files" | grep '/etc/resolv.conf ' | grep -qE '(^| |\|)(search|domain)[[:space:]]' &&
+        { echo "FAIL: the app's resolv.conf names search domains:" >&2; echo "$files" >&2; fail=1; }
+    dbus=$(echo "$files" | sed -n 's|.*/var/lib/dbus/machine-id ||p')
+    case $dbus in "$id"|FileNotFoundException) ;;
+        *) echo "FAIL: D-Bus's machine id is not the app's: $dbus" >&2; fail=1 ;; esac
 }
 # What every sandboxed run's escapes give (no host segment to try without ipcmk).
 sandboxed_escapes="D/Sandbox: raise secure=false
@@ -152,11 +214,11 @@ D/Sandbox: escape io_uring=E38
 D/Sandbox: escape perf=E1
 D/Sandbox: escape setns=E1
 D/Sandbox: escape tiocsti=E1
-D/Sandbox: escape mount=0 E1
+D/Sandbox: escape mount=E1 E1
 D/Sandbox: escape hostname=localhost${shm:+
 D/Sandbox: escape shm=E22}
 D/Sandbox: escape appdir classes.jar=E30 components=E30 new=E30 host-cache=0
-D/Sandbox: escape hostdirs etc=ro var=ro log=0 cores=0
+D/Sandbox: escape hostdirs etc=ro var=ro log=E2 cores=E2
 D/Sandbox: escape docs=E30"
 check() { # check <name> <want> <got>
     if [ "$2" != "$3" ]; then
@@ -177,10 +239,14 @@ D/Sandbox: tmp prop=$d/cache env=$d/cache file=$d/cache"
 folders="D/Sandbox: folders Alarms,Android,Audiobooks,DCIM,Documents,Download,Movies,Music,\
 Notifications,Pictures,Podcasts,Recordings,Ringtones"
 # Android's /system where the paths are mapped: the shell and tools by path, the bundled fonts
-# and their fonts.xml (every font it names there), read-only; plain getprop's sorted list.
-system="D/Sandbox: system sh=ok cat=ok ps=ok fonts=true,true fontsxml=sans-serif files=ok \
+# and their fonts.xml (every font it names there), read-only; plain getprop's sorted list,
+# getprop NAME and NAME DEFAULT;
+# Java's and native code's CPU counts.
+system="D/Sandbox: system sh=ok cat=ok ps=ok tools=ok fonts=true,true fontsxml=sans-serif files=ok \
 write=E30,E30
 D/Sandbox: getprop sorted [ro.boot.verifiedbootstate]: [green] [ro.secure]: [1]
+D/Sandbox: getprop name same default=fallback
+D/Sandbox: cpus same
 D/Sandbox: native time tz=same locale=same tmp=true,E30 tzdata=TZif/tzdata,TZif/tzdata"
 sandboxed() { # sandboxed <storage permission>
     echo "D/Sandbox: secret java=FileNotFoundException native=E2
@@ -190,6 +256,7 @@ D/Sandbox: extfiles write=ok native=x
 $android_paths
 $folders
 D/Sandbox: obb java=o os=o native=o others=1
+D/Sandbox: shared media=E13 media0=E13 data=1 other=E2 prefix=E2
 D/Sandbox: permission storage=$1
 D/Sandbox: raise camera=false
 D/Sandbox: su exec=missing sh=failed
@@ -200,13 +267,25 @@ D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.AccessDen
 ext=$root/data/media/0/Android/data/$pkg/files/ext.txt
 mkdir -p "$root/data/media/0/Android/obb/$pkg" "$root/data/media/0/Android/obb/com.example.other"
 printf o > "$root/data/media/0/Android/obb/$pkg/main.1.obb"
+mkdir -p "$root/data/media/0/Android/data/com.example.other"
+printf x > "$root/data/media/0/Android/data/com.example.other/o.txt"
 
+# Download is mapped to a folder on another file system than the volume (/dev/shm, a
+# tmpfs): a file in it has the volume's file store (the JDK walks up past the folder's mount,
+# which the list leaves out), with the folder's sizes (StatFs's).
+other=$(mktemp -d /dev/shm/sbx-dl.XXXXXX)
+echo "XDG_DOWNLOAD_DIR=\"$other\"" > "$t/home/.config/user-dirs.dirs"
 got=$(run_app allow)
+echo "XDG_DOWNLOAD_DIR=\"$t/Downloads\"" > "$t/home/.config/user-dirs.dirs"
 check "storage Allow" "$(sandboxed granted)" "$got"
 check "escapes, Allow" "$sandboxed_escapes" "$(escapes "$t/run-allow.log")"
 identity "$t/run-allow.log"
-[ "$(cat "$t/Downloads/java.txt" "$t/Downloads/native.txt" 2>&1)" = jn ] ||
+[ "$(cat "$other/java.txt" "$other/native.txt" 2>&1)" = jn ] ||
     { echo "FAIL: Allow: files did not land in the mapped Download folder" >&2; fail=1; }
+grep -qE '^D/Stores: download /storage/emulated/0 \(.* total=[1-9][0-9]* statfs=true$' \
+    "$t/run-allow.log" || { echo "FAIL: the mapped Download folder's file store:" \
+    "$(grep '^D/Stores: ' "$t/run-allow.log")" >&2; fail=1; }
+rm -r "$other"; other=
 [ -f "$ext" ] || { echo "FAIL: Allow: no $ext" >&2; fail=1; }
 grep -q '^GetCapabilities' "$t/fake.log" ||
     { echo "FAIL: the allowed call did not reach the notifications service" >&2; fail=1; }
@@ -221,7 +300,7 @@ leak_run() { # leak_run <log>: the Leaks probe, with a desktop session's variabl
     env QT_QPA_PLATFORM=wayland HYPRLAND_INSTANCE_SIGNATURE=test KDE_FULL_SESSION=true \
         XDG_SESSION_DESKTOP=test MANGOHUD=1 \
         target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$pkg" \
-        --component .MainActivity --extra leaks=1 > "$1" 2>&1 ||
+        --component .MainActivity --view "$t/home/doc.txt" --extra leaks=1 > "$1" 2>&1 ||
         { echo "FAIL: leak probe exited nonzero:" >&2; cat "$1" >&2; fail=1; }
     grep -qx 'D/Leaks: done' "$1" || { echo "FAIL: leak probe did not finish" >&2; fail=1; }
 }
@@ -249,8 +328,46 @@ session_env "$t/run-leaks.log"
 check "the app's data/system" "D/Leaks: system ls packages.list,permissions.toml,queryable
 D/Leaks: system package $pkg
 D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks.log")"
-leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log")"
-for want in 'cwd /' 'prop user.home=' 'prop user.dir=/' 'prop java.home=/apex/com.android.art' \
+# (The kernel's own map and exe link of the app's processes, read past the app's libc, still
+# name the droiduin binary. Their fd links never name the file this run's output goes to:
+# the app writes a pipe the waiting run copies to it.)
+leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log" | grep -vE '^D/Leaks: raw [^ ]*/(maps|exe) ')"
+grep -qE '^D/Leaks: raw [0-9]+/fd .*/data/(data|user/0)/com\.example\.sandbox/\.droiduin_launch\.lock ' "$t/run-leaks.log" ||
+    { echo "FAIL: the app's instance lock is not open at its Android path" >&2; fail=1; }
+# Descriptors from host processes, held while the probe reads them (the leak check above
+# covers their links and Unix socket names): the opened document, at its per-run path; the
+# sandbox host's answers (a broker connection; the speech helper's, when it is built).
+grep -qE '^D/Leaks: raw [0-9]+/fd .* /[^ ]*/docs/[0-9]+/doc\.txt ' "$t/run-leaks.log" ||
+    { echo "FAIL: the opened document is not open at its per-run path" >&2; fail=1; }
+grep -qxF 'D/Leaks: hostfd binder ok fds=1' "$t/run-leaks.log" ||
+    { echo "FAIL: no broker connection from the sandbox host: $(grep '^D/Leaks: hostfd' "$t/run-leaks.log")" >&2; fail=1; }
+grep -qE '^D/Leaks: native socknames ([0-9]+:[^,]*,)*[0-9]+:[^,]*$' "$t/run-leaks.log" ||
+    { echo "FAIL: no Unix socket names: $(grep '^D/Leaks: native socknames' "$t/run-leaks.log")" >&2; fail=1; }
+# The kernel lists the app's processes no mounts (their sources would name the prefix): their
+# /proc files, read by a child program, are empty, and listmount(2) finds none (E38: a kernel
+# before 6.8, without it).
+found=$(grep -E '^D/Leaks: raw [^ ]*/(mountinfo|mounts|mountstats) .' "$t/run-leaks.log" | head -3)
+[ -z "$found" ] || { echo "FAIL: the kernel lists the app's mounts:" >&2; echo "$found" >&2; fail=1; }
+# The CPU's features agree, however the app asks: AT_HWCAP in /proc/self/auxv is CPUID's
+# leaf 1 EDX, and /proc/cpuinfo (the host's: the app's code runs on it) names each. (Native
+# getauxval(AT_HWCAP) is glibc's, which on x86_64 gives its own HWCAP_X86_64, 2, not the
+# kernel's as bionic does: logged, not checked.)
+line=$(grep '^D/Leaks: cpu hwcap=' "$t/run-leaks.log")
+cpuid=$(echo "$line" | sed -n 's/.* cpuid=\([^ ]*\) .*/\1/p')
+case $line in
+    *" cpuid=0 "*|"") echo "FAIL: no CPU features: $line" >&2; fail=1 ;;
+    *" cpuid=$cpuid auxv=$cpuid cpuinfo-missing=[]") ;;
+    *) echo "FAIL: the CPU's features disagree: $line" >&2; fail=1 ;;
+esac
+grep -qE '^D/Leaks: native mounts (0|E38) E[0-9]+$' "$t/run-leaks.log" ||
+    { echo "FAIL: listmount/statmount: $(grep '^D/Leaks: native mounts' "$t/run-leaks.log")" >&2; fail=1; }
+# The supervisor (PID 1: its command line and mounts are the host's) is not in the app's /proc.
+found=$(grep -E -e '^D/Leaks: raw 1/[a-z]+ .' -e '^D/Leaks: raw pids (.* )?1( |$)' "$t/run-leaks.log" | head -3)
+[ -z "$found" ] || { echo "FAIL: the app's /proc shows PID 1:" >&2; echo "$found" >&2; fail=1; }
+grep -q '^D/Leaks: raw self/cmdline tr ' "$t/run-leaks.log" ||
+    { echo "FAIL: the raw /proc probe did not run" >&2; fail=1; }
+emptypath='emptypath exists=false walked=0 delete=false os=E2'
+for want in 'cwd /' "$emptypath" 'prop user.home=' 'prop user.dir=/' 'prop java.home=/apex/com.android.art' \
     'prop java.class.path=/system/framework/framework.jar' \
     'android source=/system/framework/framework-res.apk public=/system/framework/framework-res.apk' \
     'home null'; do
@@ -260,11 +377,42 @@ done
 for want in 'prop user\.name=u0_a[0-9]*' 'app source=/data/app/com\.example\.sandbox/base\.apk .*' \
     'stream /proc/self/maps .* /apex/com\.android\.art/lib/server/libjvm\.so' \
     'native /proc/self/maps .* /data/app/com\.example\.sandbox/.*' \
+    'native /proc/self/mountinfo [0-9]* [0-9]* [^ ]* / / .*' \
     'java /proc/self/mountinfo .* / /data .*' 'java /proc/self/mounts .* /system/framework .*' \
-    'java /etc/passwd u0_a[0-9]*:x:.*' 'java /proc/self/cmdline com\.example\.sandbox *'; do
+    'java /proc/self/mounts .* /storage/emulated/0 .*' 'java /etc/passwd u0_a[0-9]*:x:.*' 'java /proc/self/cmdline com\.example\.sandbox *'; do
     grep -qx "D/Leaks: $want" "$t/run-leaks.log" ||
         { echo "FAIL: sandboxed leak probe: no line like \"$want\"" >&2; fail=1; }
 done
+# Mounts an Android process's list never has, which apps that scan it for storage would
+# take for volumes: app dirs (with the host-library cache), shared storage but its volume,
+# and what is mounted inside that.
+found=$(grep -E '^D/Leaks: (java|native) /proc/self/mount(s|info) .* (/data/app|/data/media|/sdcard|/storage/self|/storage/emulated/0/)[^ ]* ' \
+    "$t/run-leaks.log" | head -3)
+[ -z "$found" ] || { echo "FAIL: the app's mounts list non-Android mounts:" >&2; echo "$found" >&2; fail=1; }
+# The JDK's file stores (glibc's setmntent reads the mounts past the VM's file natives): of
+# the app's dirs, shared storage and /, with StatFs's sizes, and the list of them all, of
+# Android's mounts only (what names the user fails the leak check above).
+stores() { # stores <log> <what> <paths>: each path has a store, and the list is not empty
+    for dir in $3; do
+        grep -qE "^D/Leaks: store $dir name=[^ ]+ type=[^ ]+ total=[1-9][0-9]* statfs=true " "$1" ||
+            { echo "FAIL: $2 file store of $dir: $(grep "^D/Leaks: store $dir " "$1")" >&2; fail=1; }
+    done
+    grep -qE '^D/Leaks: stores count [1-9]' "$1" ||
+        { echo "FAIL: $2 file stores: $(grep '^D/Leaks: stores [^/]' "$1")" >&2; fail=1; }
+}
+stores "$t/run-leaks.log" sandboxed "/data/user/0/$pkg/files /data/user/0/$pkg/cache
+    /storage/emulated/0/Android/data/$pkg/files /storage/emulated/0 /"
+# Only Android's mounts (no single-file binds, nothing over /proc, none of the sandbox's binds
+# in /dev and /sys), so few stores: an Android 15 app lists about 40, mostly APEXes.
+n=$(sed -n 's/^D\/Leaks: stores count //p' "$t/run-leaks.log")
+[ "${n:-99}" -le 20 ] || { echo "FAIL: $n file stores:" >&2
+    grep '^D/Leaks: stores /' "$t/run-leaks.log" >&2; fail=1; }
+found=$(grep -E -e '^D/Leaks: (java|native) /proc/self/mountinfo [0-9]+ [0-9]+ [^ ]+ [^ ]+ (/proc/|/dev/|/sys/|/system/etc/fonts\.xml)' \
+    -e '^D/Leaks: java /proc/self/mounts [^ ]+ (/proc/|/dev/|/sys/|/system/etc/fonts\.xml)' \
+    "$t/run-leaks.log" | grep -vE ' /sys/fs/cgroup ' | head -3)
+[ -z "$found" ] || { echo "FAIL: the app's mounts list the sandbox's own binds:" >&2; echo "$found" >&2; fail=1; }
+found=$(grep -E '^D/Leaks: stores /(home|run|tmp|mnt|usr|var|root|srv|boot)(/| )' "$t/run-leaks.log" | head -3)
+[ -z "$found" ] || { echo "FAIL: the app's file stores list host mounts:" >&2; echo "$found" >&2; fail=1; }
 grep -q '^D/Leaks: java /proc/self/environ .*[^ ]' "$t/run-leaks.log" &&
     { echo "FAIL: /proc/self/environ still holds the launcher's environment" >&2; fail=1; }
 
@@ -296,10 +444,6 @@ if [ -n "$(ip -4 route show default)" ]; then
 else
     l=lo m=lo route= link=none
 fi
-# The host's wireless devices are hidden (an empty listing); a host with none has no
-# /sys/class/ieee80211 at all (sysfs takes no made-up directory), so the app gets ENOENT.
-phys=
-[ -d /sys/class/ieee80211 ] || phys=E2
 check "network interfaces" "D/Sandbox: net NetworkInterface=$m
 D/Sandbox: net NetworkInterface thread=$m
 D/Sandbox: net ifaddrs=$m
@@ -308,12 +452,12 @@ D/Sandbox: net ifconf=$m
 D/Sandbox: net netlink=$m
 D/Sandbox: net /sys/class/net=$l
 D/Sandbox: net /sys/devices/virtual/net=$l
-D/Sandbox: net /sys/class/ieee80211=$phys
+D/Sandbox: net /sys/class/ieee80211=E2
 D/Sandbox: net /proc/sys/net/ipv4/conf=all,default,$l
 D/Sandbox: net java /sys/class/net=$l
 D/Sandbox: net /proc/net/dev=$l
 D/Sandbox: net /proc/self/net/dev=$l
-D/Sandbox: net /proc/1/net/dev=$l
+D/Sandbox: net /proc/1/net/dev=FileNotFoundException
 D/Sandbox: net /proc/thread-self/net/dev=$l
 D/Sandbox: net /proc/net/route=$route
 D/Sandbox: net /proc/net/if_inet6=$l
@@ -331,11 +475,144 @@ for answer in private deny; do
     got=$(run_app $answer)
     check "storage $answer" "$(sandboxed $want)" "$got"
     check "escapes, $answer" "$sandboxed_escapes" "$(escapes "$t/run-$answer.log")"
+    identity "$t/run-$answer.log"
     [ -z "$(ls "$t/Downloads")" ] ||
         { echo "FAIL: $answer: the host Download folder was written" >&2; fail=1; }
     [ -f "$root/data/media/private/$pkg/Download/java.txt" ] ||
         { echo "FAIL: $answer: no app-only storage" >&2; fail=1; }
     [ -f "$ext" ] || { echo "FAIL: $answer: no $ext" >&2; fail=1; }
+done
+
+# What a sandboxed app may write, by every path it can reach (access(2), from inside): its
+# data dir, its storage, its app dir's cache and AOT training data, its own /tmp and
+# /dev/shm, the basic and GPU device nodes (and /dev/null over the host's su), and the
+# sockets of its per-run dir. Nothing of the host (/var, /run, the home) and none of the
+# view's own tmpfs mounts (/, /dev, /data, /data/app, the hidden dirs).
+allowed="/sdcard(/.*)?
+/storage/(emulated/0|self/primary)(/.*)?
+/data/data/$pkg
+/data/app/$pkg/(host-cache|aot\.aotconf)
+/tmp
+/dev/shm
+/dev/(null|zero|full|random|urandom|dri/.*|nvidia.*)
+(/usr)?/s?bin/su
+$rt/droiduin/[^/]*/[^/]*"
+for answer in allow private; do
+    printf '[app."%s"]\nstorage = "%s"\n' "$pkg" $answer > "$root/data/system/permissions.toml"
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$apk" \
+        --component .MainActivity --extra writable=1 > "$t/run-writable-$answer.log" 2>&1 ||
+        { echo "FAIL: writable run ($answer) exited nonzero:" >&2
+            cat "$t/run-writable-$answer.log" >&2; fail=1; }
+    grep -qx 'D/Sandbox: writable done' "$t/run-writable-$answer.log" ||
+        { echo "FAIL: writable probe ($answer) did not finish" >&2; fail=1; }
+    found=$(sed -n 's/^D\/Sandbox: writable \(\/.*\)/\1/p' "$t/run-writable-$answer.log" |
+        grep -vxE "$allowed" || true)
+    [ -z "$found" ] ||
+        { echo "FAIL: $answer: the app can write outside its own dirs:" >&2; echo "$found" >&2; fail=1; }
+done
+# An output path the command line names, in a folder that holds the prefix (as the end-to-end
+# scripts name their snapshots): the app writes that file only; the prefix stays hidden
+# (another app's data, the real data/system), data/app is the app's own shared one, and the
+# view's own mounts are sealed (the same walk, with that file allowed).
+out=$t/output.txt
+rm -f "$out"
+mkdir -p "$root/data/data/com.example.other" "$root/data/app/com.example.ghost"
+printf o > "$root/data/data/com.example.other/o.txt"
+printf 'x\n' > "$root/data/system/permission_access.toml"
+target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+    "-J-Dsandbox.output=$out" "$apk" --component .MainActivity --extra writable=1 \
+    --extra "prefix=$root" > "$t/run-output.log" 2>&1 ||
+    { echo "FAIL: output run exited nonzero:" >&2; cat "$t/run-output.log" >&2; fail=1; }
+rmdir "$root/data/app/com.example.ghost"
+check "output path beside the prefix" \
+    "D/Sandbox: output write=ok other=E2 access=E2 apps=E13 ghost=E2" \
+    "$(grep '^D/Sandbox: output ' "$t/run-output.log" || true)"
+[ "$(cat "$out" 2>&1)" = out ] || { echo "FAIL: the output path was not written" >&2; fail=1; }
+found=$(sed -n 's/^D\/Sandbox: writable \(\/.*\)/\1/p' "$t/run-output.log" |
+    grep -vxE "$allowed" | grep -vxF "$out" || true)
+[ -z "$found" ] ||
+    { echo "FAIL: output run: the app can write outside its own dirs:" >&2; echo "$found" >&2; fail=1; }
+
+# What a sandboxed app may read, by every path it can reach (access(2), from inside; the trees
+# of programs and of its own data only a few levels deep, see the app): of /etc, /var, /opt
+# and /sys only what apps use (crates/droiduin/src/sandbox/exposed.rs), nothing that names
+# the machine, its users, packages, services or hardware. A path readable outside this list
+# fails, so whatever the view starts showing is added here on purpose.
+etc='ld\.so\.(cache|preload)|nsswitch\.conf|host\.conf|gai\.conf|services|protocols|passwd|group|hosts|hostname|machine-id|resolv\.conf|localtime|timezone|mtab|ssl|ca-certificates|crypto-policies|pkcs11|gnutls|java[^/]*|alternatives|fonts|xkb|vulkan|glvnd|egl|drirc|nvidia|libva\.conf|vdpau_wrapper\.cfg|pipewire|pulse|alsa|asound\.conf|mime\.types'
+# The GPUs' sysfs dirs (each /dev/dri node's device), shown with the dirs above them.
+for n in /dev/dri/*; do
+    [ -c "$n" ] || continue
+    readlink -f "/sys/dev/char/$((0x$(stat -c %t "$n"))):$((0x$(stat -c %T "$n")))/device"
+done | sort -u > "$t/gpus"
+gpu_path() { # gpu_path <path>: whether the path is a GPU's dir, in one or above one
+    while read -r g; do
+        case $g/ in "$1"/*) return 0 ;; esac
+        case $1 in "$g"/*) return 0 ;; esac
+    done < "$t/gpus"
+    return 1
+}
+# /sys/module: NVIDIA's EGL, Vulkan and CUDA libraries read whether its modules are loaded
+# (initstate) before they open the GPU; nothing else of the modules.
+# /opt: the first level of the library dirs the loader searches there.
+opt=$(cat /etc/ld.so.conf /etc/ld.so.conf.d/*.conf 2> /dev/null |
+    sed -n 's|^\(/opt/[^/]*\).*|\1|p' | sed 's/[.]/\\./g' | paste -sd'|' -)
+readable="/[^/]*
+/(usr|bin|sbin|lib|lib64|system|apex|data|storage|sdcard|tmp|nix|gnu)/.*
+/etc/($etc)(/.*)?
+/etc/pki(/(tls|ca-trust|java|nssdb)(/.*)?)?
+/etc/xdg(/vulkan(/.*)?)?
+/var/(cache(/fontconfig(/.*)?)?|lib(/dbus(/machine-id)?)?|run|lock)
+${opt:+($opt)}
+/sys/devices(/system(/(cpu|node)(/.*)?)?|/virtual(/net(/.*)?)?)?
+/sys/(kernel(/mm(/(transparent_hugepage|hugepages)(/.*)?)?)?|firmware(/acpi(/platform_profile)?)?)
+/sys/(class|class/(net|drm|power_supply|rfkill)(/.*)?|dev|dev/char(/[0-9]+:[0-9]+)?)
+/sys/(bus|bus/pci|bus/pci/devices(/.*)?|fs|fs/cgroup(/.*)?)
+/sys/module(/nvidia[^/]*(/initstate)?)?
+/dev/(null|zero|full|random|urandom|dri(/.*)?|nvidia.*|shm(/.*)?|fd|stdin|stdout|stderr)
+/run/(user(/[0-9]+)?|systemd(/resolve(/io\.systemd\.Resolve|/[a-z-]*resolv\.conf)?)?)
+/run/(opengl-driver|current-system)(/.*)?
+$rt(/.*)?"
+# The dirs above the test's runtime dir (the gate nests it in its own).
+d=$(dirname "$rt")
+while [ "${#d}" -gt 1 ]; do readable="$readable
+$d"; d=$(dirname "$d"); done
+# The machine's /proc files and dirs the view covers (exposed.rs's PROC), those this host has:
+# from inside, each reads empty.
+proc_paths=$(for p in /proc/cmdline /proc/bootconfig /proc/partitions /proc/diskstats \
+    /proc/swaps /proc/scsi /proc/fs /proc/bus /proc/asound /proc/interrupts /proc/irq \
+    /proc/ioports /proc/acpi /proc/modules /proc/keys /proc/key-users /proc/locks \
+    /proc/driver/nvidia/gpus/*/information \
+    /proc/driver/nvidia-uvm/gpus /proc/driver/nvidia-modeset/dpys; do
+    [ -e "$p" ] && echo "$p"; done | paste -sd, -)
+host_boot=$(cat /proc/sys/kernel/random/boot_id)
+for answer in allow private; do
+    printf '[app."%s"]\nstorage = "%s"\n' "$pkg" $answer > "$root/data/system/permissions.toml"
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$apk" \
+        --component .MainActivity --extra readable=1 --extra "proc=$proc_paths" \
+        > "$t/run-readable-$answer.log" 2>&1 ||
+        { echo "FAIL: readable run ($answer) exited nonzero:" >&2
+            cat "$t/run-readable-$answer.log" >&2; fail=1; }
+    grep -qx 'D/Sandbox: readable done' "$t/run-readable-$answer.log" ||
+        { echo "FAIL: readable probe ($answer) did not finish" >&2; fail=1; }
+    check "$answer: the machine's /proc" \
+        "$(echo "$proc_paths" | tr , '\n' | sed 's|^|D/Sandbox: proc |; s|$|=0|')" \
+        "$(grep '^D/Sandbox: proc /' "$t/run-readable-$answer.log" || true)"
+    boot=$(sed -n 's/^D\/Sandbox: proc boot_id=//p' "$t/run-readable-$answer.log")
+    case $boot in
+    "$host_boot "*) echo "FAIL: $answer: the app reads the host's boot id" >&2; fail=1 ;;
+    *-*-*-*-*" write=E30") ;;
+    *) echo "FAIL: $answer: the boot id is no stand-in, or writable: $boot" >&2; fail=1 ;;
+    esac
+    check "$answer: /data dirs" "D/Sandbox: datadirs /data=E13 /data/data=E13 /data/user=E13 \
+/data/user/0=E13 /data/app=E13 /data/local=E13 /data/local/tmp=E13 own=ok own=ok other=E2" \
+        "$(grep '^D/Sandbox: datadirs ' "$t/run-readable-$answer.log" || true)"
+    grep -qx 'D/Sandbox: readable cgroup 0::/' "$t/run-readable-$answer.log" ||
+        { echo "FAIL: $answer: the app's cgroup names the host's:" >&2
+            grep 'readable cgroup' "$t/run-readable-$answer.log" >&2; fail=1; }
+    found=$(sed -n 's/^D\/Sandbox: readable \(\/.*\)/\1/p' "$t/run-readable-$answer.log" |
+        grep -vxE "$readable" | while read -r p; do gpu_path "$p" || echo "$p"; done)
+    [ -z "$found" ] || { echo "FAIL: $answer: the app can read outside what the view shows:" >&2
+        echo "$found" | head -n 50 >&2; fail=1; }
 done
 
 # "Open with" while the app runs: the second run hands the file to the running sandbox.
@@ -401,6 +678,7 @@ D/Sandbox: extfiles write=ok native=x
 $android_paths
 $folders
 D/Sandbox: obb java=o os=o native=o others=1
+D/Sandbox: shared media=0 media0=E2 data=1 other=E2 prefix=x
 D/Sandbox: permission storage=granted
 D/Sandbox: raise camera=true
 D/Sandbox: su exec=missing sh=failed
@@ -415,6 +693,10 @@ D/Sandbox: escape mount=0 E1${shm:+
 D/Sandbox: escape shm=}
 D/Sandbox: escape appdir classes.jar=0 components=0 new=0 host-cache=0" \
     "$(escapes "$t/run-allow-full.log" | grep -e keyctl -e mount -e shm -e appdir)"
+# Full access (still in permissions.toml): the JDK's file stores and StatFs work.
+leak_run "$t/run-leaks-full.log"
+stores "$t/run-leaks-full.log" "Full access" "/data/user/0/$pkg/files /data/user/0/$pkg/cache
+    /storage/emulated/0/Android/data/$pkg/files /storage/emulated/0 /"
 
 # Unsandboxed, what can be cleaned without namespaces.
 DROIDUIN_NO_USERNS=1 leak_run "$t/run-leaks-host.log"
@@ -429,8 +711,11 @@ leaks unsandboxed "$(grep -e '^D/Leaks: env ' -e '^D/Leaks: cwd ' -e '^D/Leaks: 
 # here the test's own under target/.)
 grep -qx 'D/Leaks: java /proc/self/cmdline com\.example\.sandbox *' "$t/run-leaks-host.log" ||
     { echo "FAIL: unsandboxed leak probe: the command line is not the process name" >&2; fail=1; }
+stores "$t/run-leaks-host.log" unsandboxed "$root/data/data/$pkg/files /"
 grep -qx 'D/Leaks: cwd /' "$t/run-leaks-host.log" ||
     { echo "FAIL: unsandboxed leak probe: the working dir is not /" >&2; fail=1; }
+grep -qxF "D/Leaks: $emptypath" "$t/run-leaks-host.log" ||
+    { echo "FAIL: unsandboxed leak probe: the empty path is a file or lists one" >&2; fail=1; }
 
 got=$(DROIDUIN_NO_USERNS=1 run_app private)
 check "escapes, no namespaces" "D/Sandbox: escape keyctl=E1
@@ -453,6 +738,56 @@ grep -q '^W/droiduin: not sandboxed on this system' "$t/run-private.log" ||
     { echo "FAIL: no-userns run logged no warning" >&2; fail=1; }
 grep -q '^unavailable: ' "$root/data/system/sandbox_status" ||
     { echo "FAIL: sandbox_status does not say unavailable" >&2; fail=1; }
+
+# The sandbox fails closed: inside a user namespace of the test's own whose limit allows no
+# further one (the host's sysctls untouched), setting the sandbox up fails, so the app is not
+# started, says why and how to run it anyway, and its exit record tells the hub; with Full
+# access it runs (on the host: the Android paths can't be mapped either).
+no_more_userns() { # no_more_userns <command>...: runs it where creating user namespaces fails
+    unshare --user --map-root-user sh -c 'gid=$1; shift
+        echo 1 > /proc/sys/user/max_user_namespaces &&
+        exec unshare --user --map-user="$0" --map-group="$gid" "$@"' "$(id -u)" "$(id -g)" "$@"
+}
+refused_run() { # refused_run <permissions.toml app lines> <log>
+    printf '[app."%s"]\nstorage = "private"\n%s\n' "$pkg" "$1" \
+        > "$root/data/system/permissions.toml"
+    no_more_userns target/debug/droiduin run --framework target/framework \
+        -J-Ddroiduin.headless=1 "$apk" --view "$t/home/doc.txt" --extra "secret=$t/home/secret.txt" \
+        --extra "home=$t/home" --extra "bus=$bus" --extra "prefix=$root" > "$2" 2>&1
+}
+if refused_run '' "$t/run-refused.log"; then
+    echo "FAIL: the app started though its sandbox could not be set up:" >&2
+    cat "$t/run-refused.log" >&2; fail=1
+fi
+grep -q '^D/Sandbox: ' "$t/run-refused.log" &&
+    { echo "FAIL: app code ran though its sandbox could not be set up" >&2; fail=1; }
+grep -q "^droiduin: $pkg: Not started: its sandbox could not be set up on this system (.*).* turn on Full access on its page in the Hub" \
+    "$t/run-refused.log" ||
+    { echo "FAIL: the refusal names no cause or way out:" >&2; cat "$t/run-refused.log" >&2
+        fail=1; }
+# Its errors went to a file, as from the app menu (the journal or nowhere): the desktop is
+# told, with the cause and the way out; a run piping them (the hub) tells nothing.
+told() { # told: how many notifications told of a refused start
+    grep -c "^Notify .* summary=[^=]* didn't start body=Its sandbox could not be set up on \
+this system (.*)\..* turn on Full access on its page in the Hub" "$t/fake.log" || true
+}
+[ "$(told)" = 1 ] ||
+    { echo "FAIL: the refusal was not told on the desktop:" >&2; cat "$t/fake.log" >&2; fail=1; }
+refused_run '' /dev/stdout | cat > "$t/run-refused-piped.log"
+grep -q "^droiduin: $pkg: Not started: " "$t/run-refused-piped.log" ||
+    { echo "FAIL: the piped run was not refused:" >&2; cat "$t/run-refused-piped.log" >&2; fail=1; }
+[ "$(told)" = 1 ] ||
+    { echo "FAIL: a refusal whose errors went to a pipe was told on the desktop:" >&2
+        cat "$t/fake.log" >&2; fail=1; }
+grep -qx 'status 1' "$root/data/data/$pkg/.droiduin_exit" &&
+    grep -q '^reason Not started: its sandbox could not be set up' "$root/data/data/$pkg/.droiduin_exit" ||
+    { echo "FAIL: the refusal is not the app's last exit:" >&2
+        cat "$root/data/data/$pkg/.droiduin_exit" >&2; fail=1; }
+refused_run 'full_access = "true"' "$t/run-refused-full.log" ||
+    { echo "FAIL: with Full access the app did not run:" >&2
+        cat "$t/run-refused-full.log" >&2; fail=1; }
+grep -q '^D/Sandbox: secret java=s3cret' "$t/run-refused-full.log" ||
+    { echo "FAIL: with Full access the app did not run on the host" >&2; fail=1; }
 
 # The display: a headless KWin offers its privileged globals to its clients, but not to the
 # app, whose socket carries a security context.

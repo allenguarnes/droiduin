@@ -1,7 +1,8 @@
 //! Services across apps: `startService`, `stopService`, `bindService` and `unbindService`
 //! of another package's service, or of the caller's own package in another of its processes
 //! (always allowed, as Android lets a uid reach its own components). The broker resolves the intent (explicit, or the visible
-//! packages' filters), checks `exported` and `android:permission` (except for the autofill
+//! packages' filters: the first, as Android's `resolveService`), checks `exported`
+//! (`Package::reachable_by`) and `android:permission` (except for the autofill
 //! service the user chose and the credential providers the user enabled, which every app may
 //! bind: [`Broker::am_user_chosen`]), and asks the target's
 //! application thread to start, stop, bind or unbind; the service's lifecycle runs there,
@@ -105,14 +106,14 @@ impl Broker {
         let Some((p, c)) = found.first() else {
             return Err(RESULT_NOT_FOUND);
         };
-        let own = p.name == caller.package;
+        let own = p.uid == caller.uid;
         let chosen = !own && self.am_user_chosen(intent, &p.name, c);
         if !chosen && !packages.sees(&caller.package, &p.name) {
             return Err(RESULT_NOT_FOUND);
         }
         if !own
             && !chosen
-            && (!c.exported()
+            && (!p.reachable_by(caller.uid, c)
                 || !packages.holds(caller.uid, c.permission.as_deref(), Some(&p.name)))
         {
             return Err(RESULT_DENIED);

@@ -1,9 +1,14 @@
 //! Doctor's checks of the hub's components: the WebView (CEF), the natural voices (Kokoro),
 //! microG and ARM translation (the arm64 bridge), installed or not, and installs with parts
-//! missing; and ARM translation turned on without its component. Doctor never installs or
-//! repairs them: the hub's Components page manages them, which every hint points to.
+//! missing; the system libraries an installed WebView needs; and ARM translation turned on
+//! without its component. Doctor never installs or repairs them: the hub's Components page
+//! manages them, which every hint points to.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+};
 
 use prefix::{components::Component, microg, packages::Package};
 
@@ -18,12 +23,14 @@ const KOKORO_DIR: &str = "components/speech/kokoro";
 pub(super) fn checks(ctx: &Context) -> Vec<Check> {
     let installed = prefix::packages::read(&ctx.prefix.packages_list()).unwrap_or_default();
     let arm = crate::arm64_bridge::switch_on(&ctx.prefix, None);
-    vec![
-        cef(ctx),
+    let mut checks = vec![cef(ctx)];
+    checks.extend(cef_libraries(ctx));
+    checks.extend([
         natural_voices(ctx),
         microg(&installed),
         arm_translation(arm, active(&ctx.prefix.arm64_bridge())),
-    ]
+    ]);
+    checks
 }
 
 fn new(
@@ -107,6 +114,84 @@ fn cef(ctx: &Context) -> Check {
         &["droiduin-webview"],
         "apps' web views stay blank",
     )
+}
+
+/// The shared libraries the installed WebView's `libcef.so` and the `droiduin-webview` helper
+/// need, directly or through each other, that the system's dynamic loader can't find; `None`
+/// when the WebView or either file is not installed (the WebView's check says so).
+///
+/// The loader resolves them, through the system's `ldd`: that follows `RUNPATH` (`$ORIGIN`,
+/// which `libcef.so` has), `LD_LIBRARY_PATH`, `ld.so.cache` and the default dirs, and every
+/// library's own needs, as loading does, without running the files' code here. The crate's
+/// ELF reader would give the direct `DT_NEEDED` entries only, with that search and
+/// `ld.so.cache`'s format still to write.
+fn cef_libraries(ctx: &Context) -> Option<Check> {
+    let cef = ctx.prefix.cef();
+    let version = active(&cef).ok().flatten()?;
+    let files = [
+        cef.version_dir(&version).join("libcef.so"),
+        ctx.prefix.bin_dir().join("droiduin-webview"),
+    ];
+    if !files.iter().all(|f| f.is_file()) {
+        return None;
+    }
+    let out = Command::new("ldd")
+        .args(&files)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let out = match out {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Err(e) => format!("ldd: {e}"),
+    };
+    Some(libraries(&out))
+}
+
+/// The check of what `ldd` printed (`out`): the libraries it found none of (`<soname> =>
+/// not found`), each named once.
+fn libraries(out: &str) -> Check {
+    // No component: the Hub would offer its Components page, and installing the WebView
+    // again brings none of these.
+    let new = |status, detail: String| {
+        Check::new(
+            "cef-libraries",
+            Group::Components,
+            "WebView libraries",
+            status,
+            detail,
+        )
+    };
+    let mut missing: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.trim().strip_suffix("=> not found"))
+        .map(str::trim)
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+    if missing.is_empty() {
+        return match out.contains("=>") {
+            true => new(Status::Ok, "every system library it needs is found".into()),
+            false => new(
+                Status::Info,
+                format!(
+                    "not checked: ldd listed nothing ({})",
+                    out.lines().next().unwrap_or("no output").trim()
+                ),
+            ),
+        };
+    }
+    let first = missing[0];
+    new(
+        Status::Warn,
+        format!(
+            "{} not found: apps' web views stay blank",
+            missing.join(", ")
+        ),
+    )
+    .hint(format!(
+        "Install the packages that provide them from your distribution (to find one: \
+         `apt-file search {first}`, `dnf provides '*/{first}'` or `pacman -F {first}`)"
+    ))
 }
 
 fn natural_voices(ctx: &Context) -> Check {
@@ -199,6 +284,24 @@ fn arm_translation(on: bool, version: Result<Option<String>, String>) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn libraries_ldd_did_not_find_are_named() {
+        let out = "/c/libcef.so:\n\tlibc.so.6 => /usr/lib/libc.so.6 (0x7f00)\n\
+                   \tlibcups.so.2 => not found\n\tlibatk-1.0.so.0 => not found\n\
+                   /bin/droiduin-webview:\n\tlibcups.so.2 => not found\n";
+        let c = libraries(out);
+        assert_eq!(c.status, Status::Warn);
+        assert_eq!(
+            c.detail,
+            "libatk-1.0.so.0, libcups.so.2 not found: apps' web views stay blank"
+        );
+        assert!(c.hint.unwrap().contains("pacman -F libatk-1.0.so.0"));
+        assert_eq!(c.component, None);
+        let found = libraries("\tlibc.so.6 => /usr/lib/libc.so.6 (0x7f00)\n");
+        assert_eq!(found.status, Status::Ok);
+        assert_eq!(libraries("ldd: No such file").status, Status::Info);
+    }
 
     #[test]
     fn arm_translation_on_without_its_component_warns() {

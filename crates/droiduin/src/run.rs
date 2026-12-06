@@ -30,7 +30,8 @@
 //! earlier runs as `.log.1` (the run before) and `.log.2` (`prefix::logs`), so a crash leaves
 //! a trace. What of it is written, redacted, and by which process: `app_log`. Only the app
 //! process does: a run that hands its intent to a running one leaves that process's log
-//! alone. How the run ended is recorded for the hub (`supervisor::finish`). A `--log` run
+//! alone. How the run ended is recorded for the hub (`supervisor::finish`), with whether it
+//! kept a log (a run without one leaves an earlier run's log in place). A `--log` run
 //! also moves into a systemd scope of the app's own, unless the desktop already gave it one
 //! (`app_scope`), so the app is not charged to (or stopped with) whatever started it. A run
 //! without `--log` (from a terminal) stays in its caller's cgroup.
@@ -56,6 +57,10 @@
 //! the host (AOT cache options, native libraries, the translation's paths) is settled before.
 //! Without unprivileged user namespaces the app runs on the host with a warning, and
 //! `android.os.Environment.hostPath` maps Android paths on the Java side.
+//! Where the sandbox can't be set up, an app without Full access is not started: the run
+//! records why as its last exit, for the hub (`prefix::last_exit::NOT_STARTED`), and when
+//! nobody reads its errors (started from the app menu or by another app, not from a terminal
+//! or the hub) tells the desktop in a notification of its own, with the cause and the way out.
 
 use std::{
     env,
@@ -181,6 +186,10 @@ pub fn run(args: &[String]) -> Result<()> {
             intent.args = vec!["--store-move".to_owned(), group, to];
         }
     }
+    // Whoever started this run reads its errors when they go to a terminal or a pipe (a
+    // shell, the hub); from the app menu or another app they go to the journal or nowhere, so
+    // a start this run refuses is told on the desktop instead ([`notify_not_started`]).
+    let unread = !background && !errors_read();
     let mut prefix = Prefix::from_env()?;
     // The sandbox binds parts of the prefix at their paths: use the ones the kernel sees.
     if let Ok(root) = prefix.root.canonicalize() {
@@ -264,12 +273,6 @@ pub fn run(args: &[String]) -> Result<()> {
     for report in crate::crash::reports(&jvm_error) {
         let _ = fs::remove_file(report);
     }
-    supervisor::record_exit(supervisor::ExitRecord {
-        path: last_exit,
-        log: log.then(|| prefix.log_file(&manifest.package)),
-        jvm_error,
-        crash_report: prefix.crash_report(&manifest.package),
-    });
     if !exposed {
         sandbox.expose(&mut intent);
     }
@@ -296,6 +299,14 @@ pub fn run(args: &[String]) -> Result<()> {
         // Asked for here, made before the first process starts (below), so they all follow.
         scope = crate::app_scope::enter(&manifest.package);
     }
+    // The log file is this run's only once it opened it: without, it is an earlier run's.
+    let logged = log_file.is_some();
+    supervisor::record_exit(supervisor::ExitRecord {
+        path: last_exit.clone(),
+        log: logged.then(|| prefix.log_file(&manifest.package)),
+        jvm_error,
+        crash_report: prefix.crash_report(&manifest.package),
+    });
     let framework = prefix.framework_dir(vm_args.framework.as_deref())?;
     let headless = vm_args.opts.iter().any(|o| o == "-Ddroiduin.headless=1")
         || env::var_os("WAYLAND_DISPLAY").is_none();
@@ -352,6 +363,14 @@ pub fn run(args: &[String]) -> Result<()> {
     // Ahead of the command line's options, so a `-J-Xmx` there wins; it shapes the cache.
     if let Some(opt) = raised_heap(&prefix, &manifest.package) {
         vm_args.opts.insert(0, opt);
+    }
+    // An app that uses the arm64 bridge (below) has its heap above the bridge's window; it
+    // shapes the cache too.
+    let bridge = crate::arm64_bridge::for_app(&app_dir);
+    if bridge.is_some() {
+        vm_args
+            .opts
+            .insert(0, crate::arm64_bridge::HEAP_BASE.to_owned());
     }
     // The first process this run starts (`aot-cache live`, below, then the sandbox's).
     if let Some(scope) = scope {
@@ -411,7 +430,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let user = android_user(uid.unwrap_or(packages::FIRST_UID - 1));
     // On the host: inside, `/etc/passwd` names the app (`sandbox`).
     let hidden = app_env::Hidden::capture(&prefix.root);
-    let (entered, role) = sandbox.enter(sandbox::Setup {
+    let entered = sandbox.enter(sandbox::Setup {
         ro,
         jdk: &java_home,
         framework: &framework,
@@ -428,6 +447,12 @@ pub fn run(args: &[String]) -> Result<()> {
             .iter()
             .any(|p| p == "android.permission.INTERNET"),
     });
+    let (entered, role) = entered.map_err(|why| {
+        if unread {
+            notify_not_started(&prefix, &manifest.package, &why);
+        }
+        not_started(&manifest.package, why, &last_exit, logged)
+    })?;
     if role.index != 0 || !role.fresh {
         cds.not_recording();
     }
@@ -438,6 +463,16 @@ pub fn run(args: &[String]) -> Result<()> {
         framework: &framework,
     };
     opts.splice(0..0, cds.opts.iter().map(|o| in_vm.option(o)));
+    let mut primary = primary;
+    // An isolated process has no data dir, and no instance of its own to tell of.
+    if entered == sandbox::Entered::Sandboxed
+        && supervisor::isolated().is_none()
+        && let Err(e) = primary.reopen(&sandbox::paths::android_path(&data_dir), APP_INSTANCE)
+    {
+        // Entering the sandbox closed the host's (`sandbox`): a later launch then can't
+        // tell that this process is ending.
+        eprintln!("W/droiduin: the instance lock is not open in the sandbox: {e}");
+    }
     let primary = process_setup(role, primary, &processes, &mut opts, &mut intent)?;
     // Android's: an empty home, and the name bionic gives the app's (or isolated) uid.
     let vm_uid = supervisor::isolated().map_or(uid.unwrap_or(packages::FIRST_UID - 1), |i| i.uid);
@@ -470,7 +505,6 @@ pub fn run(args: &[String]) -> Result<()> {
     // An app that uses the arm64 bridge may load arm64 libraries; when all its native code
     // runs through it, its process is an arm64 app's (`Build.CPU_ABI`, `os.arch`,
     // `ApplicationInfo.primaryCpuAbi`), as ART's native bridge makes it.
-    let bridge = crate::arm64_bridge::for_app(&app_dir);
     let bridged = bridge.is_some();
     if bridged {
         crate::arm64_bridge::enable();
@@ -540,6 +574,8 @@ pub fn run(args: &[String]) -> Result<()> {
         ),
         _ => {}
     }
+    // The environment is final here: its helpers' too.
+    crate::webview::launcher::environment();
     // Threads only from here: entering the sandbox needs a single-threaded process.
     let settings = live_settings::start(&prefix.root);
     if !headless {
@@ -612,6 +648,47 @@ pub fn run(args: &[String]) -> Result<()> {
     live_settings::attach_vm(env.get_java_vm()?);
     exec::run_main(&mut env, LAUNCHER_CLASS, &launcher_args)?;
     exit_vm(&mut env)
+}
+
+/// The error of a run that did not start `package` (its sandbox could not be set up:
+/// `sandbox::refusal`), after recording `why` as its last exit at `record`, for the hub (also
+/// of a launch from the app menu, which shows no terminal); `logged`: the run opened its log.
+fn not_started(package: &str, why: String, record: &Path, logged: bool) -> String {
+    let exit = prefix::last_exit::LastExit {
+        status: 1,
+        reason: Some(why.clone()),
+        logged,
+    };
+    if let Err(e) = exit.write(record) {
+        eprintln!("W/droiduin: exit not recorded at {}: {e}", record.display());
+    }
+    format!("{package}: {why}")
+}
+
+/// Whether this run's errors reach someone: its stderr is a terminal or a pipe.
+fn errors_read() -> bool {
+    use std::{io::IsTerminal as _, os::unix::fs::FileTypeExt as _};
+    std::io::stderr().is_terminal()
+        || fs::metadata("/proc/self/fd/2").is_ok_and(|m| m.file_type().is_fifo())
+}
+
+/// Tells the desktop that `package` didn't start, and why (`why`, a `sandbox::refusal`: the
+/// cause and the way out, its page in the hub), for a run whose errors nobody reads: a
+/// notification of Droiduin's own through the desktop's notification server; nothing
+/// without one.
+fn notify_not_started(prefix: &Prefix, package: &str, why: &str) {
+    use crate::natives::notifications;
+    let label = crate::consent::label(prefix, package);
+    let summary = format!("{label} didn't start");
+    let body = prefix::last_exit::not_started(why).unwrap_or_else(|| why.to_owned());
+    let hints = vec![("urgency", dbus_lite::Arg::Byte(1))];
+    let app_id = crate::desktop::app_id(package);
+    match notifications::connect().and_then(|mut conn| {
+        notifications::notify_own(&mut conn, &app_id, [&summary, &body], hints, -1)
+    }) {
+        Ok(_) => eprintln!("I/droiduin: {package} didn't start: told the desktop"),
+        Err(e) => eprintln!("I/droiduin: {package} didn't start, the desktop not told: {e}"),
+    }
 }
 
 /// The paths the app's VM uses for host paths (see `sandbox::paths`): where the sandbox maps

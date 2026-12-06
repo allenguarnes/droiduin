@@ -2,7 +2,9 @@
 //! launch ends), running (its instance lock is held, however it started: the hub, the app
 //! menu, another app; `prefix::instance`, unless it is ending: its windows gone, its exit
 //! work still running, as for the run that records the AOT cache), or crashed the last time
-//! it ran, with why (`prefix::last_exit`, recorded by the run that started it).
+//! it ran, with why (`prefix::last_exit`, recorded by the run that started it) and whether
+//! the app's log file is that run's: a run started without `--log` (from a terminal) or
+//! one that ended before starting its log leaves an earlier run's log in place.
 //!
 //! The states refresh while the Apps page shows (`apps`) when it opens and each time [`watch`]
 //! sees an app's instance lock or exit record change (per app, one lock tried and one `stat`
@@ -51,8 +53,63 @@ pub enum State {
     Stopped,
     Launching,
     Running,
-    /// Its last run crashed, for this reason.
-    Crashed(SharedString),
+    /// Its last run crashed, or refused to start it ([`Crash::not_started`]).
+    Crashed(Crash),
+}
+
+/// How an app's last run crashed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Crash {
+    /// Why, in a line.
+    pub why: SharedString,
+    /// What the app's log file holds of the run.
+    pub log: RunLog,
+}
+
+impl Crash {
+    /// Why the run didn't start the app, when it refused to rather than crash (its sandbox
+    /// could not be set up, and it has no Full access: no code of it ran): the cause and the
+    /// way out, as a sentence (`prefix::last_exit::not_started`).
+    pub fn not_started(&self) -> Option<String> {
+        last_exit::not_started(&self.why)
+    }
+
+    /// The state in a word or two, for the badge and the tag.
+    pub fn label(&self) -> &'static str {
+        match self.not_started() {
+            Some(_) => "Didn't start",
+            None => "Crashed",
+        }
+    }
+
+    /// The state as a sentence, for the card that says why.
+    pub fn title(&self) -> &'static str {
+        match self.not_started() {
+            Some(_) => "The app didn't start",
+            None => "The app crashed",
+        }
+    }
+
+    /// The state and why, in a line: `Crashed: <why>`, `Didn't start. <why>`.
+    pub fn summary(&self) -> String {
+        match self.not_started() {
+            Some(why) => format!("Didn't start. {why}"),
+            None => format!("Crashed: {}", self.why),
+        }
+    }
+}
+
+/// Whether the app's log file is its last run's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RunLog {
+    /// It is.
+    Kept,
+    /// The run kept none: it was started without `--log` (from a terminal, where its
+    /// output went). Its exit record says `log none`.
+    NotKept,
+    /// The run ended before starting its log: a launch from the hub that never got to start
+    /// the app.
+    NotStarted,
 }
 
 /// What became of a launch from the hub.
@@ -60,8 +117,8 @@ pub enum Launch {
     /// Its first window is on screen (or it took too long to show one).
     Shown,
     /// Its `droiduin run` process ended, with the last line it printed before its log took
-    /// over (why it could not start).
-    Ended(ExitStatus, Option<String>),
+    /// over (why it could not start), and whether it started a new log.
+    Ended(ExitStatus, Option<String>, bool),
 }
 
 struct Tracked {
@@ -130,7 +187,7 @@ impl Runs {
             Launch::Shown => State::Running,
             // A launch handed to the running app, or one whose app still runs.
             Launch::Ended(..) if running(&self.prefix, package) => State::Running,
-            Launch::Ended(status, error) => {
+            Launch::Ended(status, error, new_log) => {
                 let path = self.prefix.last_exit(package);
                 let fresh = fs::metadata(&path)
                     .and_then(|m| m.modified())
@@ -142,14 +199,7 @@ impl Runs {
                         let status = status
                             .code()
                             .unwrap_or_else(|| 128 + status.signal().unwrap_or(0));
-                        let exit = LastExit {
-                            status,
-                            reason: error,
-                        };
-                        match exit.crashed() {
-                            true => State::Crashed(exit.summary().into()),
-                            false => State::Stopped,
-                        }
+                        unrecorded(status, error, new_log)
                     }
                 }
             }
@@ -169,7 +219,14 @@ impl Runs {
             State::Stopped => eprintln!("hub: {package} stopped"),
             State::Launching => eprintln!("hub: {package} launching"),
             State::Running => eprintln!("hub: {package} running"),
-            State::Crashed(why) => eprintln!("hub: {package} crashed: {why}"),
+            State::Crashed(crash) if crash.not_started().is_some() => {
+                eprintln!("hub: {package} didn't start: {}", crash.why)
+            }
+            State::Crashed(Crash { why, log }) => match log {
+                RunLog::Kept => eprintln!("hub: {package} crashed: {why}"),
+                RunLog::NotKept => eprintln!("hub: {package} crashed, no log kept: {why}"),
+                RunLog::NotStarted => eprintln!("hub: {package} crashed before its log: {why}"),
+            },
         }
         tracked.state = state;
         true
@@ -237,11 +294,39 @@ fn running(prefix: &Prefix, package: &str) -> bool {
 
 /// The state the exit record at `path` gives, `None` without one.
 fn recorded(path: &Path) -> Option<State> {
-    let exit = LastExit::read(path).ok()??;
-    Some(match exit.crashed() {
-        true => State::Crashed(exit.summary().into()),
+    Some(state(&LastExit::read(path).ok()??))
+}
+
+/// The state exit record `exit` gives.
+fn state(exit: &LastExit) -> State {
+    match exit.crashed() {
+        true => State::Crashed(Crash {
+            why: exit.summary().into(),
+            log: match exit.logged {
+                true => RunLog::Kept,
+                false => RunLog::NotKept,
+            },
+        }),
         false => State::Stopped,
-    })
+    }
+}
+
+/// The state of a launch from the hub that ended with `status` before starting the app (so
+/// without an exit record), having printed `error` last; `new_log` when it had started its
+/// log by then (which then says why).
+fn unrecorded(status: i32, error: Option<String>, new_log: bool) -> State {
+    let exit = LastExit {
+        status,
+        reason: error,
+        logged: true,
+    };
+    match state(&exit) {
+        State::Crashed(crash) if !new_log => State::Crashed(Crash {
+            log: RunLog::NotStarted,
+            ..crash
+        }),
+        state => state,
+    }
 }
 
 /// Starts `droiduin run --log <package>` (its output goes to the prefix's log/) in its own
@@ -264,7 +349,7 @@ fn launch(prefix: &Prefix, package: &str) -> async_channel::Receiver<Launch> {
         Err(e) => {
             eprintln!("hub: launching {package} failed: {e}");
             let error = Some(format!("Couldn't start the app: {e}"));
-            _ = tx.try_send(Launch::Ended(ExitStatus::from_raw(1 << 8), error));
+            _ = tx.try_send(Launch::Ended(ExitStatus::from_raw(1 << 8), error, false));
             return rx;
         }
     };
@@ -302,7 +387,8 @@ fn launch(prefix: &Prefix, package: &str) -> async_channel::Receiver<Launch> {
             }
         };
         let error = last_line.lock().unwrap().take();
-        _ = tx.send_blocking(Launch::Ended(status, error));
+        let new_log = fs::metadata(&log).is_ok_and(|m| Some(m.ino()) != old_log);
+        _ = tx.send_blocking(Launch::Ended(status, error, new_log));
     });
     rx
 }
@@ -342,4 +428,72 @@ pub fn crash_log(prefix: &Prefix, package: &str, max: usize) -> Vec<SharedString
         .take(max)
         .map(SharedString::from)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crash(why: &str, log: RunLog) -> State {
+        State::Crashed(Crash {
+            why: why.into(),
+            log,
+        })
+    }
+
+    #[test]
+    fn a_run_without_a_log_never_shows_an_earlier_ones() {
+        let exit = |status, logged| LastExit {
+            status,
+            reason: None,
+            logged,
+        };
+        assert_eq!(state(&exit(10, true)), crash("Exit code 10", RunLog::Kept));
+        assert_eq!(
+            state(&exit(10, false)),
+            crash("Exit code 10", RunLog::NotKept)
+        );
+        assert_eq!(state(&exit(0, false)), State::Stopped);
+        assert_eq!(state(&exit(143, false)), State::Stopped);
+    }
+
+    #[test]
+    fn a_refused_start_is_not_a_crash() {
+        let refused = Crash {
+            why: "Not started: its sandbox could not be set up (x).".into(),
+            log: RunLog::Kept,
+        };
+        assert_eq!(
+            refused.not_started().as_deref(),
+            Some("Its sandbox could not be set up (x).")
+        );
+        assert_eq!(refused.label(), "Didn't start");
+        assert_eq!(refused.title(), "The app didn't start");
+        assert_eq!(
+            refused.summary(),
+            "Didn't start. Its sandbox could not be set up (x)."
+        );
+        let crashed = Crash {
+            why: "java.lang.Error: x".into(),
+            log: RunLog::Kept,
+        };
+        assert_eq!(crashed.not_started(), None);
+        assert_eq!(crashed.label(), "Crashed");
+        assert_eq!(crashed.title(), "The app crashed");
+        assert_eq!(crashed.summary(), "Crashed: java.lang.Error: x");
+    }
+
+    #[test]
+    fn a_launch_that_ended_early_has_a_log_only_when_it_started_one() {
+        let error = || Some("no launcher activity".to_owned());
+        assert_eq!(
+            unrecorded(1, error(), false),
+            crash("no launcher activity", RunLog::NotStarted)
+        );
+        assert_eq!(
+            unrecorded(1, error(), true),
+            crash("no launcher activity", RunLog::Kept)
+        );
+        assert_eq!(unrecorded(0, None, false), State::Stopped);
+    }
 }

@@ -831,12 +831,18 @@ pub(crate) fn uninstall_for(installer: &str, package: &str) -> Result<()> {
     cli(&["uninstall", package])
 }
 
-/// Runs this binary with `args`; on failure, its last output line is the error. The lines of
-/// a system dialog it shows (an install asking the user) reach this process's log as they come;
-/// the dialog attaches to the app's window (`crate::parent_window`).
+/// Runs this binary with `args`, which skips setting the prefix up (`setup::SET_UP_BY_PARENT`):
+/// every caller is a command that set the prefix up first, or setup itself. On failure, its
+/// last output line is the error. The lines of a system dialog it shows (an install asking the
+/// user) reach this process's log as they come; the dialog attaches to the app's window
+/// (`crate::parent_window`).
 pub(crate) fn cli(args: &[&str]) -> Result<()> {
     use std::io::BufRead as _;
     let mut command = std::process::Command::new(crate::self_exe()?);
+    command.env(
+        crate::setup::SET_UP_BY_PARENT,
+        std::process::id().to_string(),
+    );
     if let Some(parent) = crate::parent_window::get() {
         command.env(crate::parent_window::ENV, parent);
     }

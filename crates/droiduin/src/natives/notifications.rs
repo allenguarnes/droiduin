@@ -541,6 +541,43 @@ pub(crate) fn body_markup(conn: &mut Connection) -> std::io::Result<bool> {
         if caps.iter().any(|c| *c == Value::Str("body-markup".into()))))
 }
 
+/// Shows a notification of Droiduin's own (not one an app posts) on `conn`: `summary` and
+/// `body`, plain text (escaped for a server that parses markup), with the icon of the app whose
+/// desktop entry is `app_id`, `hints` and `expire_ms` (`-1`: the server's choice, `0`: never);
+/// its id.
+pub(crate) fn notify_own(
+    conn: &mut Connection,
+    app_id: &str,
+    [summary, body]: [&str; 2],
+    hints: Vec<(&str, Arg)>,
+    expire_ms: i32,
+) -> std::io::Result<u32> {
+    let body = match body_markup(conn) {
+        Ok(true) => escape_markup(body),
+        _ => body.to_owned(),
+    };
+    let reply = conn.call(
+        DESTINATION,
+        PATH,
+        INTERFACE,
+        "Notify",
+        &[
+            Arg::Str("Droiduin"),
+            Arg::U32(0),
+            Arg::Str(app_id),
+            Arg::Str(summary),
+            Arg::Str(&body),
+            Arg::StrArray(&[]),
+            Arg::Dict(hints),
+            Arg::I32(expire_ms),
+        ],
+    )?;
+    match reply.first() {
+        Some(Value::Uint(id)) => Ok(*id as u32),
+        _ => Err(std::io::Error::other("Notify gave no id")),
+    }
+}
+
 /// Body text for servers that parse markup: `&`, `<` and `>` escaped.
 pub(crate) fn escape_markup(text: &str) -> String {
     let mut out = String::with_capacity(text.len());

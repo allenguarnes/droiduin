@@ -256,7 +256,8 @@ fn panic_report(
 
 /// Commands that use the prefix on the user's behalf: a system installation's binary sets the
 /// prefix up first when it isn't yet (`setup::ensure_set_up`). Not the internal commands
-/// setup itself runs, nor `doctor`, which reports it.
+/// setup itself runs, nor `doctor`, which reports it, nor `pinned-shortcuts`, which reads
+/// only the app menu (the hub runs it while it draws).
 const SETS_UP: &[&str] = &[
     "accounts",
     "call-log",
@@ -267,7 +268,6 @@ const SETS_UP: &[&str] = &[
     "install",
     "list",
     "microg",
-    "pinned-shortcuts",
     "run",
     "stop",
     "uninstall",

@@ -57,7 +57,8 @@ import android.widget.Toast;
  * {@link TranslucentActivity} showing a dialog. With -Dpopup.stacking=1 windows open in an
  * order that tests their stacking ({@link #showStacking}). With -Dpopup.permission=1 it
  * asks for location and camera ({@link #onRequestPermissionsResult}), its pauses and resumes
- * logged too.
+ * logged too. With -Dpopup.cover a dialog shows with a {@link CoverActivity} started over this
+ * one ({@link #showCovered}).
  */
 public class MainActivity extends Activity {
     private static final String TAG = "Popup";
@@ -70,6 +71,8 @@ public class MainActivity extends Activity {
     private boolean mServiceConnected;
     /** False while the -Dpopup.crash=1 background work runs. */
     private boolean mLoaded = true;
+    /** The -Dpopup.cover dialog and Activity were shown. */
+    private boolean mCovered;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -217,6 +220,17 @@ public class MainActivity extends Activity {
         if (System.getProperty("popup.translucent") != null) {
             startActivity(new android.content.Intent(this, TranslucentActivity.class));
         }
+        final String cover = System.getProperty("popup.cover");
+        if (cover != null && cover.startsWith("create")) {
+            showCovered(cover);
+        } else if (cover != null && cover.startsWith("post")) {
+            getWindow().getDecorView().post(new Runnable() {
+                @Override
+                public void run() {
+                    showCovered(cover);
+                }
+            });
+        }
         final String picker = System.getProperty("popup.picker");
         if ("date".equals(picker)) {
             showDatePicker();
@@ -228,6 +242,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        final String cover = System.getProperty("popup.cover");
+        if (cover != null && cover.startsWith("resume") && !mCovered) {
+            showCovered(cover);
+        }
         if (System.getProperty("popup.permission") != null) {
             Log.d(TAG, "resume");
         }
@@ -385,6 +403,45 @@ public class MainActivity extends Activity {
     @Override
     public void onContextMenuClosed(Menu menu) {
         Log.d(TAG, "context menu closed");
+    }
+
+    /**
+     * -Dpopup.cover=<when>[,translucent][,plain][,finish]: shows a dialog (the AlertDialog, or
+     * with "plain" a Dialog with a green content view) and in the same message starts a
+     * {@link CoverActivity} over this one (translucent with "translucent"; finishing itself
+     * when resumed with "finish"), from onCreate ("create"), onResume ("resume") or a message
+     * posted from onCreate ("post"). Once the cover is gone the dialog shows over this
+     * Activity and takes input, as on Android.
+     */
+    private void showCovered(String cover) {
+        mCovered = true;
+        if (cover.contains("plain")) {
+            final android.app.Dialog d = new android.app.Dialog(this);
+            View green = new View(this);
+            green.setBackgroundColor(0xff2e7d32);
+            green.setMinimumWidth(300);
+            green.setMinimumHeight(200);
+            green.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    Log.d(TAG, "plain dialog clicked");
+                    d.dismiss();
+                }
+            });
+            d.setContentView(green);
+            d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+                @Override
+                public void onDismiss(DialogInterface di) {
+                    Log.d(TAG, "plain dialog dismissed");
+                }
+            });
+            d.show();
+            Log.d(TAG, "plain dialog shown");
+        } else {
+            showDialog();
+        }
+        startActivity(new android.content.Intent(this, cover.contains("translucent")
+                ? CoverActivity.Translucent.class : CoverActivity.class));
     }
 
     private void showDialog() {

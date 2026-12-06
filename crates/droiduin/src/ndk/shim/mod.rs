@@ -2,11 +2,12 @@
 //! `DT_NEEDED`, and what each of their symbols binds to.
 //!
 //! A lookup asks the translated functions first (libc: [`malloc`] when counting the app's
-//! allocations, [`bionic`], [`exit`], [`fortify`], [`stdio`], [`procfs`], [`signal`],
+//! allocations, [`bionic`], [`auxv`], [`exit`], [`fortify`], [`stdio`], [`procfs`], [`signal`],
 //! [`netdb`], [`passwd`], [`sem`], [`thread`], [`pattern`], [`dl`]; [`log`]; libandroid and friends:
 //! [`android`], [`shared_memory`], [`hardware_buffer`], [`configuration`], [`bitmap`],
 //! [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`], [`choreographer`],
 //! [`trace`], [`sensor`], [`font`], [`surface_control`]; libsync, [`sync`]; [`egl`] (with [`buffer_texture`]);
+//! [`gles`];
 //! [`vulkan`]; [`opensles`] (also libOpenMAXAL); [`aaudio`]; [`media`]; the unwinder, [`unwind`]; ICU's libraries
 //! bind to the host's ICU only, [`icu`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
@@ -22,6 +23,7 @@
 mod aaudio;
 mod activity;
 mod android;
+mod auxv;
 mod bionic;
 mod bitmap;
 mod buffer_texture;
@@ -32,6 +34,7 @@ mod egl;
 mod exit;
 mod font;
 mod fortify;
+mod gles;
 pub(crate) mod go;
 mod hardware_buffer;
 mod icu;
@@ -128,10 +131,11 @@ fn platform() -> Option<&'static Platform> {
     PLATFORM.get()
 }
 
-/// Points native logging at its own copy of stderr ([`log::init`]) and keeps a pthread key
-/// for Go runtimes ([`go::reserve_key`]).
+/// Points native logging at its own copy of stderr ([`log::init`]), reads the auxiliary
+/// vector ([`auxv::init`]) and keeps a pthread key for Go runtimes ([`go::reserve_key`]).
 pub(crate) fn init() {
     log::init();
+    auxv::init();
     go::reserve_key();
 }
 
@@ -240,6 +244,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
     }
     if let Some(a) = malloc::lookup(name)
         .or_else(|| bionic::lookup(name))
+        .or_else(|| auxv::lookup(name))
         .or_else(|| exit::lookup(name))
         .or_else(|| fortify::lookup(name))
         .or_else(|| stdio::lookup(name))
@@ -272,6 +277,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| surface_texture::lookup(name))
         .or_else(|| sync::lookup(name))
         .or_else(|| egl::lookup(name))
+        .or_else(|| gles::lookup(name))
         .or_else(|| vulkan::lookup(name))
         .or_else(|| opensles::lookup(name))
         .or_else(|| aaudio::lookup(name))

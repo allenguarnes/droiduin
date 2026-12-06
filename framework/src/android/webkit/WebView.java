@@ -178,7 +178,27 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
      */
     public static void enableSlowWholeDocumentDraw() {
     }
+    /**
+     * As Android's WebView: with JavaScript off the script does not run (Blink's
+     * {@code V8ScriptRunner::CompileAndRunScript} skips it while scripts are disabled) and the
+     * callback gets the JSON {@code "null"}; the call still brings up the page's browser.
+     */
     public void evaluateJavascript(String p0, android.webkit.ValueCallback<java.lang.String> p1) {
+        if (!mSettings.getJavaScriptEnabled()) {
+            ensureCreated();
+            if (p1 != null) {
+                WebViewHost.post(() -> p1.onReceiveValue("null"));
+            }
+            return;
+        }
+        evaluate(p0, p1);
+    }
+
+    /**
+     * Runs {@code script} in the page whatever the JavaScript setting (the view's own queries,
+     * which Chromium answers natively on Android); the callback gets its result as JSON.
+     */
+    private void evaluate(String p0, android.webkit.ValueCallback<java.lang.String> p1) {
         if (!ensureCreated()) {
             if (p1 != null) {
                 // Chromium's answer for no result: the JSON "null", never a Java null.
@@ -427,11 +447,13 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void onResume() {
         setPaused(false);
     }
+    /** Obsolete in AOSP: true, as its old implementation defaulted to. */
     @Deprecated public boolean overlayHorizontalScrollbar() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#overlayHorizontalScrollbar()");
+        return true;
     }
+    /** Obsolete in AOSP: false, as its old implementation defaulted to. */
     @Deprecated public boolean overlayVerticalScrollbar() {
-        throw new droiduin.NotImplemented("android.webkit.WebView#overlayVerticalScrollbar()");
+        return false;
     }
     public boolean pageDown(boolean p0) {
         throw new droiduin.NotImplemented("android.webkit.WebView#pageDown(boolean)");
@@ -558,8 +580,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void setFindListener(android.webkit.WebView.FindListener p0) {
         mFindListener = p0;
     }
+    /** No effect, as in AOSP. */
     @Deprecated public void setHorizontalScrollbarOverlay(boolean p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#setHorizontalScrollbarOverlay(boolean)");
     }
     @Deprecated public void setHttpAuthUsernamePassword(String p0, String p1, String p2, String p3) {
         WebViewDatabase.getInstance(getContext()).setHttpAuthUsernamePassword(p0, p1, p2, p3);
@@ -592,8 +614,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     public void setTextClassifier(android.view.textclassifier.TextClassifier p0) {
         throw new droiduin.NotImplemented("android.webkit.WebView#setTextClassifier(android.view.textclassifier.TextClassifier)");
     }
+    /** No effect, as in AOSP. */
     @Deprecated public void setVerticalScrollbarOverlay(boolean p0) {
-        throw new droiduin.NotImplemented("android.webkit.WebView#setVerticalScrollbarOverlay(boolean)");
     }
     public void setWebChromeClient(android.webkit.WebChromeClient p0) {
         mChromeClient = p0;
@@ -979,7 +1001,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
             return;
         }
         mContentHeightAsked = android.os.SystemClock.uptimeMillis();
-        evaluateJavascript(CONTENT_HEIGHT_SCRIPT, value -> {
+        evaluate(CONTENT_HEIGHT_SCRIPT, value -> {
             int height;
             try {
                 height = (int) Double.parseDouble(value);
@@ -1348,7 +1370,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 + "!/^(button|submit|reset|checkbox|radio|image|file|hidden|range|color)$/i.test(e.type)));"
                 + "return [edit?1:0,a?a.href:null,a?a.textContent:null,img?img.src:null];})("
                 + (x / mDensity) + "," + (y / mDensity) + ")";
-        evaluateJavascript(script, value -> {
+        evaluate(script, value -> {
             try {
                 org.json.JSONArray hit = new org.json.JSONArray(value);
                 boolean edit = hit.optInt(0) != 0;

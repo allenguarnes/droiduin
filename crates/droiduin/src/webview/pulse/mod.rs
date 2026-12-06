@@ -82,23 +82,23 @@ pub(super) struct Endpoint {
 }
 
 impl Endpoint {
-    /// The descriptor the helper must inherit.
-    pub(super) fn dir_fd(&self) -> RawFd {
-        self.dir.as_raw_fd()
+    /// The dir, which the helper inherits, and the cookie's path.
+    pub(super) fn dir_and_cookie(&self) -> io::Result<(OwnedFd, PathBuf)> {
+        Ok((self.dir.try_clone()?, self.cookie.clone()))
     }
+}
 
-    /// The helper's environment for libpulse.
-    pub(super) fn env(&self) -> [(&'static str, OsString); 3] {
-        [
-            (
-                "PULSE_SERVER",
-                format!("unix:/proc/self/fd/{}/pulse", self.dir_fd()).into(),
-            ),
-            ("PULSE_COOKIE", self.cookie.clone().into()),
-            // No host client.conf (it could name another server or other settings).
-            ("PULSE_CLIENTCONFIG", "/dev/null".into()),
-        ]
-    }
+/// The environment for libpulse of a helper that inherits the endpoint's dir as `dir`.
+pub(super) fn env(dir: RawFd, cookie: &Path) -> [(&'static str, OsString); 3] {
+    [
+        (
+            "PULSE_SERVER",
+            format!("unix:/proc/self/fd/{dir}/pulse").into(),
+        ),
+        ("PULSE_COOKIE", cookie.into()),
+        // No host client.conf (it could name another server or other settings).
+        ("PULSE_CLIENTCONFIG", "/dev/null".into()),
+    ]
 }
 
 /// Listens at `<data_dir>/pulse` (replacing a previous process's socket) and serves each

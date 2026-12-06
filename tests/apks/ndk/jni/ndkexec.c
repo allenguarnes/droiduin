@@ -9,15 +9,19 @@ void __libc_init(void *raw_args, void (*onexit)(void), int (*main)(int, char **,
 int printf(const char *, ...);
 char *getenv(const char *);
 const char *execdep(void);
+unsigned long getauxval(unsigned long type);
+int strcmp(const char *, const char *);
 
 static int initialized;
 __attribute__((constructor)) static void init(void) { initialized = 1; }
 
 int main(int argc, char **argv, char **envp) {
     const char *ld = getenv("LD_LIBRARY_PATH");
-    printf("exec argc %d %s %s init %d env %s dep %s ld %s\n", argc, argv[1], argv[2],
+    // AT_EXECFN (31): the program as exec'd, as the kernel gives it on Android.
+    const char *execfn = (const char *)getauxval(31);
+    printf("exec argc %d %s %s init %d env %s dep %s ld %s execfn %s\n", argc, argv[1], argv[2],
            initialized, getenv("NDK_EXEC") ? getenv("NDK_EXEC") : "unset", execdep(),
-           ld ? ld : "unset");
+           ld ? ld : "unset", execfn && !strcmp(execfn, argv[0]) ? "argv0" : execfn);
     return 7;
 }
 

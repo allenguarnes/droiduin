@@ -18,7 +18,8 @@
 //! - On Mesa's software Wayland EGL, `eglQueryString(EGL_EXTENSIONS)` leaves out contexts
 //!   without a config ([`software_wayland`]: a Mesa crash).
 //!
-//! GLES (`libGLESv2.so`, `libGLESv3.so`) is the host's library as is. Extension functions
+//! GLES (`libGLESv2.so`, `libGLESv3.so`) is the host's library as is, but for the few entry
+//! points in [`super::gles`], which `eglGetProcAddress` answers too. Extension functions
 //! the host libraries don't export (`eglCreateImageKHR`, `glEGLImageTargetTexture2DOES`)
 //! bind through the host's `eglGetProcAddress`, as Android's libEGL exports them.
 //!
@@ -271,7 +272,7 @@ unsafe extern "C" fn get_proc_address(name: *const c_char) -> *mut c_void {
     }
     // SAFETY: a NUL-terminated name.
     let n = unsafe { CStr::from_ptr(name) };
-    if let Some(a) = lookup(n.to_bytes()) {
+    if let Some(a) = lookup(n.to_bytes()).or_else(|| super::gles::lookup(n.to_bytes())) {
         return a as *mut c_void;
     }
     match host::<unsafe extern "C" fn(*const c_char) -> *mut c_void>(c"eglGetProcAddress") {

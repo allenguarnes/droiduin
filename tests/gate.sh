@@ -58,7 +58,9 @@ if [ "${1:-}" = --step ]; then
     done
     export XDG_DATA_HOME="$PWD/$log/xdg/$name"
     mkdir -p "$XDG_DATA_HOME"
-    export XDG_RUNTIME_DIR="$DROIDUIN_GATE_RT/$name"
+    # A short name: the sandbox's sockets (<dir>/wl-<pid>-<ns>/droiduin/<id>/<socket>) must
+    # fit in sun_path (108 bytes), or the app is not started.
+    export XDG_RUNTIME_DIR="$DROIDUIN_GATE_RT/$(printf %s "$name" | cksum | cut -c1-6)"
     mkdir -m 700 "$XDG_RUNTIME_DIR"
     case $name in
     smoke) step smoke sh tests/dex/smoke.sh ;;

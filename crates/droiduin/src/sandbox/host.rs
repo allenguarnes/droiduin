@@ -440,7 +440,7 @@ fn serve(listener: UnixListener, host: Arc<Host>) {
                 if let Err(e) = &answer {
                     eprintln!("W/droiduin: sandbox host refused the camera: {e}");
                 }
-                let _ = super::answer_fd(&stream, answer);
+                let _ = super::answer_fd(&stream, answer.map_err(|e| host.for_app(&e)));
                 return;
             }
             if request == ["speech"] {
@@ -448,7 +448,7 @@ fn serve(listener: UnixListener, host: Arc<Host>) {
                 if let Err(e) = &answer {
                     eprintln!("W/droiduin: no speech helper: {e}");
                 }
-                let _ = super::answer_fd(&stream, answer);
+                let _ = super::answer_fd(&stream, answer.map_err(|e| host.for_app(&e)));
                 return;
             }
             if request == ["pipewire"] {
@@ -459,7 +459,7 @@ fn serve(listener: UnixListener, host: Arc<Host>) {
                 if let Err(e) = &answer {
                     eprintln!("W/droiduin: sandbox host refused PipeWire: {e}");
                 }
-                let _ = super::answer_fd(&stream, answer);
+                let _ = super::answer_fd(&stream, answer.map_err(|e| host.for_app(&e)));
                 return;
             }
             // Game controllers, opened here: the app never sees /dev/input
@@ -489,7 +489,7 @@ fn serve(listener: UnixListener, host: Arc<Host>) {
                 if let Err(e) = &answer {
                     eprintln!("W/droiduin: no VPN: {e}");
                 }
-                let _ = super::answer_fd(&stream, answer);
+                let _ = super::answer_fd(&stream, answer.map_err(|e| host.for_app(&e)));
                 return;
             }
             if let [binder, rest @ ..] = request.as_slice()
@@ -510,7 +510,7 @@ fn serve(listener: UnixListener, host: Arc<Host>) {
                 if let Err(e) = &answer {
                     eprintln!("W/droiduin: no connection to droiduin-system: {e}");
                 }
-                let _ = super::answer_fd(&stream, answer);
+                let _ = super::answer_fd(&stream, answer.map_err(|e| host.for_app(&e)));
                 return;
             }
             let handled = host.handle(&request);
@@ -527,12 +527,32 @@ fn serve(listener: UnixListener, host: Arc<Host>) {
                 }
                 Err(e) => {
                     eprintln!("W/droiduin: sandbox host refused {request:?}: {e}");
-                    e.to_string()
+                    host.for_app(&e).to_string()
                 }
             };
             let _ = stream.write_all(reply.as_bytes());
         });
     }
+}
+
+/// `e` as the sandbox host tells it to the app: its message names `prefix`'s paths by the
+/// view's (the prefix's root dropped: `data/...` and `system/...` are where the view shows
+/// them) and `home` as `~`, so a refusal or failure never names the host's user or paths.
+fn for_app(e: &io::Error, prefix: &Path, home: &Path) -> io::Error {
+    let mut roots: Vec<(PathBuf, &str)> = vec![(prefix.to_owned(), ""), (home.to_owned(), "~")];
+    roots.extend(prefix.canonicalize().ok().map(|p| (p, "")));
+    roots.extend(home.canonicalize().ok().map(|h| (h, "~")));
+    // Longest first: the prefix usually lies in the home.
+    roots.sort_by_key(|(r, _)| std::cmp::Reverse(r.as_os_str().len()));
+    let mut message = e.to_string();
+    for (root, with) in roots {
+        let root = root.to_string_lossy();
+        let root = root.trim_end_matches('/');
+        if !root.is_empty() {
+            message = message.replace(root, with);
+        }
+    }
+    io::Error::new(e.kind(), message)
 }
 
 impl Host {
@@ -608,6 +628,12 @@ impl Host {
             || Err(io::Error::other("no PipeWire gate")),
             |g| g.open(kind, fd),
         )
+    }
+
+    /// `e` as the app is told it ([`for_app`]).
+    fn for_app(&self, e: &io::Error) -> io::Error {
+        let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        for_app(e, &self.prefix.root, &home)
     }
 
     fn prop(&self, name: &str) -> Option<&str> {
@@ -1192,6 +1218,23 @@ fn openable(uri: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn errors_for_the_app_name_no_host_path() {
+        let e = |m: &str| io::Error::new(io::ErrorKind::NotFound, m.to_owned());
+        let (prefix, home) = (Path::new("/h/u/.droiduin/"), Path::new("/h/u"));
+        let told = for_app(
+            &e("/h/u/.droiduin/data/app/p/base.apk: bad; /h/u/x/droiduin-system: missing"),
+            prefix,
+            home,
+        );
+        assert_eq!(told.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            told.to_string(),
+            "/data/app/p/base.apk: bad; ~/x/droiduin-system: missing"
+        );
+        assert_eq!(for_app(&e("refused"), prefix, home).to_string(), "refused");
+    }
 
     /// Native code skipping the framework's `SecurityException`: a Secure write (the
     /// text-to-speech engine every app's speech goes to) is refused, a System one stored.

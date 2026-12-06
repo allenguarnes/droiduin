@@ -30,6 +30,17 @@ fn platform() -> Check {
     let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     let title = "Platform";
     match (arch, os) {
+        ("x86_64", "linux") if kernel_older_than(&kernel, (5, 12)) => Check::new(
+            "platform",
+            Group::Required,
+            title,
+            Status::Error,
+            format!(
+                "x86_64 Linux {}: Droiduin needs Linux 5.12 or newer (apps don't install or \
+                 start on older kernels)",
+                kernel.trim()
+            ),
+        ),
         ("x86_64", "linux") => Check::new(
             "platform",
             Group::Required,
@@ -45,6 +56,14 @@ fn platform() -> Check {
             format!("{arch} {os}: Droiduin runs on x86_64 Linux only"),
         ),
     }
+}
+
+/// Whether kernel release `release` ("6.8.0-47-generic") is older than `min` (major, minor);
+/// false for a release that doesn't parse.
+fn kernel_older_than(release: &str, min: (u32, u32)) -> bool {
+    let mut parts = release.split(|c: char| !c.is_ascii_digit());
+    let mut next = || parts.next().and_then(|p| p.parse::<u32>().ok());
+    matches!((next(), next()), (Some(major), Some(minor)) if (major, minor) < min)
 }
 
 fn wayland() -> Check {
@@ -210,8 +229,8 @@ fn sandbox(ctx: &Context) -> Check {
             new(
                 Status::Warn,
                 format!(
-                    "apps run with your full access: this system doesn't let programs create \
-                     user namespaces ({why})"
+                    "the app sandbox can't be set up ({why}): only apps with Full access \
+                     start, with your full access"
                 ),
             )
             .hint(
@@ -305,6 +324,15 @@ fn secret_service(bus: &mut Connection) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kernels_older_than_the_floor() {
+        assert!(kernel_older_than("5.4.0-216-generic\n", (5, 12)));
+        assert!(kernel_older_than("4.19.1", (5, 12)));
+        assert!(!kernel_older_than("5.12.0", (5, 12)));
+        assert!(!kernel_older_than("7.3.5-2-cachyos", (5, 12)));
+        assert!(!kernel_older_than("", (5, 12)));
+    }
 
     #[test]
     fn missing_libpulse_says_web_pages_are_silent() {

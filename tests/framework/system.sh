@@ -2,7 +2,7 @@
 # End-to-end runtime and system-service test: builds the system test APK, runs it with
 # `droiduin run` in a fresh prefix, and checks its log: process name, HandlerThread, override
 # configurations, stored window transitions, JobScheduler bookkeeping (schedule, namespaces,
-# pending, cancel), the Wi-Fi service's fixed answers, the always-off Bluetooth adapter (enable
+# pending, cancel), the Wi-Fi service's fixed answers (no optional features, permission checks), the always-off Bluetooth adapter (enable
 # request declined, nearby-devices permissions granted), dynamic shortcuts (ShortcutManager), the user
 # (UserHandle, UserManager, calling/creator handles), the inert audio and widget services, the
 # communication audio for VoIP calls (mode, speakerphone, SCO off, the speaker as the
@@ -22,7 +22,7 @@
 # VolumeGroupCallback (system API, by reflection), StatsEvent and StatsLog.write (system API, by
 # reflection, as Cronet logs its metrics), accessibility services without an AT
 # (AccessibilityServiceInfo through a Parcel), keyboard shortcut data (KeyboardShortcutGroup/Info) and Window.Callback
-# defaults on a Dialog, FileObserver (inotify events in the data dir, a shared watch, one
+# defaults on a Dialog, empty and null paths (StatFs, FileObserver), FileObserver (inotify events in the data dir, a shared watch, one
 # watcher thread), the sensor service without sensors (and its rotation math), the battery
 # service (host sysfs, values only range-checked), app ops (install-time grant; installing
 # packages follows the hub switch, and signature permissions are never held), RemoteCallbackList,
@@ -42,7 +42,7 @@
 # (intent:, android-app: and legacy forms) and the small Intent helpers,
 # the window root views and password dots, component settings in bulk, a class loaded by its
 # JNI-style name, a screen capture callback (never called), the Android Keystore (RSA/OAEP and AES-GCM keys
-# read back, user authentication refused, deletion), AndroidCAStore (the host's CA bundle,
+# read back, user authentication refused, deletion; wrapped keys imported), AndroidCAStore (the host's CA bundle,
 # read-only, Android's system:<hash>.<n> aliases), the platform TLS provider (AndroidOpenSSL,
 # found by its class name, over SunJSSE; the default context's), the WebView feature (absent without the
 # component),
@@ -57,7 +57,9 @@
 # captioning off, no USB device, no Vulkan features headless; PrintedPdfDocument pages; a
 # scroll capture target),
 # logcat (the process's own lines in its formats, filtered by tag, level, buffer and pid; a
-# bad option on stderr; following new lines up to -m; destroyed),
+# bad option on stderr; following new lines up to -m; destroyed), pm (its own path, none for
+# a package it can't see, the packages it sees, third-party ones with paths; other commands
+# refused), getprop, logcat and pm run by a shell (sh -c),
 # <extra> tags into a Bundle, the default
 # uncaught exception handler, app core members (navigation sound constants, searchable meta-data
 # and default_searchable, a ResourcesLoader table from a memfd overriding a color, the
@@ -71,7 +73,8 @@
 # it; restart, destroy) and AsyncTask (pre-execute, progress and
 # result on the main thread in order; cancel while running). A second run crashes a thread
 # through the app's handler into the framework's default one; a third kills its own process.
-# A fourth follows the network in a network namespace of the test's own: offline, a dummy
+# A fourth follows the network in a network namespace of the test's own (no Wi-Fi, so
+# getDhcpInfo is all zeros): offline, a dummy
 # Ethernet link with a default route, a second address, the link down.
 # Then the device identity: Droiduin's own, a phone profile chosen in permissions.toml, and a
 # change of it stopping the running app.
@@ -155,7 +158,8 @@ D/System: override wrapper=true base=false created=true again=IllegalState
 D/System: transitions feature=true return=Fade reenter=Slide auto=3 sequential
 D/System: transitionXml count=5 ordering=1 duration=250 fade=2 delay=10 clip=true target=true edge=3 reparent=false arc=45.0 scene=true,true,true same=true
 D/System: jobs schedule=true pending=(job:7/com.example.system/.Jobs) all=1 reason=9 period=900000 same=true cancelled=null sync=1 all=0
-D/System: wifi scans=0 scan=false ssid=<unknown ssid> mac=02:00:00:00:00:00 5ghz=false locks=true,false,under,false
+D/System: wifi scans=0 scan=false ssid=<unknown ssid> mac=02:00:00:00:00:00 5ghz=false locks=true,false,under,false dhcpIp=true
+D/System: wifi features wpa3=false tdls=false staAp=false passpoint=false pno=false multiInternet=0 maxSuggestions=1024 addNull=-1 tdlsSessions=0 suggest=Security hotspot=Security autojoin=Security result=2,-1
 D/System: bluetooth same=true feature=true le=false enabled=false state=10 enable=false discovery=false,false bonded=0 address=02:00:00:00:00:00 scanner=null valid=true,false device=00:11:22:AA:BB:CC,null,10 socket=IOException parcel=true gatt=0
 D/System: accounts all=0 byType=0 authenticators=1 same=true updates=0
 D/System: trust chain=1,true same=true user=false auth=UNKNOWN rejected
@@ -191,6 +195,7 @@ D/System: input devices=[-1, 0] seat keyboard=true mouse=true virtual=false x=0.
 D/System: fling x=true,true rotary=2147483647,-2147483648
 D/System: input manager same=true ids=[-1, 0] seat=true none=null
 D/System: fileObserver dir=C:a.txt,W:a.txt,D:a.txt deleteOnly=D:a.txt after=C:b.txt,W:b.txt,D:b.txt self=M:null stopped= threads=1
+D/System: emptyPaths statFs=IllegalArgument:Invalid path: ,ENOENT statFs=NullPointer statFs=IllegalArgument:Invalid path: /no/such/dir,ENOENT observer=ok observerNull=NullPointer
 D/System: sensors same=true all=0 accel=null,null register=false flush=false dynamic=false,0 trigger=IllegalArgument rotation=true [1.0, -0.0, 0.0, 0.0, 1.0, -0.0, 0.0, 0.0, 1.0] azimuth=-0.0 remapped=[1.0, -0.0, -0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0]
 D/System: battery same=true capacity=true status=true charging=true unsupported=-2147483648,null remaining=-1
 D/System: appOps same=true usage=0 camera=0 contacts=1 alert=0 pip=0 other=1 started=0 active=true,false watch=+- op=android:camera,null unknown=IllegalArgument hidden=156,0,26,CAMERA,700,ignore
@@ -227,11 +232,12 @@ D/System: bindWrappers bound=true again=IllegalArgument executor=true webview=fa
 D/System: components setting=2,2 slashedClass=true,true screenCapture=ok
 D/System: attribution pkg=com.example.system uid=true tag=null parcel=true trusted=true work=true,false delegate=com.example.delegate,null overlays=true windows=0 password=•••,true
 D/System: contexts tag=probe,probe,probe own=null pkg=com.example.system device=0,IllegalArgument otherUser=Security
-D/System: intentUris plain=https://x.org/p?q=1#Intent;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;S.s=a%20b%3Bc;i.n=7;B.t=true;end scheme=intent://x.org/p?q=1#Intent;scheme=https;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;S.s=a%20b%3Bc;i.n=7;B.t=true;end back=com.example.GO,https://x.org/p?q=1,[com.example.CAT],10000000,com.example.system.X,a b;c,7,true,true unsafe=10000001 app=com.example.app,https://x.org/path,android.intent.action.VIEW,v,android-app://com.example.app/https/x.org/path#Intent;S.k=v;end old=com.example.OLD,content://c/1,2,v,3 web=android.intent.action.VIEW,https://x.org/ bad=uri end not found selector=[android.intent.category.APP_MUSIC] mime=text/html,http://x.org chooser=content://c/2,1 filter=true icon=com.example.system,android:drawable/ic_menu_add fds=false
+D/System: intentUris plain=https://x.org/p?q=1#Intent;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;i.n=7;S.s=a%20b%3Bc;B.t=true;end scheme=intent://x.org/p?q=1#Intent;scheme=https;action=com.example.GO;category=com.example.CAT;launchFlags=0x10000001;component=com.example.system/.X;i.n=7;S.s=a%20b%3Bc;B.t=true;end back=com.example.GO,https://x.org/p?q=1,[com.example.CAT],10000000,com.example.system.X,a b;c,7,true,true unsafe=10000001 app=com.example.app,https://x.org/path,android.intent.action.VIEW,v,android-app://com.example.app/https/x.org/path#Intent;S.k=v;end old=com.example.OLD,content://c/1,2,v,3 web=android.intent.action.VIEW,https://x.org/ bad=uri end not found selector=[android.intent.category.APP_MUSIC] mime=text/html,http://x.org chooser=content://c/2,1 filter=true icon=com.example.system,android:drawable/ic_menu_add fds=false
 D/System: keystore init=IllegalArgument subject=CN=fake serial=1 rsa=pin aes=AES,note,iv12,note auth=InvalidAlgorithmParameter store=Unsupported aliases=[aes] deleted=true
 D/System: caStore some=true named=true back=true set=Unsupported
 D/System: platformTls com.android.org.conscrypt.OpenSSLProvider engine=true socket=true default=AndroidOpenSSL
 D/System: keystore legacy type=EC subject=CN=legacy serial=7 verify=true
+D/System: keystore wrapped aes=AES,w ec=EC,true,CN=Android Keystore Key tampered=Failed to import wrapped key. Keystore error code: -30 missing=Failed to import wrapped key. Keystore error code: 7 bad=false
 D/System: mediaScanner notConnected=IllegalState finished=true connected=true,false connected main=false scanned /sdcard/a.png,null static /sdcard/b.mp3,null
 D/System: androidPaths external=true storage=sdcard primary=true data=true
 D/System: osServices accounts service=true userData=SecurityException added=false removed=SecurityException visibility=SecurityException token=AuthenticatorException:account ada of type com.example.system not found callback=true features=null,null choose=android/.accounts.ChooseTypeAndAccountActivity
@@ -241,8 +247,11 @@ D/System: osServices fds pipe=hi parcelDup=true socket=yo
 D/System: osServices extras keys=[b, f, i, s] s=text b=true i=7 f=1.5
 D/System: osServices appInfo category=Games description=null compare=0
 D/System: osServices shm size=4096 shared=42 readOnly=EPERM copy=42
+D/System: osServices bundle strip=[b]
 D/System: osServices absent biometric=true,12 fingerprint=null print=null,0 pdf=595x841,[36,72][559,769],2 capture=null,null translation=null credential=true captions=false,null,1.0,ffffffff,true usb=0,null nfc=false,null,null sip=false,null identity=null vulkan=false,false,false,0 scroll=0,0,true
 D/System: osServices logcat brief=--------- beginning of main|I/SysLogcat(pid): first|I/SysLogcat(pid): second|0 time=--------- beginning of main|<time> W/SysOther(pid): other|0 otherPid=0 crash=0 bad=1,logcat: Unknown option '\''-x'\''. follow=--------- beginning of main|I/SysFollow: a|E/SysFollow: b|0 destroyed=143,-1
+D/System: osServices pm path=package:/data/app/com.example.system/base.apk|0 none=1 list=package:com.example.system|package:android|package:droiduin.browser|package:droiduin.ime|0 third=package:/data/app/com.example.system/base.apk=com.example.system|0 install=255,Exception occurred while executing '\''install'\'':|java.lang.SecurityException: pm install needs the shell'\''s permissions
+D/System: osServices shell getprop=true logcat=--------- beginning of main|I/SysShell: line|0 pm=package:/data/app/com.example.system/base.apk|0
 D/System: appCore sounds=3,4,2,7,6 bad=IllegalArgument
 D/System: appCore search hint=Find notes activity=.MainActivity input=1 ime=3 rewrite=true,false voice=true,true,false,3 suggest=com.example.system.suggest,null, ?,2,null parcel=true,com.example.system.suggest redirect=.MainActivity none=null
 D/System: appCore loader before=ff112233 added=ff445566 close=IllegalState emptied=ff112233 refilled=ff445566 removed=ff112233 providers=0
@@ -397,7 +406,7 @@ DROIDUIN_ROOT=$root NET_LOG=$net NET_RESOLV=$root/resolv.conf NET_APK=$apk \
 '
 code=$?
 set -e
-want='D/System: net initial active=null info=null wifi=false ethernet=false mobile=null all=0 radio=false,1 conn=DISCONNECTED,-1,<unknown ssid>,null,02:00:00:00:00:00 set=false
+want='D/System: net initial active=null info=null wifi=false ethernet=false mobile=null all=0 radio=false,1 conn=DISCONNECTED,-1,<unknown ssid>,null,02:00:00:00:00:00 set=false dhcp=ipaddr 0.0.0.0 gateway 0.0.0.0 netmask 0.0.0.0 dns1 0.0.0.0 dns2 0.0.0.0 DHCP server 0.0.0.0 lease 0 seconds
 D/System: net ready sticky=android.net.conn.CONNECTIVITY_CHANGE
 D/System: net broadcast connected=false type=9 none=true initial=true
 D/System: net available 100 active=true type=ETHERNET metered=false

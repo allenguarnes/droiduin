@@ -14,7 +14,7 @@ use crate::{
     ui::{self, Card, Row},
 };
 
-/// Why apps run unsandboxed here, if the last launch found so.
+/// Why the sandbox can't be set up here, if the last launch found so.
 fn unavailable(prefix: &Prefix) -> Option<String> {
     let status = std::fs::read_to_string(prefix.sandbox_status()).ok()?;
     status
@@ -28,7 +28,7 @@ fn display_unrestricted(prefix: &Prefix) -> bool {
     std::fs::read_to_string(prefix.display_status()).is_ok_and(|s| s.trim() == "unrestricted")
 }
 
-/// "Not sandboxed on this system", or that the display isn't, when that is so.
+/// That apps can't be sandboxed on this system, or that the display isn't, when that is so.
 pub fn status_note(prefix: &Prefix) -> Option<Alert> {
     let Some(why) = unavailable(prefix) else {
         return display_unrestricted(prefix).then(|| {
@@ -45,11 +45,11 @@ pub fn status_note(prefix: &Prefix) -> Option<Alert> {
         Alert::error(
             "sandbox-status",
             format!(
-                "Apps run with your full access, so \"Allow privately\" can't keep them from \
-                 your files. This system doesn't let programs create user namespaces ({why})."
+                "The app sandbox can't be set up on this system ({why}), so apps start only \
+                 with Full access, which gives them your full access."
             ),
         )
-        .title("Not sandboxed on this system"),
+        .title("Apps can't be sandboxed on this system"),
     )
 }
 

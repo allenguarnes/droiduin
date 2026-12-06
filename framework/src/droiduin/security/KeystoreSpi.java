@@ -1,5 +1,7 @@
 package droiduin.security;
 
+import android.security.keystore.WrappedKeyEntry;
+
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.security.Key;
@@ -151,18 +153,30 @@ final class KeystoreSpi extends KeyStoreSpi {
         };
     }
 
-    /** Imports an entry; the protection ({@code KeyProtection} on Android) is not enforced. */
+    /**
+     * Imports an entry; the protection ({@code KeyProtection} on Android) is not enforced. A
+     * {@link WrappedKeyEntry} is unwrapped with a key already in the store
+     * ({@link WrappedKeyImport}).
+     */
     @Override
     public void engineSetEntry(String alias, KeyStore.Entry entry,
             KeyStore.ProtectionParameter protParam) throws KeyStoreException {
-        if (entry instanceof KeyStore.PrivateKeyEntry p) {
+        if (entry == null) {
+            throw new KeyStoreException("entry == null");
+        }
+        if (entry instanceof KeyStore.TrustedCertificateEntry t) {
+            // setEntry replaces any entry, where setCertificateEntry keeps a key entry.
+            engineDeleteEntry(alias);
+            engineSetCertificateEntry(alias, t.getTrustedCertificate());
+        } else if (entry instanceof KeyStore.PrivateKeyEntry p) {
             engineSetKeyEntry(alias, p.getPrivateKey(), null, p.getCertificateChain());
         } else if (entry instanceof KeyStore.SecretKeyEntry s) {
             engineSetKeyEntry(alias, s.getSecretKey(), null, null);
-        } else if (entry instanceof KeyStore.TrustedCertificateEntry t) {
-            engineSetCertificateEntry(alias, t.getTrustedCertificate());
+        } else if (entry instanceof WrappedKeyEntry w) {
+            WrappedKeyImport.importEntry(alias, w, protParam);
         } else {
-            throw new KeyStoreException("unsupported entry " + entry);
+            throw new KeyStoreException("Entry must be a PrivateKeyEntry, SecretKeyEntry, "
+                    + "WrappedKeyEntry or TrustedCertificateEntry; was " + entry);
         }
     }
 

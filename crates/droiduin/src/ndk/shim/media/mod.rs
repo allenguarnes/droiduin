@@ -2,12 +2,14 @@
 //! `AMediaCodec_*` ([`codec`]: over the framework's `android.media.MediaCodec` through JNI,
 //! so the same FFmpeg codecs, buffers and states as from Java), and `AMediaExtractor_*` /
 //! `AMediaMuxer_*` ([`extractor`], [`muxer`]: straight over the FFmpeg demuxer and muxer
-//! Java's `MediaExtractor` and `MediaMuxer` use, no JNI). Crypto is not provided, and the
-//! image reader refuses to be made ([`image_reader`]).
+//! Java's `MediaExtractor` and `MediaMuxer` use, no JNI). No DRM scheme is supported
+//! ([`drm`]: `AMediaDrm_*` / `AMediaCrypto_*`), and the image reader refuses to be made
+//! ([`image_reader`]).
 //!
 //! Spec reference: NDK `media/NdkMediaError.h` @ android-15.0.0_r36.
 
 mod codec;
+mod drm;
 mod extractor;
 mod format;
 mod image_reader;
@@ -28,6 +30,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| extractor::lookup(name))
         .or_else(|| muxer::lookup(name))
         .or_else(|| image_reader::lookup(name))
+        .or_else(|| drm::lookup(name))
 }
 
 /// Binds the natives of the framework class async codec callbacks come from.

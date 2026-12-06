@@ -2216,3 +2216,156 @@ fn a_process_that_crashes_twice_quickly_is_not_restarted_until_started_on_reques
     assert_eq!(b.am.starting(), ["com.p"]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// An app passing location on (a location provider checking its clients' app op): with Allow
+/// (the user's own location) it may pass it only to Allow clients; with Allow privately
+/// (stand-in data) to Allow privately ones too; never to one without the permission.
+#[test]
+fn an_app_with_real_data_passes_none_to_an_app_with_stand_in_data() {
+    const FINE: &str = "android.permission.ACCESS_FINE_LOCATION";
+    let uses = || system::index::Index {
+        uses: vec![FINE.into()],
+        ..system::index::Index::default()
+    };
+    let answers = |provider: &str| {
+        format!(
+            "[app.\"com.p\"]\nlocation = \"{provider}\"\n[app.\"com.allow\"]\nlocation = \"allow\"\n\
+             [app.\"com.private\"]\nlocation = \"private\"\n[app.\"com.deny\"]\nlocation = \"deny\"\n"
+        )
+    };
+    let (root, mut b) = prefix_broker(
+        "pass",
+        vec![
+            ("com.p", 10_001, uses()),
+            ("com.allow", 10_002, uses()),
+            ("com.private", 10_003, uses()),
+            ("com.deny", 10_004, uses()),
+        ],
+        &answers("allow"),
+    );
+    let provider = app(&mut b, 10_001, "com.p");
+    let check = |b: &mut Broker, uid| {
+        let data = Data::default().string(Some(FINE)).int(uid);
+        am_call(b, &provider, system::am::CHECK_OP, &[], &data.0).0
+    };
+    assert_eq!(check(&mut b, 10_002), 0);
+    assert_eq!(check(&mut b, 10_003), -1);
+    assert_eq!(check(&mut b, 10_004), -1);
+    std::fs::write(
+        root.join("data/system/permissions.toml"),
+        answers("private"),
+    )
+    .unwrap();
+    assert_eq!(check(&mut b, 10_002), 0);
+    assert_eq!(check(&mut b, 10_003), 0);
+    assert_eq!(check(&mut b, 10_004), -1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// com.p's activities `names` (exported or not), each with a default filter for `com.x.GO`;
+/// com.c (uid 10_002, targeting `client_sdk`) and com.q, which shares com.p's uid. The host
+/// process is attached; returns the broker, the host, com.c and com.q.
+fn go_activities(names: &[(&str, bool)], client_sdk: u32) -> (Broker, App, App, App) {
+    use system::index::{ENABLED, EXPORTED, Index, Kind};
+    use system::intent::Filter;
+    let mut b = broker();
+    let components = names
+        .iter()
+        .map(|&(name, open)| system::index::Component {
+            flags: if open { ENABLED | EXPORTED } else { ENABLED },
+            filters: vec![Filter {
+                actions: vec!["com.x.GO".into()],
+                categories: vec!["android.intent.category.DEFAULT".into()],
+                ..Filter::default()
+            }],
+            ..exported(Kind::Activity, name)
+        })
+        .collect();
+    let p = Index {
+        components,
+        ..Index::default()
+    };
+    let c = Index {
+        target_sdk: client_sdk,
+        queries: vec!["com.p".into()],
+        ..Index::default()
+    };
+    b.am.install(vec![
+        ("com.p", 10_001, p),
+        ("com.c", 10_002, c),
+        ("com.q", 10_001, Index::default()),
+    ]);
+    let host = app(&mut b, 10_001, "com.p");
+    attach(&mut b, &host, 1);
+    let client = app(&mut b, 10_002, "com.c");
+    let same_uid = app(&mut b, 10_001, "com.q");
+    for a in [&client, &same_uid] {
+        let shown = Header {
+            kind: protocol::TRANSACT,
+            code: system::am::VISIBILITY,
+            flags: protocol::FLAG_ONEWAY,
+            ..Header::default()
+        };
+        pump(&mut b, a, shown, &[], &Data::default().int(1).0);
+    }
+    (b, host, client, same_uid)
+}
+
+/// `from` starts `com.x.GO` (implicit), or com.p's `class` when given: the status, and the
+/// class com.p's process is asked to start, if any.
+fn start_go(b: &mut Broker, from: &App, host: &App, class: Option<&str>) -> (i32, Option<String>) {
+    let mut summary = Data::default().string(Some("com.x.GO"));
+    for s in [None, None, None, class.map(|_| "com.p"), class] {
+        summary = summary.string(s);
+    }
+    let summary = summary.int(0).int(0).int(-1).int(0);
+    let mut data = Data::default().int(-1).int(0).string(None).0;
+    data.extend_from_slice(&summary.0);
+    let status = am_call(b, from, am::START_ACTIVITY, &[], &data).0;
+    let started = try_take(host).map(|(h, _, data)| {
+        assert_eq!(h.code, 7, "SCHEDULE_ACTIVITY");
+        let (_, at) = read_string(&data, 8);
+        read_string(&data, at).0
+    });
+    (status, started)
+}
+
+/// An implicit start passes over another app's unexported activity to the next match the
+/// caller may start, as Android's resolver offers only those.
+#[test]
+fn an_implicit_start_skips_another_apps_unexported_activity() {
+    let (mut b, host, client, _) =
+        go_activities(&[("com.p.Hidden", false), ("com.p.Show", true)], 30);
+    let (status, started) = start_go(&mut b, &client, &host, None);
+    assert_eq!(status, 0);
+    assert_eq!(started.as_deref(), Some("com.p.Show"));
+}
+
+/// Another app's unexported activity is denied, implicitly or by name; one of the caller's
+/// own uid (another package sharing it) starts.
+#[test]
+fn another_uids_unexported_activity_is_denied() {
+    let (mut b, host, client, same_uid) = go_activities(&[("com.p.Hidden", false)], 30);
+    assert_eq!(
+        start_go(&mut b, &client, &host, None),
+        (system::am::RESULT_DENIED, None)
+    );
+    assert_eq!(
+        start_go(&mut b, &client, &host, Some("com.p.Hidden")),
+        (system::am::RESULT_DENIED, None)
+    );
+    let (status, started) = start_go(&mut b, &same_uid, &host, Some("com.p.Hidden"));
+    assert_eq!(status, 0);
+    assert_eq!(started.as_deref(), Some("com.p.Hidden"));
+}
+
+/// A caller targeting Android 14 finds no unexported activity implicitly: not found rather
+/// than denied.
+#[test]
+fn an_android_14_caller_finds_no_unexported_activity() {
+    let (mut b, host, client, _) = go_activities(&[("com.p.Hidden", false)], 34);
+    assert_eq!(
+        start_go(&mut b, &client, &host, None),
+        (system::am::RESULT_NOT_FOUND, None)
+    );
+}

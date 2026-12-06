@@ -5,24 +5,30 @@
 //! The view's root holds recursive binds of the host's top-level directories and copies of
 //! its top-level symlinks, minus the Android roots, then:
 //! - sandboxed: the host's directories read-only (their mounts too), tmpfs over
-//!   [`View::hide`] (the home, `/mnt`, `/media`, the runtime dir, the prefix, the system's
-//!   logs and core dumps, ...), a private `/tmp`, a `/dev` with only the basic and GPU nodes, a fresh
-//!   `/proc` (mounted from inside the app's PID namespace), and [`View::ro`]/[`View::rw`]
-//!   bound back at their own paths; the prefix's `data/app` is a shared tmpfs holding the
+//!   [`View::hide`] (the home, `/mnt`, `/media`, the runtime dir, the prefix, ...), `/etc`,
+//!   `/var`, `/opt` and `/sys` reduced to what apps use (`super::exposed`), a private
+//!   `/tmp`, a `/dev` with only the basic and GPU nodes, a fresh `/proc` (mounted from
+//!   inside the app's PID namespace, without the processes the reader could not trace
+//!   ([`proc`]: the supervisor), what names the machine covered: `super::exposed`),
+//!   and [`View::ro`]/[`View::rw`] bound back at their own paths; the prefix's `data/app`
+//!   is a shared tmpfs holding the
 //!   app's own app dir and, read-only, those of the packages it sees ([`View::packages`],
 //!   [`bind_package`]), so packages it installs later can be bound in from outside; the
 //!   prefix's `data/system` shows the app's own view of it ([`View::system`]);
 //! - the host's `su` programs covered ([`hide_su`]), sandboxed or not;
 //! - the host's cpufreq policies as a phone's kernel lists them, one per cluster
 //!   ([`cpufreq_clusters`]), sandboxed or not;
-//! - the app's shared storage ([`Storage`]) at `<prefix>/data/media/0`, which `/sdcard`,
-//!   `/storage/emulated/0` and `/storage/self/primary` show, and `/data` from the prefix (as
-//!   the view sees it, so other apps' data stays hidden), with Android's `/data/user/0` link
-//!   to `/data/data`, and an empty, read-only `/data/local/tmp` of the app's own (Android's is
+//! - the app's shared storage ([`Storage`]) at `/storage/emulated/0`, which `/sdcard` and
+//!   `/storage/self/primary` show too, and `/data` from the prefix (as the view sees it, so
+//!   other apps' data stays hidden), with Android's `/data/user/0` link to `/data/data`, an
+//!   empty `/data/media` a sandboxed app can't enter (Android's belongs to `media_rw`: since
+//!   Android 11 an app reaches shared storage only through `/storage`),
+//!   and an empty, read-only `/data/local/tmp` of the app's own it can't list (Android's is
 //!   the shell's, which apps can't write but find: libc++'s `temp_directory_path` names it
-//!   when `TMPDIR` is unset);
+//!   when `TMPDIR` is unset); sandboxed, `/data` and the dirs in it that list the installed
+//!   apps can be passed through but not listed ([`View::unlisted`]), as on Android;
 //! - a read-only `/system` of the view's own: the prefix's `system/framework` (writable with
-//!   Full access), links to the host's shell and the few tools apps start by path
+//!   Full access), links to the host's shell and the plain tools apps start by path
 //!   ([`SYSTEM_BIN`]), and what [`View::elsewhere`] puts there (the bundled fonts and their
 //!   `fonts.xml` at `/system/fonts` and `/system/etc/fonts.xml`, the time zone database at
 //!   `/system/usr/share/zoneinfo/tzdata`);
@@ -37,19 +43,30 @@
 //! mount namespace) keeps the app's native code from peeling a tmpfs off to reveal what is
 //! under it.
 //!
-//! Spec: mount_namespaces(7), user_namespaces(7), pivot_root(2).
+//! Leaving the mount table ([`leave_table`]): the kernel tells a process the mounts of its
+//! mount namespace that lie under its root (`/proc/<pid>/mountinfo`, `mounts`, `mountstats`,
+//! `listmount(2)`, `statmount(2)`), each bind with its source's path in its file system,
+//! which names the user's home and the prefix whatever the path it is bound at. So a
+//! sandboxed process keeps the view as its root but is a member of another mount namespace,
+//! which holds nothing under that root: its list is empty, for it and the programs it
+//! starts, read by any means. What Java and native code of the app read as their mounts is
+//! `crate::proc_view`'s list, kept from before. Such a process can create no user namespace
+//! (user_namespaces(7): `EPERM` when the root is not the mount namespace's), as an Android
+//! app can't.
+//!
+//! Spec: mount_namespaces(7), user_namespaces(7), pivot_root(2), setns(2), chroot(2).
 
 use std::{
     ffi::{CStr, CString},
     fs,
     io::{self, Error},
-    os::unix::ffi::OsStrExt,
+    os::{fd::AsRawFd as _, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
 };
 
 /// The app's shared storage (`/sdcard`).
 pub(super) struct Storage {
-    /// `<prefix>/data/media/0`, where the framework looks.
+    /// `<prefix>/data/media/0`, the prefix's shared storage, where the app's own dirs are.
     pub media0: PathBuf,
     /// The host directory shown there: `media0` itself (storage Allow) or the app's own.
     pub root: PathBuf,
@@ -89,9 +106,10 @@ pub(super) struct View {
     /// after the Android roots: the VM's JDK and framework at Android's paths, the desktop's
     /// settings under a neutral home, the app's `/etc/passwd`.
     pub elsewhere: Vec<(PathBuf, PathBuf)>,
-    /// Hidden directories made traversable only (mode 0111) and read-only once everything
-    /// under them is bound: their entries (`/home`'s: the users' names) can't be listed, as
-    /// an Android app can't list `/data`.
+    /// Directories made traversable only (mode 0111), and read-only where each is a mount,
+    /// once everything under them is bound: their entries (`/home`'s: the users' names;
+    /// `/data/data`'s: the installed apps) can't be listed, as an Android app can't list
+    /// `/data`.
     pub unlisted: Vec<PathBuf>,
 }
 
@@ -222,6 +240,18 @@ pub(super) fn tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
     )
 }
 
+/// Covers `dst` (created when missing) with an empty, read-only tmpfs of `mode`.
+pub(super) fn sealed_tmpfs(dst: &Path, mode: &CStr) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    mount(
+        Some(Path::new("tmpfs")),
+        dst,
+        Some(c"tmpfs"),
+        libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | libc::MS_RDONLY,
+        Some(mode),
+    )
+}
+
 /// Creates `dst` (a directory, or an empty file when `src` is not one) to mount on.
 pub(super) fn mountpoint(src: &Path, dst: &Path) -> io::Result<()> {
     if src.is_dir() {
@@ -238,7 +268,7 @@ pub(super) fn mountpoint(src: &Path, dst: &Path) -> io::Result<()> {
 }
 
 /// `path` inside the view's root.
-fn at(root: &Path, path: &Path) -> PathBuf {
+pub(super) fn at(root: &Path, path: &Path) -> PathBuf {
     root.join(path.strip_prefix("/").unwrap_or(path))
 }
 
@@ -253,9 +283,69 @@ pub(super) fn unshare_user(extra: libc::c_int) -> io::Result<()> {
         unsafe { libc::unshare(libc::CLONE_NEWUSER | extra) },
         || "unshare".into(),
     )?;
-    fs::write("/proc/self/setgroups", "deny")?;
-    fs::write("/proc/self/uid_map", format!("{uid} {uid} 1"))?;
-    fs::write("/proc/self/gid_map", format!("{gid} {gid} 1"))
+    fs::write("/proc/self/setgroups", "deny")
+        .and_then(|()| fs::write("/proc/self/uid_map", format!("{uid} {uid} 1")))
+        .and_then(|()| fs::write("/proc/self/gid_map", format!("{gid} {gid} 1")))
+        .map_err(userns_refused)
+}
+
+/// The error of a user namespace the system refused, naming Ubuntu's AppArmor restriction
+/// (24.04 and later: the unshare succeeds, the ID maps are refused) where it applies.
+fn userns_refused(e: Error) -> Error {
+    let apparmor = fs::read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        .is_ok_and(|v| v.starts_with(b"1"));
+    let why = match apparmor {
+        true => format!(
+            "AppArmor restricts unprivileged user namespaces ({e}); the .deb package's \
+             AppArmor profile allows them for Droiduin"
+        ),
+        false => format!("user namespace: {e}"),
+    };
+    Error::new(e.kind(), why)
+}
+
+/// [`unshare_user`] for callers that carry on without the namespaces when it fails: a forked
+/// child tries it first. Where `unshare` succeeds but the ID maps are refused (Ubuntu's
+/// AppArmor restriction), trying it in this process would leave it in an unmapped user
+/// namespace, and a PID namespace it can't start threads in. Must run while the process has
+/// one thread.
+pub(super) fn try_unshare_user(extra: libc::c_int) -> io::Result<()> {
+    // SAFETY: fork(2) in a single-threaded process; the child only tries the namespaces.
+    match unsafe { libc::fork() } {
+        -1 => return Err(Error::last_os_error()),
+        0 => {
+            let code = match unshare_user(extra) {
+                Ok(()) => 0,
+                Err(e) => e.raw_os_error().unwrap_or(libc::EPERM),
+            };
+            // SAFETY: ends the child without running the parent's exit handlers.
+            unsafe { libc::_exit(code) }
+        }
+        child => match wait(child)? {
+            0 => {}
+            code => return Err(userns_refused(Error::from_raw_os_error(code))),
+        },
+    }
+    unshare_user(extra)
+}
+
+/// Waits for `child` and returns its exit code (128 + the signal's number when killed).
+pub(super) fn wait(child: libc::pid_t) -> io::Result<i32> {
+    let mut status = 0;
+    loop {
+        // SAFETY: waitpid(2) into a local.
+        if unsafe { libc::waitpid(child, &mut status, 0) } == child {
+            break;
+        }
+        let e = Error::last_os_error();
+        if e.kind() != io::ErrorKind::Interrupted {
+            return Err(e);
+        }
+    }
+    Ok(match libc::WIFSIGNALED(status) {
+        true => 128 + libc::WTERMSIG(status),
+        false => libc::WEXITSTATUS(status),
+    })
 }
 
 /// Where hosts keep `su`, relative to the root.
@@ -285,10 +375,15 @@ fn hide_su(root: &Path) -> io::Result<()> {
 }
 
 /// The programs of Android's `/system/bin` that apps start by path and the host has: the
-/// shell (ConnectBot's local shell, AnkiDroid, Fossify File Manager), `cat` and `ps`. Not
-/// `su`, `which` or `busybox`, which a phone without root lacks, nor Android's own tools
-/// (`getprop` and `logcat` run in the app's VM, `droiduin.runtime.ProcessLauncher`).
-const SYSTEM_BIN: [&str; 3] = ["sh", "cat", "ps"];
+/// shell (ConnectBot's local shell, AnkiDroid, Fossify File Manager), `cat`, `ps`, and
+/// toybox's plain file tools, which take the same common options on the host (file managers
+/// and cleanup code run `rm -rf`, `chmod 755`, `ls`...). Not `su`, `which` or `busybox`,
+/// which a phone without root lacks; not tools whose output names the host (`id`, `df`,
+/// `mount`); nor Android's own tools (`getprop`, `logcat` and `pm` run in the app's VM from
+/// Java, `droiduin.runtime.ProcessLauncher`; `am` and `cmd` have no counterpart).
+const SYSTEM_BIN: [&str; 12] = [
+    "sh", "cat", "ps", "ls", "rm", "cp", "mv", "mkdir", "rmdir", "chmod", "ln", "touch",
+];
 
 /// Makes `bin` (the view's `/system/bin`) with links to the host's [`SYSTEM_BIN`] programs,
 /// where it has them: the ones the app already reaches by name through `PATH`, which the
@@ -314,7 +409,17 @@ const BUILT: [&str; 3] = ["proc", "dev", "tmp"];
 const ANDROID: [&str; 4] = ["data", "sdcard", "storage", "system"];
 
 /// Builds `view` under `view.root` in the current mount namespace (see the module docs).
-pub(super) fn build(view: &View) -> io::Result<()> {
+///
+/// Sandboxed, the hidden dirs, the paths bound back, what the covered system dirs show
+/// (`super::exposed`) and the prefix's own mounts are applied by depth ([`steps`]). Returns
+/// the view's own tmpfs mounts that each app process makes read-only ([`seal`]): the root,
+/// `/dev`, the hidden dirs (the covered ones too), the GPUs' covered connectors, the cpufreq
+/// policies' dir ([`cpufreq_clusters`]), `/data` and the prefix's `data/app`, so an
+/// app writes nothing outside what the view binds back writable but its own `/tmp` and
+/// `/dev/shm`, as an Android app has no writable `/`, `/dev`, `/data` or host dirs. They stay
+/// writable in this namespace, where `run` binds packages installed later into `data/app`
+/// and the network's sysfs is staged at the root.
+pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
     let root = &view.root;
     // Nothing done here propagates back to the host's mounts.
     mount(
@@ -351,40 +456,55 @@ pub(super) fn build(view: &View) -> io::Result<()> {
         }
         // Top-level files (a swap file) are left out.
     }
-    cpufreq_clusters(root);
+    let mut sealed = Vec::new();
     if view.sandboxed {
         tmpfs(&root.join("tmp"), c"mode=1777")?;
         dev(&root.join("dev"))?;
-        for hidden in &view.hide {
-            let dst = at(root, hidden);
-            if dst.is_dir() {
-                tmpfs(&dst, c"mode=0755")?;
+        sealed.extend([own(root.clone())?, own(root.join("dev"))?]);
+        for step in steps(view) {
+            match step {
+                Step::Back(path, writable) => {
+                    if !path.exists() {
+                        continue;
+                    }
+                    let dst = at(root, path);
+                    mountpoint(path, &dst)?;
+                    match writable {
+                        true => bind(path, &dst)?,
+                        false => bind_ro(path, &dst)?,
+                    }
+                }
+                Step::Hide(path) => {
+                    // Hidden already when a shallower hide covers it (nothing bound back there),
+                    // or under another name (`/var/mail`, a link to `/var/spool/mail`).
+                    let dst = at(root, &path);
+                    if dst.is_dir() && !sealed.iter().any(|(s, _)| *s == dst) {
+                        tmpfs(&dst, c"mode=0755")?;
+                        sealed.push(own(dst)?);
+                    }
+                }
+                Step::Apps(path) => {
+                    let dst = at(root, &path);
+                    fs::create_dir_all(&dst)?;
+                    tmpfs(&dst, c"mode=0755")?;
+                    mount(None, &dst, None, libc::MS_SHARED, None)?;
+                    sealed.push(own(dst)?);
+                }
+                Step::System(path, src) => {
+                    let dst = at(root, &path);
+                    fs::create_dir_all(&dst)?;
+                    bind_ro(src, &dst)?;
+                }
+                Step::Expose(shown) => super::exposed::show(root, &shown)?,
             }
         }
-        let apps = at(root, &view.prefix.join("data/app"));
-        fs::create_dir_all(&apps)?;
-        tmpfs(&apps, c"mode=0755")?;
-        mount(None, &apps, None, libc::MS_SHARED, None)?;
-        let mut back: Vec<(&PathBuf, bool)> = view.ro.iter().map(|p| (p, false)).collect();
-        back.extend(view.rw.iter().map(|p| (p, true)));
-        // Parents before children, so a child isn't covered by its parent's bind.
-        back.sort_by_key(|(p, _)| p.components().count());
-        for (path, writable) in back {
-            if !path.exists() {
-                continue;
-            }
-            let dst = at(root, path);
-            mountpoint(path, &dst)?;
-            match writable {
-                true => bind(path, &dst)?,
-                false => bind_ro(path, &dst)?,
-            }
+        for made in super::exposed::finish_sys(root)? {
+            sealed.push(own(made)?);
         }
-        if let Some(system) = &view.system {
-            let dst = at(root, &view.prefix.join("data/system"));
-            fs::create_dir_all(&dst)?;
-            bind_ro(system, &dst)?;
-        }
+    }
+    let cpufreq = cpufreq_clusters(root);
+    if view.sandboxed {
+        sealed.extend(cpufreq.map(own).transpose()?);
     }
     for dir in &view.packages {
         bind_package(root, dir)?;
@@ -396,12 +516,12 @@ pub(super) fn build(view: &View) -> io::Result<()> {
         mount(None, &dst, None, libc::MS_SHARED, None)?;
     }
     hide_su(root)?;
-    storage(root, &view.storage)?;
+    let emulated = root.join("storage/emulated/0");
+    storage(root, &emulated, &view.storage)?;
 
-    let media = at(root, &view.storage.media0);
     let mut android = vec![(at(root, &view.prefix.join("data")), "data", true)];
-    for to in ["sdcard", "storage/emulated/0", "storage/self/primary"] {
-        android.push((media.clone(), to, true));
+    for to in ["sdcard", "storage/self/primary"] {
+        android.push((emulated.clone(), to, true));
     }
     let framework = view.prefix.join("system/framework");
     if framework.is_dir() {
@@ -417,17 +537,18 @@ pub(super) fn build(view: &View) -> io::Result<()> {
             false => bind_ro(&src, &dst)?,
         }
     }
+    // The prefix's `data/media` (every app's shared storage, and the app-only storages)
+    // that `/data` shows: empty, and mode 0, closed to a sandboxed app (it has no
+    // capabilities).
+    sealed_tmpfs(&root.join("data/media"), c"mode=0000")?;
     // A sandboxed view's prefix is a tmpfs without it.
     super::paths::user_link(&root.join("data"))?;
-    let local_tmp = root.join("data/local/tmp");
-    fs::create_dir_all(&local_tmp)?;
-    mount(
-        Some(Path::new("tmpfs")),
-        &local_tmp,
-        Some(c"tmpfs"),
-        libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC | libc::MS_RDONLY,
-        Some(c"mode=0771"),
-    )?;
+    // Mode 0111: Android's (0771, of `shell`) an app passes through but can't list.
+    sealed_tmpfs(&root.join("data/local/tmp"), c"mode=0111")?;
+    if view.sandboxed {
+        // `/data` binds the hidden prefix's `data`, with its `data/app` under it.
+        sealed.extend([own(root.join("data"))?, own(root.join("data/app"))?]);
+    }
     for (src, dst) in &view.elsewhere {
         if src.exists() {
             let dst = at(root, dst);
@@ -438,22 +559,169 @@ pub(super) fn build(view: &View) -> io::Result<()> {
     system_bin(&root.join("system/bin"))?;
     // Read-only as Android's; the framework bound in keeps its own flags.
     remount_ro(&root.join("system"))?;
-    for dir in &view.unlisted {
-        let dst = at(root, dir);
-        if dst.is_dir() {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&dst, fs::Permissions::from_mode(0o111))?;
-            let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
-            mount(
-                None,
-                &dst,
-                None,
-                flags | libc::MS_NOSUID | libc::MS_NODEV,
-                None,
-            )?;
+    let unlisted: Vec<PathBuf> = (view.unlisted.iter())
+        .map(|dir| at(root, dir))
+        .filter(|dst| dst.symlink_metadata().is_ok_and(|m| m.is_dir()))
+        .collect();
+    // All first: a mount made read-only next holds some (`/data/data` in `/data`).
+    for dst in &unlisted {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(dst, fs::Permissions::from_mode(0o111))?;
+    }
+    for dst in &unlisted {
+        // A dir in a mount (`/data/data`) is sealed with it.
+        if !mount_of(dst)?.1 {
+            continue;
+        }
+        let flags = libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY;
+        match mount(
+            None,
+            dst,
+            None,
+            flags | libc::MS_NOSUID | libc::MS_NODEV,
+            None,
+        ) {
+            // Not a mount after all (a kernel without `STATX_ATTR_MOUNT_ROOT`).
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {}
+            r => r?,
         }
     }
-    Ok(())
+    // Each is still the mount made for it: covered, `seal` would make what covers it
+    // read-only (or fail), and leave the view's own writable under it.
+    for (path, id) in &sealed {
+        let (now, _) = mount_of(path)?;
+        if now != *id {
+            return Err(Error::other(format!(
+                "{}: the view's own mount is covered by {}",
+                path.display(),
+                describe_mount(now)
+            )));
+        }
+    }
+    Ok(sealed.into_iter().map(|(path, _)| path).collect())
+}
+
+/// What [`build`] mounts at a host path of a sandboxed view, besides its built dirs.
+enum Step<'a> {
+    /// A path bound back at its own path, read-write or not ([`View::ro`], [`View::rw`]).
+    Back(&'a Path, bool),
+    /// A host dir covered with an empty tmpfs ([`View::hide`]), by its canonical path: a
+    /// mount follows links, and the view's mount is then at the path they lead to.
+    Hide(PathBuf),
+    /// The prefix's `data/app`: the shared tmpfs of app dirs.
+    Apps(PathBuf),
+    /// The prefix's `data/system`: the app's view of it ([`View::system`]).
+    System(PathBuf, &'a Path),
+    /// What the view shows of a dir the reduction covers (`super::exposed`).
+    Expose(super::exposed::Shown),
+}
+
+/// `view`'s [`Step`]s in the one order that keeps each where it belongs: by depth, so a path
+/// bound back under a hidden dir lands on its tmpfs, and a hidden dir or the prefix's own
+/// mounts under a path bound back (an output path in a folder that holds the prefix) land on
+/// that bind; at one depth, binds first, so none covers a hide or the prefix's own mounts at
+/// its path.
+fn steps(view: &View) -> Vec<Step<'_>> {
+    let mut steps: Vec<Step> = (view.hide.iter())
+        .map(|p| Step::Hide(p.canonicalize().unwrap_or_else(|_| p.clone())))
+        .collect();
+    steps.extend(view.ro.iter().map(|p| Step::Back(p, false)));
+    steps.extend(view.rw.iter().map(|p| Step::Back(p, true)));
+    steps.push(Step::Apps(view.prefix.join("data/app")));
+    if let Some(system) = &view.system {
+        steps.push(Step::System(view.prefix.join("data/system"), system));
+    }
+    // Never under a hidden dir but the covered dir itself: it would uncover part of it.
+    let hidden: Vec<PathBuf> = (steps.iter())
+        .filter_map(|s| match s {
+            Step::Hide(p) if !super::exposed::COVERED.iter().any(|c| p == Path::new(c)) => {
+                Some(p.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    steps.extend(
+        (super::exposed::shown().into_iter())
+            .filter(|s| !hidden.iter().any(|h| s.path().starts_with(h)))
+            .map(Step::Expose),
+    );
+    steps.sort_by_key(|step| match step {
+        Step::Back(p, _) => (p.components().count(), 0),
+        Step::Expose(s) => (s.path().components().count(), 0),
+        Step::Hide(p) | Step::Apps(p) | Step::System(p, _) => (p.components().count(), 1),
+    });
+    steps
+}
+
+/// `path` with the id of the mount it was made on, for [`build`]'s check.
+fn own(path: PathBuf) -> io::Result<(PathBuf, u64)> {
+    let (id, _) = mount_of(&path)?;
+    Ok((path, id))
+}
+
+/// The id of the mount `path` lies on, and whether `path` is that mount's root (`statx(2)`,
+/// Linux 5.8; before it, `(0, true)`: nothing to check).
+fn mount_of(path: &Path) -> io::Result<(u64, bool)> {
+    // SAFETY: statx(2) into a zeroed struct of the right type, with a NUL-terminated path.
+    let mut st: libc::statx = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    let r = unsafe {
+        libc::statx(
+            libc::AT_FDCWD,
+            c(path).as_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+            libc::STATX_MNT_ID,
+            &mut st,
+        )
+    };
+    check(r, || format!("statx {}", path.display()))?;
+    let id = match st.stx_mask & libc::STATX_MNT_ID {
+        0 => 0,
+        _ => st.stx_mnt_id,
+    };
+    let root_attr = libc::STATX_ATTR_MOUNT_ROOT as u64;
+    let is_root = st.stx_attributes_mask & root_attr == 0 || st.stx_attributes & root_attr != 0;
+    Ok((id, is_root))
+}
+
+/// Mount `id` as `/proc/self/mountinfo` lists it: its file system, source, the dir of it
+/// mounted and where.
+fn describe_mount(id: u64) -> String {
+    let info = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let want = id.to_string();
+    let Some(line) = info.lines().find(|l| l.split(' ').next() == Some(&want)) else {
+        return format!("mount {id}");
+    };
+    let fields: Vec<&str> = line.split(' ').collect();
+    let after = fields
+        .iter()
+        .position(|f| *f == "-")
+        .map_or(&[][..], |i| &fields[i + 1..]);
+    format!(
+        "mount {id}: {} {} ({} of it) at {}",
+        after.first().unwrap_or(&"?"),
+        after.get(1).unwrap_or(&"?"),
+        fields.get(3).unwrap_or(&"?"),
+        fields.get(4).unwrap_or(&"?"),
+    )
+}
+
+/// Makes `mounts` ([`build`]'s) read-only in the current mount namespace, an app process's
+/// own, before it pivots; what is mounted on them keeps its own flags. Each must be a mount
+/// of its own ([`build`] checks it is the one made for it): one that is not is a bug in
+/// [`build`], and fails here, naming the mount it lies on, rather than staying writable.
+pub(super) fn seal(mounts: &[PathBuf]) -> io::Result<()> {
+    mounts.iter().try_for_each(|m| {
+        let (id, is_root) = mount_of(m)?;
+        if !is_root {
+            return Err(Error::other(format!(
+                "seal {}: not a mount of its own, it lies on {}",
+                m.display(),
+                describe_mount(id)
+            )));
+        }
+        remount_ro(m)
+    })
 }
 
 /// The host's cpufreq policies, relative to the root.
@@ -463,14 +731,17 @@ const CPUFREQ: &str = "sys/devices/system/cpu/cpufreq";
 /// [`CPUFREQ`] in the view at `root`, the first of each. A phone's kernel has one policy per
 /// cluster (a few); a desktop's has one per CPU, and native code sized for a phone's overruns
 /// its arrays on many (TikTok's `libzoin.so` keeps 16 on its stack, then aborts on 24).
-/// Failing, the app still starts, with a warning.
-pub(super) fn cpufreq_clusters(root: &Path) {
-    if let Err(e) = cluster_policies(root) {
+/// Failing, the app still starts, with a warning. Returns the tmpfs mounted there, if any
+/// (also when a step after it failed), which a sandboxed app's processes seal ([`seal`]).
+fn cpufreq_clusters(root: &Path) -> Option<PathBuf> {
+    let mut made = None;
+    if let Err(e) = cluster_policies(root, &mut made) {
         eprintln!("W/droiduin: native code sees one cpufreq policy per CPU: {e}");
     }
+    made
 }
 
-fn cluster_policies(root: &Path) -> io::Result<()> {
+fn cluster_policies(root: &Path, made: &mut Option<PathBuf>) -> io::Result<()> {
     let host = Path::new("/").join(CPUFREQ);
     let Ok(entries) = fs::read_dir(&host) else {
         return Ok(());
@@ -493,6 +764,7 @@ fn cluster_policies(root: &Path) -> io::Result<()> {
         return Ok(());
     }
     tmpfs(&dst, c"mode=0755")?;
+    *made = Some(dst.clone());
     let mut clusters = Vec::new();
     for (_, policy) in policies {
         let max = fs::read_to_string(policy.join("cpuinfo_max_freq")).unwrap_or_default();
@@ -564,8 +836,8 @@ fn dev(dev: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Shows the app's storage at `media0` (see [`Storage`]).
-fn storage(root: &Path, s: &Storage) -> io::Result<()> {
+/// Shows the app's storage ([`Storage`]) at `media` in the view at `root`.
+fn storage(root: &Path, media: &Path, s: &Storage) -> io::Result<()> {
     fs::create_dir_all(&s.root)?;
     // The app's own dirs are staged first: what is mounted next may cover them.
     let stage = root.join(".stage");
@@ -578,9 +850,8 @@ fn storage(root: &Path, s: &Storage) -> io::Result<()> {
         fs::create_dir_all(dir)?;
         bind(&src, dir)?;
     }
-    let media = at(root, &s.media0);
-    fs::create_dir_all(&media)?;
-    bind(&s.root, &media)?;
+    fs::create_dir_all(media)?;
+    bind(&s.root, media)?;
     if s.hide_others {
         for others in s.own.iter().filter_map(|rel| rel.parent()) {
             let others = media.join(others);
@@ -655,13 +926,19 @@ pub(super) fn isolate(root: &Path, view: &IsolatedView) -> io::Result<()> {
 }
 
 /// Mounts a fresh `/proc` in the view; the caller must be in the app's PID namespace.
+///
+/// It shows a process only the processes it could trace (`hidepid=ptraceable`, Linux 5.8):
+/// itself and the children it starts, not the supervisor (PID 1, not dumpable), whose command
+/// line names the host's paths and whose mounts are the host's, nor the app's other processes
+/// (each in a user namespace of its own, [`lock`]). An Android app finds no `/proc/1` either:
+/// its `/proc` hides the processes of other uids.
 pub(super) fn proc(root: &Path) -> io::Result<()> {
     mount(
         Some(Path::new("proc")),
         &root.join("proc"),
         Some(c"proc"),
         libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
-        None,
+        Some(c"hidepid=ptraceable"),
     )
 }
 
@@ -693,4 +970,40 @@ pub(super) fn pivot(root: &Path) -> io::Result<()> {
 /// Seals the current mounts (see the module docs). Single-threaded callers only.
 pub(super) fn lock() -> io::Result<()> {
     unshare_user(libc::CLONE_NEWNS)
+}
+
+/// Moves the process out of the view's mount namespace while the view stays its root (see
+/// the module docs). Single-threaded callers that hold `CAP_SYS_ADMIN` and `CAP_SYS_CHROOT`
+/// over the current mount namespace only; the working directory is then `/`.
+///
+/// The process ends in the namespace it was in, emptied: a tmpfs it can't reach, holding
+/// the file of a new copy of the view (which keeps that copy alive, and receiving what is
+/// bound into the view later, for as long as a process is in the emptied one). The copy must
+/// be the younger of the two: a mount namespace takes only the files of namespaces made
+/// after it (mount_namespaces(7)).
+pub(super) fn leave_table() -> io::Result<()> {
+    let namespace = || fs::File::open("/proc/self/ns/mnt");
+    let emptied = namespace()?;
+    // SAFETY: unshare(2) of the mount namespace; single-threaded.
+    check(unsafe { libc::unshare(libc::CLONE_NEWNS) }, || {
+        "unshare".into()
+    })?;
+    let (view, root) = (namespace()?, fs::File::open("/")?);
+    // SAFETY: setns(2) with a descriptor of a mount namespace, open for the call.
+    check(
+        unsafe { libc::setns(emptied.as_raw_fd(), libc::CLONE_NEWNS) },
+        || "setns".into(),
+    )?;
+    let stage = Path::new("/tmp");
+    tmpfs(stage, c"mode=0700")?;
+    let held = stage.join("view");
+    fs::File::create(&held)?;
+    let file = PathBuf::from(format!("/proc/self/fd/{}", view.as_raw_fd()));
+    mount(Some(&file), &held, None, libc::MS_BIND, None)?;
+    pivot(stage)?;
+    // SAFETY: fchdir(2) to the view's root, open for the call, then chroot(2) to it.
+    check(unsafe { libc::fchdir(root.as_raw_fd()) }, || {
+        "fchdir".into()
+    })?;
+    check(unsafe { libc::chroot(c".".as_ptr()) }, || "chroot".into())
 }

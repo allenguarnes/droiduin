@@ -14,6 +14,13 @@
 #   its uid: B (signed with ipc-c's key) holds ipc-c's signature permission, A (unsigned) does
 #   not, and neither holds the platform's signature permission INSTALL_PACKAGES they request;
 #   B's own check (its ready line) and A's check of B's uid give the same answers;
+# - runtime permissions of B's (Allow privately, Allow, Don't allow) checked by A by B's uid
+#   and by its package name (PackageManager.checkPermission, as microG checks its clients):
+#   granted as B's own check grants them; an unknown package holds nothing;
+# - B's app ops checked by A (AppOpsManager for another uid, as an app passing data on checks
+#   its clients: microG its location clients): A holds location with Allow (the user's own),
+#   so B, with Allow privately, gets none of it; B's camera (Allow) is allowed, its microphone
+#   (Don't allow) not, and another package for B's uid nothing;
 # - 50 one-way calls arrive in order;
 # - nested calls: B calls A's callback while A waits, three deep, and every callback runs on
 #   A's waiting thread (holding its lock);
@@ -37,11 +44,13 @@
 # manifest receiver (result code and data back) whose PONG reaches A's runtime receiver;
 # queries ipc-c's provider (which sees A as its calling package; its read permission held,
 # its signature write permission not: insert refused), resolves it by authority through the
-# PackageManager, and reads a file from it; reaches a provider disabled in ipc-c's manifest
+# PackageManager, and reads a file from it (the descriptor ipc-c opened names, read raw
+# from A's /proc, only its Android path); reaches a provider disabled in ipc-c's manifest
 # only while ipc-c has enabled it at runtime (resolved through the PackageManager, created
 # in the running ipc-c on demand; Meta's apps enable theirs so); reaches a non-exported
 # provider only for the URI ipc-c granted; has ipc-c send A's PendingIntent (to a receiver
-# only A can reach; the creator ipc-c sees is A); gets an activity result from ipc-c (a
+# only A can reach; the creator ipc-c sees is A); can't start ipc-c's unexported activity
+# (implicitly not found, by name denied); gets an activity result from ipc-c (a
 # no-UI activity, whose getCallingPackage is A), and the result of ipc-c's activity PendingIntent A sends with
 # startIntentSenderForResult (getCallingPackage is A, the sender, not ipc-c, its creator:
 # microG's FIDO takes the calling app from it); sends a Message to ipc-c's Messenger (AOSP's IMessenger descriptor;
@@ -121,6 +130,12 @@ d="target/debug/droiduin"
 $d install --framework target/framework tests/apks/ipc-b/build/ipc-b.apk > /dev/null 2>&1
 $d install --framework target/framework tests/apks/ipc-a/build/ipc-a.apk > /dev/null 2>&1
 $d install --framework target/framework tests/apks/ipc-c/build/ipc-c.apk > /dev/null 2>&1
+# B's runtime answers, which A checks: Allow privately, Allow, Don't allow.
+printf '[app."com.example.ipc.b"]\nlocation = "private"\ncamera = "allow"\nmicrophone = "deny"\n' \
+    >> "$DROIDUIN_ROOT/data/system/permissions.toml"
+# A's: location Allow, which it may not pass to B (Allow privately).
+printf '[app."com.example.ipc.a"]\nlocation = "allow"\n' \
+    >> "$DROIDUIN_ROOT/data/system/permissions.toml"
 
 fail=0
 bpid=""
@@ -175,6 +190,8 @@ D/IpcA: uid caller is mine true, distinct from b true, app range true
 D/IpcA: caller package com.example.ipc.a
 D/IpcA: b uid names com.example.ipc.b true
 D/IpcA: permissions -1,-1 b 0,-1
+D/IpcA: b runtime uid 0 0 -1 name 0 0 -1 unknown -1
+D/IpcA: b ops location 1 monitor 1 camera 0 microphone 1 wrong package 1
 D/IpcA: squat refused true
 D/IpcA: posted in order 50
 D/IpcA: nested 6 on the waiting thread true
@@ -244,7 +261,7 @@ D/IpcA: late before unresolved, no answer
 D/IpcA: late enabled resolved com.example.ipc.c.LateProvider, late from c for com.example.ipc.a
 D/IpcA: late default unresolved, no answer
 D/IpcA: insert refused
-D/IpcA: file file from c
+D/IpcA: file file from c at /data/data/com.example.ipc.c/files/note.txt
 D/IpcA: files before grant refused
 D/IpcA: granted secret
 D/IpcA: grant after revoking b true
@@ -252,6 +269,7 @@ D/IpcA: revoked refused
 D/IpcA: ungranted refused
 D/IpcA: private receiver got pending intent
 D/IpcA: pending creator com.example.ipc.a mine true sent 1 delivered true
+D/IpcA: hidden activity not found, denied
 D/IpcA: result 7 42 x! from com.example.ipc.a
 D/IpcA: pending result 8 42 y! from com.example.ipc.a
 D/IpcA: messenger android.os.IMessenger answer 2 7 echo:hi sender mine true

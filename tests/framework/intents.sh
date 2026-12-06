@@ -47,7 +47,7 @@
 #     Then, in a headless cage (tools/wl-inject), com.example.intents.PICK, which ViewActivity
 #     and ChoiceActivity both take: it resolves to Android's resolver, Droiduin's dialog asks
 #     which (through the sandbox's host process), and the second row picked with the keyboard
-#     starts ChoiceActivity.
+#     starts ChoiceActivity. An intent with no action, type or data resolves to nothing.
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -311,6 +311,8 @@ target/debug/wl-inject --size 480x800 --log "$work/pick.log" --script "$work/ste
 }
 grep -qx 'D/Intents: pick resolves to android/com.android.internal.app.ResolverActivity' \
     "$work/pick.log" || fail "PICK did not resolve to the resolver"
+grep -qx 'D/Intents: empty intent resolves to null' "$work/pick.log" ||
+    fail "an intent with no action, type or data resolved to an activity"
 grep -qx 'D/Intents: Choice.onCreate action=com.example.intents.PICK' "$work/pick.log" ||
     fail "ChoiceActivity did not start"
 ! grep -q '^D/Intents: View.onCreate' "$work/pick.log" || fail "ViewActivity started too"

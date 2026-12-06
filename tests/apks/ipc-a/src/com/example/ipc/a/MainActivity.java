@@ -1,6 +1,7 @@
 package com.example.ipc.a;
 
 import android.app.Activity;
+import android.app.AppOpsManager;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.DeadObjectException;
@@ -107,6 +108,34 @@ public class MainActivity extends Activity {
         String install = "android.permission.INSTALL_PACKAGES";
         log("permissions " + checkSelfPermission(write) + "," + checkSelfPermission(install)
                 + " b " + checkPermission(write, 0, bUid) + "," + checkPermission(install, 0, bUid));
+        // Runtime permissions of B's (Allow privately, Allow, Don't allow), by uid and by
+        // package name as microG checks its clients: what B's own checks would say.
+        String[] runtime = {"android.permission.ACCESS_FINE_LOCATION",
+                "android.permission.CAMERA", "android.permission.RECORD_AUDIO"};
+        StringBuilder byUid = new StringBuilder();
+        StringBuilder byName = new StringBuilder();
+        for (String p : runtime) {
+            byUid.append(' ').append(checkPermission(p, 0, bUid));
+            byName.append(' ').append(getPackageManager().checkPermission(p, "com.example.ipc.b"));
+        }
+        log("b runtime uid" + byUid + " name" + byName + " unknown "
+                + getPackageManager().checkPermission(runtime[0], "com.example.none"));
+        // B's app ops, as an app passing data on checks its clients before each delivery
+        // (microG its location clients): A holds location with Allow, so B (Allow privately)
+        // gets none of it, its own switch op (monitoring) included; B's camera (Allow) is
+        // allowed, its microphone (Don't allow) not, and another package for B's uid nothing.
+        AppOpsManager ops = getSystemService(AppOpsManager.class);
+        String bPkg = "com.example.ipc.b";
+        log("b ops location "
+                + ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_FINE_LOCATION, bUid, bPkg)
+                + " monitor " + ops.noteOpNoThrow(AppOpsManager.OPSTR_MONITOR_LOCATION, bUid,
+                        bPkg, null, null)
+                + " camera " + ops.noteOpNoThrow(AppOpsManager.OPSTR_CAMERA, bUid, bPkg, null,
+                        null)
+                + " microphone " + ops.checkOpNoThrow(AppOpsManager.OPSTR_RECORD_AUDIO, bUid,
+                        bPkg)
+                + " wrong package " + ops.checkOpNoThrow(AppOpsManager.OPSTR_CAMERA, bUid,
+                        "com.example.ipc.c"));
         // A can't register under B's name: names are <own package>/<name>.
         serviceManager("addService", String.class, IBinder.class).invoke(null, NAME, new Binder());
         log("squat refused " + (IIpc.Stub.asInterface((IBinder) get.invoke(null, NAME)).myUid() == bUid));

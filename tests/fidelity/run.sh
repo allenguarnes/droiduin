@@ -27,7 +27,7 @@
 # tap-id and tap-text tap the center of the topmost window's first node with that resource id
 # (entry name) or text/description, found in a fresh dump on each side.
 #
-# The cases default to tests/fidelity/env.sh's CASES (540x960@192 and 720x1280@320).
+# The cases default to tests/fidelity/env.sh's CASES (540x960@200 and 720x1280@320).
 # Each run starts the app with no data on both sides: pm clear / droiduin clear-data, and
 # shared storage emptied (on the emulator everything apps wrote there, the app's own
 # Android/{data,media,obb} dirs; on Droiduin the app's private storage and own dirs). The

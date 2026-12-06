@@ -7,18 +7,18 @@ package android.os;
  * type (logging the mismatch, as Android does).
  */
 public class BaseBundle {
-    final java.util.LinkedHashMap<String, Object> mMap;
+    final android.util.ArrayMap<String, Object> mMap;
 
     BaseBundle() {
         this(0);
     }
 
     BaseBundle(int capacity) {
-        mMap = new java.util.LinkedHashMap<>(Math.max(capacity, 4));
+        mMap = new android.util.ArrayMap<>(capacity);
     }
 
     BaseBundle(BaseBundle b) {
-        mMap = new java.util.LinkedHashMap<>(b.mMap);
+        mMap = new android.util.ArrayMap<>(b.mMap);
     }
 
     /** Writes the length-prefixed map body (Android's Bundle wire layout). */

@@ -1,0 +1,131 @@
+Reason: Heavy JIT: OptimizeReadFlags leaves a READ_FLAGS in place when a post-loop block updates a copy of its result in place; it regenerated the flags before every use, so the ARM64 NZCV a fused B.cond stores at a loop exit kept x86 CF as C (carry inverted after CMP/SUBS) and unmasked bits (netlib dtoa printed digits of 10 and 11)
+
+--- a/frameworks/libs/binary_translation/cpu_emulation/backend/x86_64/read_flags_optimizer.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/backend/x86_64/read_flags_optimizer.cc
+@@ -104,8 +104,8 @@
+ // * the node must have only one in_edge - this guarantees the register is coming
+ // from the readflags
+ // * nothing in regs should be in live_out
+-// * does not redefine registers in regs - this simplifies the logic of figuring out when to
+-// insert instructions (see b/417321580 for more context)
++// * does not redefine registers in regs, or copies of them - this simplifies the logic of
++// figuring out when to insert instructions (see b/417321580 for more context)
+ bool CheckPostLoopNode(MachineBasicBlock* bb, const MachineRegVector& regs) {
+   // If the node doesn't actually use any of regs we can just skip it.
+   if (!RegsLiveInBasicBlock(bb, regs)) {
+@@ -117,14 +117,26 @@
+     return false;
+   }
+ 
+-  // Keep track of copies to check live_out since we don't call
+-  // CheckRegsUnusedWithinInsnRange.
++  // region digitalis
++  // Keep track of copies (and copies of copies) to check live_out since we don't call
++  // CheckRegsUnusedWithinInsnRange. A copy is redefined too when an instruction updates it in
++  // place (AND, XOR of the ARM64 NZCV store that a fused B.cond moves into its successors):
++  // ReplaceFlagRegisters erases the COPY and regenerates the flags before every use, so each
++  // use would see the fresh flags instead of the updated value.
+   MachineRegVector copies(regs.get_allocator());
++  auto is_flags = [&](MachineReg reg) { return Contains(regs, reg) || Contains(copies, reg); };
+   for (auto* insn : bb->insn_list()) {
+-    if ((insn->opcode() == kMachineOpCopy) && Contains(regs, insn->RegAt(1))) {
++    bool is_flags_copy = insn->opcode() == kMachineOpCopy && is_flags(insn->RegAt(1));
++    for (int i = is_flags_copy ? 1 : 0; i < insn->NumRegOperands(); i++) {
++      if (is_flags(insn->RegAt(i)) && insn->RegKindAt(i).IsDef()) {
++        return false;
++      }
++    }
++    if (is_flags_copy) {
+       copies.push_back(insn->RegAt(0));
+     }
+   }
++  // endregion
+ 
+   // Check that it's not live_out.
+   for (auto r : bb->live_out()) {
+@@ -133,14 +145,6 @@
+     }
+   }
+ 
+-  for (auto insn : bb->insn_list()) {
+-    for (int i = 0; i < insn->NumRegOperands(); i++) {
+-      if (Contains(regs, insn->RegAt(i)) && insn->RegKindAt(i).IsDef()) {
+-        return false;
+-      }
+-    }
+-  }
+-
+   return true;
+ }
+ 
+--- a/frameworks/libs/binary_translation/cpu_emulation/backend/x86_64/read_flags_optimizer_test.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/backend/x86_64/read_flags_optimizer_test.cc
+@@ -239,6 +239,68 @@
+   ASSERT_FALSE(CheckPostLoopNode(bb1, regs));
+ }
+ 
++// region digitalis
++// CheckPostLoopNode should fail when a copy of flags is updated in place: the optimization
++// would regenerate the flags before each use and lose the update.
++TEST(MachineIRReadFlagsOptimizer, CheckPostLoopNodeChecksRedefinedCopies) {
++  Arena arena;
++  MachineIR machine_ir(&arena);
++  MachineIRBuilder builder(&machine_ir);
++
++  MachineReg flags = machine_ir.AllocVReg();
++  MachineReg flags_copy = machine_ir.AllocVReg();
++  MachineRegVector regs({flags}, machine_ir.arena());
++
++  auto* loop_exit = machine_ir.NewBasicBlock();
++  auto* postloop = machine_ir.NewBasicBlock();
++  machine_ir.AddEdge(loop_exit, postloop);
++
++  builder.StartBasicBlock(loop_exit);
++  builder.Gen<Branch>(postloop);
++  loop_exit->live_out().push_back(flags);
++
++  postloop->live_in().push_back(flags);
++  builder.StartBasicBlock(postloop);
++  builder.Gen<Copy>(flags_copy, flags, kMeta<&kGeneralReg64>);
++  builder.Gen<XorlRegImm, kNoSSA>(flags_copy, 0x100, kMachineRegFLAGS);
++  builder.Gen<WriteFlags, kNoSSA>(flags_copy, kMachineRegFLAGS);
++  builder.Gen<Jump>(kNullGuestAddr);
++
++  ASSERT_EQ(CheckMachineIR(machine_ir), kMachineIRCheckSuccess);
++
++  ASSERT_FALSE(CheckPostLoopNode(postloop, regs));
++}
++
++// Plain uses of a copy are fine.
++TEST(MachineIRReadFlagsOptimizer, CheckPostLoopNodeAllowsUsedCopies) {
++  Arena arena;
++  MachineIR machine_ir(&arena);
++  MachineIRBuilder builder(&machine_ir);
++
++  MachineReg flags = machine_ir.AllocVReg();
++  MachineReg flags_copy = machine_ir.AllocVReg();
++  MachineRegVector regs({flags}, machine_ir.arena());
++
++  auto* loop_exit = machine_ir.NewBasicBlock();
++  auto* postloop = machine_ir.NewBasicBlock();
++  machine_ir.AddEdge(loop_exit, postloop);
++
++  builder.StartBasicBlock(loop_exit);
++  builder.Gen<Branch>(postloop);
++  loop_exit->live_out().push_back(flags);
++
++  postloop->live_in().push_back(flags);
++  builder.StartBasicBlock(postloop);
++  builder.Gen<Copy>(flags_copy, flags, kMeta<&kGeneralReg64>);
++  builder.Gen<WriteFlags, kNoSSA>(flags_copy, kMachineRegFLAGS);
++  builder.Gen<Jump>(kNullGuestAddr);
++
++  ASSERT_EQ(CheckMachineIR(machine_ir), kMachineIRCheckSuccess);
++
++  ASSERT_TRUE(CheckPostLoopNode(postloop, regs));
++}
++// endregion
++
+ // CheckPostLoopNode should check for copies in live_out.
+ TEST(MachineIRReadFlagsOptimizer, CheckPostLoopNodeLiveOut) {
+   Arena arena;

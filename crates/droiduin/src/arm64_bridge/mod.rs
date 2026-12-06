@@ -11,8 +11,9 @@
 //! ([`HYBRID_STAMP`]: those load through the bridge, the others natively). Either way they are
 //! in `lib/arm64/` ([`ISA`]), as Android keeps an app's `arm64-v8a` libraries. Only such an app's sandbox shows the component and the guest system
 //! ([`for_app`], [`system_binds`]), only its process looks at what a library file is
-//! ([`enable`], [`is_guest`]), and the runtime is loaded into a process when it first loads an
-//! arm64 library ([`load`]), never before.
+//! ([`enable`], [`is_guest`]). Such a process loads the runtime's library before the JVM
+//! starts, which only reserves the address range of the code it will translate ([`enable`]);
+//! the runtime starts when the process first loads an arm64 library ([`load`]), never before.
 //!
 //! **The switch.** Experimental, so off by default: the Hub's Developer page turns ARM
 //! translation on (`settings::Store::arm_translation`), and the environment variable
@@ -63,13 +64,14 @@
 //! `art/libnativebridge/native_bridge.cc`): `Build.CPU_ABI` is `arm64-v8a` and `os.arch`
 //! `aarch64`, while `Build.SUPPORTED_ABIS` and the system properties stay the device's; its
 //! `ApplicationInfo.primaryCpuAbi` is `arm64-v8a` (`crate::run` tells the framework with
-//! `droiduin.app_abi`). An app installed to use the bridge doesn't start without it
+//! `droiduin.app_abi`). Its `/proc/cpuinfo` shows the guest's CPU ([`cpuinfo`]). An app installed to use the bridge doesn't start without it
 //! ([`UNAVAILABLE`]); its libraries stay.
 //!
 //! A bridged process reserves tens of GB of address space, which makes a core dump take
 //! many seconds: its core size limit is set to 0 when the runtime starts.
 
 pub(crate) mod build;
+pub(crate) mod cpuinfo;
 mod guest_elf;
 
 use std::{
@@ -88,6 +90,16 @@ use prefix::Prefix;
 
 /// The ABI whose libraries run through the bridge.
 pub(crate) const ABI: &str = "arm64-v8a";
+
+/// The VM option of every process of an app that uses the bridge ([`for_app`]): the Java heap
+/// at 4 GiB or above, out of the code window [`open`] reserves. Such a process's VM finds
+/// [2 GiB, 4 GiB) taken and places the heap there anyway, so it compresses object pointers
+/// zero-based (shifted by 3) where other apps' are unscaled. The AOT cache's creation, a
+/// `java` of its own that reserves nothing (`crate::cds`), gets the option too, or it would
+/// record unscaled pointers that every run then rewrites in the cache's archived heap ("heap
+/// data quick relocation not possible"). It names its own cache, so turning the bridge on
+/// or off never maps a cache made for the other placement.
+pub(crate) const HEAP_BASE: &str = "-XX:HeapBaseMinAddress=4g";
 
 /// Overrides the setting (tests): `0` turns ARM translation off, anything else on.
 const SWITCH: &str = "DROIDUIN_ARM64_BRIDGE";
@@ -176,9 +188,13 @@ pub(crate) fn library(data: &[u8]) -> Option<(Vec<String>, bool)> {
 /// Whether this process's app uses the bridge ([`enable`]).
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Lets this process load arm64 libraries: its app uses the bridge ([`for_app`]).
+/// Lets this process load arm64 libraries: its app uses the bridge ([`for_app`]). Call before
+/// the JVM starts: the runtime reserves where its translated code goes now (`open`).
 pub(crate) fn enable() {
     ENABLED.store(true, Ordering::Relaxed);
+    if let Err(e) = open() {
+        eprintln!("W/droiduin: arm64 bridge: {e}");
+    }
 }
 
 /// Where a bridged app's view shows the guest system of the bridge at `dir`: (host path,
@@ -245,6 +261,11 @@ static API: OnceLock<Result<Api, String>> = OnceLock::new();
 
 /// Library files whose `Java_*` functions were handed out.
 static BOUND: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Library files [`load`] was asked for: their `JNI_OnLoad` runs on the first, as ART's
+/// `LoadNativeLibrary` runs it for a library no `loadLibrary` loaded before, one already
+/// loaded as another's dependency included.
+static LOADED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// A library loaded by [`load`].
 pub(crate) struct Loaded {
@@ -328,8 +349,15 @@ pub(crate) fn load(vm: *mut JavaVM, path: &Path) -> Result<Loaded, String> {
         let addr = unsafe { (api.symbol)(handle, name.as_ptr()) } as usize;
         (addr != 0).then_some(addr)
     };
+    let first_load = {
+        let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
+        let first = !loaded.iter().any(|p| p == path);
+        if first {
+            loaded.push(path.to_owned());
+        }
+        first
+    };
     let mut bound = BOUND.lock().unwrap_or_else(|e| e.into_inner());
-    let first_load = !bound.contains(&path.to_owned());
     let mut natives = Vec::new();
     // The library, then the dependencies beside it, breadth-first.
     let mut files = vec![path.to_owned()];
@@ -397,14 +425,17 @@ pub(crate) fn wrap(addr: usize, name: &CStr, desc: &CStr, jni_args: bool) -> Opt
     Some(code.cast_mut())
 }
 
-/// Starts the runtime from the installed component.
-fn start(vm: *mut JavaVM) -> Result<Api, String> {
+/// Loads the installed component's entry library (once: later calls get the same handle) and
+/// has the runtime reserve the address range its translated code needs, [2 GiB, 4 GiB) as far
+/// as it is free: the JVM, started later, would otherwise take most of it for its heap, AOT
+/// cache and class space, and a large app (Shopee: 350 MB of code) would run out of it.
+/// Components older than 0.4.2 reserve it when the runtime starts.
+fn open() -> Result<(PathBuf, *mut c_void), String> {
     let dir = installed().ok_or("the arm64 bridge component is not installed")?;
     let entry = dir.join(ENTRY);
     let c_entry = CString::new(entry.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-    jvmti(vm)?;
-    // SAFETY: plain libc calls with valid arguments; the symbols have the types
-    // jni_bridge.h declares, and `method_shorty` is ready (`jvmti` succeeded).
+    // SAFETY: plain libc calls with valid arguments; the reserve function has the type
+    // jni_bridge.h declares.
     unsafe {
         // No core dumps of the address space the runtime reserves (see the module docs).
         let none = libc::rlimit {
@@ -420,6 +451,21 @@ fn start(vm: *mut JavaVM) -> Result<Api, String> {
                 false => CStr::from_ptr(e).to_string_lossy().into_owned(),
             });
         }
+        let reserve = libc::dlsym(lib, c"droiduin_bridge_reserve_code_window".as_ptr());
+        if !reserve.is_null() {
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn()>(reserve)();
+        }
+        Ok((entry, lib))
+    }
+}
+
+/// Starts the runtime from the installed component.
+fn start(vm: *mut JavaVM) -> Result<Api, String> {
+    let (entry, lib) = open()?;
+    jvmti(vm)?;
+    // SAFETY: plain libc calls with valid arguments; the symbols have the types
+    // jni_bridge.h declares, and `method_shorty` is ready (`jvmti` succeeded).
+    unsafe {
         let sym = |name: &CStr| {
             let p = libc::dlsym(lib, name.as_ptr());
             match p.is_null() {
@@ -588,6 +634,44 @@ fn intern_shorty(shorty: &str) -> *const c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every name the bridge's proxy libraries ask the host for (`$DROIDUIN_PROXIED`: lines of
+    /// `library<TAB>name`, which `tests/framework/arm64-bridge.sh` extracts from the proxies'
+    /// trampoline tables) resolves through [`host_symbol`], except the known gaps listed in
+    /// `bridge/proxy-gaps.txt`. A guest call of a gap aborts naming it; a new gap, or a listed
+    /// one that now resolves, fails here with the list to update.
+    #[test]
+    #[ignore = "reads $DROIDUIN_PROXIED; run through tests/framework/arm64-bridge.sh"]
+    fn proxied_names_resolve() {
+        let proxied = std::fs::read_to_string(
+            std::env::var("DROIDUIN_PROXIED").expect("set DROIDUIN_PROXIED"),
+        )
+        .unwrap();
+        let gaps_file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bridge/proxy-gaps.txt");
+        let listed = std::fs::read_to_string(gaps_file).unwrap();
+        let listed: BTreeSet<&str> = listed
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let mut gaps = BTreeSet::new();
+        for line in proxied.lines() {
+            let (library, name) = line.split_once('\t').unwrap();
+            let (library, name) = (CString::new(library).unwrap(), CString::new(name).unwrap());
+            // SAFETY: two C strings.
+            if unsafe { host_symbol(library.as_ptr(), name.as_ptr()) }.is_null() {
+                gaps.insert(line);
+            }
+        }
+        let new: Vec<_> = gaps.difference(&listed).collect();
+        let fixed: Vec<_> = listed.difference(&gaps).collect();
+        assert!(
+            new.is_empty() && fixed.is_empty(),
+            "{} proxied names resolve to nothing ({gaps_file}: {} listed)\nnew gaps: {new:#?}\n\
+             listed but resolved now: {fixed:#?}",
+            gaps.len(),
+            listed.len()
+        );
+    }
 
     #[test]
     fn shorty_of_descriptors() {

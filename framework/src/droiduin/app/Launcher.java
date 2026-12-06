@@ -1412,18 +1412,19 @@ public final class Launcher {
     }
 
     /**
-     * Display metrics until a window reports its real size, at density
-     * {@code droiduin.density} (default 1.0, i.e. 160 dpi): the size new windows open at
-     * (the settings' default, 450x800 dp), or headless a fixed 420x900 dp display that
-     * test layouts are written against.
+     * Display metrics until a window reports its real size, at the device density
+     * ({@link android.util.DisplayMetrics#DENSITY_DEVICE_STABLE}: {@code droiduin.density}
+     * times 160 dpi, default 160) with {@code density = densityDpi / 160} as on Android: the
+     * size new windows open at (the settings' default, 450x800 dp), or headless a fixed
+     * 420x900 dp display that test layouts are written against.
      */
     private static android.util.DisplayMetrics defaultMetrics(boolean headless) {
-        float density = Float.parseFloat(System.getProperty("droiduin.density", "1.0"));
         android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+        m.densityDpi = android.util.DisplayMetrics.DENSITY_DEVICE_STABLE;
+        float density = m.densityDpi * android.util.DisplayMetrics.DENSITY_DEFAULT_SCALE;
         m.density = density;
         m.scaledDensity = density;
-        m.densityDpi = Math.round(160 * density);
-        m.xdpi = m.ydpi = 160 * density;
+        m.xdpi = m.ydpi = m.densityDpi;
         m.widthPixels = Math.round((headless ? 420 : 450) * density);
         m.heightPixels = Math.round((headless ? 900 : 800) * density);
         return m;

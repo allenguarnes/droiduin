@@ -1,0 +1,18 @@
+Reason: JVM host: an exhausted 2-4 GiB code window (HotSpot can map its heap, AOT cache and class space there before the runtime loads) falls back to the low 32-bit placement Berberis uses without the window, instead of aborting the app
+
+--- a/frameworks/libs/binary_translation/runtime_primitives/exec_region_anonymous.cc
++++ b/frameworks/libs/binary_translation/runtime_primitives/exec_region_anonymous.cc
+@@ -62,10 +62,9 @@
+     reserved =
+         MmapImpl({.size = size, .prot = PROT_NONE, .berberis_flags = kMmapBerberisCode32Bit});
+     if (reserved == MAP_FAILED) {
+-      if (fatal) {
+-        FATAL("Unable to reserve executable code region: %s", strerror(errno));
+-      }
+-      return ExecRegion{};
++      // The window holds only what [2 GiB, 4 GiB) had free when it was reserved (a JVM host
++      // may hold most of it). Fall back to the low placement below, as without the window.
++      reserved = nullptr;
+     }
+   }
+ #endif

@@ -120,7 +120,8 @@ pub(crate) use system::am::{
     UNREGISTER_RECEIVER,
 };
 use system::am::{
-    RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK, write_intent, write_intent_parcel,
+    CHECK_OP, RESULT_DENIED, RESULT_FAILED, RESULT_NOT_FOUND, RESULT_OK, write_intent,
+    write_intent_parcel,
 };
 // 25 to 34 and 38 to 40: the account manager's (`system::accounts`); 35: providers'
 // `RELEASE_PROVIDER`; 36 and 37: `background`'s; 41: `SET_COMPONENT_STATES` (package
@@ -438,6 +439,7 @@ impl Broker {
             START_ACTIVITY => self.am_start_activity(&caller, frame, &mut r, fds),
             ACTIVITY_RESULT => self.am_activity_result(&caller, frame, &mut r, fds),
             CHECK_PERMISSION => self.am_check_permission(&mut r),
+            CHECK_OP => self.am_check_op(&caller, &mut r),
             BINDER_OWNER => return self.am_binder_owner(&caller, h.txn, frame, &mut r),
             PENDING_REGISTER => {
                 return self.am_pending_register(&caller, h.txn, frame, &mut r, fds);
@@ -1220,6 +1222,15 @@ impl Broker {
         let uid = r.int()? as u32;
         let held = self.am.packages.holds(uid, permission.as_deref(), None);
         Some(Writer::new().int(if held { 0 } else { -1 }).data.clone())
+    }
+
+    /// `CHECK_OP(permission, uid)`: 0 when the caller may hand `uid` what `permission`
+    /// guards (`Packages::may_pass`), -1 otherwise (`AppOpsManager.MODE_ALLOWED`/`IGNORED`).
+    fn am_check_op(&mut self, caller: &Caller, r: &mut Reader) -> Option<Vec<u8>> {
+        let permission = r.string()??;
+        let uid = r.int()? as u32;
+        let may = self.am.packages.may_pass(caller.uid, uid, &permission);
+        Some(Writer::new().int(if may { 0 } else { -1 }).data.clone())
     }
 }
 

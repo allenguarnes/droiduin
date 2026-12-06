@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.database.Cursor;
+import android.location.Location;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
@@ -13,9 +14,13 @@ import android.os.IBinder;
 import android.os.RemoteException;
 import android.util.Log;
 
+import com.google.android.gms.common.internal.ConnectionInfo;
 import com.google.android.gms.common.internal.GetServiceRequest;
 import com.google.android.gms.common.internal.IGmsCallbacks;
 import com.google.android.gms.common.internal.IGmsServiceBroker;
+import com.google.android.gms.location.ILocationListener;
+import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.internal.IGoogleLocationManagerService;
 
 import java.util.Arrays;
 import java.util.concurrent.BlockingQueue;
@@ -29,6 +34,10 @@ import java.util.concurrent.TimeUnit;
  * (IGmsServiceBroker.getService with a GetServiceRequest) and gets the API's binder back in
  * IGmsCallbacks.onPostInitComplete. Then queries the Gservices provider as apps do (key prefixes). Logs D/GmsClient
  * lines, then finishes.
+ *
+ * <p>With {@code -Dgmsclient.location=1}, asks fused location instead (GoogleLocationManagerService,
+ * the API's old listener calls): requests updates at high accuracy, logs the first fix (or none
+ * within a few seconds), its last location, and removes the request.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "GmsClient";
@@ -38,6 +47,10 @@ public class MainActivity extends Activity {
     private static final int CLEARCUT_LOGGER = 40;
     /** The client library version this client claims (as an app built with 12.4.51). */
     private static final int CLIENT_VERSION = 12451000;
+    private static final String LOCATION_START =
+            "com.google.android.location.internal.GoogleLocationManagerService.START";
+    /** GmsService.GOOGLE_LOCATION_MANAGER. */
+    private static final int LOCATION_MANAGER = 23;
     private static final Uri GSERVICES_PREFIX =
             Uri.parse("content://com.google.android.gsf.gservices/prefix");
 
@@ -46,13 +59,96 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         new Thread(() -> {
             try {
-                run();
+                if (System.getProperty("gmsclient.location") != null) {
+                    location();
+                } else {
+                    run();
+                }
             } catch (Exception e) {
                 Log.e(TAG, "failed", e);
             }
             Log.d(TAG, "done");
             runOnUiThread(this::finish);
         }, "gmsclient").start();
+    }
+
+    /** The API's binder from the service broker that action {@code action} binds; null if none. */
+    private IBinder api(String action, int serviceId, ServiceConnection[] bound) throws Exception {
+        BlockingQueue<IBinder> connected = new LinkedBlockingQueue<>();
+        bound[0] = new ServiceConnection() {
+            @Override
+            public void onServiceConnected(ComponentName name, IBinder service) {
+                connected.add(service);
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {
+            }
+        };
+        if (!bindService(new Intent(action).setPackage(GMS), bound[0], Context.BIND_AUTO_CREATE)) {
+            return null;
+        }
+        IBinder broker = connected.poll(120, TimeUnit.SECONDS);
+        if (broker == null) {
+            return null;
+        }
+        BlockingQueue<IBinder[]> results = new LinkedBlockingQueue<>();
+        IGmsServiceBroker.Stub.asInterface(broker).getService(new IGmsCallbacks.Stub() {
+            @Override
+            public void onPostInitComplete(int statusCode, IBinder binder, Bundle params) {
+                results.add(new IBinder[] {binder});
+            }
+
+            @Override
+            public void onAccountValidationComplete(int statusCode, Bundle params) {
+            }
+
+            @Override
+            public void onPostInitCompleteWithConnectionInfo(int statusCode, IBinder binder,
+                    ConnectionInfo info) {
+                results.add(new IBinder[] {binder});
+            }
+        }, new GetServiceRequest(serviceId, CLIENT_VERSION, getPackageName()));
+        IBinder[] api = results.poll(60, TimeUnit.SECONDS);
+        return api == null ? null : api[0];
+    }
+
+    private void location() throws Exception {
+        ServiceConnection[] conn = new ServiceConnection[1];
+        IBinder binder = api(LOCATION_START, LOCATION_MANAGER, conn);
+        Log.d(TAG, "location api " + (binder == null ? null : binder.getInterfaceDescriptor()));
+        if (binder == null) {
+            return;
+        }
+        IGoogleLocationManagerService location = IGoogleLocationManagerService.Stub.asInterface(binder);
+        BlockingQueue<Location> fixes = new LinkedBlockingQueue<>();
+        ILocationListener listener = new ILocationListener.Stub() {
+            @Override
+            public void onLocationChanged(Location fix) {
+                fixes.add(fix);
+            }
+
+            @Override
+            public void cancel() {
+            }
+        };
+        long start = System.nanoTime();
+        location.requestLocationUpdatesWithListener(
+                new LocationRequest(LocationRequest.PRIORITY_HIGH_ACCURACY, 1000), listener);
+        // A fix comes within a second or two when there is one to give.
+        Location fix = fixes.poll(Long.getLong("gmsclient.wait", 10), TimeUnit.SECONDS);
+        if (fix != null) {
+            Log.i(TAG, "first fix in " + (System.nanoTime() - start) / 1_000_000 + " ms");
+        }
+        Log.d(TAG, "location fix " + describe(fix));
+        Log.d(TAG, "location last " + describe(location.getLastLocation()));
+        location.removeLocationUpdatesWithListener(listener);
+        unbindService(conn[0]);
+    }
+
+    private static String describe(Location l) {
+        return l == null ? "none" : String.format(java.util.Locale.ROOT, "%.4f,%.4f",
+                l.getLatitude(), l.getLongitude());
     }
 
     private void run() throws Exception {
@@ -102,6 +198,12 @@ public class MainActivity extends Activity {
             @Override
             public void onAccountValidationComplete(int statusCode, Bundle params) {
                 results.add("onAccountValidationComplete " + statusCode);
+            }
+
+            @Override
+            public void onPostInitCompleteWithConnectionInfo(int statusCode, IBinder binder,
+                    ConnectionInfo info) {
+                results.add("onPostInitCompleteWithConnectionInfo " + statusCode);
             }
         };
         start = System.nanoTime();

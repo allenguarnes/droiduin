@@ -5,8 +5,8 @@
 //! - PID 1 enters a network namespace of its own ([`init`]), which the app's processes
 //!   share. `/proc/net`, `/proc/sys/net`, rtnetlink, and with them `getifaddrs`,
 //!   `if_nameindex` and Chromium's network watcher see that namespace by themselves; sysfs
-//!   is mounted fresh in it and its `class` and `devices` bound over the view's, so
-//!   `/sys/class/net` and the `net` dirs of devices show its links only.
+//!   is mounted fresh in it and its `class/net` and `devices/virtual/net` bound over the
+//!   view's, so `/sys/class/net` shows its links only.
 //! - In it, `wlan0` ([`link`]) mirrors the host's default-route link: the same addresses
 //!   (link-local IPv6 ones too, unless made from the host's MAC address: [`link`]) and index,
 //!   its MTU, the MAC address Android 11+ shows apps (02:00:00:00:00:00), and default
@@ -99,14 +99,15 @@ pub(super) use host_local::app_resolv_conf;
 const MAX_FDS: usize = 4;
 
 /// The channel between the app's processes and the broker, made before PID 1 is forked: the
-/// broker's end (for `run`) and the app's (for PID 1); `None` when the kernel lacks what
-/// hiding the links needs.
-pub(super) fn channel() -> io::Result<Option<(OwnedFd, OwnedFd)>> {
+/// broker's end (for `run`) and the app's (for PID 1). An error when the kernel lacks what
+/// hiding the links needs: the sandbox can't be set up (it fails closed, `super`).
+pub(super) fn channel() -> io::Result<(OwnedFd, OwnedFd)> {
     if !supported() {
-        eprintln!("W/droiduin: the host's network interfaces stay visible (Linux < 5.9)");
-        return Ok(None);
+        return Err(io::Error::other(
+            "the kernel can't keep the host's network from the app (Linux 5.9 or newer needed)",
+        ));
     }
-    seqpacket().map(Some)
+    seqpacket()
 }
 
 /// The app's end of the channel, in PID 1 and (inherited) the app processes, once [`init`]
@@ -114,14 +115,12 @@ pub(super) fn channel() -> io::Result<Option<(OwnedFd, OwnedFd)>> {
 static CHANNEL: OnceLock<OwnedFd> = OnceLock::new();
 
 /// PID 1: enters the app's network namespace, has the broker set it up, and shows its links
-/// in the view at `root`'s sysfs. A namespace without the broker would have no network, so
-/// failing after entering it is fatal.
+/// in the view at `root`'s sysfs. Any failure is fatal: the app never runs on the host's
+/// network or sees its links (the sandbox fails closed, `super`).
 pub(super) fn init(root: &Path, channel: OwnedFd) -> io::Result<()> {
     // SAFETY: unshare(2) of the network namespace; PID 1 is single-threaded.
     if unsafe { libc::unshare(libc::CLONE_NEWNET) } != 0 {
-        let e = io::Error::last_os_error();
-        eprintln!("W/droiduin: the host's network interfaces stay visible: {e}");
-        return Ok(());
+        return Err(io::Error::last_os_error());
     }
     let rtnl = socket(libc::AF_NETLINK, libc::SOCK_RAW, libc::NETLINK_ROUTE)?;
     let inet = socket(libc::AF_INET, libc::SOCK_DGRAM, 0)?;
@@ -141,15 +140,12 @@ pub(super) fn init(root: &Path, channel: OwnedFd) -> io::Result<()> {
         ));
     }
     let _ = CHANNEL.set(channel);
-    if let Err(e) = sysfs(root) {
-        eprintln!("W/droiduin: /sys shows the host's network interfaces: {e}");
-    }
-    Ok(())
+    sysfs(root).map_err(|e| io::Error::other(format!("hiding the host's links in /sys: {e}")))
 }
 
-/// Mounts a sysfs of the current network namespace and binds its `class` and `devices`
-/// over the view's (sysfs shows the network devices of the namespace that mounted it), with
-/// the view's cpufreq policies on top again.
+/// Mounts a sysfs of the current network namespace and binds its `class/net` and
+/// `devices/virtual/net` over the view's (sysfs shows the network devices of the namespace
+/// that mounted it); the view shows no other device's `net` dir (`super::exposed`).
 fn sysfs(root: &Path) -> io::Result<()> {
     let stage = root.join(".sys");
     fs::create_dir_all(&stage)?;
@@ -176,20 +172,20 @@ fn sysfs(root: &Path) -> io::Result<()> {
         Some(c"sysfs"),
         libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
     )?;
-    let bound = ["class", "devices"].iter().try_for_each(|dir| {
-        let src = c(&stage.join(dir));
-        mount(
-            &src,
-            &root.join("sys").join(dir),
-            None,
-            libc::MS_BIND | libc::MS_REC,
-        )
-    });
+    let bound = ["class/net", "devices/virtual/net"]
+        .iter()
+        .try_for_each(|dir| {
+            let src = c(&stage.join(dir));
+            mount(
+                &src,
+                &root.join("sys").join(dir),
+                None,
+                libc::MS_BIND | libc::MS_REC,
+            )
+        });
     // SAFETY: umount2(2) of the stage mounted above; the binds stay.
     unsafe { libc::umount2(c(&stage).as_ptr(), libc::MNT_DETACH) };
     let _ = fs::remove_dir(&stage);
-    // The new `devices` covers the view's cluster policies.
-    super::mounts::cpufreq_clusters(root);
     bound
 }
 
@@ -335,7 +331,7 @@ fn supported() -> bool {
     (number(), number()) >= (5, 9)
 }
 
-fn seqpacket() -> io::Result<(OwnedFd, OwnedFd)> {
+pub(crate) fn seqpacket() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(socketpair(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
@@ -356,7 +352,7 @@ fn socket(domain: libc::c_int, kind: libc::c_int, protocol: libc::c_int) -> io::
 
 /// Sends one message with `fds` on `socket` (without descriptors a plain send, which an app
 /// process's filter lets run; `sendmsg()` goes to the broker).
-fn send(socket: &OwnedFd, msg: &[u8], fds: &[BorrowedFd]) -> io::Result<()> {
+pub(crate) fn send(socket: &OwnedFd, msg: &[u8], fds: &[BorrowedFd]) -> io::Result<()> {
     if fds.is_empty() {
         rustix::net::send(socket, msg, SendFlags::NOSIGNAL)?;
         return Ok(());
@@ -378,7 +374,7 @@ fn send(socket: &OwnedFd, msg: &[u8], fds: &[BorrowedFd]) -> io::Result<()> {
 /// Receives one message and its descriptors from `socket` (empty at the end), whole: its
 /// length is peeked first (`MSG_TRUNC` gives a `SOCK_SEQPACKET` message's real length; a
 /// peek without control space takes no descriptors).
-fn receive(socket: &OwnedFd) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
+pub(crate) fn receive(socket: &OwnedFd) -> io::Result<(Vec<u8>, Vec<OwnedFd>)> {
     let len = loop {
         match rustix::net::recv(
             socket,

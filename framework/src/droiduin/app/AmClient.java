@@ -97,6 +97,7 @@ public final class AmClient {
     // 48 to 50: BOOT_COMPLETED, FORCE_STOP, PACKAGE_REPLACED, the system's alone.
     /** This process is crashing (crates/system/src/broker/am/crashes.rs); one-way. */
     static final int APP_CRASHED = 51;
+    static final int CHECK_OP = 52;
 
     // Its calls to an application thread...
     static final int SCHEDULE_START_SERVICE = 1;
@@ -561,6 +562,23 @@ public final class AmClient {
         p.writeString(permission);
         p.writeInt(uid);
         return callInt(CHECK_PERMISSION, p, -1) == 0;
+    }
+
+    /**
+     * Whether this app may hand app uid {@code uid} (of package {@code packageName}, or any of
+     * its packages when null) what runtime {@code permission} guards, as droiduin-system
+     * answers an app-op check for another app: that app must hold it, and holding it only
+     * with stand-in data (Allow privately), it gets nothing from an app holding it with the
+     * user's own data (Allow). A package that isn't uid's gets nothing.
+     */
+    public static boolean checkOp(String permission, int uid, String packageName) {
+        if (packageName != null && !packageName.equals(InstalledPackages.packageForUid(uid))) {
+            return false;
+        }
+        Parcel p = Parcel.obtain();
+        p.writeString(permission);
+        p.writeInt(uid);
+        return callInt(CHECK_OP, p, -1) == 0;
     }
 
     /** The uid and package of the process owning {@code binder}; {@code {-1, null}} if gone. */

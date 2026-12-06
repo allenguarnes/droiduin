@@ -15,6 +15,10 @@ import java.lang.reflect.Field;
  * change, so the field is {@code dalvik.system.BaseDexClassLoader}'s own {@code parent},
  * which that loader delegates to: {@code ClassLoader.class.getDeclaredField("parent")} gives
  * it, and {@code getParent()} reads it.
+ *
+ * <p>{@link #getDeclaredField} also gives {@code FileDescriptor}'s descriptor number by
+ * Android's name, {@code descriptor} (HotSpot's {@code fd}), as JNI's {@code GetFieldID}
+ * does: apps read it to look up {@code /proc/self/fd/<n>}.
  */
 public final class ClassLoaders {
     private ClassLoaders() {}
@@ -36,10 +40,16 @@ public final class ClassLoaders {
         }
     }
 
-    /** {@code c.getDeclaredField(name)}, with {@code ClassLoader.parent} as above. */
+    /**
+     * {@code c.getDeclaredField(name)}, with {@code ClassLoader.parent} and
+     * {@code FileDescriptor.descriptor} as above.
+     */
     public static Field getDeclaredField(Class<?> c, String name) throws NoSuchFieldException {
         if (c == ClassLoader.class && PARENT != null && name.equals("parent")) {
             return PARENT.getDeclaringClass().getDeclaredField(name);
+        }
+        if (c == java.io.FileDescriptor.class && name.equals("descriptor")) {
+            return c.getDeclaredField("fd");
         }
         return c.getDeclaredField(name);
     }

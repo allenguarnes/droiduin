@@ -1016,11 +1016,21 @@ impl Supervisor<'_> {
 }
 
 /// Points descriptor `fd`, which something of the process still owns, at `/dev/null`: what
-/// it led to is out of reach, and its owner closes a valid descriptor.
+/// it led to is out of reach, and its owner closes a valid descriptor. It stays
+/// close-on-exec if it was, so programs the process starts inherit no more than before.
 pub(crate) fn close_in_place(fd: RawFd) {
+    // SAFETY: fcntl(2) F_GETFD on a descriptor number; an invalid one just fails.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    if flags < 0 {
+        return;
+    }
+    let cloexec = match flags & libc::FD_CLOEXEC {
+        0 => 0,
+        _ => libc::O_CLOEXEC,
+    };
     if let Ok(null) = fs::File::open("/dev/null") {
-        // SAFETY: dup2(2) onto a descriptor this process has open.
-        unsafe { libc::dup2(null.as_raw_fd(), fd) };
+        // SAFETY: dup3(2) onto a descriptor this process has open, from another one.
+        unsafe { libc::dup3(null.as_raw_fd(), fd, cloexec) };
     }
 }
 
@@ -1090,7 +1100,8 @@ pub(crate) fn exit_code(status: i32) -> i32 {
 pub(crate) struct ExitRecord {
     /// `prefix::last_exit`.
     pub path: PathBuf,
-    /// The run's own output, when it has one.
+    /// The run's own log file, when it opened one (else the file is an earlier run's, and
+    /// the record says so).
     pub log: Option<PathBuf>,
     /// `Prefix::jvm_error_file`, after whose name each process writes its error report
     /// (`crash::reports`); the newest becomes the app's crash report (`Prefix::crash_report`).
@@ -1135,6 +1146,7 @@ pub(crate) fn finish(status: i32) -> ! {
         let mut record = prefix::last_exit::LastExit {
             status,
             reason: None,
+            logged: r.log.is_some(),
         };
         if record.crashed()
             && let Some(log) = &r.log
@@ -1201,6 +1213,24 @@ mod tests {
         let mut msg = header.to_le_bytes().to_vec();
         msg.extend_from_slice(body);
         msg
+    }
+
+    #[test]
+    fn closing_in_place_keeps_close_on_exec() {
+        // std opens close-on-exec; a dup2 copy is inheritable.
+        let kept = fs::File::open("/proc/self/stat").unwrap();
+        let inherited = fs::File::open("/proc/self/stat").unwrap();
+        // SAFETY: dup2(2) of a descriptor this test owns onto another it owns.
+        unsafe { libc::dup2(kept.as_raw_fd(), inherited.as_raw_fd()) };
+        for (file, cloexec) in [(&kept, true), (&inherited, false)] {
+            let fd = file.as_raw_fd();
+            close_in_place(fd);
+            let link = fs::read_link(format!("/proc/self/fd/{fd}")).unwrap();
+            assert_eq!(link, std::path::Path::new("/dev/null"));
+            // SAFETY: fcntl(2) F_GETFD of a descriptor this test owns.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert_eq!(flags & libc::FD_CLOEXEC != 0, cloexec);
+        }
     }
 
     #[test]

@@ -16,7 +16,7 @@ package droiduin.app;
  * "not declared". APK files are read with {@link #getPackageArchiveInfo}, and the app
  * installs packages through its {@link android.content.pm.PackageInstaller}. The app holds the
  * permissions its manifest requests that its runtime permissions grant ({@link Permissions})
- * and no other ({@link #checkPermission}). Its signer
+ * and no other; other packages what droiduin-system says ({@link #checkPermission}). Its signer
  * certificates come from the install ({@link PackageSigners}). Other queries
  * throw {@link droiduin.NotImplemented}.
  */
@@ -376,11 +376,17 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     /**
      * The best of {@code filters} for {@code intent} (AOSP resolve order: priority, then
      * match quality) as a ResolveInfo without its component, or null if none matches. With
-     * {@code defaultOnly}, only filters with {@code CATEGORY_DEFAULT} count.
+     * {@code defaultOnly}, only filters with {@code CATEGORY_DEFAULT} count. An intent with no
+     * action, type or data scheme matches nothing: AOSP's IntentResolver.queryIntent looks
+     * filters up by those alone.
      */
     private static android.content.pm.ResolveInfo bestMatch(android.content.IntentFilter[] filters,
             android.content.Intent intent, boolean defaultOnly) {
         android.content.pm.ResolveInfo best = null;
+        if (intent.getAction() == null && intent.getType() == null
+                && intent.getScheme() == null) {
+            return null;
+        }
         for (android.content.IntentFilter f : filters) {
             boolean isDefault = f.hasCategory(android.content.Intent.CATEGORY_DEFAULT);
             if (defaultOnly && !isDefault) {
@@ -508,10 +514,29 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         throw new droiduin.NotImplemented("android.content.pm.PackageManager#canonicalToCurrentPackageNames(String[])");
     }
 
+    /**
+     * The app's own answer ({@link Permissions}) for itself; for another package it sees, what
+     * its uid holds as droiduin-system answers (that package's own check: Allow privately
+     * grants too), as Android answers by the package's uid (microG checks its clients so); a
+     * package it doesn't see holds nothing. A system package holds what the system uid's
+     * packages request ({@link PackageRecord#systemRequests}), as AOSP answers by name from
+     * the uid's requested permissions.
+     */
     @Override
     public int checkPermission(String permName, String packageName) {
-        return mPackageName.equals(packageName)
-                ? Permissions.check(permName, app().targetSdkVersion) : PERMISSION_DENIED;
+        PackageRecord r = packageName != null ? record(packageName) : null;
+        if (r == null) {
+            return PERMISSION_DENIED;
+        }
+        if (r.kind == PackageRecord.Kind.SELF) {
+            return Permissions.check(permName, r.app().targetSdkVersion);
+        }
+        if (r.kind.system()) {
+            return r.systemRequests().contains(permName) ? PERMISSION_GRANTED : PERMISSION_DENIED;
+        }
+        int uid = InstalledPackages.uid(packageName);
+        return uid != android.os.Process.INVALID_UID && AmClient.checkPermission(permName, uid)
+                ? PERMISSION_GRANTED : PERMISSION_DENIED;
     }
 
     /** The app's stored signer certificates, read on first use. */

@@ -30,6 +30,7 @@
 #include <string>
 
 #include "berberis/base/host_signal.h"
+#include "berberis/base/mmap.h"
 #include "berberis/guest_abi/function_wrappers.h"
 #include "berberis/guest_abi/guest_function_wrapper.h"
 #include "berberis/guest_abi/guest_type.h"
@@ -123,6 +124,10 @@ const char* GetJMethodShorty(JNIEnv* env, jmethodID mid) {
 }  // namespace berberis
 
 extern "C" {
+
+void droiduin_bridge_reserve_code_window(void) {
+  berberis::EnableCodeWindow();
+}
 
 const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty,
                                  droiduin_bridge_sigaction_fn host_sigaction,

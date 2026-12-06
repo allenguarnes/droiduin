@@ -17,10 +17,13 @@
 //!
 //! Kept, though Android's policy refuses some: creating user, PID and network namespaces
 //! (`clone`, `clone3`, `unshare`), `chroot` and `capset`, which the WebView helper's Chromium
-//! sandbox needs inside ours; `ptrace` and `process_vm_*`, which reach only the app's own
+//! sandbox needs inside ours (the helper and its launcher get this filter too,
+//! `crate::webview::launcher`); `ptrace` and `process_vm_*`, which reach only the app's own
 //! processes (its PID namespace; the supervisor is not dumpable), as on Android. The
-//! namespaces such a process makes are owned by the app's user namespace, so they gain nothing
-//! outside it, and its mounts stay locked (`super::mounts::lock`).
+//! namespaces such a process makes are owned by its user namespace, so they gain nothing
+//! outside it, and its mounts stay locked (`super::mounts::lock`). A sandboxed app's own
+//! processes can make no user namespace at all: the kernel refuses one to a process that
+//! left its mount table (`super::mounts::leave_table`).
 //!
 //! A refused syscall fails with `EPERM`, never kills the process: Android kills, but probing
 //! code (libraries trying `userfaultfd`) should take its fallback. Syscalls of

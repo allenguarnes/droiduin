@@ -25,7 +25,12 @@ import java.util.StringTokenizer;
  * <p>Android's {@code logcat} has no host counterpart: it runs as {@link Logcat}, a process in
  * the app's VM that prints the app process's own log, as Android shows an app only its own
  * lines (crash reporters attach {@code logcat -d} to their reports). Nor has {@code getprop}:
- * it runs as {@link Getprop}, which prints the property from the app's own view of them.
+ * it runs as {@link Getprop}, which prints the property from the app's own view of them. Nor
+ * has {@code pm}: its read-only commands run as {@link Pm}, which answers from the app's own
+ * {@code PackageManager}. A shell started to run one of them ({@code sh -c "getprop NAME"}, as
+ * apps and SDKs do) runs it the same way when its script is one command of plain words: the
+ * shell would look the tool up in {@code PATH} and not find it. Any other script (pipes,
+ * redirections, variables, globs, several commands) goes to the real shell.
  *
  * <p>Apps that unzip their programs' libraries at run time (Seal's Python and FFmpeg) name
  * those folders in {@code LD_LIBRARY_PATH}. For an exec-native command, an app's value (one
@@ -234,25 +239,89 @@ public final class ProcessLauncher {
 
     /**
      * {@code command} started as a process in the app's VM when it runs an Android tool the
-     * host lacks ({@link Logcat}, {@link Getprop}), else null.
+     * host lacks ({@link Logcat}, {@link Getprop}, {@link Pm}), directly or as a shell's
+     * one-command script ({@link #script}), else null.
      */
     private static Process inVm(List<String> command) {
-        if (isLogcat(command)) {
-            return Logcat.start(command.subList(1, command.size()));
+        List<String> script = script(command);
+        return tool(script != null ? script : command);
+    }
+
+    /** {@code command} started in the app's VM when it runs one of its tools, else null. */
+    private static Process tool(List<String> command) {
+        List<String> args = command.isEmpty() ? command : command.subList(1, command.size());
+        if (runs(command, "logcat")) {
+            return Logcat.start(args);
         }
-        if (Getprop.handles(command)) {
-            return Getprop.start(command.subList(1, command.size()));
+        if (runs(command, "getprop") && args.size() <= 2) { // NAME DEFAULT at most
+            return Getprop.start(args);
+        }
+        if (runs(command, "pm")) {
+            return Pm.start(args);
         }
         return null;
     }
 
-    /** Whether {@code command} runs Android's {@code logcat}, by name or system path. */
-    private static boolean isLogcat(List<String> command) {
+    /**
+     * The words of the script when {@code command} is {@code sh -c SCRIPT [NAME ARGS...]} (by
+     * name or system path) and SCRIPT is one simple command: words of letters, digits and
+     * {@code -_.,:/@+=%}, or quoted ({@code '...'}, or {@code "..."} without {@code $},
+     * {@code `} or {@code \}), separated by spaces or tabs. Null for any other command or
+     * script, which only the real shell runs right. The arguments after SCRIPT are its
+     * {@code $0}, {@code $1}...: unused by a script without variables.
+     */
+    private static List<String> script(List<String> command) {
+        if (command.size() < 3 || !runs(command, "sh") || !"-c".equals(command.get(1))
+                || command.get(2) == null) {
+            return null;
+        }
+        String script = command.get(2);
+        List<String> words = new ArrayList<>();
+        StringBuilder word = null;
+        for (int i = 0; i < script.length(); i++) {
+            char c = script.charAt(i);
+            if (c == ' ' || c == '\t') {
+                if (word != null) {
+                    words.add(word.toString());
+                    word = null;
+                }
+                continue;
+            }
+            if (word == null) {
+                word = new StringBuilder();
+            }
+            if (c == '\'' || c == '"') {
+                int end = script.indexOf(c, i + 1);
+                if (end < 0) {
+                    return null;
+                }
+                String quoted = script.substring(i + 1, end);
+                if (c == '"' && (quoted.indexOf('$') >= 0 || quoted.indexOf('`') >= 0
+                        || quoted.indexOf('\\') >= 0)) {
+                    return null;
+                }
+                word.append(quoted);
+                i = end;
+            } else if ((c < 0x80 && Character.isLetterOrDigit(c))
+                    || "-_.,:/@+=%".indexOf(c) >= 0) {
+                word.append(c);
+            } else {
+                return null;
+            }
+        }
+        if (word != null) {
+            words.add(word.toString());
+        }
+        return words.isEmpty() ? null : words;
+    }
+
+    /** Whether {@code command} runs Android's {@code tool}, by name or system path. */
+    private static boolean runs(List<String> command, String tool) {
         if (command.isEmpty()) {
             return false;
         }
         String program = command.get(0);
-        return "logcat".equals(program) || "/system/bin/logcat".equals(program);
+        return tool.equals(program) || ("/system/bin/" + tool).equals(program);
     }
 
     private static boolean isElf(Path p) throws IOException {

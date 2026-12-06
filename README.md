@@ -28,7 +28,8 @@ Most ways to run Android apps on Linux run a whole Android phone inside your com
 
 - **opens in a normal window** you can resize, tile and move between workspaces;
 - **joins your desktop:** app menu, file types and links, notifications, media keys, input methods, screen readers, dark mode, accent color and font size;
-- **keeps your data to itself:** each app runs in a sandbox that hides your home folder, and permissions get an extra answer, **Allow privately**, which gives the app stand-in data instead of yours;
+- **keeps your data to itself:** each app runs in a sandbox that hides your home folder and what identifies your computer (its name and ids, users, package database, hardware serials), and permissions get an extra answer, **Allow privately**, which gives the app stand-in data instead of yours;
+- **sends nothing home:** Droiduin itself has **zero telemetry**, with no analytics, usage statistics, crash reporting or update checks. It goes online only to download what you ask for in the Hub (components, and the domain blocklists you subscribe to, refreshed daily) and for the link checks Android makes when an app is installed (App Links). What an app sends is up to the app, but the Hub can take an app's network access away or block the addresses and domains it reaches;
 - **looks as it does on a phone**, drawn with Android's own layout, text and drawing code, on your GPU;
 - **starts fast**, translated once at install and started from a ready-made snapshot;
 - **needs no root, no kernel modules and no system image**.
@@ -69,7 +70,7 @@ Droiduin needs Linux on **x86_64** (64-bit Intel or AMD) with a **Wayland** desk
   sudo tar -xf droiduin-0.1.0-x86_64-linux.tar.zst -C /usr/local --strip-components 2
   ```
 
-  The tarball can't install the AppArmor profile the `.deb` brings. Where AppArmor restricts user namespaces (Ubuntu 24.04 and newer), the app sandbox needs it, so use the `.deb` there.
+  The tarball can't install the AppArmor profile the `.deb` brings. Where AppArmor restricts user namespaces (Ubuntu 24.04 and newer), the app sandbox needs it (without it, only apps you give Full access start), so use the `.deb` there.
 
 Each release has a `SHA256SUMS` file. To check your download, run `sha256sum --check --ignore-missing SHA256SUMS` in the folder you downloaded to.
 
@@ -83,6 +84,7 @@ Most apps want these. The `.deb` pulls them in where your distribution has them;
 - **libpulse** (`libpulse.so.0`, part of most desktops): sound and the microphone in apps' web pages.
 - **libfdk-aac** 2 or newer: xHE-AAC audio, used by Instagram reels (Ubuntu: multiverse; Debian: non-free).
 - **Vulkan** (`libvulkan.so.1`): rendering through Vulkan.
+- **Desktop libraries for the WebView engine** the Hub downloads: GLib, NSS, D-Bus, ATK and AT-SPI, CUPS, X11 (with Xcomposite, Xdamage, Xext, Xfixes, Xrandr and xcb), xkbcommon, GBM, Cairo, Pango, Expat, udev and ALSA. Full desktops have them; minimal installs can lack some (often ATK, AT-SPI, CUPS, Xcomposite, Xdamage). The packages don't pull these in. `droiduin doctor` names any that are missing.
 
 ### Updating and uninstalling
 
@@ -129,7 +131,7 @@ The full list, with details, is in **[docs/features.md](docs/features.md)**.
 Not supported, yet or by design:
 
 - **Apps whose native code exists only for ARM**, or whose x86_64 native code is incomplete (X, for one). Droiduin runs x86_64 native code and refuses such apps. [ARM translation](docs/features.md#arm-translation-experimental) runs many of them, but is experimental, off by default and built on your computer.
-- **Google services that need Google's servers:** Google Sign-In in apps, Firebase push messages, Google Maps and location. Google sign-in through microG and Play license checks are done, but untested against Google's real servers.
+- **Google services that need Google's servers:** Google Sign-In in apps and Firebase push messages. Google sign-in through microG and Play license checks are done, but untested against Google's real servers. Location through microG works; maps through microG are untested.
 - **Play Integrity and SafetyNet** aren't expected to pass.
 - **DRM-protected video.**
 - **X11 sessions.** Droiduin needs a Wayland desktop.
@@ -162,7 +164,7 @@ The full command and Hub reference, where Droiduin keeps things, and its logs: *
 2. **Turn on full logs** for the app: its page in the Hub, **Advanced**, **Full logs** (or run `droiduin run --log --verbose <package>`). They turn off by themselves after a day.
 3. **Reproduce the problem** and [open an issue](https://github.com/allenguarnes/droiduin/issues) with the app's name and version, your Linux distribution and desktop, and the app's log, `~/.droiduin/log/<package>.log`. If it crashed in native code, also attach `~/.droiduin/log/<package>.crash.txt`.
 
-Passwords, tokens and email names are blanked out of logs, but the crash report isn't filtered: read both before you share them. More in [Logs](docs/usage.md#logs).
+Logs and crash reports never leave your computer unless you attach them yourself. Passwords, tokens and email names are blanked out of logs, but the crash report isn't filtered: read both before you share them. More in [Logs](docs/usage.md#logs).
 
 ## How it works
 
@@ -261,6 +263,10 @@ Droiduin stands on the work of many people and projects. Their licenses and requ
 ### Everything else
 
 Droiduin also downloads Chromium (CEF), microG, the Kokoro voices with ONNX Runtime, and Berberis for ARM translation on request; loads FFmpeg, PipeWire, Mesa and other libraries from your system; and is built and tested with Rust, the Android SDK, cage and more. **[docs/credits.md](docs/credits.md)** has the complete list.
+
+## Support
+
+If Droiduin has earned a spot on your desktop, you can back its development on [GitHub Sponsors](https://github.com/sponsors/allenguarnes) or [Buy Me a Coffee](https://buymeacoffee.com/allenguarnes). Trying apps and reporting what breaks helps just as much.
 
 ## License
 

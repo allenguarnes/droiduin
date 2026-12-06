@@ -53,6 +53,14 @@ impl Package {
         !permissions::registration_rank(&self.name, self.installer.as_deref(), self.uid).0
     }
 
+    /// Whether an app running as `uid` may reach `c`, one of this package's components, before
+    /// its `android:permission` is checked, as AOSP's `ActivityManager.checkComponentPermission`:
+    /// an exported component, or any of its own uid's, or any for root and the system
+    /// (`canAccessUnexportedComponents`).
+    pub fn reachable_by(&self, uid: u32, c: &Component) -> bool {
+        c.exported() || uid == self.uid || uid == 0 || uid == SYSTEM_UID
+    }
+
     /// When it was last installed (Unix ms; 0: unknown).
     pub fn install_time_ms(&self) -> u64 {
         self.install_time_ms
@@ -427,6 +435,17 @@ impl Packages {
     /// a runtime one only with the answer Allow, never Allow privately (stand-in data).
     pub fn holds_real(&self, uid: u32, permission: &str) -> bool {
         self.holds_as(uid, Some(permission), None, true)
+    }
+
+    /// Whether app `from` may hand app `to` what `permission` guards, as an app-op check
+    /// for another app asks (a location provider checks its clients so before each delivery):
+    /// `to` must hold it, and holding it only with stand-in data (Allow privately), it may
+    /// get nothing from an app that holds it with the user's own data (Allow), whatever that
+    /// app computed from it. One rule for every runtime permission and every app passing its
+    /// data on: the user's data never reaches an app through another one.
+    pub fn may_pass(&self, from: u32, to: u32, permission: &str) -> bool {
+        self.holds(to, Some(permission), None)
+            && (self.holds_real(to, permission) || !self.holds_real(from, permission))
     }
 
     fn holds_as(

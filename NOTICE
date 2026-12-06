@@ -65,6 +65,7 @@ framework/src/android/os/Vibrator.java  frameworks/base core/java/android/os/Vib
   framework/src/android/content/pm/ChangedPackages.java     frameworks/base core/java/android/content/pm/ChangedPackages.java
   framework/src/android/hardware/DataSpace.java             frameworks/base core/java/android/hardware/DataSpace.java
   framework/src/android/net/Credentials.java                     frameworks/base core/java/android/net/Credentials.java
+  framework/src/android/net/DhcpInfo.java                        packages/modules/Connectivity framework/src/android/net/DhcpInfo.java
   framework/src/android/net/LocalServerSocket.java               frameworks/base core/java/android/net/LocalServerSocket.java
   framework/src/android/net/LocalSocket.java                     frameworks/base core/java/android/net/LocalSocket.java
   framework/src/android/net/LocalSocketAddress.java              frameworks/base core/java/android/net/LocalSocketAddress.java
@@ -386,6 +387,8 @@ framework/src/android/os/Vibrator.java  frameworks/base core/java/android/os/Vib
   framework/src/android/graphics/BitmapRegionDecoder.java   frameworks/base graphics/java/android/graphics/BitmapRegionDecoder.java
   framework/src/android/graphics/YuvImage.java              frameworks/base graphics/java/android/graphics/YuvImage.java
   framework/src/android/security/KeyPairGeneratorSpec.java  frameworks/base keystore/java/android/security/KeyPairGeneratorSpec.java
+  framework/src/android/security/keystore/KeyProtection.java frameworks/base keystore/java/android/security/keystore/KeyProtection.java
+  framework/src/android/security/keystore/WrappedKeyEntry.java frameworks/base keystore/java/android/security/keystore/WrappedKeyEntry.java
   framework/src/android/hardware/GeomagneticField.java      frameworks/base core/java/android/hardware/GeomagneticField.java
   framework/src/android/service/chooser/ChooserTarget.java  frameworks/base core/java/android/service/chooser/ChooserTarget.java
   framework/src/android/app/assist/AssistContent.java       frameworks/base core/java/android/app/assist/AssistContent.java
@@ -440,6 +443,7 @@ framework/src/android/os/Vibrator.java  frameworks/base core/java/android/os/Vib
   framework/src/android/security/NetworkSecurityPolicy.java frameworks/base core/java/android/security/NetworkSecurityPolicy.java
   framework/src/libcore/net/NetworkSecurityPolicy.java      libcore luni/src/main/java/libcore/net/NetworkSecurityPolicy.java
   framework/src/com/android/org/conscrypt/TrustedCertificateIndex.java  external/conscrypt common/src/main/java/org/conscrypt/TrustedCertificateIndex.java
+  framework/src/com/android/okhttp/internal/tls/OkHostnameVerifier.java  external/okhttp repackaged/okhttp/src/main/java/com/android/okhttp/internal/tls/OkHostnameVerifier.java
   framework/src/android/widget/{Editor,EditorTouchState,SelectionActionModeHelper}.java  frameworks/base core/java/android/widget/ (Editor: cursor, selection and insertion)
   framework/src/android/text/method/WordIterator.java       frameworks/base core/java/android/text/method/WordIterator.java
   framework/src/com/android/internal/view/{FloatingActionMode,StandaloneActionMode}.java  frameworks/base core/java/com/android/internal/view/
@@ -562,8 +566,13 @@ The test app tests/apks/gmsclient reproduces interface definitions from microG G
 (Copyright microG Project Team, Apache-2.0), v0.3.18.252432:
   tests/apks/gmsclient/aidl/com/google/android/gms/common/internal/{IGmsServiceBroker,IGmsCallbacks}.aidl
                                                     play-services-basement/src/main/aidl/com/google/android/gms/common/internal/ (parts)
-  tests/apks/gmsclient/src/com/google/android/gms/common/internal/GetServiceRequest.java
-                                                    the field layout of play-services-basement's GetServiceRequest
+  tests/apks/gmsclient/aidl/com/google/android/gms/common/internal/ConnectionInfo.aidl
+  tests/apks/gmsclient/aidl/com/google/android/gms/location/{ILocationListener,LocationRequest}.aidl
+  tests/apks/gmsclient/aidl/com/google/android/gms/location/internal/IGoogleLocationManagerService.aidl
+                                                    play-services-basement and play-services-location (parts)
+  tests/apks/gmsclient/src/com/google/android/gms/common/internal/{GetServiceRequest,ConnectionInfo}.java
+  tests/apks/gmsclient/src/com/google/android/gms/location/LocationRequest.java
+                                                    the field layouts of microG's classes of these names
 
 framework/src/droiduin/security/BcProvider.java is derived from AOSP external/bouncycastle
 repackaged/bcprov/src/main/java/com/android/org/bouncycastle/jcajce/provider/keystore/bc/BcKeyStoreSpi.java

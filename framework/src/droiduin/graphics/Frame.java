@@ -24,7 +24,8 @@ import java.util.Arrays;
  * <li>{@code refs[first ref + j]}: the slot of its node table entry {@code j};
  * <li>{@code handles[first handle ..]}: the native handles of its object table (bitmaps);
  * <li>{@code props[prologue start, prologue end)}: for a node, the ops applying its properties
- *     ({@link RenderNode#writeProperties}), replayed before its ops.
+ *     ({@link RenderNode#writeProperties}), replayed before its ops, after {@link Op#HOLES}
+ *     when its list punches holes.
  * </ul>
  * {@code sync}: [0] 1 when there is a frame light (node shadows are drawn under it), [1..4]
  * its x, y, z and radius (float bits, device px), [5] and [6] its ambient and spot alpha
@@ -215,6 +216,9 @@ final class Frame {
             }
             lists[o + 5] = props.size();
             if (list != null) {
+                if (list.hasHoles()) {
+                    props.op(Op.HOLES, 0, 0);
+                }
                 node.writeProperties(props);
             }
             lists[o + 6] = props.size();

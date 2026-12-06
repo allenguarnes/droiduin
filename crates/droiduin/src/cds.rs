@@ -8,8 +8,10 @@
 //!   identity, the class path (framework.jar and the shared libraries' jars), the app's
 //!   translation (`classes.jar`, rewritten when the APK or the translator changes) and the
 //!   VM flags that shape it (`run::VM_FLAGS`, then `-XX:` and heap options: the app's raised
-//!   memory limit and those given with `-J`; the creation gets them too; the heap's size
-//!   decides how the VM compresses object pointers, which the cache records). Anything else
+//!   memory limit, the heap's placement for an app that uses the ARM bridge
+//!   (`arm64_bridge::HEAP_BASE`) and those given with `-J`; the creation gets them too; the
+//!   heap's size and place decide how the VM compresses object pointers, which the cache
+//!   records, and a run that compresses them otherwise rewrites its archived heap). Anything else
 //!   names another file, so a stale cache is never mapped (HotSpot would print errors and run
 //!   without any class sharing).
 //! - `aot.aotconf`, the training data of the run that recorded it (`-XX:AOTMode=record`),
@@ -18,7 +20,8 @@
 //!   data whole (`crate::supervisor::recording` writes it). A recording run that was killed
 //!   (a stop it outlasted, a force quit, a crash of the VM) leaves it empty, and its training
 //!   data, none or a part, is discarded: the next launch records again.
-//! - `aot.lock`: held by a recording run's processes for their lifetime and by the creation.
+//! - `aot.lock`: held by a recording run for its lifetime (its waiting `run` and supervisor: a
+//!   sandboxed app process gives its copy up as it enters) and by the creation.
 //! - `aot.headless`: the cache was recorded headless (icon rendering, tests) and lacks the
 //!   display classes, so the first live run records it again.
 //! - `aot.failed`: the `<id>` whose creation failed, so launches stop recording for it.
@@ -127,8 +130,10 @@ impl AotCache {
             java_home: java_home.to_owned(),
             class_path: class_path.into(),
             app_jar: app_jar.to_owned(),
+            // The heap's placement for the bridge leaves the base archive usable (HotSpot
+            // rewrites its archived heap's pointers, a first run's cost).
             base: framework
-                .filter(|_| flags.is_empty())
+                .filter(|_| flags.iter().all(|f| f == crate::arm64_bridge::HEAP_BASE))
                 .map(|f| base::Base::new(f, java_home)),
             flags,
         }
@@ -649,11 +654,14 @@ mod tests {
             format!("no AOT cache: its creation failed{BASE}")
         );
         fs::remove_file(dir.join("aot.failed")).unwrap();
-        // The cache, once created; a run with VM flags of its own never maps the base.
+        // The cache, once created; a run with VM flags of its own never maps the base, but
+        // the bridge's heap placement, which names a cache of its own, keeps it.
         fs::write(&path, "").unwrap();
         assert_eq!(c.opts_waiting(true, false, wait).unwrap().opts.len(), 1);
         let (flagged, _) = cache_with_base(&dir, &["-Xmx64g"]);
         assert!(flagged.base.is_none());
+        let (bridged, _) = cache_with_base(&dir, &[crate::arm64_bridge::HEAP_BASE]);
+        assert!(bridged.base.is_some() && bridged.path() != c.path());
         fs::remove_dir_all(dir).unwrap();
     }
 

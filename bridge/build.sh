@@ -44,7 +44,10 @@ aosp_file() { # project path dest-in-src sha256
   mkdir -p "$(dirname "$SRC/$3")"; cp "$d" "$SRC/$3"
 }
 
-if [ ! -f "$SRC/.done" ]; then
+# The exported tree is made again whenever what goes into it changed (patches, our sources,
+# the tools, this script): a tree kept from before a new patch built a bridge without it.
+STAMP=$(cd "$B" && find build.sh patches glibc_host tools -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
+if [ "$(cat "$SRC/.done" 2>/dev/null)" != "$STAMP" ]; then
   rm -rf "$SRC"; mkdir -p "$SRC"
   export_git() { # name commit dest-in-src path(or "") url...
     g=$W/dl/git/$1.git c=$2 d=$3 p=$4; shift 4
@@ -76,7 +79,7 @@ if [ ! -f "$SRC/.done" ]; then
   python3 -I "$B/tools/ndk_forward.py" "$SRC" "$BT/glibc_host/proxy_ndk"
   for p in "$B"/patches/*.patch; do [ -f "$p" ] || continue
     echo "patch $(basename "$p"): $(sed -n 's/^Reason: //p' "$p" | head -1)"; patch -s -p1 -d "$SRC" < "$p"; done
-  touch "$SRC/.done"
+  echo "$STAMP" > "$SRC/.done"
 fi
 
 [ "${1:-}" = src ] && exit 0
