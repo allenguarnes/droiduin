@@ -255,7 +255,7 @@ impl ShaderCache {
         let bytes = store.encode();
         drop(store);
         if let Err(e) = write_atomic(&path, &bytes) {
-            eprintln!("droiduin: shader cache {}: {e}", path.display());
+            eprintln!("W/droiduin: shader cache {}: {e}", path.display());
         }
     }
 }

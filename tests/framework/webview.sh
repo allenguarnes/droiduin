@@ -1092,12 +1092,12 @@ repaint() {
         -J-Dwebtest.mode=repaint "$apk"
 }
 repaint pixman || fail "repaints (pixman)" "$root/repaint-pixman.log"
-grep -h -e '^droiduin: renderer' -e '^D/WebTest: perf' "$root/repaint-pixman.log" | sed 's/^/  /'
+grep -h -e '^I/droiduin: renderer' -e '^D/WebTest: perf' "$root/repaint-pixman.log" | sed 's/^/  /'
 echo "ok: webview repaints (pixman)"
 if ! ls /dev/dri/renderD* > /dev/null 2>&1; then
     echo "skip: webview repaints on a GPU cage (no render node)"
 elif repaint gles2; then
-    grep -h -e '^droiduin: renderer' -e '^D/WebTest: perf' "$root/repaint-gles2.log" | sed 's/^/  /'
+    grep -h -e '^I/droiduin: renderer' -e '^D/WebTest: perf' "$root/repaint-gles2.log" | sed 's/^/  /'
     echo "ok: webview repaints (GPU cage)"
 elif ! grep -q 'WebTest' "$root/repaint-gles2.log"; then
     # The app never started: cage (or its GPU renderer) did not come up.

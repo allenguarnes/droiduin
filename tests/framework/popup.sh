@@ -538,7 +538,7 @@ wait-log "^D/Popup: popup shown"
 wait 300
 click 350 700
 wait-log "^D/Popup: popup dismissed"
-wait-log "^droiduin: renderer (Vulkan|Gl) " 10000
+wait-log "^I/droiduin: renderer (Vulkan|Gl) " 10000
 wait 500
 click 124 212
 wait-log "^D/Popup: popup shown"
@@ -553,7 +553,7 @@ if target/debug/wl-inject --renderer gles2 --size 420x900 --log "$late" \
     --script "$root/steps-gpu-late" -- env DROIDUIN_ROOT="$root/prefix" \
     DROIDUIN_TEST_GPU_DELAY_MS=3000 target/debug/droiduin run --framework target/framework \
     -J-Ddroiduin.density=1 "$apk"; then
-    gpu_late="GPU takeover after a closed popup on $(grep -o '^droiduin: renderer [A-Za-z]*' "$late" | tail -n 1 | cut -d' ' -f3)"
+    gpu_late="GPU takeover after a closed popup on $(grep -o '^I/droiduin: renderer [A-Za-z]*' "$late" | tail -n 1 | cut -d' ' -f3)"
     cat "$late" >> "$log"
 elif ! grep -q '^D/Popup: ' "$late"; then
     gpu_late="GPU takeover after a closed popup skipped (cage did not start)"

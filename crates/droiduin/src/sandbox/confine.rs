@@ -97,7 +97,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 Ok(()) => io::Error::last_os_error(),
                 Err(e) => e,
             };
-            eprintln!("droiduin: confining {program}: {e}");
+            eprintln!("E/droiduin: confining {program}: {e}");
             // SAFETY: ends the child without running the parent's exit handlers.
             unsafe { libc::_exit(127) }
         }

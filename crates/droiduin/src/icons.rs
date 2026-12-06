@@ -185,7 +185,7 @@ pub fn export(args: &[String]) -> Result<()> {
     let paths: Vec<PathBuf> = sizes.iter().map(|&s| out.join(icon_file(s))).collect();
     let legacy = legacy_icon(apk, &[manifest.icon, manifest.round_icon])
         .unwrap_or_else(|e| {
-            eprintln!("droiduin: {}: no legacy icon: {e}", apk.display());
+            eprintln!("W/droiduin: {}: no legacy icon: {e}", apk.display());
             None
         })
         .unwrap_or_default();

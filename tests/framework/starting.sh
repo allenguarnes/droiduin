@@ -108,12 +108,12 @@ else
         --script "$root/gpu.steps" -- env DROIDUIN_CAPTION=off DROIDUIN_ROOT="$root/gpu/prefix" \
         target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
         tests/apks/starting/build/splash.apk; then
-        grep -q '^droiduin: renderer \(Vulkan\|Gl\) ' "$log" || {
+        grep -q '^I/droiduin: renderer \(Vulkan\|Gl\) ' "$log" || {
             echo "FAIL: GPU cage: no GPU renderer took over:" >&2
-            grep '^droiduin: renderer' "$log" >&2
+            grep '^I/droiduin: renderer' "$log" >&2
             exit 1
         }
-        echo "ok: starting window on a GPU cage, then $(grep -o '^droiduin: renderer [A-Za-z]*' "$log" | tail -n 1 | cut -d' ' -f3)"
+        echo "ok: starting window on a GPU cage, then $(grep -o '^I/droiduin: renderer [A-Za-z]*' "$log" | tail -n 1 | cut -d' ' -f3)"
     elif ! grep -q '^D/Starting' "$log"; then
         # The app never started: cage (or its GPU renderer) did not come up.
         echo "skip: starting window on a GPU cage (cage did not start; see $log)"

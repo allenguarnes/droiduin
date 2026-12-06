@@ -139,8 +139,9 @@ pub fn ended_by(line: &str) -> Option<&str> {
 /// libfoo.so+0x1234 foo+0x12`), else the first panic of Droiduin's own code ([`panic`]),
 /// else the app's own call that ended its process ([`ended_by`], the last one), else the
 /// error the CLI printed last (`droiduin: <error>`) when nothing but the end of its
-/// process's run followed it: the same untagged lines also carry notes (the renderer's), and
-/// a note left behind is no reason for an exit long after it.
+/// process's run followed it: the same untagged lines also carry the translator's warnings
+/// (`droiduin: warning: ...`, printed when a run translates the app), and a warning left
+/// behind is no reason for an exit long after it.
 /// `None` when the log says none of these.
 pub fn reason(log: impl BufRead) -> Option<String> {
     let (mut cli_error, mut panic_report, mut ended) = (None, None, None);
@@ -281,17 +282,22 @@ mod tests {
 
     #[test]
     fn a_plain_exit_is_told_by_its_call_never_by_a_note() {
-        // A note in the CLI's error form, long before an exit the log does not explain.
-        let note = "droiduin: vulkan swapchain Rgba8888 Fifo, 3 images, incremental present true\n\
+        // A warning in the CLI's error form, long before an exit the log does not explain.
+        let note = "droiduin: warning: could not translate 1 method(s) and 0 class(es)\n\
             I/Window: First frame on screen\n\
             I/droiduin: process com.example.x (pid 3) exited with 127\n";
         assert_eq!(reason(note.as_bytes()), None);
-        // Nothing follows it but the app's exit: still a note when the status is not the CLI's.
-        let last = "droiduin: renderer Vulkan on x\n\
+        // Nothing follows it but the app's exit: still a warning when the status is not the
+        // CLI's.
+        let last = "droiduin: warning:   a.B.c()V\n\
             I/droiduin: process com.example.x (pid 3) exited with 127\n";
         assert_eq!(reason(last.as_bytes()), None);
-        // The app's own call that ended its process, the last one, over any note.
-        let ended = "droiduin: renderer Vulkan on x\n\
+        // Runtime notes are tagged: never a reason.
+        let tagged = "I/droiduin: renderer Vulkan on x (init 1.0 ms)\n\
+            I/droiduin: process com.example.x (pid 3) exited with 1\n";
+        assert_eq!(reason(tagged.as_bytes()), None);
+        // The app's own call that ended its process, the last one, over any warning.
+        let ended = "droiduin: warning:   a.B.c()V\n\
             E/droiduin: process ended by exit(2) at libone.so+0x10\n\
             E/droiduin: process ended by exit(127) at libfoo.so+0x1234 foo+0x12\n\
             I/droiduin: process com.example.x (pid 3) exited with 127\n";

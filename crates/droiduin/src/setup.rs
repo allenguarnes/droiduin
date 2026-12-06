@@ -130,7 +130,7 @@ pub fn run(args: &[String]) -> Result<()> {
         installed.push(copy_dir(&fonts, &framework.join("fonts"))?);
     } else {
         eprintln!(
-            "droiduin: {} not found (framework/fonts/build.sh): apps use the system fonts",
+            "W/droiduin: {} not found (framework/fonts/build.sh): apps use the system fonts",
             fonts.display()
         );
     }
@@ -217,15 +217,15 @@ fn set_up_user(prefix: &Prefix, out: &Output) -> Result<()> {
         }
     }
     if let Err(e) = crate::install::migrate_installer_files(prefix) {
-        eprintln!("droiduin: installers were not moved into packages.list: {e}");
+        eprintln!("W/droiduin: installers were not moved into packages.list: {e}");
     }
     // Apps' logs: private, kept a while, and what older versions wrote filtered and redacted.
     if let Err(e) = crate::app_log::tidy(prefix) {
-        eprintln!("droiduin: the apps' logs were not tidied: {e}");
+        eprintln!("W/droiduin: the apps' logs were not tidied: {e}");
     }
     // Packages installed by versions before per-package uids get theirs now.
     if let Err(e) = packages::update(&prefix.packages_list(), |_| ()) {
-        eprintln!("droiduin: packages were not given uids: {e}");
+        eprintln!("W/droiduin: packages were not given uids: {e}");
     }
     crate::preinstalled::ensure(prefix, &framework, &[]);
     // Packages installed before component indexes get theirs (the broker reads them), and
@@ -242,14 +242,14 @@ fn set_up_user(prefix: &Prefix, out: &Output) -> Result<()> {
             .status();
         if !matches!(updated, Ok(s) if s.success()) {
             eprintln!(
-                "droiduin: the desktop entry of {} was not updated",
+                "W/droiduin: the desktop entry of {} was not updated",
                 package.name
             );
         }
     }
     // Probed now, so the first app to list media codecs doesn't wait for it.
     if let Err(e) = crate::ffmpeg::encoder_cache::probe_in_helper(&prefix.root) {
-        eprintln!("droiduin: media encoders were not probed: {e}");
+        eprintln!("W/droiduin: media encoders were not probed: {e}");
     }
     restart_background(prefix, out);
     // Other apps load microG's code (Google's dynamite modules) from its install-time
@@ -263,7 +263,7 @@ fn set_up_user(prefix: &Prefix, out: &Output) -> Result<()> {
             .status();
         if !matches!(translated, Ok(s) if s.success()) {
             eprintln!(
-                "droiduin: {} was not translated for this version: it is when it next runs",
+                "W/droiduin: {} was not translated for this version: it is when it next runs",
                 package.name
             );
         }
@@ -273,10 +273,10 @@ fn set_up_user(prefix: &Prefix, out: &Output) -> Result<()> {
         crate::cds::base::build_in_background(&java_home, &framework).map_err(Into::into)
     });
     if let Err(e) = base {
-        eprintln!("droiduin: the shared base archive is not built: {e}");
+        eprintln!("W/droiduin: the shared base archive is not built: {e}");
     }
     if let Err(e) = write_stamp(prefix) {
-        eprintln!("droiduin: {}: {e}", prefix.setup_stamp().display());
+        eprintln!("W/droiduin: {}: {e}", prefix.setup_stamp().display());
     }
     // Another `droiduin` first on PATH (an old `cargo install`, the other of a package and a
     // source install) would shadow this installation.
@@ -349,14 +349,14 @@ pub(crate) fn ensure_set_up() {
             return Ok(());
         }
         eprintln!(
-            "droiduin: setting up {} for Droiduin {}",
+            "I/droiduin: setting up {} for Droiduin {}",
             prefix.root.display(),
             crate::VERSION
         );
         set_up_user(&prefix, &Output::Quiet)
     });
     if let Err(e) = result {
-        eprintln!("droiduin: {} is not set up: {e}", prefix.root.display());
+        eprintln!("E/droiduin: {} is not set up: {e}", prefix.root.display());
     }
 }
 
@@ -447,7 +447,7 @@ fn restart_background(prefix: &Prefix, out: &Output) {
             Ok(Some(how)) => out.note(format_args!("{} {how}", package.name)),
             Ok(None) => {}
             Err(e) => {
-                eprintln!("droiduin: {e}");
+                eprintln!("W/droiduin: {e}");
                 in_use.push(package.name);
             }
         }
@@ -472,7 +472,7 @@ fn restart_background(prefix: &Prefix, out: &Output) {
             Ok(()) => out.note(format_args!(
                 "Restarted droiduin-system (apps connect to the new one)"
             )),
-            Err(e) => eprintln!("droiduin: droiduin-system not restarted: {e}"),
+            Err(e) => eprintln!("W/droiduin: droiduin-system not restarted: {e}"),
         }
     }
     if !in_use.is_empty() {
@@ -647,14 +647,14 @@ pub(crate) fn broker_units(bin: &Path) -> Vec<PathBuf> {
         match wrote {
             Ok(()) => written.push(path),
             Err(e) => {
-                eprintln!("droiduin: {}: {e}", path.display());
+                eprintln!("W/droiduin: {}: {e}", path.display());
                 return written;
             }
         }
     }
     if !(systemctl(&["daemon-reload"]) && systemctl(&["enable", "--now", "droiduin-system.socket"]))
     {
-        eprintln!("droiduin: droiduin-system.socket was not started; apps start the broker");
+        eprintln!("W/droiduin: droiduin-system.socket was not started; apps start the broker");
     }
     if let Ok(prefix) = Prefix::from_env() {
         sync_boot_unit(&prefix);
@@ -686,7 +686,7 @@ pub(crate) fn sync_boot_unit(prefix: &Prefix) {
                 .any(|u| u == RECEIVE_BOOT_COMPLETED)
         });
     if let Err(e) = set_boot_unit(&dir, wanted) {
-        eprintln!("droiduin: {BOOT_UNIT}: {e}");
+        eprintln!("W/droiduin: {BOOT_UNIT}: {e}");
     }
 }
 
