@@ -9,7 +9,9 @@
 # draws the Button 200 px wide in the centre, missing the probed pixel.) The output scale
 # then drops to 1: a density change, so the Activity relaunches and draws at density 1.
 # Resources.getSystem() reports the window's density both times, and a configuration
-# context (another locale) the window's metrics.
+# context (another locale) the window's metrics. One made at density 2, and another package's
+# context, kept across the relaunch and a resize of the output to 1000 px wide, follow both
+# changes (density, width, screen width in dp) and keep their own locale.
 # Then window identity and size memory, at scale 1: the toplevel's app_id is the desktop file
 # id, its title follows Activity.setTitle (a click retitles it), it has a 200x200 dp minimum,
 # and it opens at the size remembered in the app's data directory; cage maximizes it, so the
@@ -26,11 +28,15 @@ export DROIDUIN_HOST=none
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/interactive/build.sh > /dev/null
+sh tests/apks/hello/build.sh > /dev/null
 sh tests/build.sh -p droiduin -p wl-inject
 
 root=target/framework-tests/scale
 rm -rf "$root" && mkdir -p "$root"
 log=$root/app.log
+# Another package, whose context the app keeps (interactive.metrics).
+DROIDUIN_ROOT="$root/prefix" target/debug/droiduin install --framework target/framework \
+    tests/apks/hello/build/hello.apk > /dev/null
 
 # Button bounds at density 2: about [440,356][840,468]; its background has
 # 4 dp insets, so (460, 440) is on the background only at 2x.
@@ -48,13 +54,17 @@ wait 300
 screenshot target/framework-tests/scale/scale1.png
 expect-pixel 560 370 #d5d7d6 8
 expect-pixel 460 440 #edecf3 8
+# A narrower output: the window resizes in place (no relaunch).
+resize 1000 720
+wait-log "^D/Held: .*/1000/"
 key Escape
 wait-exit 30000
 EOF2
 
 target/debug/wl-inject --size 1280x720 --scale 2 --log "$log" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
-    -J-Ddroiduin.dump_views=1 tests/apks/interactive/build/interactive.apk || {
+    -J-Ddroiduin.dump_views=1 -J-Dinteractive.metrics=1 \
+    tests/apks/interactive/build/interactive.apk || {
     echo "FAIL: wl-inject failed; app log:" >&2
     grep -v '\[INFO\]' "$log" >&2 || true
     exit 1
@@ -72,6 +82,7 @@ check "2x first layout" '^D/ViewRoot: first measure+layout 1280x720 '
 # does a configuration context's (another locale), with the window's width too.
 check "system density 2" '^D/Density: app=2.0/1280 system=2.0 locale=2.0/1280$'
 check "system density 1 after relaunch" '^D/Density: app=1.0/640 system=1.0 locale=1.0/640$'
+check "kept contexts follow the window" '^D/Held: locale=1.0/1000/1000/fr package=1.0/1000/1000$'
 # 400 px wide, centred; its y depends on the status text's line height.
 check "button at density 2" '^D/ViewRoot:         android.widget.Button app:id/button \[440,[0-9]*\]\[840,[0-9]*\]$'
 
@@ -105,4 +116,4 @@ check "size saved" '^I/Window: Saved window size 500x600 dp, maximized$'
 run_window
 check "size restored" '^I/Window: Restored window size 500x600 dp, maximized$'
 check "opened maximized" '^I/droiduin: window 0: toplevel .* size=500x600 min=200x200 logical maximized$'
-echo "ok: scale (output scale 2 -> density 2, 1280x720 px buffer for a 640x360 window; scale 1 relaunches at density 1; system and configuration-context Resources follow the window; window app_id, live title, min size, size memory)"
+echo "ok: scale (output scale 2 -> density 2, 1280x720 px buffer for a 640x360 window; scale 1 relaunches at density 1; system, configuration-context and other-package Resources follow the window, kept ones too; window app_id, live title, min size, size memory)"
