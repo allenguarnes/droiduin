@@ -17,6 +17,10 @@ use std::{
     path::Path,
 };
 
+/// How the reason of a run that refused to start the app begins (its sandbox could not be set
+/// up and it has no Full access): the hub tells it from a crash by it.
+pub const NOT_STARTED: &str = "Not started:";
+
 /// Signals that stop an app on purpose (the session ending, Ctrl+C): not crashes.
 const STOP_SIGNALS: [i32; 3] = [1, 2, 15];
 

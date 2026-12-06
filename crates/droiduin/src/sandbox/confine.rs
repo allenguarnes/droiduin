@@ -15,8 +15,9 @@
 //! mounts are sealed ([`mounts::lock`]) and the program gets `no_new_privs` and the app
 //! sandbox's syscall filter (`super::syscalls`).
 //!
-//! Without user namespaces the program runs unconfined, with a warning: the app sandbox
-//! can't be built there either, so apps already run with the user's access.
+//! Without user namespaces the program runs unconfined, with a warning: installs (icons) and
+//! the AOT cache need it, also for apps with Full access, the only ones that run there (the
+//! app sandbox fails closed, `super`).
 
 use std::{
     env,
