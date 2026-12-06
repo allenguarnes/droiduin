@@ -865,6 +865,7 @@ impl Sandbox {
             let internet = self.internet(setup);
             return Ok(enter::run_init(
                 &view.root,
+                &self.package,
                 setup,
                 internet,
                 Some(app),

@@ -12,12 +12,13 @@ use std::{
 use super::{HOST_SOCKET_ENV, PROXIED, Setup, exposed, mounts, net, request_fd, syscalls};
 use crate::supervisor::{self, Isolation, Role};
 
-/// PID 1 of the app's namespace: see the module docs; `internet`: the app holds the
+/// PID 1 of the namespace of app `package`: see the module docs; `internet`: the app holds the
 /// INTERNET permission, `net` is its end of the network broker's channel, `isolated` what
 /// isolated processes don't see, `sealed` the view's mounts each process makes read-only
 /// ([`mounts::seal`]). Returns in app processes only.
 pub(super) fn run_init(
     root: &Path,
+    package: &str,
     setup: &Setup,
     internet: bool,
     net: Option<OwnedFd>,
@@ -47,13 +48,14 @@ pub(super) fn run_init(
         setup.listener,
         |uid| match uid {
             Some(uid) => enter_isolated(root, uid, isolated, sealed, &boot_id),
-            None => enter_app(root, internet, sealed),
+            None => enter_app(root, internet, sealed, package),
         },
     )
 }
 
-/// An app process (`internet`: holding the INTERNET permission): see the module docs.
-fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf]) -> io::Result<()> {
+/// An app process of `package` (`internet`: holding the INTERNET permission): see the
+/// module docs.
+fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf], package: &str) -> io::Result<()> {
     // SAFETY: unshare(2) of the mount namespace; single-threaded.
     if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
         return Err(io::Error::last_os_error());
@@ -82,7 +84,7 @@ fn enter_app(root: &Path, internet: bool, sealed: &[PathBuf]) -> io::Result<()> 
     drop_capabilities()?;
     syscalls::install()?;
     match launcher {
-        Some(socket) => crate::webview::launcher::serve(socket),
+        Some(socket) => crate::webview::launcher::serve(socket, package),
         None => Ok(()),
     }
 }
