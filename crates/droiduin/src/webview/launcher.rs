@@ -153,11 +153,14 @@ pub(crate) fn serve(twin: Twin, package: &str) -> ! {
             if helpers > 0 {
                 eprintln!("webview: the app process is gone: ending its WebView helpers");
             }
-            // SAFETY: kill(2) of this process's own group (see the module docs), then
-            // _exit(2), which ends this process, a fork, without the app process's exit
+            // SAFETY: kill(2) of this process's own group (see the module docs), only when
+            // this process leads it (its setsid succeeded: never another process's group),
+            // then _exit(2), which ends this process, a fork, without the app process's exit
             // handlers, should the signal not have.
             unsafe {
-                libc::kill(0, libc::SIGKILL);
+                if libc::getpgrp() == libc::getpid() {
+                    libc::kill(0, libc::SIGKILL);
+                }
                 libc::_exit(0)
             }
         };
