@@ -139,6 +139,7 @@ final class OsServices {
         Log.d(MainActivity.TAG, "osServices bundle strip=" + new java.util.ArrayList<>(strip.keySet()));
         absent(context);
         logcat();
+        pm(context);
     }
 
     /** The authenticator this app declares; never bound here. */
@@ -315,6 +316,22 @@ final class OsServices {
                 + " otherPid=" + otherPid + " crash=" + crash + " bad=" + bad.waitFor() + ","
                 + badErr + " follow=" + followed + " destroyed=" + forever.waitFor() + ","
                 + forever.getInputStream().read());
+    }
+
+    /**
+     * {@code pm} as apps run it: its own package's path, a package it can't see, the packages
+     * it sees (third-party ones with their paths too), and a command that needs the shell.
+     */
+    static void pm(Context context) throws Exception {
+        Runtime rt = Runtime.getRuntime();
+        String self = output(rt.exec("pm path " + context.getPackageName()));
+        String none = output(rt.exec(new String[] {"/system/bin/pm", "path", "com.example.none"}));
+        String list = output(rt.exec("pm list packages"));
+        String third = output(new ProcessBuilder("pm", "list", "packages", "-f", "-3").start());
+        Process install = rt.exec("pm install x.apk");
+        String installErr = readAll(install.getErrorStream()).trim().replace('\n', '|');
+        Log.d(MainActivity.TAG, "osServices pm path=" + self + " none=" + none + " list=" + list
+                + " third=" + third + " install=" + install.waitFor() + "," + installErr);
     }
 
     /** A process's output, its lines joined with {@code |}, then its exit status. */

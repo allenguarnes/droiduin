@@ -25,7 +25,9 @@ import java.util.StringTokenizer;
  * <p>Android's {@code logcat} has no host counterpart: it runs as {@link Logcat}, a process in
  * the app's VM that prints the app process's own log, as Android shows an app only its own
  * lines (crash reporters attach {@code logcat -d} to their reports). Nor has {@code getprop}:
- * it runs as {@link Getprop}, which prints the property from the app's own view of them.
+ * it runs as {@link Getprop}, which prints the property from the app's own view of them. Nor
+ * has {@code pm}: its read-only commands run as {@link Pm}, which answers from the app's own
+ * {@code PackageManager}.
  *
  * <p>Apps that unzip their programs' libraries at run time (Seal's Python and FFmpeg) name
  * those folders in {@code LD_LIBRARY_PATH}. For an exec-native command, an app's value (one
@@ -234,25 +236,29 @@ public final class ProcessLauncher {
 
     /**
      * {@code command} started as a process in the app's VM when it runs an Android tool the
-     * host lacks ({@link Logcat}, {@link Getprop}), else null.
+     * host lacks ({@link Logcat}, {@link Getprop}, {@link Pm}), else null.
      */
     private static Process inVm(List<String> command) {
-        if (isLogcat(command)) {
-            return Logcat.start(command.subList(1, command.size()));
+        List<String> args = command.isEmpty() ? command : command.subList(1, command.size());
+        if (runs(command, "logcat")) {
+            return Logcat.start(args);
         }
-        if (Getprop.handles(command)) {
-            return Getprop.start(command.subList(1, command.size()));
+        if (runs(command, "getprop") && args.size() <= 2) { // NAME DEFAULT at most
+            return Getprop.start(args);
+        }
+        if (runs(command, "pm")) {
+            return Pm.start(args);
         }
         return null;
     }
 
-    /** Whether {@code command} runs Android's {@code logcat}, by name or system path. */
-    private static boolean isLogcat(List<String> command) {
+    /** Whether {@code command} runs Android's {@code tool}, by name or system path. */
+    private static boolean runs(List<String> command, String tool) {
         if (command.isEmpty()) {
             return false;
         }
         String program = command.get(0);
-        return "logcat".equals(program) || "/system/bin/logcat".equals(program);
+        return tool.equals(program) || ("/system/bin/" + tool).equals(program);
     }
 
     private static boolean isElf(Path p) throws IOException {
