@@ -43,7 +43,7 @@ impl Cage {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
         let runtime_dir = base.join(format!(
-            "wl-inject-{}-{}",
+            "wl-{}-{}",
             std::process::id(),
             nanos.subsec_nanos()
         ));
