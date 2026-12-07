@@ -562,11 +562,11 @@ The test app tests/apks/gmsclient reproduces interface definitions from microG G
   tests/apks/gmsclient/aidl/com/google/android/gms/common/internal/{IGmsServiceBroker,IGmsCallbacks}.aidl
                                                     play-services-basement/src/main/aidl/com/google/android/gms/common/internal/ (parts)
   tests/apks/gmsclient/aidl/com/google/android/gms/common/internal/ConnectionInfo.aidl
-  tests/apks/gmsclient/aidl/com/google/android/gms/location/{ILocationListener,LocationRequest}.aidl
-  tests/apks/gmsclient/aidl/com/google/android/gms/location/internal/IGoogleLocationManagerService.aidl
+  tests/apks/gmsclient/aidl/com/google/android/gms/location/{ILocationListener,LocationRequest,LocationSettingsRequest,LocationSettingsResult}.aidl
+  tests/apks/gmsclient/aidl/com/google/android/gms/location/internal/{IGoogleLocationManagerService,ISettingsCallbacks}.aidl
                                                     play-services-basement and play-services-location (parts)
   tests/apks/gmsclient/src/com/google/android/gms/common/internal/{GetServiceRequest,ConnectionInfo}.java
-  tests/apks/gmsclient/src/com/google/android/gms/location/LocationRequest.java
+  tests/apks/gmsclient/src/com/google/android/gms/location/{LocationRequest,LocationSettingsRequest,LocationSettingsResult}.java
                                                     the field layouts of microG's classes of these names
 
 framework/src/droiduin/security/BcProvider.java is derived from AOSP external/bouncycastle
