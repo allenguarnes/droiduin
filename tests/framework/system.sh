@@ -318,7 +318,8 @@ I/HostIntents: Opening hub page preferences with hub
 I/HostIntents: Headless: not running hub --page preferences
 I/HostIntents: Opening desktop settings kcm_networkmanagement with settings
 I/HostIntents: Headless: not running settings kcm_networkmanagement
-I/HostIntents: No settings page for android.settings.LOCATION_SOURCE_SETTINGS here; ignored
+I/HostIntents: Opening hub page privacy with hub
+I/HostIntents: Headless: not running hub --page privacy
 I/HostIntents: No settings page for android.settings.SOMETHING_NEW here; ignored'
 got=$(echo "$log" | grep '^I/HostIntents: ' || true)
 if [ "$got" != "$want" ]; then
