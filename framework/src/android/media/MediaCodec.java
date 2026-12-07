@@ -225,6 +225,9 @@ public final class MediaCodec {
         mVideo = mMime.startsWith("video/");
         mEncoder = info.isEncoder();
         mRef = new NativeRef(mEncoder);
+        if (mVideo && !mEncoder) {
+            NativeCodec.nVideoComing();
+        }
         for (int i = 0; i < OUTPUTS; i++) {
             mOutInfo[i] = new BufferInfo();
         }
