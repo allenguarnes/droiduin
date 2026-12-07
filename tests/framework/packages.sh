@@ -371,11 +371,13 @@ check "delete: uninstalled" "" "$(grep "^$ext	" "$t/prefix/data/system/packages.
 # Install intents (Android's package installer): ACTION_VIEW of the plugin's APK through the
 # app's own provider resolves to the package installer, asks (the user installs) and returns
 # RESULT_OK with INSTALL_SUCCEEDED; ACTION_INSTALL_PACKAGE of the plugin signed by someone
-# else is refused without asking: RESULT_FIRST_USER, INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+# else is refused without asking: RESULT_FIRST_USER, INSTALL_FAILED_UPDATE_INCOMPATIBLE; a
+# file: URI resolves to nothing and startActivity throws FileUriExposedException (API 24+).
 check view "D/Packages: view resolves com.android.packageinstaller/.InstallStart
 D/Packages: view install 4 -1 result=1
 D/Packages: view event=android.intent.action.PACKAGE_ADDED package:$ext installed=true
-D/Packages: view other signer 5 1 result=-7" "$(allowed_step view)"
+D/Packages: view other signer 5 1 result=-7
+D/Packages: view file resolves=false start=android.os.FileUriExposedException" "$(allowed_step view)"
 check "view dialog" 'I/SystemDialog: showing "Packages: install app" (Do you want to install Packages Test: Hello?): Install, Cancel' \
     "$(grep '^I/SystemDialog: showing' "$t/view.ui.log")"
 
@@ -411,6 +413,9 @@ check "self-update" "D/Packages: self-update version 1" \
     "$(grep '^D/Packages: self-update' "$s/ui.log")"
 check "self-update dialog" 'I/SystemDialog: showing "Packages: install app" (Do you want to install an update to Packages? Your existing data will not be lost.): Install, Cancel' \
     "$(grep '^I/SystemDialog: showing' "$s/ui.log")"
+# Its last exit is the requested stop's (SIGTERM, 143: not a crash), with no crash reason.
+check "self-update: last exit" "status 143" \
+    "$(grep -e '^status' -e '^reason' "$s/prefix/data/data/$pkg/.droiduin_exit")"
 check "self-updated" "version=2 marker=1" \
     "version=$(grep "^$pkg	" "$s/prefix/data/system/packages.list" | cut -f2) marker=$(cat "$s/prefix/data/data/$pkg/files/marker")"
 

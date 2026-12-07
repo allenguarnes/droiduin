@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit;
  * that lacks a library of its arm64-v8a split (assets/abi-extra/), both refused; {@code view}
  * installs the plugin with ACTION_VIEW of its APK through the app's own provider ({@link
  * Files}), then tries a copy signed by someone else (assets/ext-other.apk) with
- * ACTION_INSTALL_PACKAGE; {@code self-update} opens files/update.apk (a newer version of this
+ * ACTION_INSTALL_PACKAGE, and its file: URI (refused); {@code self-update} opens files/update.apk (a newer version of this
  * app, which the test puts there) as an updater does and waits to be ended. Its own
  * lifecycle is logged under {@link #LIFE}.
  */
@@ -412,6 +412,17 @@ public class MainActivity extends Activity {
                 + " installed=" + visible(EXT));
         log("view other signer " + askInstall(
                 new Intent(Intent.ACTION_INSTALL_PACKAGE, file("ext-other.apk")), 5));
+        // A file: URI, as Android 15 answers it for an app targeting API 24+.
+        Intent byPath = new Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.fromFile(
+                new File(getFilesDir(), "ext.apk")), APK);
+        String thrown = "nothing";
+        try {
+            startActivity(byPath);
+        } catch (RuntimeException e) {
+            thrown = e.getClass().getName();
+        }
+        log("view file resolves=" + (byPath.resolveActivity(getPackageManager()) != null)
+                + " start=" + thrown);
     }
 
     /** As an app's updater: its newer version opened as it is, then it waits to be ended. */
