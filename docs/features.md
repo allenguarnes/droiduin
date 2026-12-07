@@ -62,6 +62,7 @@ The full list of what Droiduin supports, by area. The [README](../README.md#what
 
 - **App menu:** adaptive icons as rounded squares; app shortcuts as menu actions. Shortcuts an app pins ("Add to home screen") become menu entries of their own once you confirm; they update and hide as the app changes them, and the app's page in the Hub lists them with a Remove button.
 - **Notifications, clipboard, location** (GeoClue), **dark mode, accent color and font size**.
+- **Location without a location service:** apps you allow your real location see it only when your computer has a location service; GeoClue (the `geoclue` package) is the one Droiduin uses. Without one, location is off for those apps, as on a phone whose user leaves it off: they can't turn it on, their "turn on location" dialogs come back to the app (No thanks or Back closes them), and the location settings they open lead to the Hub's Privacy page. The first time an app asks, a notification says why and suggests **Allow privately**, which gives the app your custom location and needs no location service. The Hub's Privacy page and `droiduin doctor` say when there is no location service.
 - **Input methods:** IBus and Fcitx (not yet in in-app web pages).
 - **Screen readers** through AT-SPI.
 - **File types:** an app is offered for its file types only while no other program on your desktop opens them, or when you turn on **Open supported files** on its page in the Hub. It never becomes your default.
@@ -173,7 +174,7 @@ The Hub's **Components** page installs [microG](https://microg.org)'s Services a
 - **Google accounts:** while microG is installed, the Hub has a **Google Play services** page with your Google accounts, Remove and Add account (microG's own sign-in screen).
 - **Google device check:** a switch on that page, off by default. On, microG runs Google's device-checking code (DroidGuard, SafetyNet) when an app asks, and registers your computer with Google as a device, getting an Android ID. Off turns all of that off. Apps such as YouTube ask for this check to keep playing. `droiduin microg device-check on|off` does the same.
 - **Tested only against a local stand-in for Google:** signing in, Play license checks (through microG's Companion) and the device check. Whether Google's servers accept them, and whether YouTube then keeps playing, is not confirmed yet.
-- **Location:** apps that ask microG for their location (Google's fused location) get it under the rule in [Permissions and privacy](#permissions-and-privacy): never more than their own answer gives. Tested with a stand-in for your desktop's location service.
+- **Location:** apps that ask microG for their location (Google's fused location) get it under the rule in [Permissions and privacy](#permissions-and-privacy): never more than their own answer gives. Tested with a stand-in for your desktop's location service. microG's own answer decides whether its "turn on device location" check passes: at Allow privately it passes (microG has the custom location); at Allow on a computer without a location service, microG shows its dialog, and its OK can only lead to the Hub's Privacy page, so set microG to **Allow privately** there.
 - **Not done yet:** Google Sign-In in other apps, push messages. Maps through microG are untested.
 
 ## ARM translation (experimental)

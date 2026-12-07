@@ -6,8 +6,10 @@ import java.util.ArrayList;
 import java.util.function.Consumer;
 
 /**
- * The desktop's location (GeoClue2 on the system bus, through the natives) for the whole
- * process: {@link android.location.LocationManager} registers a sink per active request.
+ * The machine's location service (GeoClue2 on the system bus, through the natives; the
+ * {@code system} crate's {@code location_source} decides whether there is one) for the whole
+ * process:
+ * {@link android.location.LocationManager} registers a sink per active request.
  *
  * <p>The GeoClue client runs only while at least one active sink is registered, at the
  * highest accuracy level any of them asked for; passive sinks only see fixes others caused.
@@ -43,13 +45,24 @@ public final class HostLocation {
     }
 
     /**
-     * GeoClue's available accuracy level (0 none ... 8 exact), or -1 without GeoClue. Probed
-     * once per process; call only for apps that declare a location permission.
+     * The location service's accuracy level (0 none ... 8 exact), or -1 without one.
+     * Probed once per process; call only for apps allowed the real location (the sandbox
+     * hides GeoClue from others).
      */
     public static synchronized int availableLevel() {
         if (!ENABLED) return -1;
         if (sAvailable == UNPROBED) sAvailable = nAvailableLevel();
         return sAvailable;
+    }
+
+    /**
+     * Tells the user, once per process, that app {@code packageName} ({@code label}) is allowed
+     * the real location but there is no location service, and what to do instead: a
+     * notification of Droiduin's own with the app's icon. Call only when
+     * {@link #availableLevel} is -1.
+     */
+    public static void tellNoSource(String packageName, String label) {
+        nTellNoSource(packageName, label);
     }
 
     /** The last fix, or null; a fresh object the caller may change. */
@@ -109,6 +122,8 @@ public final class HostLocation {
     }
 
     private static native int nAvailableLevel();
+
+    private static native void nTellNoSource(String packageName, String label);
 
     private static native void nStart(String packageName, int level);
 

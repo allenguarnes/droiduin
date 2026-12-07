@@ -11,22 +11,24 @@
 //! may wait for that answer longer than a call may block; the fixes then arrive as signals
 //! anyway.
 //!
-//! `DROIDUIN_GEOCLUE_BUS` names another bus (tests); `DROIDUIN_HOST=none` without it never
-//! connects.
+//! Its bus, and whether GeoClue is there at all, are `system::location_source`'s
+//! (`DROIDUIN_GEOCLUE_BUS` names another bus for tests; `DROIDUIN_HOST=none` without it never
+//! connects).
 //!
 //! Spec: <https://www.freedesktop.org/software/geoclue/docs/>.
 
-use std::{env, io};
+use std::io;
 
 use dbus_lite::{Arg, Connection, PROPERTIES, Value};
+use system::location_source::{
+    GEOCLUE as NAME, GEOCLUE_MANAGER as MANAGER, GEOCLUE_MANAGER_PATH as MANAGER_PATH,
+    geoclue_bus as connect,
+};
 
 use crate::bus_thread::{BusThread, Inbox};
 
 use crate::desktop;
 
-const NAME: &str = "org.freedesktop.GeoClue2";
-const MANAGER_PATH: &str = "/org/freedesktop/GeoClue2/Manager";
-const MANAGER: &str = "org.freedesktop.GeoClue2.Manager";
 const CLIENT: &str = "org.freedesktop.GeoClue2.Client";
 const LOCATION: &str = "org.freedesktop.GeoClue2.Location";
 
@@ -76,50 +78,6 @@ impl Service {
     fn send(&self, request: Request) {
         self.0.send(request);
     }
-}
-
-/// The bus GeoClue is on: never the system bus under `DROIDUIN_HOST=none`.
-fn connect() -> io::Result<Connection> {
-    if let Ok(address) = env::var("DROIDUIN_GEOCLUE_BUS") {
-        return Connection::open(&address);
-    }
-    if env::var_os("DROIDUIN_HOST").is_some_and(|v| v == "none") {
-        return Err(io::Error::other(
-            "DROIDUIN_HOST=none and no DROIDUIN_GEOCLUE_BUS",
-        ));
-    }
-    let address = env::var("DBUS_SYSTEM_BUS_ADDRESS")
-        .unwrap_or_else(|_| "unix:path=/var/run/dbus/system_bus_socket".into());
-    Connection::open(&address)
-}
-
-/// GeoClue's `AvailableAccuracyLevel` (0 none ... 8 exact), or `None` when there is no
-/// GeoClue: not running and not activatable. Asking may activate it, which the system bus
-/// does with the system's environment, not ours.
-pub(crate) fn available_level() -> io::Result<Option<u32>> {
-    let mut conn = connect()?;
-    let bus = "org.freedesktop.DBus";
-    let path = "/org/freedesktop/DBus";
-    let owned = conn.call(bus, path, bus, "NameHasOwner", &[Arg::Str(NAME)])?;
-    if owned.first() != Some(&Value::Bool(true)) {
-        let names = conn.call(bus, path, bus, "ListActivatableNames", &[])?;
-        let activatable = matches!(names.first(), Some(Value::Array(names))
-            if names.iter().any(|n| matches!(n, Value::Str(s) if s == NAME)));
-        if !activatable {
-            return Ok(None);
-        }
-    }
-    let reply = conn.call(
-        NAME,
-        MANAGER_PATH,
-        PROPERTIES,
-        "Get",
-        &[Arg::Str(MANAGER), Arg::Str("AvailableAccuracyLevel")],
-    )?;
-    Ok(match reply.first().map(Value::inner) {
-        Some(Value::Uint(level)) => Some(*level as u32),
-        _ => None,
-    })
 }
 
 /// The thread's client while it has one.
