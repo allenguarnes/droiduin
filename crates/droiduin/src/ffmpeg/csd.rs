@@ -124,20 +124,6 @@ pub(crate) fn annexb_units(b: &[u8]) -> impl Iterator<Item = &[u8]> {
         .map(move |(s, e)| &b[s..e.max(s)])
 }
 
-/// Whether key frame `unit` (an Annex-B access unit of FFmpeg codec `name`) starts a closed
-/// group of pictures: a decoder that starts with it gives every picture that follows. An
-/// H.264 IDR picture and an HEVC IDR or BLA picture do; an HEVC CRA picture, or an H.264
-/// recovery point, may be followed by pictures that need the group before (a decoder that
-/// starts there drops them). VP9 and AV1 key frames always do.
-pub(crate) fn closes_group(name: &str, unit: &[u8]) -> bool {
-    let mut types = annexb_units(unit).filter_map(|nal| nal.first().copied());
-    match name {
-        "h264" => types.any(|b| b & 0x1f == 5),
-        "hevc" => types.any(|b| (16..=20).contains(&((b >> 1) & 0x3f))),
-        _ => true,
-    }
-}
-
 /// The NAL length size of length-prefixed H.264/HEVC samples, from avcC/hvcC extradata.
 pub(crate) fn nal_length_size(codec: &str, extra: &[u8]) -> Option<usize> {
     let at = match codec {
@@ -335,33 +321,6 @@ fn xiph_split(b: &[u8]) -> Option<Vec<&[u8]>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_idr_pictures_close_a_group() {
-        let unit = |nals: &[&[u8]]| -> Vec<u8> {
-            nals.iter()
-                .flat_map(|n| [0, 0, 0, 1].into_iter().chain(n.iter().copied()))
-                .collect()
-        };
-        // H.264: SPS (7), PPS (8), then an IDR slice (5) or a non-IDR I slice (1).
-        assert!(closes_group(
-            "h264",
-            &unit(&[&[0x67, 1], &[0x68, 1], &[0x65, 1]])
-        ));
-        assert!(!closes_group(
-            "h264",
-            &unit(&[&[0x67, 1], &[0x68, 1], &[0x41, 1]])
-        ));
-        // HEVC: the type is bits 1-6 of the first byte: IDR_W_RADL (19), CRA (21), BLA (16).
-        assert!(closes_group("hevc", &unit(&[&[19 << 1, 1, 0]])));
-        assert!(closes_group("hevc", &unit(&[&[16 << 1, 1, 0]])));
-        assert!(!closes_group(
-            "hevc",
-            &unit(&[&[32 << 1, 1], &[21 << 1, 1, 0]])
-        ));
-        assert!(!closes_group("hevc", &[]));
-        assert!(closes_group("vp9", &[0x82, 0x49]));
-    }
 
     #[test]
     fn aac_object_types_and_usac_frame_lengths() {

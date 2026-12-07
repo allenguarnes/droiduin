@@ -72,6 +72,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 hardware_decoders as *mut c_void,
             ),
             native("nXheAac", "()Z", xhe_aac as *mut c_void),
+            native("nVideoComing", "()V", video_coming as *mut c_void),
             native(
                 "nCreate",
                 "(Ljava/lang/String;ZIIZ[[BJIIII)J",
@@ -198,6 +199,12 @@ extern "system" fn xhe_aac(_: JNIEnv, _: JClass) -> jboolean {
     (codec::available().any(|c| c.short == "aac") && fdk::available()).into()
 }
 
+/// Video is coming (a video decoder is asked about or made, a MediaPlayer gets a surface):
+/// the GPU's decoder opens meanwhile ([`hwdec::warm_ahead`]).
+extern "system" fn video_coming(_: JNIEnv, _: JClass) {
+    hwdec::warm_ahead();
+}
+
 /// A `String[]` of `list` (null on a JNI failure).
 pub(super) fn string_array<S: AsRef<str>>(env: &mut JNIEnv, list: &[S]) -> jobjectArray {
     let make = |env: &mut JNIEnv| -> jni::errors::Result<jobjectArray> {
@@ -269,8 +276,9 @@ struct Path {
     direct: bool,
     /// The window renderer that draws them, for a SurfaceTexture.
     renderer: Option<hwdec::Renderer>,
-    /// The GPU's device is not open yet, and opening it would hold the first pictures back:
-    /// software decodes until a key frame at which it is.
+    /// The GPU's device did not open within a moment ([`hwdec::opens`]), and waiting longer
+    /// would hold the first pictures back: software decodes until an access point at which it
+    /// is.
     software_first: bool,
 }
 
@@ -286,7 +294,7 @@ fn hardware_path(
         family,
         direct,
         renderer,
-        software_first: direct && !hwdec::warm(family),
+        software_first: direct && !hwdec::opens(family),
     };
     let Some(sub) = subsurface(surface) else {
         return hwdec::for_buffers(name)
@@ -383,7 +391,7 @@ extern "system" fn create(
                 "I/droiduin: MediaCodec: {name} starts in software while the GPU's decoder \
                  opens, which takes over at a key frame"
             );
-            d.software_until(hwdec::warm);
+            d.software_until();
         }
         Ok((d, renderer))
     })();
