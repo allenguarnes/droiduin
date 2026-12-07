@@ -1,0 +1,50 @@
+name: A problem with Droiduin itself
+description: Installing Droiduin, the Hub, the command line, windows, desktop integration, or something that affects every app.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If one Android app misbehaves, use **An app doesn't work** instead.
+
+        Run `droiduin doctor` first and fix what it names.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you do, what happens, and what should happen. Screenshots help.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Droiduin version
+      description: The output of `droiduin --version`, and how you installed it (.deb, Arch package, tarball, source).
+      placeholder: "droiduin 0.1.0, .deb"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Linux distribution, desktop and GPU with its driver.
+      placeholder: "Fedora 43, GNOME 49, AMD RX 7800 XT (Mesa 25.3)"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: droiduin doctor
+      description: Paste the output of `droiduin doctor`.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Logs
+      description: |
+        Terminal output, or the log of an app that shows the problem (`~/.droiduin/log/<package>.log`). Read logs before you share them.
+    validations:
+      required: false
