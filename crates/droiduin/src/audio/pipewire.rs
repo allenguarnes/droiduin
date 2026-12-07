@@ -403,6 +403,29 @@ fn role(stream_type: usize) -> &'static str {
     }
 }
 
+/// Names a stream after the app, so volume controls (plasma-pa, pavucontrol, GNOME's sound
+/// settings) list it by its label and icon and not by our process name. The icon name is the
+/// app's desktop entry id.
+fn name_app(props: &mut pw::properties::PropertiesBox) {
+    static APP: std::sync::OnceLock<Option<(String, String)>> = std::sync::OnceLock::new();
+    let app = APP.get_or_init(|| {
+        let package = crate::live_settings::package()?;
+        let prefix = prefix::Prefix::from_env().ok()?;
+        Some((
+            crate::consent::label(&prefix, package),
+            crate::desktop::app_id(package),
+        ))
+    });
+    // The node keeps one fixed name: tools and session-manager rules match on it.
+    props.insert(*pw::keys::NODE_NAME, "droiduin");
+    if let Some((label, id)) = app {
+        props.insert(*pw::keys::APP_NAME, label.as_str());
+        props.insert(*pw::keys::NODE_DESCRIPTION, label.as_str());
+        props.insert(*pw::keys::APP_ID, id.as_str());
+        props.insert(*pw::keys::APP_ICON_NAME, id.as_str());
+    }
+}
+
 fn create(
     core: &pw::core::CoreRc,
     shared: Arc<Stream>,
@@ -410,16 +433,15 @@ fn create(
 ) -> Result<Entry<Stream>, pw::Error> {
     let format = shared.format;
     let latency = format!("{}/{}", shared.latency_frames.max(64), format.rate);
-    let stream = pw::stream::StreamRc::new(
-        core.clone(),
-        "droiduin",
-        properties! {
-            *pw::keys::MEDIA_TYPE => "Audio",
-            *pw::keys::MEDIA_CATEGORY => "Playback",
-            *pw::keys::MEDIA_ROLE => role(shared.stream_type),
-            *pw::keys::NODE_LATENCY => latency,
-        },
-    )?;
+    let role = role(shared.stream_type);
+    let mut props = properties! {
+        *pw::keys::MEDIA_TYPE => "Audio",
+        *pw::keys::MEDIA_CATEGORY => "Playback",
+        *pw::keys::MEDIA_ROLE => role,
+        *pw::keys::NODE_LATENCY => latency,
+    };
+    name_app(&mut props);
+    let stream = pw::stream::StreamRc::new(core.clone(), role, props)?;
     let fb = format.frame_bytes();
     let rate = u64::from(format.rate);
     let listener = stream
@@ -520,7 +542,8 @@ fn create_capture(
     if shared.communication() {
         props.insert(*pw::keys::MEDIA_ROLE, "Communication");
     }
-    let stream = pw::stream::StreamRc::new(core.clone(), "droiduin", props)?;
+    name_app(&mut props);
+    let stream = pw::stream::StreamRc::new(core.clone(), "Recording", props)?;
     let listener = stream
         .add_local_listener_with_user_data(shared.clone())
         .process(capture)

@@ -203,12 +203,15 @@ CONF
     pwenv="env PIPEWIRE_RUNTIME_DIR=$pw timeout 5"
     i=0
     linked=
+    app_name=
     while [ -z "$linked" ] && [ $i -le 400 ] && kill -0 "$app" 2> /dev/null; do
         i=$((i + 1))
         sleep 0.05
         node=$($pwenv pw-cli ls Node 2> /dev/null |
             awk '/^\tid /{id=$2} /node.name = "droiduin"/{print id}' | tr -d ,)
         [ -n "$node" ] || continue
+        [ -n "$app_name" ] || app_name=$($pwenv pw-cli info "$node" 2> /dev/null |
+            sed -n 's/.*application\.name = "\(.*\)"/\1/p')
         port=$($pwenv pw-link -i 2> /dev/null | grep '^droiduin:' || true)
         if [ -z "$port" ]; then
             $pwenv pw-cli s "$node" PortConfig '{ direction: Input, mode: convert }' \
@@ -218,6 +221,14 @@ CONF
         $pwenv pw-link test-tone:capture_1 "$port" > /dev/null 2>&1 && linked=1
     done
     wait "$app" || true
+    # Volume controls list a stream by the app's label, not by our process name.
+    case $app_name in
+        "" | droiduin)
+            echo "FAIL: stream's application.name is '$app_name', not the app's label" >&2
+            exit 1
+            ;;
+    esac
+    checks=$((checks + 1))
     expect live "D/Audio: record live started state=1
 D/Audio: record live sound=true frames>0=true read=9600 paced=true" "$(cat "$live_log")"
     grep '^D/AudioPerf: record live' "$live_log"
