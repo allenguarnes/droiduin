@@ -124,10 +124,10 @@ pub fn clear_data_for_origin(id: i32, origin: &str) -> String {
 /// stays as it is sent (a finger touches, a mouse is a mouse). Chromium on a desktop without
 /// a touchscreen reports none of it. The touch points are what Chromium's Android
 /// `TouchDevice.maxTouchPoints` reports for our devices, whose `PackageManager` declares
-/// `android.hardware.touchscreen` without a multi-touch class: 1.
+/// the jazzhand multi-touch class (five or more fingers): 5.
 pub fn set_touch_screen(id: i32) -> String {
     format!(
-        "{{\"id\":{id},\"method\":\"Emulation.setTouchEmulationEnabled\",\"params\":{{\"enabled\":true,\"maxTouchPoints\":1}}}}"
+        "{{\"id\":{id},\"method\":\"Emulation.setTouchEmulationEnabled\",\"params\":{{\"enabled\":true,\"maxTouchPoints\":5}}}}"
     )
 }
 
@@ -450,7 +450,7 @@ mod tests {
         assert_eq!(enable_page(10), r#"{"id":10,"method":"Page.enable"}"#);
         assert_eq!(
             set_touch_screen(11),
-            r#"{"id":11,"method":"Emulation.setTouchEmulationEnabled","params":{"enabled":true,"maxTouchPoints":1}}"#
+            r#"{"id":11,"method":"Emulation.setTouchEmulationEnabled","params":{"enabled":true,"maxTouchPoints":5}}"#
         );
         assert_eq!(
             clear_browser_cache(4),

@@ -883,7 +883,7 @@ DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -
     target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
     -J-Dwebtest.mode=taps "$apk" ||
     fail "wl-inject failed (taps)" "$log"
-check "$log" "a touchscreen" '^D/WebTest: taps detect touch=true maxTouchPoints=1 coarse=true anyCoarse=true hoverNone=true anyHoverNone=true$'
+check "$log" "a touchscreen" '^D/WebTest: taps detect touch=true maxTouchPoints=5 coarse=true anyCoarse=true hoverNone=true anyHoverNone=true$'
 check "$log" "the click as a touch" '^D/WebTest: taps pointer touch$'
 echo "ok: webview taps (a touchscreen as on Android, a canvas game's touches, the mouse a mouse)"
 
