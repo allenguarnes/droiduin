@@ -27,8 +27,9 @@
 //!   background at the first sign that video is coming (a view drawing a SurfaceTexture, an
 //!   extractor's video track, a video decoder being made: [`warm_ahead`]). A decoder made
 //!   before it is open waits for it a moment ([`opens`]); where it is not open by then, the
-//!   decoder starts in software and moves to the GPU at the first random access point
-//!   (`access.rs`) once it is ([`warm`], `Decoder::software_until`).
+//!   decoder starts in software while its GPU context is prepared in the background
+//!   (`prepare.rs`), which takes over at the first random access point (`access.rs`) after it
+//!   is ready (`Decoder::software_until`).
 //! - `frames.rs`: a decoded hardware frame as dmabufs for the compositor or the renderer, or
 //!   downloaded.
 //! - `vaapi.rs`: the wait a driver needs after each picture so that it loses none.
@@ -50,6 +51,7 @@
 
 pub(crate) mod access;
 pub(crate) mod frames;
+pub(crate) mod prepare;
 pub(super) mod probe;
 pub(crate) mod vaapi;
 
@@ -65,6 +67,7 @@ use super::{
     codec::{self, Codec},
     encoder_cache,
     encoders::{self, Family},
+    layout,
 };
 
 /// The hardware APIs we decode with, best first.
@@ -447,7 +450,7 @@ pub(crate) fn opens(family: Family) -> bool {
 
 /// Whether `family`'s device is open already, so that a decoder on it starts at once. It is
 /// opened in the background otherwise, and stays open [`KEEP_WARM`] past the last call.
-pub(crate) fn warm(family: Family) -> bool {
+fn warm(family: Family) -> bool {
     let mut all = WARM.lock().unwrap_or_else(|e| e.into_inner());
     let until = Instant::now() + KEEP_WARM;
     let at = match all.iter().position(|w| w.family == family) {
@@ -556,6 +559,20 @@ pub(crate) struct Open {
     pub(crate) format: c_int,
 }
 
+/// FFmpeg's own decoder of codec `name`, which takes hwaccels; `None` when this FFmpeg lacks
+/// it.
+pub(crate) fn decoder(api: &Api, name: &CStr) -> Option<Ptr> {
+    // SAFETY: a plain lookup by NUL-terminated name.
+    let av_codec = unsafe { (api.avcodec_find_decoder_by_name)(name.as_ptr()) };
+    (!av_codec.is_null()).then_some(av_codec)
+}
+
+/// Hardware frames a context keeps for us beyond its own references (`extra_hw_frames`): the
+/// frames a decoder holds for its output buffers ([`codec::SLOTS`]), plus those the
+/// compositor has not released (shown, queued, and replaced ones whose release the producer
+/// takes in with its next frame), plus the one being decoded and the one being mapped.
+const EXTRA_HW_FRAMES: i64 = codec::SLOTS as i64 + 8;
+
 impl Open {
     /// `None` when this FFmpeg lacks the decoder or the device doesn't open (the device is
     /// made here, the first time a decoder asks).
@@ -565,9 +582,8 @@ impl Open {
             Family::Nvenc => api.ids.cuda,
             _ => return None,
         };
-        // SAFETY: a plain lookup by NUL-terminated name.
-        let av_codec = unsafe { (api.avcodec_find_decoder_by_name)(name.as_ptr()) };
-        if av_codec.is_null() || format < 0 {
+        let av_codec = decoder(api, name)?;
+        if format < 0 {
             return None;
         }
         Some(Open {
@@ -575,6 +591,29 @@ impl Open {
             device: encoders::use_device(family)?,
             format,
         })
+    }
+
+    /// Opens `ctx`, an unopened context of [`Open::av_codec`] with the stream's parameters,
+    /// to decode on the device, on one thread (the GPU decodes). The caller frees it on
+    /// failure.
+    pub(crate) fn attach(&self, api: &Api, ctx: Ptr) -> Result<(), String> {
+        // SAFETY: an unopened context, which takes its own reference to the device; the
+        // option names exist on AVCodecContext.
+        unsafe {
+            let device = (api.av_buffer_ref)(self.device.device());
+            if device.is_null() {
+                return Err("out of memory".into());
+            }
+            layout::set(ctx, layout::ctx::hw_device_ctx(api.major), device);
+            (api.av_opt_set_int)(ctx, c"extra_hw_frames".as_ptr(), EXTRA_HW_FRAMES, 0);
+            (api.av_opt_set_int)(ctx, c"threads".as_ptr(), 1, 0);
+            (api.av_opt_set)(ctx, c"pkt_timebase".as_ptr(), c"1/1000000".as_ptr(), 0);
+            let ret = (api.avcodec_open2)(ctx, self.av_codec, std::ptr::null_mut());
+            if ret < 0 {
+                return Err(api.error(ret));
+            }
+        }
+        Ok(())
     }
 }
 

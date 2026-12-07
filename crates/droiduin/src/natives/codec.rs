@@ -384,7 +384,7 @@ extern "system" fn create(
                 "I/droiduin: MediaCodec: {name} starts in software while the GPU's decoder \
                  opens, which takes over at a key frame"
             );
-            d.software_until(hwdec::warm);
+            d.software_until();
         }
         Ok((d, renderer))
     })();

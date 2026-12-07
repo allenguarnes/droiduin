@@ -52,6 +52,7 @@ use super::{
         self,
         access::{self, Access},
         frames::{self, Dmabuf},
+        prepare::{Prepared, Preparing},
     },
     layout::{self, frame, packet},
     threads, track_meta,
@@ -198,11 +199,6 @@ pub(crate) const FLAG_EOS: i32 = 4;
 /// Output buffers of a `MediaCodec` (its `OUTPUTS`): the decoded frames a Surface decoder
 /// holds at most.
 pub(crate) const SLOTS: usize = 8;
-/// Hardware frames a context keeps for us beyond its own references (`extra_hw_frames`): the
-/// held ones, plus those the compositor has not released (shown, queued, and replaced ones
-/// whose release the producer takes in with its next frame), plus the one being decoded and
-/// the one being mapped.
-const EXTRA_HW_FRAMES: i64 = SLOTS as i64 + 8;
 /// Frames a decoder whose output is read as buffers decodes in software before the GPU takes
 /// over: opening the GPU's decoder costs time and memory that a decoder made for a few frames
 /// (a thumbnail, a feed's preloaded first pictures) never earns back, while one that keeps
@@ -259,9 +255,13 @@ struct Hardware {
     /// Frames software still decodes before the GPU takes over at a key frame
     /// ([`Decoder::promote`]); 0 for a decoder that starts on the GPU.
     later: u32,
-    /// Whether the GPU's decoder would open at once now ([`Decoder::software_until`]):
-    /// the GPU takes over only at a key frame where it says so.
-    ready: Option<fn(Family) -> bool>,
+    /// Software started the stream while the GPU's device opened
+    /// ([`Decoder::software_until`]): the GPU's context is prepared in the background from
+    /// the first access point on (`prep`, then `prepared`) and takes over at the first access
+    /// point after it is ready.
+    software_first: bool,
+    prep: Option<Preparing>,
+    prepared: Option<Prepared>,
     /// When the decoder was made, and the frames software gave before the first hardware
     /// one: for the log.
     made: Instant,
@@ -276,7 +276,9 @@ impl Hardware {
             wait: None,
             device: None,
             later: 0,
-            ready: None,
+            software_first: false,
+            prep: None,
+            prepared: None,
             made: Instant::now(),
             software: 0,
             family: Some(family),
@@ -377,12 +379,12 @@ impl Decoder {
 
     /// Starts a decoder that would decode on the GPU in software instead, because opening
     /// the GPU's decoder now would hold the stream's first pictures back: the GPU takes over
-    /// at the first access point (`hwdec/access.rs`) at which `ready` says its device is
-    /// open (asked at each).
-    pub(crate) fn software_until(&mut self, ready: fn(Family) -> bool) {
+    /// at the first access point (`hwdec/access.rs`) after its context, made ready in the
+    /// background from the stream's first access point on (`hwdec/prepare.rs`), is ready.
+    pub(crate) fn software_until(&mut self) {
         if let Some(hw) = &mut self.hw {
             hw.later = hw.later.max(1);
-            hw.ready = Some(ready);
+            hw.software_first = true;
         }
     }
 
@@ -620,21 +622,19 @@ impl Decoder {
         let name = self.hw.as_ref().map_or(c"", |hw| hw.name);
         let open = hwdec::Open::new(api, name, family).ok_or("no device")?;
         let mut ctx = self.context(open.av_codec)?;
-        // SAFETY: an unopened context of ours, which takes its own reference to the device;
-        // `extra_hw_frames` is an AVCodecContext option.
-        unsafe {
-            let device = (api.av_buffer_ref)(open.device.device());
-            if device.is_null() {
-                (api.avcodec_free_context)(&mut ctx);
-                return Err("out of memory".into());
-            }
-            layout::set(ctx, layout::ctx::hw_device_ctx(api.major), device);
-            (api.av_opt_set_int)(ctx, c"extra_hw_frames".as_ptr(), EXTRA_HW_FRAMES, 0);
-            if let Err(e) = self.start(ctx, open.av_codec, 1) {
-                (api.avcodec_free_context)(&mut ctx);
-                return Err(e);
-            }
+        if let Err(e) = open.attach(api, ctx) {
+            // SAFETY: ours, never handed out.
+            unsafe { (api.avcodec_free_context)(&mut ctx) };
+            return Err(format!("{}: {e}", self.name));
         }
+        self.adopt(Prepared::new(api, ctx, open), family);
+        Ok(())
+    }
+
+    /// Decodes with hardware context `p` of `family` from now on.
+    fn adopt(&mut self, p: Prepared, family: Family) {
+        let api = self.api;
+        let (ctx, open) = p.into_parts();
         self.ctx = ctx;
         self.threads = 1;
         if let Some(hw) = &mut self.hw {
@@ -647,7 +647,6 @@ impl Decoder {
             };
             hw.device = Some(open.device);
         }
-        Ok(())
     }
 
     /// Hardware decoding with `family` failed for this stream (`why`): this decoder decodes
@@ -845,13 +844,60 @@ impl Decoder {
                 .is_some_and(|hw| hw.format.is_none() && hw.later == 0 && hw.family.is_some())
     }
 
-    /// [`awaits_gpu`](Self::awaits_gpu), and the GPU's decoder would open at once.
-    fn promotable(&self) -> bool {
-        self.awaits_gpu()
-            && self
-                .hw
-                .as_ref()
-                .is_some_and(|hw| hw.ready.is_none_or(|ready| hw.family.is_some_and(ready)))
+    /// [`awaits_gpu`](Self::awaits_gpu), and the GPU's context is ready: prepared for a
+    /// stream software started, else opened at the hand-over. A preparation that failed
+    /// leaves the stream in software.
+    fn promotable(&mut self) -> bool {
+        if !self.awaits_gpu() {
+            return false;
+        }
+        let Some(hw) = &mut self.hw else {
+            return false;
+        };
+        if !hw.software_first || hw.prepared.is_some() {
+            return true;
+        }
+        match hw.prep.as_ref().and_then(Preparing::take) {
+            Some(Ok(p)) => {
+                hw.prep = None;
+                hw.prepared = Some(p);
+                true
+            }
+            Some(Err(why)) => {
+                hw.prep = None;
+                if let Some(family) = hw.family {
+                    // Not the probe's decoder: this only logs and keeps software.
+                    let _ = self.hardware_failed(family, &why);
+                }
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// At access point `key` of a stream software started for the GPU: its GPU context
+    /// starts being prepared, if it is not yet.
+    fn prepare(&mut self, key: &[u8]) {
+        let api = self.api;
+        let Some(hw) = &self.hw else {
+            return;
+        };
+        let Some(family) = hw.family else {
+            return;
+        };
+        if !hw.software_first || hw.prep.is_some() || hw.prepared.is_some() || hw.format.is_some() {
+            return;
+        }
+        let name = hw.name;
+        let Some(ctx) = hwdec::decoder(api, name).and_then(|c| self.context(c).ok()) else {
+            return;
+        };
+        let prep = Preparing::start(api, family, name, ctx, key);
+        if let Some(hw) = &mut self.hw {
+            // Without a thread, the context is opened at the hand-over.
+            hw.software_first = prep.is_some();
+            hw.prep = prep;
+        }
     }
 
     /// Before the packet at access point `at` goes in: the GPU's decoder takes over from it
@@ -866,7 +912,15 @@ impl Decoder {
             return Taken::Full;
         };
         let old = std::mem::replace(&mut self.ctx, std::ptr::null_mut());
-        match self.open_hardware(family) {
+        let prepared = self.hw.as_mut().and_then(|hw| hw.prepared.take());
+        let opened = match prepared {
+            Some(p) => {
+                self.adopt(p, family);
+                Ok(())
+            }
+            None => self.open_hardware(family),
+        };
+        match opened {
             Ok(()) => {
                 self.retire(old, lead_in);
                 Taken::No
@@ -1039,6 +1093,9 @@ impl Decoder {
         }
         if flags & FLAG_KEY != 0 && self.video && !self.live && self.retiring.is_null() {
             let at = access::access(self.name, data);
+            if at != Access::None {
+                self.prepare(data);
+            }
             let degraded = self.hw.as_ref().is_some_and(|hw| hw.degraded);
             let taken = if at == Access::None && (self.awaits_gpu() || degraded) {
                 // A context that takes over from another decoder's pictures, not only for
@@ -2101,13 +2158,6 @@ mod tests {
         assert_eq!(from_cra, want);
     }
 
-    /// Whether the GPU's device is "open" for [`promotion_at_a_cra_keeps_every_frame`].
-    static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-    fn opened(_: Family) -> bool {
-        OPEN.load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     #[test]
     fn promotion_at_a_cra_keeps_every_frame() {
         let Some(api) = api::api() else {
@@ -2130,17 +2180,34 @@ mod tests {
             eprintln!("skipped: no hardware HEVC decoder here");
             return;
         };
-        // Software from the IDR; the device "opens" in the first group, so the GPU takes over
-        // at the CRA that starts the second.
-        OPEN.store(false, std::sync::atomic::Ordering::Relaxed);
+        // Software from the IDR; the GPU's context is ready within the first group (here
+        // waited for), so the GPU takes over at the CRA that starts the second, at once.
         let mut d =
             Decoder::new(hevc(), Params::default(), Vec::new(), Some((family, true))).unwrap();
-        d.software_until(opened);
-        let got = play_hevc(&mut d, &units, |i| {
-            if i == 10 {
-                OPEN.store(true, std::sync::atomic::Ordering::Relaxed);
+        d.software_until();
+        let mut handed = None;
+        let mut out = Vec::new();
+        for (i, unit) in units.iter().enumerate() {
+            if i == 10
+                && let Some(p) = d.hw.as_ref().and_then(|hw| hw.prep.as_ref())
+            {
+                p.wait();
             }
-        });
+            let at = access::access("hevc", unit);
+            let flags = if at == Access::None { 0 } else { FLAG_KEY };
+            let t = Instant::now();
+            while !d.queue(unit, i as i64, flags).unwrap() {
+                drain(&mut d, &mut out);
+            }
+            if at == Access::Open && handed.is_none() {
+                handed = Some(t.elapsed());
+            }
+            drain(&mut d, &mut out);
+        }
+        d.queue(&[], 0, FLAG_EOS).unwrap();
+        drain(&mut d, &mut out);
+        let got: Vec<i64> = out.into_iter().map(|(pts, _)| pts).collect();
+        eprintln!("the hand-over at the CRA took {handed:?}");
         // Every frame, once, in order: the CRA's RASL pictures came from software, the
         // CRA and all after it from the GPU.
         assert_eq!(got, want);
