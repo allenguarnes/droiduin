@@ -14,7 +14,8 @@ package droiduin.credentials;
  * picked in Droiduin's selector) and {@link #END} (id: the request is over, its entries go).
  *
  * <p>Host to app (the callback binder): {@link #ENTRIES} (id, the selector token, the number of
- * entries of each kind; again after an unlock),
+ * entries of each kind, the credential types of its credential entries; again after an
+ * unlock),
  * {@link #FAILED} (id, the exception type and message), {@link #RESULT} (id, the final
  * {@code GetCredentialResponse} or {@code CreateCredentialResponse}) and {@link #CLEARED} (id).
  *

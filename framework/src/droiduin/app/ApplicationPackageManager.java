@@ -1224,7 +1224,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
 
     /**
      * The features the framework backs. A desktop window: pointer input reported as touch
-     * (Configuration.touchscreen is finger), both orientations by resizing, sound output
+     * (Configuration.touchscreen is finger; five or more distinct fingers, as phones declare and
+     * a Wayland touchscreen delivers), both orientations by resizing, sound output
      * (AudioTrack), a microphone (AudioRecord; silence under Allow privately), location from the
      * desktop or the stand-in place (all four providers, LocationManager), Wi-Fi and Ethernet
      * (ConnectivityManager and WifiManager mirror the host's links, so Ethernet networks occur,
@@ -1240,7 +1241,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
      * app's display ({@link VulkanFeatures}).
      */
     private static final java.util.Set<String> FEATURES = java.util.Set.of(
-            FEATURE_TOUCHSCREEN, FEATURE_FAKETOUCH, FEATURE_SCREEN_PORTRAIT,
+            FEATURE_TOUCHSCREEN, FEATURE_TOUCHSCREEN_MULTITOUCH,
+            FEATURE_TOUCHSCREEN_MULTITOUCH_DISTINCT, FEATURE_TOUCHSCREEN_MULTITOUCH_JAZZHAND,
+            FEATURE_FAKETOUCH, FEATURE_SCREEN_PORTRAIT,
             FEATURE_BLUETOOTH,
             FEATURE_SCREEN_LANDSCAPE, FEATURE_AUDIO_OUTPUT, FEATURE_LOCATION,
             FEATURE_LOCATION_NETWORK, FEATURE_LOCATION_GPS, FEATURE_WIFI, FEATURE_ETHERNET,

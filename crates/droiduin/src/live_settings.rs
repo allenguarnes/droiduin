@@ -4,9 +4,10 @@
 //!
 //! Readers: the framework through `natives::settings` (`droiduin.settings.SystemSettings`:
 //! one call at startup and one after each change), the display for the renderer and the
-//! density factor. Environment variables win over the store for the display:
-//! `DROIDUIN_RENDERER`, then `droiduin.renderer`; `DROIDUIN_DENSITY_FACTOR`, then
-//! `droiduin.density_factor`.
+//! density factor and render scale. Environment variables win over the store for the display:
+//! `DROIDUIN_RENDERER`, then `droiduin.renderer`; `DROIDUIN_DENSITY_FACTOR`, then the app's
+//! own `density_factor` (the permissions file), then `droiduin.density_factor`;
+//! `DROIDUIN_RENDER_SCALE`, then the app's own `render_scale`, then `droiduin.render_scale`.
 //!
 //! After a change the watcher thread updates the snapshot, then calls
 //! `SystemSettings.onChanged(String[])` with the changed `Settings` keys (`<ns>/<key>`),
@@ -107,9 +108,10 @@ pub(crate) fn with<R>(f: impl FnOnce(&Snapshot) -> R) -> Option<R> {
         .map(f)
 }
 
-/// `droiduin.density_factor`.
-pub(crate) fn density_factor() -> Option<f32> {
-    with(|s| s.effective.density_factor)
+/// The density factor and the render scale of this app's windows: its own, else the
+/// `droiduin.density_factor` and `droiduin.render_scale` settings.
+pub(crate) fn display_scaling() -> Option<(f32, f32)> {
+    with(|s| (s.density_factor(package()), s.render_scale(package())))
 }
 
 /// `droiduin.renderer` in `DROIDUIN_RENDERER`'s spelling.

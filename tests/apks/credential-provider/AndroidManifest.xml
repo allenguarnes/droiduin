@@ -2,7 +2,10 @@
 <!-- The fixture credential provider of tests/framework/credentials.sh ("Fixture Keys"):
      fixed password entries (bob's behind its own unlock screen), a passkey entry with a fake
      assertion, an unlock action whose activity returns carol, and a passkey create entry; its
-     launcher activity asks to be enabled. Entries are built as androidx.credentials builds
+     launcher activity asks to be enabled. Requests for "vault.example" meet a locked vault
+     shaped as Bitwarden's (Vault): a translucent singleTop trampoline that starts the vault's
+     own screen for a result, which starts a master password prompt, recreates itself once
+     unlocked and only then answers. Entries are built as androidx.credentials builds
      them (its slice hints). As Bitwarden's, the service's manifest name is an old class name
      that its AppComponentFactory (LegacyNames) instantiates as KeysService; its Application
      (SlowStart) starts slowly, as a large provider app's cold start. -->
@@ -17,6 +20,11 @@
             </intent-filter>
         </activity>
         <activity android:name=".EntryActivity" android:exported="false" />
+        <activity android:name=".TrampolineActivity" android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".VaultActivity" android:exported="false" />
+        <activity android:name=".VerifyActivity" android:exported="false" />
         <service android:name=".legacy.PasskeyService" android:exported="true"
             android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE">
             <intent-filter>

@@ -14,7 +14,7 @@ use gpui_component::{
     button::Button,
     color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     h_flex,
-    slider::{SliderEvent, SliderState},
+    slider::SliderState,
     switch::Switch,
     v_flex,
 };
@@ -22,7 +22,7 @@ use settings::{BackgroundCaching, Effective, NightMode, Pref, Renderer, Store, b
 
 use crate::{
     apps::ShowComponent,
-    prefs::Prefs,
+    prefs::{Prefs, slider},
     ui::{self, Card, Page, Row},
 };
 
@@ -37,34 +37,6 @@ fn rgb24(color: Hsla) -> u32 {
     let c = Rgba::from(color);
     let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u32;
     byte(c.r) << 16 | byte(c.g) << 8 | byte(c.b)
-}
-
-/// A slider writing a `Pref<f32>`-like value to the store on release; the page re-renders
-/// while it is dragged, for the value shown beside it.
-fn slider<T: 'static>(
-    prefs: &Entity<Prefs>,
-    range: (f32, f32, f32),
-    value: f32,
-    write: fn(&mut Store, f32),
-    cx: &mut Context<T>,
-) -> (Entity<SliderState>, Subscription) {
-    let (min, max, step) = range;
-    let state = cx.new(|_| {
-        SliderState::new()
-            .min(min)
-            .max(max)
-            .step(step)
-            .default_value(value)
-    });
-    let prefs = prefs.clone();
-    let sub = cx.subscribe(&state, move |_, _, e: &SliderEvent, cx| match e {
-        SliderEvent::Change(_) => cx.notify(),
-        SliderEvent::Release(v) => {
-            let v = v.start();
-            prefs.update(cx, |p, cx| p.edit(cx, |s| write(s, v)));
-        }
-    });
-    (state, sub)
 }
 
 /// The night mode choices, in order: value, id, label.
@@ -313,7 +285,6 @@ pub struct DeveloperPage {
     arm: prefix::components::Component,
     /// One slider per entry of `SCALES`.
     scales: [Entity<SliderState>; 3],
-    density: Entity<SliderState>,
     /// Background caching's number of processes and minutes.
     cached_processes: Entity<SliderState>,
     cache_minutes: Entity<SliderState>,
@@ -358,14 +329,6 @@ impl DeveloperPage {
             subs.push(sub);
             state
         });
-        let (density, sub) = slider(
-            &prefs,
-            (0.5, 2.0, 0.05),
-            eff.density_factor,
-            |s, v| s.set_density_factor(Some(v)),
-            cx,
-        );
-        subs.push(sub);
         let caching = prefs.read(cx).store().background_caching();
         let (cached_processes, sub) = slider(
             &prefs,
@@ -387,7 +350,6 @@ impl DeveloperPage {
             prefs,
             arm: prefix.arm64_bridge(),
             scales,
-            density,
             cached_processes,
             cache_minutes,
             _subscriptions: subs,
@@ -567,25 +529,14 @@ impl Render for DeveloperPage {
                 .child(Card::new().children(scales)),
             )
             .child(
-                ui::section("Display", "How apps draw, and how big.", cx).child(
-                    Card::new()
-                        .child(
-                            Row::new("Renderer")
-                                .description(
-                                    "Auto uses Vulkan when it can, then OpenGL, then software.",
-                                )
-                                .control(renderers),
-                        )
-                        .child(
-                            Row::new("Display size")
-                                .description("Larger values make everything in apps bigger.")
-                                .control(ui::slider(
-                                    &self.density,
-                                    "Display size",
-                                    |v| format!("{v:.2}×"),
-                                    cx,
-                                )),
-                        ),
+                ui::section("Rendering", "What draws apps.", cx).child(
+                    Card::new().child(
+                        Row::new("Renderer")
+                            .description(
+                                "Auto uses Vulkan when it can, then OpenGL, then software.",
+                            )
+                            .control(renderers),
+                    ),
                 ),
             )
             .child(self.caching_section(caching, overridden, cx))

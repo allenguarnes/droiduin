@@ -29,8 +29,10 @@ import java.util.function.Consumer;
  * <p>The four AOSP providers always exist. With GeoClue, {@code network}, {@code fused} and
  * {@code passive} are enabled for apps that hold a location permission, and {@code gps} when
  * GeoClue can be exact and the app holds {@code ACCESS_FINE_LOCATION}. Fine apps ask GeoClue
- * for its exact level, coarse-only apps for city level. Without GeoClue no provider is
- * enabled and there is no last known location. No GNSS: status, measurement and navigation
+ * for its exact level, coarse-only apps for city level. Without GeoClue (the machine has no
+ * location service) no provider is enabled and there is no last known location, as on a
+ * device with location off; a request for updates or the current location then tells the
+ * user once per process why, and what to do ({@link #tellIfNoSource}). No GNSS: status, measurement and navigation
  * message callbacks register and never fire. A {@code gps} fix carries the extras AOSP's
  * GNSS provider adds ({@code satellites}, {@code meanCn0}, {@code maxCn0}), at 0 as there
  * before any satellite status.
@@ -114,6 +116,24 @@ public class LocationManager {
     private int availableLevel() {
         if (permittedLevel() == 0) return -1;
         return standIn() ? HostLocation.LEVEL_EXACT : HostLocation.availableLevel();
+    }
+
+    /**
+     * Whether the app is allowed the real location but the machine has no location service to
+     * give it (as opposed to location being off for it by its permissions); if so, tells the
+     * user once per process ({@link HostLocation#tellNoSource}). Requests and the location
+     * settings page ({@code droiduin.app.HostIntents}) ask.
+     */
+    @droiduin.Internal
+    public boolean tellIfNoSource() {
+        if (permittedLevel() == 0 || standIn() || HostLocation.availableLevel() >= 0) {
+            return false;
+        }
+        CharSequence label = mContext.getApplicationInfo()
+                .loadLabel(mContext.getPackageManager());
+        HostLocation.tellNoSource(mContext.getPackageName(),
+                label != null ? label.toString() : mContext.getPackageName());
+        return true;
     }
 
     /** The stand-in place as a fresh fix, at the app's accuracy. */
@@ -247,6 +267,7 @@ public class LocationManager {
         checkProvider(provider);
         checkPermission();
         if (cancellationSignal != null && cancellationSignal.isCanceled()) return;
+        if (!enabled(provider)) tellIfNoSource();
         Location last = enabled(provider) ? last() : null;
         if (!enabled(provider) || (last != null
                 && SystemClock.elapsedRealtime() - last.getElapsedRealtimeMillis()
@@ -446,6 +467,8 @@ public class LocationManager {
                     || r.request.getIntervalMillis() == LocationRequest.PASSIVE_INTERVAL;
             HostLocation.add(r, mContext.getPackageName(), permittedLevel(), passive);
             r.armTimeout();
+        } else {
+            tellIfNoSource();
         }
     }
 

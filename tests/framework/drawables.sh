@@ -2,7 +2,8 @@
 # End-to-end drawable test: builds framework.jar and framework-res.apk (if missing) and the
 # drawables test APK, runs it headless with `droiduin run` at density 2, and checks the app's
 # log: density selection (an xhdpi variant) and scaling (an mdpi-only PNG), the drawable cache,
-# BitmapFactory density handling (and inSampleSize before it for a resource), ImageDecoder
+# BitmapFactory density handling (and inSampleSize before it for a resource; null, never an
+# exception, for an unknown id, null Resources, a non-image resource or a bad path), ImageDecoder
 # resource sources (decoded twice, not scaled up, a nine-patch), <shape>/<selector>/<layer-list>/nine-patch/<bitmap> tiles
 # (a shape color naming a theme attribute the theme doesn't set reads as unset; an oval with no
 # fill color takes its tint's color, from a color list of theme attributes, pressed too), the theme's
@@ -64,6 +65,7 @@ D/Drawables: only_mdpi 10x10 bitmap=10x10
 D/Drawables: cache shared state=true bitmap=true distinct=true
 D/Drawables: decodeResource scaled=10 density=320 unscaled=5 density=160
 D/Drawables: decodeResource sampled=4x4 density=320 out=2 unscaled=2 density=160 pixel=ff0000ff
+D/Drawables: decode failures unknown=null nullRes=null color=null xml=null nullPath=null missing=null inBitmap=Problem decoding into existing bitmap
 D/Drawables: ImageDecoder only_mdpi 5x5 density=160 again=5x5 patch NinePatchDrawable 8x8 padding Rect(2, 2 - 2, 2)
 D/Drawables: rounded GradientDrawable padding Rect(6, 8 - 10, 12)
 D/Drawables: unsetAttr GradientDrawable color=null

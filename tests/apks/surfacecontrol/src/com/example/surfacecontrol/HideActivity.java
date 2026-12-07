@@ -18,12 +18,18 @@ import android.widget.FrameLayout;
  * 1, 5 size zero, 6 size back, 7 FOLLOWS_ATTACHMENT and the view INVISIBLE, 8 VISIBLE. The
  * odd steps hide the surface (the window shows), the even ones show its old frame again with
  * no new surfaceCreated. Escape logs "hide: created C destroyed D" and finishes.
+ *
+ * <p>A second SurfaceView below the window (the default) at window (20,300) 300x200, drawn
+ * blue (#1565c0), has alpha 0 from before its surface exists, as Google Maps keeps its map
+ * until it has drawn: the window's hole takes the view's alpha, so the window shows there
+ * until step 4 sets its alpha to 1 too, and the surface from then on.
  */
 public class HideActivity extends Activity implements SurfaceHolder.Callback {
     static final String TAG = "ScHide";
 
     private FrameLayout mParent;
     private SurfaceView mView;
+    private SurfaceView mBelow;
     private int mStep;
     private int mCreated;
     private int mDestroyed;
@@ -42,6 +48,28 @@ public class HideActivity extends Activity implements SurfaceHolder.Callback {
         mView.setZOrderOnTop(true);
         mView.getHolder().addCallback(this);
         mParent.addView(mView, new FrameLayout.LayoutParams(300, 200));
+        mBelow = new SurfaceView(this);
+        mBelow.setAlpha(0f);
+        mBelow.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {
+                Canvas c = holder.lockCanvas();
+                c.drawColor(0xff1565c0);
+                holder.unlockCanvasAndPost(c);
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {
+            }
+        });
+        lp = new FrameLayout.LayoutParams(300, 200);
+        lp.leftMargin = 20;
+        lp.topMargin = 300;
+        root.addView(mBelow, lp);
         setContentView(root);
     }
 
@@ -77,7 +105,10 @@ public class HideActivity extends Activity implements SurfaceHolder.Callback {
             case 1: mParent.setVisibility(View.INVISIBLE); break;
             case 2: mParent.setVisibility(View.VISIBLE); break;
             case 3: mView.setAlpha(0f); break;
-            case 4: mView.setAlpha(1f); break;
+            case 4:
+                mView.setAlpha(1f);
+                mBelow.setAlpha(1f);
+                break;
             case 5: mView.setLayoutParams(new FrameLayout.LayoutParams(0, 0)); break;
             case 6: mView.setLayoutParams(new FrameLayout.LayoutParams(300, 200)); break;
             case 7:

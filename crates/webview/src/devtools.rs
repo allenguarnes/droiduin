@@ -3,8 +3,8 @@
 //! `Runtime.evaluate` for `evaluateJavascript`, overrides for settings that change after
 //! creation (`Emulation`, `Page.setFontSizes`, `Page.setFontFamilies`), the app theme's color
 //! scheme and algorithmic darkening, what makes a page see Android's WebView (the
-//! user agent's client hints, no `window.chrome`, in cross-site frames too through
-//! auto-attached sessions), and what CEF's C API lacks: clearing the
+//! user agent's client hints, no `window.chrome`, a touchscreen, in cross-site frames too
+//! through auto-attached sessions), and what CEF's C API lacks: clearing the
 //! cache, the session history and an origin's storage, freezing pages (`pauseTimers`), the
 //! page scale (`zoomIn`/`zoomOut`), `Page.printToPDF` for printing, and the main frame's id
 //! and same-document navigations (`Page.navigatedWithinDocument`). Plus the little JSON
@@ -115,6 +115,20 @@ pub fn clear_data_for_origin(id: i32, origin: &str) -> String {
     quote(origin, &mut out);
     out.push_str("}}");
     out
+}
+
+/// A touchscreen, as every Android device's WebView has: touch events' feature detection
+/// (`ontouchstart`, which game engines such as Cocos Creator need before they listen for
+/// touches, ignoring mouse events under a mobile user agent), `navigator.maxTouchPoints`, and
+/// the `pointer: coarse` and `hover: none` media features. Only what the page detects: input
+/// stays as it is sent (a finger touches, a mouse is a mouse). Chromium on a desktop without
+/// a touchscreen reports none of it. The touch points are what Chromium's Android
+/// `TouchDevice.maxTouchPoints` reports for our devices, whose `PackageManager` declares
+/// the jazzhand multi-touch class (five or more fingers): 5.
+pub fn set_touch_screen(id: i32) -> String {
+    format!(
+        "{{\"id\":{id},\"method\":\"Emulation.setTouchEmulationEnabled\",\"params\":{{\"enabled\":true,\"maxTouchPoints\":5}}}}"
+    )
 }
 
 /// The Page domain, without which scripts added for new documents run only in the current one.
@@ -434,6 +448,10 @@ mod tests {
             r#"{"id":9,"method":"Page.addScriptToEvaluateOnNewDocument","params":{"source":"delete window.chrome","runImmediately":true}}"#
         );
         assert_eq!(enable_page(10), r#"{"id":10,"method":"Page.enable"}"#);
+        assert_eq!(
+            set_touch_screen(11),
+            r#"{"id":11,"method":"Emulation.setTouchEmulationEnabled","params":{"enabled":true,"maxTouchPoints":5}}"#
+        );
         assert_eq!(
             clear_browser_cache(4),
             r#"{"id":4,"method":"Network.clearBrowserCache"}"#

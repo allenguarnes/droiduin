@@ -203,13 +203,13 @@ click 75 398
 wait-log "^hub: page Developer"
 scroll 700 500 0 7
 wait 500
-click 989 624
+click 989 551
 wait-log "^hub: full logs for all apps until Some"
 wait 700
 screenshot $root/developer.png
-click 989 624
+click 989 551
 wait-log "^hub: full logs for all apps until None"
-click 989 201
+click 989 128
 wait-log "^hub: background caching = true"
 scroll 700 500 0 40
 wait 500
@@ -451,17 +451,15 @@ wait 300
 click 600 240
 wait-log "^hub: app page com.example.hello"
 wait 500
-scroll 600 400 0 30
+scroll 600 400 0 12
 wait 500
-click 958 233
+click 958 260
 wait-log "^hub: com.example.hello window = ratio:9:16"
-wait 300
-scroll 600 400 0 30
 wait 500
 screenshot $root/app-window-ratio.png
-click 377 233
+click 377 273
 wait 300
-click 350 350
+click 350 390
 wait-log "^hub: com.example.hello window = ratio:16:9"
 wait 300
 screenshot $root/app-window.png

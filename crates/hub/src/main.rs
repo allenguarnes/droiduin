@@ -49,6 +49,7 @@ mod http;
 mod install_prompt;
 mod language;
 mod links;
+mod map_link;
 mod monitor;
 mod native_code;
 mod networking;

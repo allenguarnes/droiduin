@@ -45,6 +45,14 @@
 //! names a surface's scale once it is mapped, so the first configure assumes the largest output
 //! scale (`metrics::initial_scale_120`). See `metrics` for the density formula.
 //!
+//! Render scale: with the user's render scale above 1 (`metrics::Scaling`) every buffer has
+//! more pixels than the compositor's scale gives it, and its viewport maps it to the same
+//! logical size, so the compositor scales it down. A window's [`WindowSize::scale_120`] is
+//! its buffer's scale, the only one the code between logical units and px uses (input,
+//! sub-windows, subsurfaces, the cursor, the title bar, the prompts); the compositor's own
+//! scale is kept beside it for the next resize. Without `wp_viewporter` the render scale is
+//! 1 (logged once).
+//!
 //! A window that keeps the screen on carries an idle inhibitor (`idle`). Input methods reach
 //! the focused editor through `zwp_text_input_v3` (`text_input`). The keyboard's layouts and
 //! the active one are in `keyboard_layout`, readable from any thread.
@@ -156,7 +164,7 @@ pub use keyboard_layout::layouts as keyboard_layouts;
 pub use keycode::android_keycode;
 pub use keymap::KeyTap;
 pub use metrics::WindowSize;
-use metrics::{SCALE_DENOM, dp_to_logical, initial_scale_120, user_factor};
+use metrics::{SCALE_DENOM, Scaling, dp_to_logical, initial_scale_120};
 use render::{Renderer, Target};
 pub use sizing::{Policy, Shape};
 pub use subsurface::{SubPlacement, Subsurface, SurfaceFactory};
@@ -195,7 +203,10 @@ struct State {
     idle_inhibit: Option<ZwpIdleInhibitManagerV1>,
     /// A window asked for an inhibitor without the global; logged once.
     idle_inhibit_missing_logged: bool,
+    /// The user's density factor and render scale (`metrics`); the render scale is 1 where
+    /// the compositor can't scale buffers.
     factor: f32,
+    render: f32,
     /// Indexed by [`WindowId`]; `None` once destroyed (ids are not reused).
     windows: Vec<Option<Win>>,
     events: VecDeque<Event>,
@@ -396,6 +407,15 @@ impl Display {
             let m: WpFractionalScaleManagerV1 = globals.bind(&qh, 1..=1, NoEvents).ok()?;
             Some((m, v))
         });
+        let mut scaling = Scaling::of_user();
+        if scaling.render > 1.0 && viewporter.is_none() {
+            eprintln!(
+                "W/droiduin: the compositor has no wp_viewporter: apps draw at the window's \
+                 resolution, not {}x",
+                scaling.render
+            );
+            scaling.render = 1.0;
+        }
         let gpu_buffers = takes_gpu_buffers(&globals);
         let data_devices = DataDeviceManagerState::bind(&globals, &qh).ok();
         let wake = Arc::new(reader::eventfd()?);
@@ -412,7 +432,8 @@ impl Display {
             alpha_modifier: globals.bind(&qh, 1..=1, NoEvents).ok(),
             idle_inhibit: globals.bind(&qh, 1..=1, NoEvents).ok(),
             idle_inhibit_missing_logged: false,
-            factor: user_factor(),
+            factor: scaling.factor,
+            render: scaling.render,
             windows: Vec::new(),
             events: VecDeque::with_capacity(64),
             keyboard: None,
@@ -682,7 +703,7 @@ impl Display {
         s.redecorate(id);
         s.answer(id, fit);
         if fit.content() != current {
-            s.resize_to(id, fit.content(), size.scale_120, true);
+            s.resize_to(id, fit.content(), size.host_scale_120, true);
         }
         self.flush_chrome();
     }
@@ -804,7 +825,7 @@ impl Display {
             self.flush_chrome();
             return None;
         }
-        s.resize_to(id, content, size.scale_120, notify);
+        s.resize_to(id, content, size.host_scale_120, notify);
         s.win(id).map(|w| w.size)
     }
 
@@ -862,7 +883,7 @@ impl Display {
         fractional_scale: Option<WpFractionalScaleV1>,
         viewport: Option<WpViewport>,
         logical: (u32, u32),
-        scale_120: u32,
+        host_scale_120: u32,
     ) -> WindowId {
         let s = &mut self.state;
         let id = s.windows.len() as WindowId;
@@ -874,7 +895,7 @@ impl Display {
             shell,
             parent,
             fractional_scale,
-            size: WindowSize::new(logical.0, logical.1, scale_120, s.factor),
+            size: WindowSize::new(logical.0, logical.1, host_scale_120, s.scaling()),
             scale_known: false,
             configured: false,
             activated: false,
@@ -1135,7 +1156,14 @@ impl State {
             .map(|i| i as WindowId)
     }
 
-    /// The scale to assume for a new window until the compositor names its own.
+    fn scaling(&self) -> Scaling {
+        Scaling {
+            factor: self.factor,
+            render: self.render,
+        }
+    }
+
+    /// The compositor scale to assume for a new window until the compositor names its own.
     fn scale_guess(&self) -> u32 {
         let output = &self.output;
         initial_scale_120(
@@ -1146,7 +1174,8 @@ impl State {
         )
     }
 
-    /// A surface with its fractional-scale and viewport objects (when the compositor has them).
+    /// A surface with its fractional-scale and viewport objects (when the compositor has
+    /// them). Without fractional scales, a viewport only where a render scale needs one.
     fn new_surface(
         &self,
         qh: &QueueHandle<State>,
@@ -1159,7 +1188,14 @@ impl State {
                 let viewport = viewporter.get_viewport(&surface, qh, NoEvents);
                 (surface, Some(scale), Some(viewport))
             }
-            None => (surface, None, None),
+            None => {
+                let viewport = self
+                    .viewporter
+                    .as_ref()
+                    .filter(|_| self.render > 1.0)
+                    .map(|v| v.get_viewport(&surface, qh, NoEvents));
+                (surface, None, viewport)
+            }
         }
     }
 
@@ -1171,7 +1207,7 @@ impl State {
         };
         w.scale_known = true;
         let s = w.size;
-        if s.scale_120 == scale_120 {
+        if s.host_scale_120 == scale_120 {
             return;
         }
         if w.overlay {
@@ -1230,18 +1266,19 @@ impl State {
         }
     }
 
-    /// Recomputes the window's size after a configure or scale change.
-    fn resize(&mut self, id: WindowId, logical: (u32, u32), scale_120: u32) {
-        self.resize_to(id, logical, scale_120, true);
+    /// Recomputes the window's size after a configure or scale change; `host_scale_120` is
+    /// the compositor's scale.
+    fn resize(&mut self, id: WindowId, logical: (u32, u32), host_scale_120: u32) {
+        self.resize_to(id, logical, host_scale_120, true);
     }
 
     /// As [`Self::resize`]; the framework hears of it only if `notify`.
-    fn resize_to(&mut self, id: WindowId, logical: (u32, u32), scale_120: u32, notify: bool) {
-        let factor = self.factor;
+    fn resize_to(&mut self, id: WindowId, logical: (u32, u32), host_scale_120: u32, notify: bool) {
+        let scaling = self.scaling();
         let Some(w) = self.win_mut(id) else {
             return;
         };
-        let size = WindowSize::new(logical.0, logical.1, scale_120, factor);
+        let size = WindowSize::new(logical.0, logical.1, host_scale_120, scaling);
         let resized = (size.width_logical, size.height_logical)
             != (w.size.width_logical, w.size.height_logical);
         // Letterboxed windows set theirs in `answer`. With holes, only the backdrop changes.
@@ -1261,7 +1298,7 @@ impl State {
         }
         if framed {
             self.apply_frame(id);
-            if resized || scale_120 != size.scale_120 {
+            if resized {
                 self.redecorate(id);
             }
         } else if region_changed {
@@ -1525,7 +1562,7 @@ impl State {
         // A size the user chose is worth remembering, held or not.
         w.floating = !proposal.forced || proposal.chosen;
         self.answer(id, fit);
-        self.resize(id, fit.content(), guess.unwrap_or(s.scale_120));
+        self.resize(id, fit.content(), guess.unwrap_or(s.host_scale_120));
         if bar_was_assumed {
             // A starting window (or the bar) shows now, before the app's first frame.
             self.moved.push(id);

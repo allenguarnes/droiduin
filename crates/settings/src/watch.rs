@@ -59,6 +59,22 @@ impl Snapshot {
         Snapshot::build(Store::default(), Host::default(), Permissions::default())
     }
 
+    /// The density factor ("Display size") of `package`'s windows: its own, else the
+    /// `droiduin.density_factor` setting.
+    pub fn density_factor(&self, package: Option<&str>) -> f32 {
+        package
+            .and_then(|p| self.permissions.apps.get(p)?.density_factor)
+            .unwrap_or(self.effective.density_factor)
+    }
+
+    /// The render scale ("Render resolution") of `package`'s windows: its own, else the
+    /// `droiduin.render_scale` setting.
+    pub fn render_scale(&self, package: Option<&str>) -> f32 {
+        package
+            .and_then(|p| self.permissions.apps.get(p)?.render_scale)
+            .unwrap_or(self.effective.render_scale)
+    }
+
     /// The `Settings.{Global,Secure,System}` keys whose value apps see
     /// ([`Effective::lookup`]) differs between `prev` and `self`: the ones whose
     /// `content://settings/<ns>/<key>` observers to notify.
@@ -295,6 +311,52 @@ mod tests {
     use super::*;
     use crate::store::{Namespace, NightMode, Pref, store_path};
     use std::sync::mpsc;
+
+    #[test]
+    fn an_apps_own_display_values_win_over_the_settings() {
+        let mut store = Store::default();
+        let mut permissions = Permissions::default();
+        let snapshot = |store: &Store, permissions: &Permissions| {
+            Snapshot::build(store.clone(), Host::default(), permissions.clone())
+        };
+        // Nothing set: no factor, the window's own resolution.
+        let s = snapshot(&store, &permissions);
+        assert_eq!(
+            (s.density_factor(Some("a")), s.render_scale(Some("a"))),
+            (1.0, 1.0)
+        );
+        // The settings apply to every app, and to a process that names none.
+        store.set_density_factor(Some(1.25));
+        store.set_render_scale(Some(1.5));
+        let s = snapshot(&store, &permissions);
+        assert_eq!(
+            (s.density_factor(Some("a")), s.render_scale(Some("a"))),
+            (1.25, 1.5)
+        );
+        assert_eq!((s.density_factor(None), s.render_scale(None)), (1.25, 1.5));
+        // An app's own values win, each on its own; other apps keep the settings'.
+        permissions.apps.entry("a".into()).or_default().render_scale = Some(2.0);
+        let s = snapshot(&store, &permissions);
+        assert_eq!(
+            (s.density_factor(Some("a")), s.render_scale(Some("a"))),
+            (1.25, 2.0)
+        );
+        permissions
+            .apps
+            .entry("a".into())
+            .or_default()
+            .density_factor = Some(0.8);
+        let s = snapshot(&store, &permissions);
+        assert_eq!(
+            (s.density_factor(Some("a")), s.render_scale(Some("a"))),
+            (0.8, 2.0)
+        );
+        assert_eq!(
+            (s.density_factor(Some("b")), s.render_scale(Some("b"))),
+            (1.25, 1.5)
+        );
+        assert_eq!((s.density_factor(None), s.render_scale(None)), (1.25, 1.5));
+    }
 
     #[test]
     fn store_saves_reach_the_callback() {

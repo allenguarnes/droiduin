@@ -318,7 +318,8 @@ I/HostIntents: Opening hub page preferences with hub
 I/HostIntents: Headless: not running hub --page preferences
 I/HostIntents: Opening desktop settings kcm_networkmanagement with settings
 I/HostIntents: Headless: not running settings kcm_networkmanagement
-I/HostIntents: No settings page for android.settings.LOCATION_SOURCE_SETTINGS here; ignored
+I/HostIntents: Opening hub page privacy with hub
+I/HostIntents: Headless: not running hub --page privacy
 I/HostIntents: No settings page for android.settings.SOMETHING_NEW here; ignored'
 got=$(echo "$log" | grep '^I/HostIntents: ' || true)
 if [ "$got" != "$want" ]; then
@@ -387,9 +388,11 @@ fi
 # and a default route (Ethernet: the default-network callback, CONNECTIVITY_ACTION (sticky:
 # the offline state arrives at registration as the initial sticky broadcast), a
 # Wi-Fi-only request left unsatisfied); a second address (link properties); the link down
-# (lost). sysfs is mounted again so it shows only the namespace's links (so no Wi-Fi), IPv6
-# is off (no link-local address appearing late) and resolv.conf is a fixture, whose search
-# domain the sandboxed app doesn't see (its resolv.conf has none: they name the user's networks). The app sees
+# (lost). The callback runs on Android's ConnectivityThread, not the main thread (an app
+# registering while its main thread is busy hears the network at once). sysfs is mounted
+# again so it shows only the namespace's links (so no Wi-Fi), IPv6 is off (no link-local
+# address appearing late) and resolv.conf is a fixture, whose search domain the sandboxed
+# app doesn't see (its resolv.conf has none: they name the user's networks). The app sees
 # the link as wlan0 (its sandbox mirrors the default link under that name).
 printf 'nameserver 10.9.0.53\nsearch test.example\n' > "$root/resolv.conf"
 net=$root/network.log
@@ -427,7 +430,7 @@ set -e
 want='D/System: net initial active=null info=null wifi=false ethernet=false mobile=null all=0 radio=false,1 conn=DISCONNECTED,-1,<unknown ssid>,null,02:00:00:00:00:00 set=false dhcp=ipaddr 0.0.0.0 gateway 0.0.0.0 netmask 0.0.0.0 dns1 0.0.0.0 dns2 0.0.0.0 DHCP server 0.0.0.0 lease 0 seconds
 D/System: net ready sticky=android.net.conn.CONNECTIVITY_CHANGE
 D/System: net broadcast connected=false type=9 none=true initial=true
-D/System: net available 100 active=true type=ETHERNET metered=false
+D/System: net available 100 active=true type=ETHERNET metered=false thread=ConnectivityThread
 D/System: net caps 100 ethernet=true wifi=false vpn=false internet=true notVpn=true notMetered=true
 D/System: net link 100 wlan0 addrs=[10.9.0.2/24] dns=[/10.9.0.53] domains=null mtu=1500 same=true
 D/System: net blocked 100 false
@@ -435,7 +438,13 @@ D/System: net broadcast connected=true type=9 none=false initial=false
 D/System: net link 100 wlan0 addrs=[10.9.0.3/24, 10.9.0.2/24] dns=[/10.9.0.53] domains=null mtu=1500 same=true
 D/System: net lost 100 active=null caps=null ethernet=false
 D/System: net broadcast connected=false type=9 none=true initial=false'
-got=$(grep '^D/System: net' "$net" || true)
+# The callbacks (ConnectivityThread) and the receiver (main thread) each in their own order.
+ordered() {
+    printf '%s\n' "$1" | grep -v '^D/System: net broadcast' || true
+    printf '%s\n' "$1" | grep '^D/System: net broadcast' || true
+}
+want=$(ordered "$want")
+got=$(ordered "$(grep '^D/System: net' "$net" || true)")
 if [ $code -ne 0 ] || [ "$got" != "$want" ]; then
     echo "FAIL: network: exit $code" >&2
     printf '%s\n' "$want" > "$root/want.txt"

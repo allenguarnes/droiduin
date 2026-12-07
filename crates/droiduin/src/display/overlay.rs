@@ -38,7 +38,7 @@ use smithay_client_toolkit::{
 
 use super::{
     Display, State, WindowId,
-    metrics::{dp_to_logical, px_to_logical},
+    metrics::{WindowSize, buffer_scale_120, dp_to_logical, px_to_logical},
     sizing::{self, Logical, Proposal, Ratio},
     toplevel::Toplevel,
     window::Shell,
@@ -96,7 +96,8 @@ impl Display {
         input: bool,
     ) -> io::Result<WindowId> {
         let qh = self.queue.handle();
-        let scale_120 = self.state.scale_guess();
+        let host_scale_120 = self.state.scale_guess();
+        let scale_120 = buffer_scale_120(host_scale_120, self.state.scaling());
         let (surface, fractional_scale, viewport) = self.state.new_surface(&qh);
         let window = self
             .state
@@ -117,7 +118,7 @@ impl Display {
             fractional_scale,
             viewport,
             logical,
-            scale_120,
+            host_scale_120,
         );
         if let Some(w) = self.state.win_mut(id) {
             w.overlay = true;
@@ -134,7 +135,8 @@ impl Display {
     /// Resizes overlay `id` to `width` x `height` px of content. The framework sees the size
     /// as a configure right away.
     pub fn resize_overlay(&mut self, id: WindowId, (width, height): (u32, u32)) -> io::Result<()> {
-        let (window, scale_120) = self.state.overlay(id)?;
+        let (window, size) = self.state.overlay(id)?;
+        let scale_120 = size.scale_120;
         if self
             .state
             .win(id)
@@ -148,7 +150,7 @@ impl Display {
         );
         fix_size(&window, logical);
         window.wl_surface().commit();
-        self.state.resize(id, logical, scale_120);
+        self.state.resize(id, logical, size.host_scale_120);
         Ok(())
     }
 
@@ -179,11 +181,11 @@ impl Display {
 }
 
 impl State {
-    /// Overlay `id`'s toplevel and its scale.
-    fn overlay(&self, id: WindowId) -> io::Result<(Toplevel, u32)> {
+    /// Overlay `id`'s toplevel and its size.
+    fn overlay(&self, id: WindowId) -> io::Result<(Toplevel, WindowSize)> {
         match self.win(id) {
             Some(w) if w.overlay => match &w.shell {
-                Shell::Toplevel(window) => Ok((window.clone(), w.size.scale_120)),
+                Shell::Toplevel(window) => Ok((window.clone(), w.size)),
                 _ => Err(io::Error::other("not a toplevel")),
             },
             _ => Err(io::Error::other("no such overlay")),
@@ -234,7 +236,7 @@ impl State {
             || configure.is_tiled_right()
             || configure.is_tiled_top()
             || configure.is_tiled_bottom());
-        self.resize(id, logical, guess.unwrap_or(s.scale_120));
+        self.resize(id, logical, guess.unwrap_or(s.host_scale_120));
         if ended {
             self.end_overlay_resize(id);
         }
@@ -305,9 +307,10 @@ impl State {
         }
     }
 
-    /// Overlay `id` now has scale `scale_120`: it keeps its px size, so its logical size
-    /// changes.
-    pub(super) fn rescale_overlay(&mut self, id: WindowId, scale_120: u32) {
+    /// Overlay `id` now has the compositor scale `host_scale_120`: it keeps its px size, so
+    /// its logical size changes.
+    pub(super) fn rescale_overlay(&mut self, id: WindowId, host_scale_120: u32) {
+        let scale_120 = buffer_scale_120(host_scale_120, self.scaling());
         let Some(w) = self.win(id) else {
             return;
         };
@@ -320,7 +323,7 @@ impl State {
         {
             fix_size(window, logical);
         }
-        self.resize(id, logical, scale_120);
+        self.resize(id, logical, host_scale_120);
     }
 }
 

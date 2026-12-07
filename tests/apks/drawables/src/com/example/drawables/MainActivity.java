@@ -111,6 +111,25 @@ public class MainActivity extends Activity {
                 + " density=" + sampled.getDensity() + " out=" + half.outWidth + " unscaled="
                 + sampledUnscaled.getWidth() + " density=" + sampledUnscaled.getDensity()
                 + " pixel=" + hex(sampled.getPixel(1, 1)));
+        // AOSP swallows what the open and the decode throw and returns null: an id no package
+        // has (Google Maps' imagery viewer passes such ids from native code, where a pending
+        // exception aborts the process), null Resources, a resource that is no image file (a
+        // color, a shape XML), a null or missing path. Only inBitmap complains.
+        BitmapFactory.Options into = new BitmapFactory.Options();
+        into.inBitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+        String intoResult;
+        try {
+            intoResult = String.valueOf(BitmapFactory.decodeResource(res, 0xd1571ecf, into));
+        } catch (IllegalArgumentException e) {
+            intoResult = e.getMessage();
+        }
+        Log.d(TAG, "decode failures unknown=" + BitmapFactory.decodeResource(res, 0xd1571ecf)
+                + " nullRes=" + BitmapFactory.decodeResource(null, R.drawable.only_mdpi)
+                + " color=" + BitmapFactory.decodeResource(res, android.R.color.black)
+                + " xml=" + BitmapFactory.decodeResource(res, R.drawable.rounded)
+                + " nullPath=" + BitmapFactory.decodeFile(null)
+                + " missing=" + BitmapFactory.decodeFile(getFilesDir() + "/missing.png")
+                + " inBitmap=" + intoResult);
         // ImageDecoder over resources (an asset stream, read again for each decode): one
         // source decoded twice, an mdpi image not scaled up (AOSP, apps targeting P and later),
         // and a nine-patch kept at its density with its chunk.

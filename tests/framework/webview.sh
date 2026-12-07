@@ -39,6 +39,9 @@
 #    (a second server, over TLS with a self-signed certificate).
 #    The look run checks how an unstyled page looks at density 2 (fonts, sizes, device
 #    pixel ratio, viewport, scrollbars, the theme's color scheme and darkening).
+#    The taps run (MainActivity -> Taps) checks that pages see a touchscreen as on a phone
+#    (touch events, maxTouchPoints, a coarse pointer and no hover) and that a click reaches
+#    a canvas game set up as Cocos Creator's (Lazada's games), while a right click stays a mouse.
 #    The identity run checks what a page on that TLS server sees of the WebView (Android
 #    WebView's user agent and client hints from the first request on, X-Requested-With, no
 #    window.chrome, no extensions)
@@ -857,6 +860,32 @@ check "$log" "viewport and scrollbars" '^D/WebTest: look dpr 2 inner 640x260 cli
 check "$log" "light theme" '^D/WebTest: look background rgba(0, 0, 0, 0) color rgb(0, 0, 0) dark false$'
 check "$log" "dark theme" '^D/WebTest: look dark scheme true$'
 echo "ok: webview look (WebSettings defaults, Android's fonts, devicePixelRatio, viewport, no scrollbar width, the theme's color scheme, algorithmic darkening)"
+
+# A canvas game (MainActivity.Taps) set up as Cocos Creator 2 sets up its input: under
+# Android's user agent it ignores mouse events and listens for touches only when the page has
+# touch events (document.documentElement.ontouchstart). Android's WebView always has them (a
+# phone's touchscreen), with navigator.maxTouchPoints, pointer: coarse and hover: none;
+# desktop Chromium without a touchscreen has none of it, so a tap reached no such game. A
+# click (a finger) is the engine's tap; a right click is still a mouse.
+log=$root/taps.log
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: taps ready$" 60000
+wait 300
+click 640 360
+wait-log "^D/WebTest: taps tap 640,360$" 10000
+click 640 360 right
+wait-log "^D/WebTest: taps pointer mouse$" 10000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    -J-Dwebtest.mode=taps "$apk" ||
+    fail "wl-inject failed (taps)" "$log"
+check "$log" "a touchscreen" '^D/WebTest: taps detect touch=true maxTouchPoints=5 coarse=true anyCoarse=true hoverNone=true anyHoverNone=true$'
+check "$log" "the click as a touch" '^D/WebTest: taps pointer touch$'
+echo "ok: webview taps (a touchscreen as on Android, a canvas game's touches, the mouse a mouse)"
 
 # A sign-in flow (MainActivity.SignIn) set up as Aurora Store sets up Google's, across two
 # sites (127.0.0.1 over TLS, localhost): no credential or permission API leaves a page waiting

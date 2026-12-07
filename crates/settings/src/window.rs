@@ -23,11 +23,21 @@
 //!
 //! [app."com.example.game"]
 //! window = "ratio:16:9"       # or "auto", "resizable", "size:450x800" (dp); none: the default
+//! density_factor = "1.25"     # the app's own Display size; none: `droiduin.density_factor`
+//! render_scale = "2"          # the app's own Render resolution; none: `droiduin.render_scale`
 //! ```
 //!
 //! An app's own mode wins over the default mode, which wins over Automatic; a size lock
 //! wins over the remembered size, which wins over the default size. The runtime reads
 //! modes at launch, and the lists each time the title bar's size menu opens.
+//!
+//! How apps are drawn is here too. "Display size" is a factor on the output's density (the
+//! `droiduin.density_factor` setting): everything in apps gets bigger. "Render resolution"
+//! ([`RENDER_SCALES`], the `droiduin.render_scale` setting) makes apps draw at that many
+//! times their window's resolution, which the compositor scales down to the window: the
+//! window and its layout keep their size. Each app may have its own of both, which wins
+//! over the setting ([`crate::Snapshot::density_factor`], [`crate::Snapshot::render_scale`]);
+//! both are read when the app starts.
 
 /// Smallest and largest window side in dp anyone can set.
 pub const MIN_DP: u32 = 200;
@@ -404,6 +414,21 @@ impl Default for WindowDefaults {
             back: BackKeys::default(),
         }
     }
+}
+
+/// The Render resolution choices: how many times the window's resolution an app draws at.
+pub const RENDER_SCALES: [f32; 3] = [1.0, 1.5, 2.0];
+
+/// A stored render scale: a finite number, held to 1.0..=2.0.
+pub fn render_scale(text: &str) -> Option<f32> {
+    let r = text.trim().parse::<f32>().ok()?;
+    r.is_finite().then(|| r.clamp(1.0, 2.0))
+}
+
+/// A stored density factor ("Display size"): a finite number above 0.
+pub fn density_factor(text: &str) -> Option<f32> {
+    let f = text.trim().parse::<f32>().ok()?;
+    (f.is_finite() && f > 0.0).then_some(f)
 }
 
 /// `"<w>x<h>"` in dp, each side in [`MIN_DP`]`..=`[`MAX_DP`].

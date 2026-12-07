@@ -7,7 +7,9 @@
 # tests/compat/mihon.sh, compiled against stand-ins of the Mihon and Kotlin types it uses
 # (source/stubs/, left out of the APK: Mihon's class loader has the real ones). The plugin
 # and the source are signed (v1, v2, v3) with a test key generated once under
-# target/test-keys/; the app is unsigned. And the split app (split/, see below) with ABI
+# target/test-keys/; the app is unsigned (build/packages-signed-1.apk and -2.apk, versions 1
+# and 2 signed with the test key, are for the self-update; assets/ext-other.apk is the plugin
+# signed with a second key). And the split app (split/, see below) with ABI
 # splits for bundles.
 set -eu
 cd "$(dirname "$0")"
@@ -41,6 +43,15 @@ fi
 "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
     --v4-signing-enabled false --out "$out/ext.apk" "$out/ext/ext.apk"
 cp "$out/ext.apk" "$out/assets/ext.apk"
+# The plugin signed by someone else (a second test key), which may not replace it.
+if [ ! -f "$keys/packages-other.p12" ]; then
+    keytool -genkeypair -keystore "$keys/packages-other.p12.tmp" -storetype PKCS12 \
+        -storepass droiduin -alias other -keyalg RSA -keysize 2048 -validity 10000 \
+        -dname 'CN=Droiduin Packages Test Other' > /dev/null 2>&1
+    mv "$keys/packages-other.p12.tmp" "$keys/packages-other.p12"
+fi
+"$bt/apksigner" sign --ks "$keys/packages-other.p12" --ks-pass pass:droiduin \
+    --v4-signing-enabled false --out "$out/assets/ext-other.apk" "$out/ext/ext.apk"
 
 mkdir -p "$out/source/classes" "$out/source/stubs"
 "$bt/aapt2" compile --dir source/res -o "$out/source/res.zip"
@@ -129,4 +140,14 @@ javac --release 8 -Xlint:-options -cp "$jar" -d "$s/native/classes" \
 javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name '*.java')
 "$bt/d8" --lib "$jar" --min-api 24 --output "$out" $(find "$out/classes" -name '*.class')
 (cd "$out" && zip -q packages.apk classes.dex)
+# The app signed with the test key, version 1 and 2, for the self-update.
+"$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
+    --min-sdk-version 24 --target-sdk-version 35 --version-code 2 --version-name 2.0 \
+    -A "$out/assets" -0 apk -o "$out/packages-2.apk"
+(cd "$out" && zip -q packages-2.apk classes.dex)
+for v in 1 2; do
+    case $v in 1) from=packages.apk ;; *) from=packages-2.apk ;; esac
+    "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
+        --v4-signing-enabled false --out "$out/packages-signed-$v.apk" "$out/$from"
+done
 echo "built $PWD/$out/packages.apk, $PWD/$out/ext.apk and $PWD/$out/source.apk"

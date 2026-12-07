@@ -6,7 +6,10 @@
 //! and its VPN row ([`vpn`]) are shared with an app's page, whose "Background activity" row
 //! ([`background_activity`]) lives here with them. Google Play services' Location answer
 //! also decides what apps asking it for location get, so allowing it asks first and an
-//! allowed app's row says so ([`play_services_note`]).
+//! allowed app's row says so ([`play_services_note`]). Without a location service on the
+//! machine (`system::location_source`, asked once when the page opens) the Location card says
+//! so, since Allow then gives apps no location. The custom location's coordinates field also
+//! takes a pasted map link ([`crate::map_link`]).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,6 +30,7 @@ use gpui_component::{
 use settings::{Grant, Group, NewRequests, Permissions, Place};
 
 use crate::{
+    map_link,
     prefs::Prefs,
     sandbox,
     toc::Toc,
@@ -234,6 +238,22 @@ pub fn vpn(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Option<Row> {
     )
 }
 
+/// What the location card says without a location service: Allow gives nothing then.
+const NO_LOCATION_SERVICE: &str = "This computer has no location service, so apps you allow \
+     see no location: allow them privately to give them your custom location. To share your \
+     real location, install GeoClue (the geoclue package).";
+
+/// `group`'s card description: [`grant_meaning`], and for Location without a location service
+/// (`location_service`, `None` while not known) [`NO_LOCATION_SERVICE`].
+fn card_meaning(group: Group, location_service: Option<bool>) -> String {
+    match (group, location_service) {
+        (Group::Location, Some(false)) => {
+            format!("{} {NO_LOCATION_SERVICE}", grant_meaning(group))
+        }
+        _ => grant_meaning(group).into(),
+    }
+}
+
 /// What allowing `group` privately (or, without a private answer, allowing it; for a group with
 /// a store of Droiduin's own, both) gives apps.
 fn grant_meaning(group: Group) -> &'static str {
@@ -295,6 +315,9 @@ pub struct PrivacyPage {
     coordinates: Entity<InputState>,
     /// Why the typed place was not taken, if it wasn't.
     place_error: Option<SharedString>,
+    /// Whether the machine has a location service; `None` until known, or if it can't be
+    /// asked.
+    location_service: Option<bool>,
     toc: Toc,
     _subscriptions: Vec<Subscription>,
 }
@@ -319,18 +342,30 @@ impl PrivacyPage {
         });
         let coordinates = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Latitude, longitude")
+                .placeholder("Latitude, longitude, or a map link")
                 .default_value(format!("{}, {}", place.latitude, place.longitude))
         });
         let on_enter = |this: &mut Self,
                         _: &Entity<InputState>,
                         e: &InputEvent,
-                        _: &mut Window,
+                        window: &mut Window,
                         cx: &mut Context<Self>| {
             if matches!(e, InputEvent::PressEnter { .. }) {
-                this.use_typed_place(cx);
+                this.use_typed_place(window, cx);
             }
         };
+        cx.spawn(async move |page, cx| {
+            let found = cx
+                .background_spawn(async { system::location_source::available() })
+                .await
+                .inspect_err(|e| eprintln!("hub: location service not asked: {e}"))
+                .ok();
+            _ = page.update(cx, |page, cx| {
+                page.location_service = found;
+                cx.notify();
+            });
+        })
+        .detach();
         PrivacyPage {
             toc: Toc::new(&[
                 "New requests",
@@ -349,6 +384,7 @@ impl PrivacyPage {
             place_name,
             coordinates,
             place_error: None,
+            location_service: None,
         }
     }
 
@@ -359,10 +395,18 @@ impl PrivacyPage {
             .update(cx, |p, cx| p.edit_permissions(cx, |ps| ps.stand_in = place));
     }
 
-    fn use_typed_place(&mut self, cx: &mut Context<Self>) {
+    fn use_typed_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.place_name.read(cx).value().trim().to_owned();
-        match settings::parse_coordinates(&self.coordinates.read(cx).value()) {
-            Some((latitude, longitude)) => {
+        let typed = self.coordinates.read(cx).value().to_string();
+        let parsed = settings::parse_coordinates(&typed)
+            .ok_or(map_link::LinkError::NoCoordinates)
+            .or_else(|_| map_link::coordinates(&typed));
+        match parsed {
+            Ok((latitude, longitude)) => {
+                // A link shows as the coordinates it gave.
+                self.coordinates.update(cx, |s, cx| {
+                    s.set_value(format!("{latitude}, {longitude}"), window, cx)
+                });
                 let name = if name.is_empty() {
                     "Custom place".into()
                 } else {
@@ -377,9 +421,19 @@ impl PrivacyPage {
                     cx,
                 );
             }
-            None => {
+            Err(map_link::LinkError::Short) => {
                 self.place_error = Some(
-                    "Type the latitude and longitude in degrees, like 48.8566, 2.3522.".into(),
+                    "Short links can't be opened here: open it in your browser and paste the \
+                     full link from the address bar."
+                        .into(),
+                );
+                cx.notify();
+            }
+            Err(map_link::LinkError::NoCoordinates) => {
+                self.place_error = Some(
+                    "Type the latitude and longitude in degrees, like 48.8566, 2.3522, or paste \
+                     a map link."
+                        .into(),
                 );
                 cx.notify();
             }
@@ -437,7 +491,9 @@ impl Render for PrivacyPage {
                         Button::new("place-custom")
                             .label("Use this place")
                             .outline()
-                            .on_click(cx.listener(|this, _, _, cx| this.use_typed_place(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.use_typed_place(window, cx)),
+                            ),
                     ),
             )
             .when_some(self.place_error.clone(), |d, e| {
@@ -473,7 +529,10 @@ impl Render for PrivacyPage {
             });
             Some(
                 Card::new()
-                    .header(group.label(), Some(grant_meaning(group).into()))
+                    .header(
+                        group.label(),
+                        Some(card_meaning(group, self.location_service).into()),
+                    )
                     .children(rows),
             )
         });
@@ -555,6 +614,21 @@ impl Render for PrivacyPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn location_card_says_when_there_is_no_location_service() {
+        assert!(card_meaning(Group::Location, Some(false)).contains("no location service"));
+        for known in [None, Some(true)] {
+            assert_eq!(
+                card_meaning(Group::Location, known),
+                grant_meaning(Group::Location)
+            );
+        }
+        assert_eq!(
+            card_meaning(Group::Camera, Some(false)),
+            grant_meaning(Group::Camera)
+        );
+    }
 
     #[test]
     fn new_request_options_cover_every_default_once() {

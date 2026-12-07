@@ -73,13 +73,17 @@ final class Selection {
         final PendingIntent intent;
         /** A credential entry's {@code BeginGetCredentialOption} id; else null. */
         final String optionId;
+        /** A credential entry's credential type; else null. */
+        final String type;
 
-        Entry(int kind, String title, String subtitle, PendingIntent intent, String optionId) {
+        Entry(int kind, String title, String subtitle, PendingIntent intent, String optionId,
+                String type) {
             this.kind = kind;
             this.title = title;
             this.subtitle = subtitle;
             this.intent = intent;
             this.optionId = optionId;
+            this.type = type;
         }
     }
 
@@ -97,20 +101,21 @@ final class Selection {
                 type = typeName(e.getType());
             }
             out.add(new Entry(CREDENTIAL, title != null ? title : type,
-                    join(display, type, provider), action(s), e.getBeginGetCredentialOptionId()));
+                    join(display, type, provider), action(s), e.getBeginGetCredentialOptionId(),
+                    e.getType()));
         }
         for (Action a : r.getAuthenticationActions()) {
             Slice s = a.getSlice();
             String title = text(s, HINT_UNLOCK_TITLE, Slice.HINT_TITLE);
             out.add(new Entry(UNLOCK, title != null ? title : "Unlock " + provider,
-                    String.valueOf(provider), action(s), null));
+                    String.valueOf(provider), action(s), null, null));
         }
         for (Action a : r.getActions()) {
             Slice s = a.getSlice();
             String title = text(s, HINT_ACTION_TITLE, Slice.HINT_TITLE);
             out.add(new Entry(ACTION, title != null ? title : String.valueOf(provider),
                     join(text(s, HINT_ACTION_SUBTEXT, Slice.HINT_SUMMARY), null, provider),
-                    action(s), null));
+                    action(s), null, null));
         }
         return out;
     }
@@ -123,7 +128,7 @@ final class Selection {
             String account = text(s, HINT_ACCOUNT_NAME, Slice.HINT_TITLE);
             out.add(new Entry(CREATE, account != null ? account : String.valueOf(provider),
                     join(text(s, HINT_NOTE, Slice.HINT_SUMMARY), null, provider), action(s),
-                    null));
+                    null, null));
         }
         return out;
     }

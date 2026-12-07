@@ -49,6 +49,8 @@
 //! locales = "de-DE,fr"
 //! locale_config = "en,de-DE,fr"
 //! window = "ratio:16:9"
+//! density_factor = "1.25"
+//! render_scale = "2"
 //! touch_input = "true"
 //! key_mapping = "true"
 //! key_hints = "true"
@@ -105,12 +107,13 @@
 //! of its manifest's. `window` is the app's own [`SizeMode`] (none: `window_mode`'s);
 //! `window_size`, `window_mode`, `window_remember`, `title_bar` and the `back_*` switches in
 //! `[default]` are the [`WindowDefaults`], and `[window_sizes]` and `[window_ratios]` the
-//! user's [`WindowPresets`] ([`crate::window`]). `touch_input` makes the primary mouse button
-//! the app's finger (touchscreen taps and swipes), read at each press. `key_mapping` makes
-//! the keys of `key_layout` ([`crate::keymap`]) touch their points, and `key_hints` shows
-//! them over the running app; `key_edit` is the last time (Unix ms) the Hub asked the running
-//! app to open its key mapping editor, which the app acts on when it sees it change.
-//! `max_heap` is the app's memory limit in MB
+//! user's [`WindowPresets`] ([`crate::window`]). `density_factor` and `render_scale` are the
+//! app's own Display size and Render resolution (none: the settings'). `touch_input` makes
+//! the primary mouse button the app's finger (touchscreen taps and swipes), read at each
+//! press. `key_mapping` makes the keys of `key_layout` ([`crate::keymap`]) touch their
+//! points, and `key_hints` shows them over the running app; `key_edit` is the last time
+//! (Unix ms) the Hub asked the running app to open its key mapping editor, which the app
+//! acts on when it sees it change. `max_heap` is the app's memory limit in MB
 //! ([`crate::heap`]; none: [`heap::DEFAULT_MB`]), read at launch. `full_logs_until` is when the
 //! app's full logs turn themselves off (Unix seconds; [`crate::full_logs_on`]), read at
 //! launch. `open_links` and `link_hosts` are the app's "Open by default" choices (Android's
@@ -505,6 +508,12 @@ pub struct AppPermissions {
     pub locale_config: Option<Vec<String>>,
     /// How its window may be sized; `None` follows [`WindowDefaults::mode`].
     pub window: Option<SizeMode>,
+    /// Its own Display size, a factor on the output's density; `None` follows
+    /// `droiduin.density_factor`.
+    pub density_factor: Option<f32>,
+    /// Its own Render resolution ([`crate::window::RENDER_SCALES`]); `None` follows
+    /// `droiduin.render_scale`.
+    pub render_scale: Option<f32>,
     /// The primary mouse button is a finger on the touchscreen ("Touch input").
     pub touch_input: bool,
     /// Its bound keys touch their points ("Key mapping"), while it has a [`KeyLayout`].
@@ -929,6 +938,10 @@ impl Permissions {
                         app.device = Identity::from_key(&value);
                     } else if key == "window" {
                         app.window = SizeMode::from_key(&value);
+                    } else if key == "density_factor" {
+                        app.density_factor = crate::window::density_factor(&value);
+                    } else if key == "render_scale" {
+                        app.render_scale = crate::window::render_scale(&value);
                     } else if key == "touch_input" {
                         app.touch_input = value == "true";
                     } else if key == "key_mapping" {
@@ -1102,6 +1115,8 @@ impl Permissions {
                 && app.locales.is_empty()
                 && app.locale_config.is_none()
                 && app.window.is_none()
+                && app.density_factor.is_none()
+                && app.render_scale.is_none()
                 && !app.touch_input
                 && !app.key_mapping
                 && !app.key_hints
@@ -1151,6 +1166,12 @@ impl Permissions {
             }
             if let Some(mode) = app.window {
                 let _ = writeln!(out, "window = \"{}\"", mode.key());
+            }
+            if let Some(f) = app.density_factor {
+                let _ = writeln!(out, "density_factor = \"{f}\"");
+            }
+            if let Some(r) = app.render_scale {
+                let _ = writeln!(out, "render_scale = \"{r}\"");
             }
             if app.touch_input {
                 out.push_str("touch_input = \"true\"\n");
@@ -1615,6 +1636,8 @@ mod tests {
         p.apps.entry("org.x".into()).or_default().key_edit = 1_700_000_000_123;
         p.apps.entry("org.x".into()).or_default().key_layout =
             KeyLayout::parse("9:16 A@0.25,0.8 SPACE@0.5,0.9");
+        p.apps.entry("org.x".into()).or_default().density_factor = Some(1.25);
+        p.apps.entry("org.x".into()).or_default().render_scale = Some(2.0);
         p.apps
             .entry("com.example.maps".into())
             .or_default()
@@ -1660,6 +1683,10 @@ mod tests {
         assert!(p.key_hints("org.x") && p.key_mapping("com.example.maps").is_none());
         assert_eq!(p.key_edit("org.x"), 1_700_000_000_123);
         assert_eq!(p.key_edit("com.example.maps"), 0);
+        assert!(
+            text.contains("\ndensity_factor = \"1.25\"\nrender_scale = \"2\"\n"),
+            "{text}"
+        );
         assert!(p.background_restricted("org.x") && !p.background_restricted("com.example.maps"));
         assert!(text.contains("\nbackground = \"restricted\"\n"), "{text}");
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);

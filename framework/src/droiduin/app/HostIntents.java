@@ -48,6 +48,11 @@ import android.util.Log;
  * desktop's settings app at the matching module for what the desktop owns (Wi-Fi,
  * Bluetooth, display, language, sound, keyboard, power, location: {@code systemsettings} on
  * KDE, {@code gnome-control-center} on GNOME, when installed), and do nothing otherwise.
+ * Location settings ({@code ACTION_LOCATION_SOURCE_SETTINGS}) open the hub's Privacy page,
+ * where each app's location answer is, when the desktop has no location module or when the
+ * app is allowed the real location but the machine has no location service: the app can't
+ * turn location on, as on a phone whose user leaves it off, and the user is told why once
+ * ({@link android.location.LocationManager#tellIfNoSource}).
  * "Display over other apps" ({@code ACTION_MANAGE_OVERLAY_PERMISSION}) opens nothing: it is
  * always granted, and the app returns at once.
  * Text-to-speech's settings and voice installs open the hub too ({@link TtsIntents}: the Speech
@@ -66,7 +71,8 @@ import android.util.Log;
  * picker's ({@link DocumentPicker}), as resolving to Android's chooser activity, so apps that
  * check {@code resolveActivity} before starting one keep the feature. Apps that start the
  * component they got ({@code setComponent(intent.resolveActivity(pm))}) reach the same place:
- * those components stand for the intent itself ({@link #standsIn}). Android's chooser for
+ * those components stand for the intent itself ({@link #standsIn}). An APK install intent
+ * resolves to Android's package installer, which {@link Installer} stands in for. Android's chooser for
  * several of the app's own activities is Droiduin's dialog ({@link #choose}).
  */
 public final class HostIntents {
@@ -79,6 +85,10 @@ public final class HostIntents {
      * {@code packageName} is the app asking, never its own handler.
      */
     static ResolveInfo resolve(Intent intent, String packageName) {
+        if (Installer.handles(intent)) {
+            return activity(Installer.COMPONENT.getPackageName(),
+                    Installer.COMPONENT.getClassName());
+        }
         Intent target = unwrap(intent);
         // A web link resolves to the browser, as to the default browser on Android.
         ResolveInfo browser = target == intent ? HostBrowser.resolve(intent) : null;
@@ -126,12 +136,13 @@ public final class HostIntents {
 
     /**
      * Whether {@code component} is one {@link #resolve} reports (Android's resolver or
-     * chooser, or its Settings app): started explicitly, as apps do with what
+     * chooser, its Settings app, or its package installer): started explicitly, as apps do with what
      * {@code resolveActivity} returned, it stands for the intent's action and data, as those
      * activities on Android read them.
      */
     static boolean standsIn(android.content.ComponentName component) {
         return component != null && (component.equals(RESOLVER)
+                || component.equals(Installer.COMPONENT)
                 || component.getPackageName().equals(SETTINGS_PACKAGE)
                 || component.getPackageName().equals("android") && component.getClassName()
                         .equals("com.android.internal.app.ChooserActivity"));
@@ -293,6 +304,8 @@ public final class HostIntents {
                     "MANAGE_ALL_APPLICATIONS_SETTINGS", "MANAGE_DEFAULT_APPS_SETTINGS",
                     "IGNORE_BATTERY_OPTIMIZATION_SETTINGS", "NOTIFICATION_SETTINGS",
                     "MANAGE_ALL_FILES_ACCESS_PERMISSION" -> "apps";
+            case "LOCATION_SOURCE_SETTINGS" ->
+                    noLocationService() || desktopSettings(action) == null ? "privacy" : null;
             case "SETTINGS" -> "preferences";
             case "APPLICATION_DEVELOPMENT_SETTINGS" -> "developer";
             case "DEVICE_INFO_SETTINGS" -> "about";
@@ -301,6 +314,17 @@ public final class HostIntents {
             case "CREDENTIAL_PROVIDER" -> "passwords";
             default -> null;
         };
+    }
+
+    /**
+     * Whether this app is allowed the real location but the machine has no location service;
+     * if so, the user is told (once per process).
+     */
+    private static boolean noLocationService() {
+        android.app.Application app = android.app.ActivityThread.currentApplication();
+        android.location.LocationManager lm = app != null
+                ? app.getSystemService(android.location.LocationManager.class) : null;
+        return lm != null && lm.tellIfNoSource();
     }
 
     /** Whether app {@code packageName} sees installed package {@code pkg} (or is it). */

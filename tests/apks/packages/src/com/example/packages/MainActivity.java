@@ -36,7 +36,11 @@ import java.util.concurrent.TimeUnit;
  * ACTION_UNINSTALL_PACKAGE and ACTION_DELETE (the test cancels, then confirms the dialog);
  * {@code reinstall} uninstalls the plugin and installs it again in one run; {@code abis}
  * commits the split app with an arm64-v8a split only (assets/abi/), then with an x86_64 split
- * that lacks a library of its arm64-v8a split (assets/abi-extra/), both refused. Its own
+ * that lacks a library of its arm64-v8a split (assets/abi-extra/), both refused; {@code view}
+ * installs the plugin with ACTION_VIEW of its APK through the app's own provider ({@link
+ * Files}), then tries a copy signed by someone else (assets/ext-other.apk) with
+ * ACTION_INSTALL_PACKAGE, and its file: URI (refused); {@code self-update} opens files/update.apk (a newer version of this
+ * app, which the test puts there) as an updater does and waits to be ended. Its own
  * lifecycle is logged under {@link #LIFE}.
  */
 public class MainActivity extends Activity {
@@ -89,6 +93,10 @@ public class MainActivity extends Activity {
                     reinstall();
                 } else if ("abis".equals(step)) {
                     abis();
+                } else if ("view".equals(step)) {
+                    view();
+                } else if ("self-update".equals(step)) {
+                    selfUpdate();
                 } else {
                     Log.e(TAG, "unknown step " + step);
                 }
@@ -204,8 +212,8 @@ public class MainActivity extends Activity {
         log("before visible=" + visible(EXT) + " canInstall=" + pm.canRequestPackageInstalls());
         // The host refuses app code that goes around the session and its check.
         Object bypass = Class.forName("droiduin.app.InstalledPackages")
-                .getMethod("install", String[].class, String.class)
-                .invoke(null, new String[] {apk.getPath()}, getPackageName());
+                .getMethod("install", String[].class, String.class, boolean.class)
+                .invoke(null, new String[] {apk.getPath()}, getPackageName(), false);
         log("bypass refused=" + (bypass != null));
         int id = commit(apk);
         Intent pending = status();
@@ -371,6 +379,64 @@ public class MainActivity extends Activity {
         Intent removed = mPackageEvents.poll(10, TimeUnit.SECONDS);
         log("delete event=" + (removed != null ? removed.getAction() + " " + removed.getData()
                 : null) + " after=" + visible(EXT));
+    }
+
+    static final String APK = "application/vnd.android.package-archive";
+
+    /** {@code name} in the app's files dir, through its provider. */
+    private static android.net.Uri file(String name) {
+        return android.net.Uri.parse("content://com.example.packages.files/" + name);
+    }
+
+    /** Asks the system to install with {@code intent}, for a result; what came back. */
+    private String askInstall(Intent intent, int code) throws InterruptedException {
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                .putExtra(Intent.EXTRA_RETURN_RESULT, true);
+        runOnUiThread(() -> startActivityForResult(intent, code));
+        return mResults.poll(120, TimeUnit.SECONDS);
+    }
+
+    private void view() throws Exception {
+        for (String name : new String[] {"ext.apk", "ext-other.apk"}) {
+            try (InputStream in = getAssets().open(name);
+                    OutputStream out = new FileOutputStream(new File(getFilesDir(), name))) {
+                copy(in, out);
+            }
+        }
+        Intent view = new Intent(Intent.ACTION_VIEW).setDataAndType(file("ext.apk"), APK);
+        android.content.ComponentName handler = view.resolveActivity(getPackageManager());
+        log("view resolves " + (handler != null ? handler.flattenToShortString() : null));
+        log("view install " + askInstall(view, 4));
+        Intent added = mPackageEvents.poll(10, TimeUnit.SECONDS);
+        log("view event=" + (added != null ? added.getAction() + " " + added.getData() : null)
+                + " installed=" + visible(EXT));
+        log("view other signer " + askInstall(
+                new Intent(Intent.ACTION_INSTALL_PACKAGE, file("ext-other.apk")), 5));
+        // A file: URI, as Android 15 answers it for an app targeting API 24+.
+        Intent byPath = new Intent(Intent.ACTION_VIEW).setDataAndType(android.net.Uri.fromFile(
+                new File(getFilesDir(), "ext.apk")), APK);
+        String thrown = "nothing";
+        try {
+            startActivity(byPath);
+        } catch (RuntimeException e) {
+            thrown = e.getClass().getName();
+        }
+        log("view file resolves=" + (byPath.resolveActivity(getPackageManager()) != null)
+                + " start=" + thrown);
+    }
+
+    /** As an app's updater: its newer version opened as it is, then it waits to be ended. */
+    private void selfUpdate() throws Exception {
+        try (OutputStream out = new FileOutputStream(new File(getFilesDir(), "marker"))) {
+            out.write('1');
+        }
+        log("self-update version " + getPackageManager().getPackageInfo(getPackageName(), 0)
+                .getLongVersionCode());
+        getApplicationContext().startActivity(new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(file("update.apk"), APK)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK));
+        Thread.sleep(120_000);
+        log("self-update not ended");
     }
 
     /** The split app's base APK and splits, written to one session and committed. */

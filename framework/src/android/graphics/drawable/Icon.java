@@ -234,7 +234,7 @@ public final class Icon implements android.os.Parcelable {
                 }
                 try {
                     return ((Resources) mObj1).getDrawable(mInt1, context.getTheme());
-                } catch (Resources.NotFoundException e) {
+                } catch (RuntimeException e) { // as AOSP: any failure of the load
                     Log.e(TAG, String.format("Unable to load resource 0x%08x from pkg=%s",
                             mInt1, mString1), e);
                 }

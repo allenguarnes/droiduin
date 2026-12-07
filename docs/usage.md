@@ -25,7 +25,7 @@ Run `droiduin` on its own to list every command and option.
 - **`install`** takes an APK, a base APK and its splits in any order, or a bundle. Flags that override a refusal, for this install only: `--as-unsigned`, `--replace-signers` and `--allow-missing-native` (see [Installing apps](features.md#installing-apps)).
 - **`inspect`** prints one `key value` line each: the package and version, its permissions, its native libraries per ABI and how they would run, a recognized [protection library](features.md#installing-apps), signature problems, and why the install would be refused, if it would.
 - **`run`** takes `--log` to write the app's output to its [log file](#logs) (as the app menu does) and `--verbose` for full logs. With an app already running, it raises its window.
-- **`doctor`** checks your system (Java, Wayland, FFmpeg, PipeWire, libpulse, the sandbox, the keyring), the installation, the Hub's components and your apps, and says what to do about each problem. `--fix` repairs what Droiduin can rebuild by itself (menu entries, stale caches, missing folders); it never deletes app data. `--json` prints the result as JSON.
+- **`doctor`** checks your system (Java, Wayland, FFmpeg, PipeWire, libpulse, the sandbox, the keyring, the location service), the installation, the Hub's components and your apps, and says what to do about each problem. `--fix` repairs what Droiduin can rebuild by itself (menu entries, stale caches, missing folders); it never deletes app data. `--json` prints the result as JSON.
 
 ## Droiduin Hub
 
@@ -35,15 +35,15 @@ Open **Droiduin Hub** from your app menu, or double-click an `.apk`, `.apkm`, `.
 |---|---|
 | **Apps** | Installed apps as a list or grid, with sorting and filters; launch, force stop, and see whether each is launching, running, crashed (with the reason and its log) or didn't start (its sandbox could not be set up). Apps running translated ARM code have an **ARM** badge. Each app's page has its architecture, permissions, network access, links, files it may open, pinned shortcuts, a protection library notice, and under **Advanced** its memory limit (512 MB by default, as Android gives apps that ask for a large heap), the answer new permission requests get, the location apps allowed privately see, and **Full logs**. |
 | **Monitor** | CPU, memory and threads per app and per process with a one-minute graph, and storage with **Clear cache**, for all apps or only running ones (measured only while the page is open). |
-| **Privacy** | What new permission requests get, the location apps allowed privately see, each permission and the apps that use it, the folders apps may share, the sandbox's status, and the default device identity. |
+| **Privacy** | What new permission requests get, the location apps allowed privately see (typed as coordinates, or pasted as a Google Maps, OpenStreetMap or `geo:` link), each permission and the apps that use it (the Location card says when your computer has no location service), the folders apps may share, the sandbox's status, and the default device identity. |
 | **Passwords & passkeys** | The autofill service and Credential Manager providers ([Password managers](features.md#password-managers)). |
 | **Networking** | Connection, VPN app, network access, block rules, DNS, proxies and the activity log ([Networking](features.md#networking)). |
 | **Links** | Which app opens links that several apps accept. |
 | **Appearance** | Android settings such as dark mode and font size. The Hub follows your dark mode and accent color, and tints its window with the accent unless you turn that off here. |
-| **Windows** | Default window sizes and size modes, the title bar and the Back shortcuts ([Windows](features.md#windows-and-title-bar)). |
+| **Windows** | Default window sizes and size modes, the title bar, the Back shortcuts, and **Display size** and **Render resolution** ([Windows](features.md#windows-and-title-bar), [Graphics](features.md#graphics-and-looks)). |
 | **Speech** | Text-to-speech engine, voice, rate and pitch ([Text-to-speech](features.md#text-to-speech)). |
 | **Google Play services** | Your Google accounts and the Google device check, while microG is installed ([microG](features.md#google-play-services-microg)). |
-| **Developer** | Full logs for all apps, Background caching, and the experimental ARM translation switch. |
+| **Developer** | Animation scales, the renderer, full logs for all apps, Background caching, and the experimental ARM translation switch. |
 | **Components** | Download, update and remove the WebView engine, Natural voices, microG and the ARM translation component. |
 | **Diagnostics** | What `droiduin doctor` finds, with a **Fix problems** button. |
 

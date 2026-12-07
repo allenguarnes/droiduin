@@ -51,8 +51,10 @@
 //! - `fontScale = effective.font_scale`;
 //! - `setLocales(LocaleList.forLanguageTags(effective.locales.join(",")))`;
 //! - `densityDpi` = the `DisplayMetrics.DENSITY_*` bucket nearest `160 × output scale ×
-//!   effective.density_factor` (replaces the
-//!   `DROIDUIN_DENSITY_FACTOR` environment variable).
+//!   density factor`, then the one nearest that times the render scale, with the app's own
+//!   values ahead of the settings' ([`Snapshot::density_factor`], [`Snapshot::render_scale`];
+//!   the `DROIDUIN_DENSITY_FACTOR` and `DROIDUIN_RENDER_SCALE` environment variables
+//!   override both).
 //!
 //! **`android.provider.Settings`.** Serve `Settings.{Global,Secure,System}.getString(key)`
 //! from [`Effective::lookup`]`(&snapshot.store, ns, key)`. It reports typed settings in

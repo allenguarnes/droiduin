@@ -747,7 +747,7 @@ impl View {
 
     /// DevTools attached a new target of the page (see `devtools::auto_attach`), which waits
     /// to start: a cross-site frame first gets what the page has (the user agent, no
-    /// `window.chrome`) and attaches its own subframes.
+    /// `window.chrome`, a touchscreen) and attaches its own subframes.
     fn attached(&self, session: String, frame: bool) {
         let s = Some(&session[..]);
         if frame {
@@ -760,6 +760,7 @@ impl View {
             if flags & settings::JAVASCRIPT == 0 {
                 self.apply_javascript(false, s);
             }
+            self.devtools_call_in(s, devtools::set_touch_screen);
             self.devtools_call_in(s, devtools::enable_page);
             self.devtools_call_in(s, devtools::remove_window_chrome);
             self.devtools_call_in(s, devtools::auto_attach);

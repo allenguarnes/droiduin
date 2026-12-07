@@ -160,7 +160,12 @@ impl State {
         let area = w
             .letterbox
             .map_or((s.width_logical, s.height_logical), |l| l.outer);
-        let outer = WindowSize::new(ax + area.0 + r, ay + area.1 + b, s.scale_120, self.factor);
+        let outer = WindowSize::new(
+            ax + area.0 + r,
+            ay + area.1 + b,
+            s.host_scale_120,
+            self.scaling(),
+        );
         let (x, y) = self.content_offset_px(id);
         Some((
             outer,
