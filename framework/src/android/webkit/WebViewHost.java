@@ -71,7 +71,7 @@ final class WebViewHost {
     static final int EV_PERMISSION_CANCELED = 28;
     static final int EV_MEDIA_ACCESS = 29;
 
-    // Request constants (webview::protocol::{nav, mouse, key}).
+    // Request constants (webview::protocol::{nav, mouse, touch, key}).
     static final int NAV_RELOAD = 0;
     static final int NAV_STOP = 1;
     static final int NAV_BACK = 2;
@@ -84,6 +84,10 @@ final class WebViewHost {
     static final int MOUSE_SWIPE_BEGIN = 5;
     static final int MOUSE_SWIPE = 6;
     static final int MOUSE_SWIPE_END = 7;
+    static final int TOUCH_RELEASED = 0;
+    static final int TOUCH_PRESSED = 1;
+    static final int TOUCH_MOVED = 2;
+    static final int TOUCH_CANCELLED = 3;
     static final int BUTTON_LEFT = 0;
     static final int BUTTON_MIDDLE = 1;
     static final int BUTTON_RIGHT = 2;
@@ -492,6 +496,7 @@ final class WebViewHost {
             String userAgent);
     static native void nMouse(int view, int kind, int x, int y, int button, int clicks, int meta,
             int dx, int dy);
+    static native void nTouch(int view, int kind, int id, float x, float y, int meta);
     static native void nKey(int view, int kind, int keyCode, int character, int meta,
             boolean repeat);
     static native void nFocus(int view, boolean focused);

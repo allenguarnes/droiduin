@@ -449,8 +449,8 @@ droiduin_side() { # droiduin_side <out>
     # (Failures once cage has gone, at the end, don't count.)
     if [ "$renderer" != raster ]; then
         kind=Vulkan; [ "$renderer" = gl ] && kind=Gl
-        if ! grep -q "^droiduin: renderer $kind on" "$out/droiduin.log" ||
-            sed '/Wayland connection lost/q' "$out/droiduin.log" | grep -q '^droiduin: render failed'; then
+        if ! grep -q "^I/droiduin: renderer $kind on" "$out/droiduin.log" ||
+            sed '/Wayland connection lost/q' "$out/droiduin.log" | grep -q '^W/droiduin: render failed'; then
             echo "droiduin did not present with $renderer, see $out/droiduin.log" >&2
             return 1
         fi

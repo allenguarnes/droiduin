@@ -156,8 +156,8 @@ fn serve(fd: i32, data_dir: &Path) -> ExitCode {
     let profile = std::fs::create_dir_all(data_dir)
         .map_err(|e| format!("{}: {e}", data_dir.display()))
         .and_then(|()| profile::lock(data_dir));
-    let _profile = match profile {
-        Ok(lock) => lock,
+    let (_profile, owner) = match profile {
+        Ok(locks) => locks,
         Err(error) => {
             eprintln!("droiduin-webview: {error}");
             helper.send(&Event::Ready { error });
@@ -169,7 +169,7 @@ fn serve(fd: i32, data_dir: &Path) -> ExitCode {
         helper.send(&Event::Ready { error });
         return ExitCode::FAILURE;
     }
-    if let Err(e) = server::listen(requests) {
+    if let Err(e) = server::listen(requests, owner) {
         eprintln!("droiduin-webview: {e}");
         return ExitCode::FAILURE;
     }

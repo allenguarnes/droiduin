@@ -16,12 +16,14 @@
 <!-- Derived from AOSP device/google/atv overlay/TvFrameworkOverlay/res/values/dimens.xml
      @ android-15.0.0_r36.
      Droiduin's device overlay: a desktop window has no status or navigation bar (its insets
-     are zero), so the bar heights apps read by name (getIdentifier("status_bar_height",
-     "dimen", "android")) are zero too, as on Android TV. status_bar_height and
-     status_bar_height_landscape refer to status_bar_height_portrait. -->
+     are zero), so the bar sizes apps read by name (getIdentifier("status_bar_height",
+     "dimen", "android")) are zero too, as on Android TV: the heights and the width of a
+     navigation bar on the side. status_bar_height and status_bar_height_landscape refer to
+     status_bar_height_portrait; navigation_bar_frame_height to navigation_bar_height. -->
 <resources>
     <dimen name="status_bar_height_default">0dp</dimen>
     <dimen name="status_bar_height_portrait">0dp</dimen>
     <dimen name="navigation_bar_height">0dp</dimen>
     <dimen name="navigation_bar_height_landscape">0dp</dimen>
+    <dimen name="navigation_bar_width">0dp</dimen>
 </resources>

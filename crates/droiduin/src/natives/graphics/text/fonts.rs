@@ -25,6 +25,23 @@
 //! Typefaces live in a process-wide table indexed by the id `android.graphics.Typeface` keeps.
 //! Fonts are cached per thread by (typeface, size, scaleX, skewX, font flags), so a measure call
 //! or a paint definition neither locks the table nor builds a font when the key repeats.
+//!
+//! Glyph advances ([`hint_widths`]) are Android's Skia's (`SkFont::getWidths`, what minikin's
+//! `MinikinFontSkia::GetHorizontalAdvances` and `Font.getGlyphBounds` read), AOSP
+//! external/skia @ android-15.0.0_r36:
+//! - FreeType is sized at the text matrix's scale, `size × scaleX` by `size`, in 26.6 truncated
+//!   (`SkScalerContextRec::computeMatrices` with `kFull`, `SkScalarToFDot6`;
+//!   `src/ports/SkFontHost_FreeType.cpp` 1035-1037). Skew stays in the remaining matrix, whose
+//!   x scale is 1: it never changes an advance (1104-1107, 1371-1378).
+//! - Advances are hinted, FreeType's grid-fitted 26.6 advance in whole pixels
+//!   ([`hinted_advance`]), when the font's hinting is normal (a paint's default; `HINTING_OFF`
+//!   is none), the font has no linear metrics (`LINEAR_TEXT_FLAG`) and the text is axis-aligned:
+//!   any skew, a paint's or fake italic's, turns hinting off (`onFilterRec`, `isAxisAligned`,
+//!   711-715 and 840-844), and no hinting measures linearly (958-964, 1371-1374).
+//! - Text 256 px or larger along an axis is measured at 64 px unhinted and scaled
+//!   (`SkStrikeSpec::MakeCanonicalized`, `SkFont::setupForAsPaths`).
+//! - Subpixel positioning and fake bold (FreeType emboldening the outline,
+//!   `SK_USE_FREETYPE_EMBOLDEN`) leave advances alone.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -43,10 +60,14 @@ use super::families::{self, FontDef};
 // android.graphics.Paint flags that change glyphs or metrics.
 pub(super) const ANTI_ALIAS: i32 = 1;
 pub(super) const FAKE_BOLD: i32 = 32;
-const LINEAR_TEXT: i32 = 64;
+pub(super) const LINEAR_TEXT: i32 = 64;
 const SUBPIXEL_TEXT: i32 = 128;
 const EMBEDDED_BITMAP_TEXT: i32 = 1024;
-const FONT_FLAGS: i32 = ANTI_ALIAS | FAKE_BOLD | LINEAR_TEXT | SUBPIXEL_TEXT | EMBEDDED_BITMAP_TEXT;
+/// `Paint.HINTING_OFF`, a bit of its own in the flags droiduin's `Paint` passes (Android keeps
+/// hinting in the paint's `SkFont`). Unlike linear text it keeps the layout size truncated.
+const HINTING_OFF: i32 = 0x10000;
+const FONT_FLAGS: i32 =
+    ANTI_ALIAS | FAKE_BOLD | LINEAR_TEXT | SUBPIXEL_TEXT | EMBEDDED_BITMAP_TEXT | HINTING_OFF;
 
 /// Font cache entries per thread; a UI uses a few text styles at a time.
 const FONT_CACHE: usize = 8;
@@ -770,7 +791,8 @@ pub(crate) fn font(key: FontKey) -> Option<Font> {
         f.set_scale_x(key.scale_x)
             .set_skew_x(skew)
             .set_embolden(key.flags & FAKE_BOLD != 0 || fake_bold)
-            .set_linear_metrics(key.flags & LINEAR_TEXT != 0)
+            // No hinting measures linearly in Skia's FreeType scaler, as linear metrics do.
+            .set_linear_metrics(key.flags & (LINEAR_TEXT | HINTING_OFF) != 0)
             .set_subpixel(key.flags & SUBPIXEL_TEXT != 0)
             .set_embedded_bitmaps(key.flags & EMBEDDED_BITMAP_TEXT != 0)
             .set_edging(if key.flags & ANTI_ALIAS != 0 {
@@ -778,7 +800,11 @@ pub(crate) fn font(key: FontKey) -> Option<Font> {
             } else {
                 Edging::Alias
             });
-        set_hinting(&mut f);
+        if key.flags & HINTING_OFF != 0 {
+            f.set_hinting(FontHinting::None);
+        } else {
+            set_hinting(&mut f);
+        }
         if fonts.len() < FONT_CACHE {
             fonts.push((key, f.clone()));
         } else {
@@ -812,8 +838,9 @@ pub(crate) fn set_hinting(font: &mut Font) {
 }
 
 /// The size text lays out at (hwui's `MinikinUtils::prepareMinikinPaint`): the paint's size for
-/// linear text, else truncated to whole pixels. Shaping, kerning, letter spacing, glyph bounds
-/// and the font extent use it; drawing and font metrics use the paint's own size.
+/// linear text, else (`HINTING_OFF` too) truncated to whole pixels. Shaping, kerning, letter
+/// spacing, glyph bounds and the font extent use it; drawing and font metrics use the paint's
+/// own size.
 pub(crate) fn layout_size(key: &FontKey) -> f32 {
     if key.flags & LINEAR_TEXT != 0 {
         key.size
@@ -826,8 +853,9 @@ pub(crate) fn layout_size(key: &FontKey) -> f32 {
 /// per call, and shaping asks for every run. Entries hold the widths found so far by glyph id
 /// (NaN for not yet).
 struct Widths {
-    /// Typeface id and the bits of size, scale X and embolden.
-    key: (u32, u32, u32, bool),
+    /// Typeface id, the bits of size, scale X and skew X, and whether the font measures
+    /// linearly (skew and linear metrics change a natively hinted font's widths).
+    key: (u32, u32, u32, u32, bool),
     widths: Vec<f32>,
 }
 
@@ -845,7 +873,8 @@ pub(crate) fn widths(font: &Font, glyphs: &[skia_safe::GlyphId], out: &mut [f32]
         font.typeface().unique_id(),
         font.size().to_bits(),
         font.scale_x().to_bits(),
-        font.is_embolden(),
+        font.skew_x().to_bits(),
+        font.is_linear_metrics(),
     );
     WIDTHS.with_borrow_mut(|(cache, next)| {
         let i = match cache.iter().position(|w| w.key == key) {
@@ -885,11 +914,39 @@ pub(crate) fn widths(font: &Font, glyphs: &[skia_safe::GlyphId], out: &mut [f32]
     });
 }
 
-/// Whether `font`'s advances are hinted on Android (normal hinting, as a paint has unless it
-/// sets linear text or `HINTING_OFF`): whole pixels, [`hinted_advance`] of the unhinted ones.
-/// Color bitmap fonts (emoji) keep HarfBuzz's own advances, as minikin takes them.
-pub(crate) fn hints(font: &Font) -> bool {
-    !font.is_linear_metrics() && !is_color_bitmap(&font.typeface())
+/// Whether `font`'s advances are hinted on Android (module docs): whole pixels,
+/// [`hinted_advance`] of the unhinted ones. Not for linear text or `HINTING_OFF`, skewed text
+/// (fake italic included) or text measured as paths. Color bitmap fonts (emoji) keep their
+/// own advances.
+fn hints(font: &Font) -> bool {
+    !font.is_linear_metrics()
+        && font.skew_x() == 0.0
+        && !as_path(font)
+        && !traits(&font.typeface()).color_bitmap
+}
+
+/// Turns `font`'s [`widths`] into its advances as Android's Skia gives them (module docs). The
+/// one place advances are hinted: shaping and per-glyph measurement both go through it. (The
+/// host's Skia already measures text past the glyph cache as paths.)
+pub(crate) fn hint_widths(font: &Font, widths: &mut [f32]) {
+    if !hints(font) {
+        return;
+    }
+    // FreeType's size request, `size × scaleX` in 26.6 truncated (`SkScalarToFDot6`). Where
+    // [`set_hinting`] left hinting to us and the face asks for integer ppems, the hinted advance
+    // scales by the rounded ppem: whole sizes (all layout at scale X 1) are unchanged.
+    let p64 = (font.size() * font.scale_x() * 64.0) as i32;
+    let ppem = if p64 % 64 != 0
+        && font.hinting() == FontHinting::None
+        && traits(&font.typeface()).integer_ppem
+    {
+        ((p64 + 32) & !63) as f32 / p64 as f32
+    } else {
+        1.0
+    };
+    for w in widths.iter_mut() {
+        *w = hinted_advance(*w * ppem);
+    }
 }
 
 /// FreeType's hinted advance from an unhinted `width` at a whole-pixel size: the 26.6 value
@@ -899,25 +956,127 @@ pub(crate) fn hinted_advance(width: f32) -> f32 {
     ((width * 64.0).round() + 32.0).div_euclid(64.0).max(0.0)
 }
 
-/// Whether `typeface` has color bitmap glyphs (a `CBDT` table, as minikin checks), remembered
-/// per thread: shaping asks for every run, and a table lookup goes through FreeType.
-fn is_color_bitmap(typeface: &Typeface) -> bool {
+/// Text this many pixels or larger along a text-matrix axis Skia measures as paths
+/// (`SkStrikeSpec::ShouldDrawAsPath`, its memory limit).
+const PATH_LIMIT: f32 = 256.0;
+/// The size Skia measures text it handles as paths at (`kCanonicalTextSizeForPaths`).
+const PATH_SIZE: f32 = 64.0;
+
+/// Whether Skia measures `font`'s text as paths (`SkStrikeSpec::ShouldDrawAsPath`): 256 px or
+/// more along a text matrix axis.
+fn as_path(font: &Font) -> bool {
+    let size = font.size();
+    let (scale_x, skew_x) = (size * font.scale_x(), size * font.skew_x());
+    let limit = PATH_LIMIT * PATH_LIMIT;
+    scale_x * scale_x > limit || skew_x * skew_x + size * size > limit
+}
+
+/// Advances (into `widths`, when given: [`hint_widths`]) and ink bounds of `glyphs` in `font`, as
+/// Android's Skia gives them (`SkFont::getWidthsBounds`, AOSP external/skia @
+/// android-15.0.0_r36): bounds are the glyph images' whole-pixel boxes. Text too large for a
+/// glyph cache is measured as Skia does it, at 64 px unhinted and scaled. Fake bold grows the
+/// outline as Android's FreeType emboldening does ([`embolden_strength`]): rightwards and
+/// upwards, the advance unchanged.
+pub(crate) fn widths_bounds(
+    font: &Font,
+    glyphs: &[skia_safe::GlyphId],
+    widths: Option<&mut [f32]>,
+    bounds: &mut [skia_safe::Rect],
+) {
+    if let Some(w) = widths {
+        self::widths(font, glyphs, w);
+        hint_widths(font, w);
+    }
+    let size = font.size();
+    let as_path = as_path(font);
+    // A changed copy only when needed: this runs per glyph per frame for some apps.
+    let mut changed;
+    let f = if as_path || font.is_embolden() {
+        changed = font.clone();
+        if as_path {
+            // `SkFont::setupForAsPaths`.
+            changed
+                .set_size(PATH_SIZE)
+                .set_hinting(FontHinting::None)
+                .set_subpixel(true)
+                .set_embedded_bitmaps(false);
+        }
+        // The host's Skia emboldens otherwise (by stroking): measured unemboldened, grown below.
+        changed.set_embolden(false);
+        &changed
+    } else {
+        font
+    };
+    let bold = font.is_embolden().then(|| embolden_strength(f.size()));
+    f.get_bounds(glyphs, bounds, None);
+    if let Some(s) = bold {
+        // Skia's glyph bounds are the emboldened outline's, rounded out.
+        for (b, &g) in bounds.iter_mut().zip(glyphs) {
+            if let Some(path) = f.get_path(g) {
+                let o = path.bounds();
+                *b = skia_safe::Rect::new(
+                    o.left.floor(),
+                    (o.top - s).floor(),
+                    (o.right + s).ceil(),
+                    o.bottom.ceil(),
+                );
+            }
+        }
+    }
+    if as_path {
+        let scale = size / PATH_SIZE;
+        for b in bounds.iter_mut() {
+            *b = skia_safe::Rect::new(
+                b.left * scale,
+                b.top * scale,
+                b.right * scale,
+                b.bottom * scale,
+            );
+        }
+    }
+}
+
+/// What shaping needs to know of a face's tables, remembered per thread: shaping asks for every
+/// run, and a table lookup goes through FreeType.
+#[derive(Clone, Copy)]
+struct Traits {
+    /// Color bitmap glyphs (a `CBDT` table, as minikin checks).
+    color_bitmap: bool,
+    /// `head` flags bit 3, "force ppem to integer values": FreeType's hinted TrueType loads
+    /// scale by the rounded ppem (AOSP external/freetype `src/truetype/ttobjs.c`
+    /// `tt_size_reset` 1416-1428, `ttdriver.c` 483-486; the ppem is the 26.6 size rounded,
+    /// `src/base/ftobjs.c` `FT_Request_Metrics` 3353-3364).
+    integer_ppem: bool,
+}
+
+fn traits(typeface: &Typeface) -> Traits {
     thread_local! {
-        static SEEN: RefCell<Vec<(u32, bool)>> = const { RefCell::new(Vec::new()) };
+        static SEEN: RefCell<Vec<(u32, Traits)>> = const { RefCell::new(Vec::new()) };
     }
     let id = typeface.unique_id();
     SEEN.with_borrow_mut(|seen| {
-        if let Some(&(_, c)) = seen.iter().find(|s| s.0 == id) {
-            return c;
+        if let Some(&(_, t)) = seen.iter().find(|s| s.0 == id) {
+            return t;
         }
-        let tag = u32::from_be_bytes(*b"CBDT");
-        let c = typeface.get_table_size(tag).is_some_and(|n| n > 0);
+        let mut head = [0u8; 18];
+        let read = typeface.get_table_data(u32::from_be_bytes(*b"head"), &mut head);
+        let t = Traits {
+            color_bitmap: typeface
+                .get_table_size(u32::from_be_bytes(*b"CBDT"))
+                .is_some_and(|n| n > 0),
+            integer_ppem: read == head.len() && head[17] & 8 != 0,
+        };
         if seen.len() >= 64 {
             seen.clear();
         }
-        seen.push((id, c));
-        c
+        seen.push((id, t));
+        t
     })
+}
+
+/// Whether `typeface` has color bitmap glyphs ([`Traits`]).
+pub(crate) fn is_color_bitmap(typeface: &Typeface) -> bool {
+    traits(typeface).color_bitmap
 }
 
 #[cfg(test)]
@@ -1006,6 +1165,102 @@ pub(super) mod tests {
         // Mono has no bold face: synthesized.
         let mono_bold = typeface_id("monospace", 700, false).unwrap();
         assert!(table().faces[mono_bold as usize].fake_bold);
+    }
+
+    #[test]
+    fn widths_bounds_past_the_glyph_cache() {
+        if !bundled() {
+            eprintln!("skipped: run framework/fonts/build.sh");
+            return;
+        }
+        let at = |size: f32, flags: i32| {
+            let f = font(FontKey {
+                typeface: 0,
+                size,
+                scale_x: 1.0,
+                skew_x: 0.0,
+                flags,
+            })
+            .unwrap();
+            let g = f.unichar_to_glyph('n' as i32);
+            let (mut w, mut b) = ([0.0], [skia_safe::Rect::default()]);
+            widths_bounds(&f, &[g], Some(&mut w), &mut b);
+            (w[0], b[0])
+        };
+        // Up to 256 px: hinted advance, whole-pixel bounds.
+        let (w, b) = at(256.0, ANTI_ALIAS);
+        assert_eq!((w.fract(), b.left.fract(), b.top.fract()), (0.0, 0.0, 0.0));
+        // Past it: Skia's 64 px unhinted measurement, scaled (fake bold too).
+        for flags in [ANTI_ALIAS, ANTI_ALIAS | FAKE_BOLD] {
+            let (w64, b64) = at(64.0, flags | LINEAR_TEXT);
+            let (w, b) = at(640.0, flags);
+            assert_eq!(w, w64 * 10.0);
+            assert_eq!(
+                b,
+                skia_safe::Rect::new(
+                    b64.left * 10.0,
+                    b64.top * 10.0,
+                    b64.right * 10.0,
+                    b64.bottom * 10.0
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn advances_follow_skias_hinting() {
+        if !bundled() {
+            eprintln!("skipped: run framework/fonts/build.sh");
+            return;
+        }
+        let at = |size: f32, scale_x: f32, skew_x: f32, flags: i32| {
+            let f = font(FontKey {
+                typeface: 0,
+                size,
+                scale_x,
+                skew_x,
+                flags,
+            })
+            .unwrap();
+            let mut w = [0.0];
+            widths(&f, &[f.unichar_to_glyph('n' as i32)], &mut w);
+            hint_widths(&f, &mut w);
+            w[0]
+        };
+        // Roboto's 'n' advances 1131 of 2048 units: 11.044921875 px unhinted at 20 px.
+        let unhinted = 1131.0 * 20.0 / 2048.0;
+        assert_eq!(at(20.0, 1.0, 0.0, ANTI_ALIAS), 11.0);
+        // Skew (a paint's or fake italic's) turns Skia's hinting off, as do linear text and
+        // HINTING_OFF; subpixel positioning and fake bold change nothing.
+        assert_eq!(at(20.0, 1.0, -0.25, ANTI_ALIAS), unhinted);
+        assert_eq!(at(20.0, 1.0, 0.5, ANTI_ALIAS | FAKE_BOLD), unhinted);
+        assert_eq!(at(20.0, 1.0, 0.0, ANTI_ALIAS | LINEAR_TEXT), unhinted);
+        assert_eq!(at(20.0, 1.0, 0.0, ANTI_ALIAS | HINTING_OFF), unhinted);
+        assert_eq!(at(20.0, 1.0, 0.0, ANTI_ALIAS | SUBPIXEL_TEXT), 11.0);
+        assert_eq!(at(20.0, 1.0, 0.0, ANTI_ALIAS | FAKE_BOLD), 11.0);
+        // Scale X sizes FreeType: rounded at 26 px (14.358) and 40 px (22.09), not scaled after.
+        assert_eq!(at(20.0, 1.3, 0.0, ANTI_ALIAS), 14.0);
+        assert_eq!(at(20.0, 2.0, 0.0, ANTI_ALIAS), 22.0);
+        assert_eq!(at(20.0, 2.0, -0.25, ANTI_ALIAS), 2.0 * unhinted);
+        // Roboto asks for integer ppems: 10 × 0.97 = 9.6875 px in 26.6 hints at 10 ppem
+        // (5.52 rounds to 6), where 9.6875 would give 5.35.
+        assert_eq!(at(10.0, 0.97, 0.0, ANTI_ALIAS), 6.0);
+        assert_eq!(
+            at(10.0, 0.97, 0.0, ANTI_ALIAS | LINEAR_TEXT),
+            1131.0 * 620.0 / 64.0 / 2048.0
+        );
+        // Past 256 px: measured as paths, unhinted (1131 × 300 / 2048).
+        assert!((at(300.0, 1.0, 0.0, ANTI_ALIAS) - 165.67383).abs() < 1e-3);
+        // HINTING_OFF lays out at the truncated size, linear text at the paint's.
+        let key = |flags| FontKey {
+            typeface: 0,
+            size: 13.5,
+            scale_x: 1.0,
+            skew_x: 0.0,
+            flags,
+        };
+        assert_eq!(layout_size(&key(HINTING_OFF)), 13.0);
+        assert_eq!(layout_size(&key(LINEAR_TEXT)), 13.5);
     }
 
     #[test]

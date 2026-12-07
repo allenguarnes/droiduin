@@ -34,6 +34,12 @@ import java.util.concurrent.atomic.AtomicLong;
  * the view, frames dropped for lateness, and the mean time from releasing a frame to the view
  * having it ({@code D/Playback}); then a summary line and {@code D/Playback: done}.
  *
+ * <p>{@code -Dplayback.asset=NAME} plays another of the assets.
+ *
+ * <p>With {@code -Dplayback.lead=MS}, the decoder is made that long after the view's surface
+ * came, as a player's is once it has opened its media (a GPU decoder for a view is only
+ * used once its device is open, which starts when the view first draws).
+ *
  * <p>With {@code -Dplayback.preloads=N}, N more decoders stay alive beside it as a feed's
  * preloaded players do: every {@code -Dplayback.swipe} ms (default 1000) the oldest is released
  * and a new one decodes the first half second of the next of the {@code surf-*} assets. The
@@ -157,8 +163,11 @@ public class PlaybackActivity extends Activity {
         if (!mSurfaceReady.await(10, TimeUnit.SECONDS)) {
             throw new IllegalStateException("no surface");
         }
+        // What a player spends on its media before it makes a decoder.
+        SystemClock.sleep(Integer.getInteger("playback.lead", 0));
         MediaExtractor ex = new MediaExtractor();
-        try (AssetFileDescriptor afd = getAssets().openFd(ASSET)) {
+        try (AssetFileDescriptor afd = getAssets().openFd(
+                System.getProperty("playback.asset", ASSET))) {
             ex.setDataSource(afd);
         }
         int track = -1;
@@ -199,7 +208,8 @@ public class PlaybackActivity extends Activity {
                         c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                         inEos = true;
                     } else {
-                        c.queueInputBuffer(i, 0, n, ex.getSampleTime(), 0);
+                        // The sync flag is the key frame flag, as players pass it on.
+                        c.queueInputBuffer(i, 0, n, ex.getSampleTime(), ex.getSampleFlags());
                         ex.advance();
                     }
                 }

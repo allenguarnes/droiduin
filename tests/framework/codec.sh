@@ -8,6 +8,8 @@
 # MediaExtractor seeks; a flush before the output format was dequeued still reports it
 # before the next output buffer; H.264 decodes to frames of the right size with the right YUV planes,
 # drawn to a Surface, and again after a flush at the end of stream and a seek to 0 (a loop);
+# a video smaller than its SurfaceView reaches the compositor at its own size and is scaled
+# there, filtered (live, pixels read from the screen);
 # a released codec's buffers give their memory back at once (an input and an output the app
 # still holds read as zeros) and stay harmless to read and write;
 # asynchronous callback mode matches the synchronous output; MediaPlayer
@@ -61,6 +63,33 @@
 # Feed playback (live, in a cage, PlaybackActivity): a 1080x1920 video into a TextureView for
 # 5 s reaches the view while two more decoders stay alive beside it, the older one replaced
 # each second (a feed's preloaded players); frame counts, latency, CPU and memory are printed.
+# Hardware video decoders (live, in a cage, HardwareActivity; the cage renders on the GPU
+# where it can, so it takes dmabufs, else on the CPU): whatever decoder MediaCodecList lists
+# first for H.264 and HEVC, its flags, sizes, rates and performance points fit its kind (a
+# hardware one is listed only where this machine's probe decoded with it, before the software
+# one); 640x480 and 1280x720 H.264 and 1280x720 HEVC (when the ffmpeg CLI has libx265) decode
+# to ByteBuffers with the right colours in the Image planes; one decoder takes a 640x480
+# stream and then a 1280x720 one; one decodes the 640x480 stream five times over to
+# ByteBuffers (a long run, which moves to the GPU where that reads back faster than software
+# decodes); each decodes to a SurfaceView showing the right colour
+# on screen (read from the compositor) for a red frame, a blue one and, after a flush and a
+# seek, the first again; and one decoder's output moves with setOutputSurface from the
+# SurfaceView to a SurfaceTexture and back, frames arriving at each. Then into a TextureView
+# under the SurfaceView (which the window's renderer draws: a GPU decoder's pictures as they
+# are where the renderer imports them, else converted): each clip and two more in full range
+# (BT.601 and BT.709) show red, green, blue and, after a flush and a seek, red again within
+# 10 of the pure colour on screen, and getBitmap gives the same; one decoder's output moves
+# from the TextureView to the SurfaceView and back; and the H.264 clips, limited and full
+# range, BT.601 and BT.709, each decode into a SurfaceTexture that the app's own GL samples as
+# an external texture (a GPU decoder's pictures as they are where the app's GL was proven to
+# sample them in those colours, else uploaded: red, then blue, read back with glReadPixels
+# within 10 of the pure colour), which still gets frames after releaseTexImage. All of it runs twice: as
+# the machine is, and with DROIDUIN_VIDEO_DECODE=software, where no hardware decoder may be
+# listed or used. A listed hardware decoder decodes on the GPU only where that pays: for a
+# Surface the compositor shows its frames on as dmabufs (here the 640x480 clip, BT.601, on a
+# GPU cage), and for buffers where the probe measured reading them back faster than software;
+# else in software. Which ran and why is printed, not compared: a machine without a GPU
+# decoder, or a cage without a GPU renderer, passes on the fallbacks.
 # The encoder probe runs once per prefix and machine configuration: the first run probes and
 # caches the result (data/system/media_codecs.toml), and a second run, which only lists the
 # encoders, reads the cache and lists the same ones. The first-query times of both are printed.
@@ -136,6 +165,38 @@ gen colors.mp4 -filter_complex "$colors" -f lavfi \
     -i "aevalsrc=0.5*sin(440*2*PI*t):s=44100:d=4" -map "[v]" -map 0:a $x264 -c:a aac -b:a 32k
 # shellcheck disable=SC2086
 gen colors-v.mp4 -filter_complex "$colors" -map "[v]" $x264
+# Left half black, right half white, 32x24: the edge is on a macroblock boundary, so it's sharp.
+edge="color=c=black:s=16x24:r=10:d=1[l];color=c=white:s=16x24:r=10:d=1[r];[l][r]hstack[v]"
+# shellcheck disable=SC2086
+gen edge.mp4 -filter_complex "$edge" -map "[v]" $x264
+# One second each of red, green, blue and white again, for the hardware decoders: 640x480
+# (BT.601, as an untagged SD stream is taken) and 1280x720 tagged BT.709, H.264 and HEVC.
+hw_colors() {
+    printf '%s' "color=c=red:s=$1:r=10:d=1[r];color=c=lime:s=$1:r=10:d=1[g];"
+    printf '%s' "color=c=blue:s=$1:r=10:d=1[b];color=c=white:s=$1:r=10:d=1[w];"
+    printf '%s' "[r][g][b][w]concat=n=4:v=1:a=0"
+}
+bt709="-colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv"
+to709=",scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"
+# shellcheck disable=SC2086
+gen hw-sd-avc.mp4 -filter_complex "$(hw_colors 640x480)[v]" -map "[v]" $x264
+# shellcheck disable=SC2086
+gen hw-hd-avc.mp4 -filter_complex "$(hw_colors 1280x720)$to709[v]" -map "[v]" $x264 $bt709
+# shellcheck disable=SC2086
+optional hw-hd-hevc.mp4 -filter_complex "$(hw_colors 1280x720)$to709[v]" -map "[v]" \
+    -c:v libx265 -preset ultrafast -pix_fmt yuv420p $bt709 -x265-params \
+    log-level=error:keyint=20:min-keyint=20:scenecut=0:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=limited
+# The same colours in full range, BT.601 and BT.709, for the TextureView (tx-*: shown there
+# only).
+pc601=",scale=out_color_matrix=bt601:out_range=pc,format=yuvj420p"
+pc709=",scale=out_color_matrix=bt709:out_range=pc,format=yuvj420p"
+x264pc="-c:v libx264 -pix_fmt yuvj420p -x264-params keyint=20:min-keyint=20:scenecut=0"
+# shellcheck disable=SC2086
+gen tx-601-full.mp4 -filter_complex "$(hw_colors 640x480)$pc601[v]" -map "[v]" $x264pc \
+    -colorspace smpte170m -color_primaries smpte170m -color_trc smpte170m -color_range pc
+# shellcheck disable=SC2086
+gen tx-709-full.mp4 -filter_complex "$(hw_colors 1280x720)$pc709[v]" -map "[v]" $x264pc \
+    -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range pc
 sh tests/apks/codec/build.sh "$fx" > /dev/null
 
 # A fresh prefix, so the translation is never a stale cached one.
@@ -271,7 +332,7 @@ fi
 # The second run reads the first one's probe from the prefix.
 probe=$(echo "$log" | grep '^I/droiduin: media codecs: ' || true)
 case "$probe" in
-*"encoders probed"*) ;;
+*"decoders probed"*) ;;
 *)
     echo "FAIL: the first run did not probe the encoders: $probe" >&2
     exit 1
@@ -285,7 +346,7 @@ log2=$(run_app --component .MainActivity --ez encodersOnly=true) || {
 cached=$(echo "$log2" | grep '^I/droiduin: media codecs: ' || true)
 listed2=$(echo "$log2" | grep '^D/CodecPerf: encoders:' || true)
 case "$cached" in
-*"encoders from cache"*) ;;
+*"decoders from cache"*) ;;
 *)
     echo "FAIL: the second run did not read the encoder cache: $cached" >&2
     echo "first run: $probe" >&2
@@ -373,6 +434,27 @@ if ! grep -qx 'D/Video: stop surfaceDestroyed playing=false paused=true graced=t
     grep '^D/Video: \|^E/\|Exception' "$slog" >&2 || cat "$slog" >&2
     exit 1
 fi
+# A 32x24 video in a 320x240 SurfaceView (live): the compositor scales the video-sized buffer,
+# so the black/white edge at x=160 is a ramp, not the step a nearest-pixel stretch gives.
+elog=$root/scale.log
+cat > "$root/scale.steps" <<'STEPS'
+wait-log "^D/Video: scale shown 32x24" 30000
+wait 500
+expect-pixel 80 120 #000000 24
+expect-pixel 157 120 #3d3d3d 40
+expect-pixel 162 120 #bdbdbd 40
+expect-pixel 240 120 #ffffff 24
+wait-log "^D/Video: done" 30000
+wait-exit 30000
+STEPS
+timeout -k 10 120 target/debug/wl-inject --size 420x900 --log "$elog" \
+    --script "$root/scale.steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
+    --framework target/framework -J-Ddroiduin.density=1 -J-Dvideo.scale=1 \
+    tests/apks/codec/build/codec.apk --component .VideoActivity || {
+    echo "FAIL: a video scaled up in a SurfaceView isn't filtered:" >&2
+    grep '^D/Video: \|^E/\|Exception' "$elog" >&2 || cat "$elog" >&2
+    exit 1
+}
 # Feed-style playback (live, in a headless cage): 1080x1920 at 30 fps through MediaCodec into
 # a TextureView for 5 s, beside two preloaded decoders of which one is replaced each second;
 # frames must reach the view and decoders must have been replaced. Its frame counts, release-to-view latency,
@@ -396,11 +478,123 @@ if ! grep -q '^D/Playback: summary .* shown=[1-9].* preloaded=[3-9]' "$plog"; th
     grep '^D/Playback\|^E/' "$plog" >&2 || cat "$plog" >&2
     exit 1
 fi
+# Hardware video decoders (live, in a cage): the same checks with the machine's decoders and
+# with hardware decoding turned off.
+hw_clips="hw-hd-avc.mp4"
+[ ! -s "$fx/hw-hd-hevc.mp4" ] || hw_clips="$hw_clips hw-hd-hevc.mp4"
+hw_clips="$hw_clips hw-sd-avc.mp4"
+tx_clips="$hw_clips tx-601-full.mp4 tx-709-full.mp4"
+{
+    for clip in $hw_clips; do
+        for shown in "shown=red #ff0000" "shown=blue #0000ff" "replay=red #ff0000"; do
+            echo "wait-log \"^D/Hw: surface $clip ${shown% *}\" 60000"
+            echo "wait 300"
+            echo "expect-pixel 160 120 ${shown#* } 24"
+        done
+    done
+    # The TextureView, under the SurfaceView: drawn by Droiduin's renderer, so within 10.
+    for clip in $tx_clips; do
+        for shown in "shown=red #ff0000" "shown=green #00ff00" "shown=blue #0000ff" \
+            "replay=red #ff0000"; do
+            echo "wait-log \"^D/Hw: texture $clip ${shown% *}\" 60000"
+            echo "wait 300"
+            echo "expect-pixel 160 360 ${shown#* } 10"
+        done
+    done
+    echo 'wait-log "^D/Hw: texswap " 60000'
+    echo "wait 300"
+    echo "expect-pixel 160 360 #0000ff 10"
+    echo 'wait-log "^D/Hw: done" 60000'
+    echo 'wait-exit 30000'
+} > "$root/hw.steps"
+hw_want=$(
+    echo "D/Hw: list video/avc fits=true found=true huge=true"
+    echo "D/Hw: list video/hevc fits=true found=true huge=true"
+    for clip in $hw_clips; do
+        case $clip in hw-sd-*) size=640x480 ;; *) size=1280x720 ;; esac
+        echo "D/Hw: buffer $clip size=$size frames=40 first=red at25=blue eos=true"
+    done
+    echo "D/Hw: adaptive sizes=640x480,1280x720 frames=60 last=white eos=true"
+    echo "D/Hw: long hw-sd-avc.mp4 frames=200 last pass first=red at25=blue eos=true"
+    for clip in $hw_clips; do
+        echo "D/Hw: surface $clip shown=red frames=5"
+        echo "D/Hw: surface $clip shown=blue frames=25"
+        echo "D/Hw: surface $clip replay=red frames=3"
+    done
+    echo "D/Hw: swap hw-sd-avc.mp4 view=5 texture=25 arrived=true back=5"
+    for clip in $tx_clips; do
+        echo "D/Hw: texture $clip shown=red frames=5 bitmap=red"
+        echo "D/Hw: texture $clip shown=green frames=15 bitmap=green"
+        echo "D/Hw: texture $clip shown=blue frames=25 bitmap=blue"
+        echo "D/Hw: texture $clip replay=red frames=3 bitmap=red"
+    done
+    echo "D/Hw: texswap hw-hd-avc.mp4 texture=5 view=10 back=10 bitmap=blue"
+    for clip in $tx_clips; do
+        case $clip in *-hevc.mp4) continue ;; esac
+        echo "D/Hw: gl $clip first=red at25=blue pure=true timestamp=true arrived=true afterRelease=3 err=0"
+    done
+    echo "D/Hw: done"
+)
+# hw_run <renderer> <log> <DROIDUIN_VIDEO_DECODE>: HardwareActivity in a cage on that renderer
+# (only "software" turns hardware decoding off).
+hw_run() {
+    timeout -k 10 300 target/debug/wl-inject --renderer "$1" --size 420x900 --log "$2" \
+        --script "$root/hw.steps" -- env DROIDUIN_ROOT="$root" \
+        DROIDUIN_VIDEO_DECODE="$3" target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+        tests/apks/codec/build/codec.apk --component .HardwareActivity
+}
+hw_check() {
+    hw_got=$(grep '^D/Hw: ' "$2" || true)
+    if [ "$1" -ne 0 ] || [ "$hw_got" != "$hw_want" ]; then
+        echo "FAIL: video decoders ($3): the run failed, a frame shows the wrong colour, or its log differs:" >&2
+        printf '%s\n' "$hw_want" > "$root/want-hw.txt"
+        printf '%s\n' "$hw_got" > "$root/got-hw.txt"
+        diff -u "$root/want-hw.txt" "$root/got-hw.txt" >&2 || true
+        grep '^D/HwInfo: \|^I/droiduin: MediaCodec\|^W/droiduin: MediaCodec\|^E/\|Exception' "$2" >&2 || true
+        exit 1
+    fi
+}
+# The cage on the GPU where that works (no app line at all: the cage did not come up).
+hw_renderer=gles2
+hw_log=$root/hw.log
+hw_rc=0
+hw_run gles2 "$hw_log" auto 2> "$root/hw.err" || hw_rc=$?
+if [ "$hw_rc" -ne 0 ] && ! grep -q '^D/Hw: ' "$hw_log" 2> /dev/null; then
+    hw_renderer=pixman
+    hw_rc=0
+    hw_run pixman "$hw_log" auto 2> "$root/hw.err" || hw_rc=$?
+fi
+[ "$hw_rc" -eq 0 ] || cat "$root/hw.err" >&2
+hw_check "$hw_rc" "$hw_log" "as the machine is, cage on $hw_renderer"
+# A hardware decoder that is listed decodes, or says why this stream went to software.
+if grep -q '^D/HwInfo: video/avc .* hardware=true' "$hw_log" &&
+    ! grep -q '^[IW]/droiduin: MediaCodec: h264' "$hw_log"; then
+    echo "FAIL: a hardware H.264 decoder is listed, but nothing says what decoded:" >&2
+    grep '^D/HwInfo: ' "$hw_log" >&2
+    exit 1
+fi
+sw_log=$root/hw-software.log
+hw_rc=0
+hw_run "$hw_renderer" "$sw_log" software 2> "$root/hw.err" || hw_rc=$?
+[ "$hw_rc" -eq 0 ] || cat "$root/hw.err" >&2
+hw_check "$hw_rc" "$sw_log" "DROIDUIN_VIDEO_DECODE=software"
+if grep -q '^D/HwInfo: .* hardware=true\|^I/droiduin: MediaCodec: .* decodes with ' "$sw_log" ||
+    grep '^D/HwInfo: .* codec=' "$sw_log" | grep -qv 'codec=c2\.droiduin\.[a-z0-9]*\.decoder$'; then
+    echo "FAIL: DROIDUIN_VIDEO_DECODE=software still lists or uses a hardware decoder:" >&2
+    grep '^D/HwInfo: \|^I/droiduin: MediaCodec' "$sw_log" >&2
+    exit 1
+fi
 echo "$log" | grep '^D/CodecPerf: '
 grep '^D/Playback: summary' "$plog"
 echo "$vlog" | grep '^D/CodecPerf: \|^D/MediaPlayer: video '
 grep '^D/CodecPerf: ' "$hlog"
 grep '^D/Video: stop surfaceDestroyed after' "$slog"
+echo "video decoders, cage on $hw_renderer:"
+grep '^D/HwInfo: video/' "$hw_log" | sed 's/^D\/HwInfo: /  /'
+paths=$(grep '^[IW]/droiduin: MediaCodec: ' "$hw_log" | sort -u | sed 's/^.\/droiduin: MediaCodec: /  /')
+echo "${paths:-  software decoding (no hardware decoder listed)}"
+# What the probe could not prove of the decoders' frames, and why.
+grep '^I/droiduin: media codecs: .* frames ' "$hw_log" | sort -u | sed 's/^I\/droiduin: media codecs: /  not proven: /' || true
 echo "first query, probed: ${probe#I/droiduin: media codecs: }"
 echo "first query, cached: ${cached#I/droiduin: media codecs: }"
 echo "ok: codec ($(echo "$got" | wc -l) checks, $(echo "$vgot" | wc -l) video checks; hidden video plays on)"

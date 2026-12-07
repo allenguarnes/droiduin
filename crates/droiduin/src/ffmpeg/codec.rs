@@ -11,21 +11,46 @@
 //! `MediaCodec` across resolutions) gets a new context at the key frame that starts the larger
 //! pictures; the old one drains first, so frames still come out in order.
 //!
+//! Video decodes on hardware where the host proved a decoder for the codec (`hwdec`): the
+//! context gets the API's shared device and FFmpeg's hwaccel does the rest, on one thread.
+//! Until the first hardware frame comes out, the packets sent are kept: when the context
+//! fails to open, errors, or FFmpeg quietly decodes in software inside it, a software context
+//! takes over and gets those packets again ([`Decoder::fall_back`]), so the app sees neither
+//! an error nor a gap. A hardware context that starts giving software frames later (a stream
+//! that changes to something the hardware lacks) is replaced at the next key frame, like one
+//! that needs more threads. Hardware frames are downloaded only for whoever reads pixels
+//! ([`Decoder::copy`], [`Decoder::slot_i420`]).
+//!
+//! A decoder whose output goes to a Surface keeps its decoded frames as they are, one per
+//! output buffer of the codec ([`Decoder::hold`], [`SLOTS`]), until each is rendered, read or
+//! dropped: a hardware frame can then reach the compositor without leaving the GPU
+//! ([`HardwareFrame`]).
+//!
 //! xHE-AAC (AAC object type 42) goes to the system FDK decoder when there is one (`fdk.rs`):
 //! FFmpeg's lacks USAC's speech mode. Without FDK, an audio packet FFmpeg doesn't implement
 //! (`AVERROR_PATCHWELCOME`) becomes a frame of silence, warned about once, so playback keeps
 //! its clock (players time video by the audio position) instead of failing.
 
-use std::ffi::{CStr, c_int};
+use std::{
+    collections::VecDeque,
+    ffi::{CStr, c_int},
+};
 
 use super::{
     api::{self, Api, ChannelLayout, Ptr},
-    csd, fdk,
+    csd,
+    encoders::{self, Family},
+    fdk,
+    hwdec::{
+        self,
+        frames::{self, Dmabuf},
+    },
     layout::{self, frame, packet},
-    threads,
+    threads, track_meta,
 };
 
 /// An Android decoder type and the FFmpeg codec behind it.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Codec {
     pub(crate) mime: &'static str,
     /// FFmpeg's codec name (`AVCodecDescriptor.name`).
@@ -39,7 +64,7 @@ impl Codec {
         self.mime.starts_with("video/")
     }
 
-    fn ffmpeg_name(&self) -> &'static str {
+    pub(crate) fn ffmpeg_name(&self) -> &'static str {
         self.ffmpeg.to_str().unwrap_or("")
     }
 }
@@ -158,9 +183,89 @@ enum Held {
 }
 
 /// `BUFFER_FLAG_KEY_FRAME` / `BUFFER_FLAG_CODEC_CONFIG` / `BUFFER_FLAG_END_OF_STREAM`.
-const FLAG_KEY: i32 = 1;
+pub(crate) const FLAG_KEY: i32 = 1;
 pub(crate) const FLAG_CONFIG: i32 = 2;
 pub(crate) const FLAG_EOS: i32 = 4;
+
+/// Output buffers of a `MediaCodec` (its `OUTPUTS`): the decoded frames a Surface decoder
+/// holds at most.
+pub(crate) const SLOTS: usize = 8;
+/// Hardware frames a context keeps for us beyond its own references (`extra_hw_frames`): the
+/// held ones, plus those the compositor has not released (shown, queued, and replaced ones
+/// whose release the producer takes in with its next frame), plus the one being decoded and
+/// the one being mapped.
+const EXTRA_HW_FRAMES: i64 = SLOTS as i64 + 8;
+/// Frames a decoder whose output is read as buffers decodes in software before the GPU takes
+/// over: opening the GPU's decoder costs time and memory that a decoder made for a few frames
+/// (a thumbnail, a feed's preloaded first pictures) never earns back, while one that keeps
+/// going (a transcode, an analysis) gains for the rest of the stream.
+const SOFTWARE_FIRST: u32 = 90;
+/// Packets a hardware context may take without giving a frame before it counts as failed:
+/// more than any stream's reorder delay (16 pictures).
+const UNPROVEN_LIMIT: usize = 48;
+
+/// An input packet kept for a software context to decode again.
+struct Packet {
+    data: Vec<u8>,
+    pts_us: i64,
+}
+
+/// The hardware decoding of a [`Decoder`].
+struct Hardware {
+    /// The API to open with, until it fails for this stream.
+    family: Option<Family>,
+    /// FFmpeg's name of the codec.
+    name: &'static CStr,
+    /// The pixel format of `ctx`'s frames while it decodes on hardware.
+    format: Option<c_int>,
+    /// A hardware frame came out of `ctx`.
+    proven: bool,
+    /// `ctx` gave a software frame after hardware ones (FFmpeg decodes inside it on one
+    /// thread): replaced at the next key frame.
+    degraded: bool,
+    /// Fail rather than fall back (the probe).
+    strict: bool,
+    /// What went into `ctx` before it gave a frame.
+    unproven: Vec<Packet>,
+    /// Packets the software context still has to take, before any new input.
+    replay: VecDeque<Packet>,
+    /// Its frames are worth offering to a compositor as they are: the probe mapped one as
+    /// dmabufs, and no Surface has turned one down since.
+    direct: bool,
+    /// How frames reached a Surface last, for the log: 1 as dmabufs, 2 converted.
+    path: u8,
+    /// Waits for each picture of `ctx`, where its driver loses pictures otherwise.
+    wait: Option<hwdec::vaapi::Waiter>,
+    /// Keeps the device of `ctx` open while this decodes on it.
+    device: Option<encoders::DeviceUse>,
+    /// Frames software still decodes before the GPU takes over at a key frame
+    /// ([`Decoder::promote`]); 0 for a decoder that starts on the GPU.
+    later: u32,
+    /// Whether the GPU's decoder would open at once now ([`Decoder::software_until`]):
+    /// the GPU takes over only at a key frame where it says so.
+    ready: Option<fn(Family) -> bool>,
+}
+
+impl Hardware {
+    fn new(name: &'static CStr, family: Family, strict: bool, direct: bool) -> Self {
+        Self {
+            direct,
+            path: 0,
+            wait: None,
+            device: None,
+            later: 0,
+            ready: None,
+            family: Some(family),
+            name,
+            format: None,
+            proven: false,
+            degraded: false,
+            strict,
+            unproven: Vec::new(),
+            replay: VecDeque::new(),
+        }
+    }
+}
 
 pub(crate) struct Decoder {
     api: &'static Api,
@@ -196,14 +301,65 @@ pub(crate) struct Decoder {
     format: Format,
     /// Decodes on the calling thread: each frame comes out of the packet that carried it.
     live: bool,
+    /// Hardware decoding (video `MediaCodec` decoders), else `None`.
+    hw: Option<Hardware>,
+    /// End of stream was sent to `ctx`.
+    eos_sent: bool,
+    /// The frames held for the codec's output buffers, allocated when first used.
+    slots: [Ptr; SLOTS],
+    /// A hardware frame's download, kept between frames of one size.
+    sw_frame: Ptr,
+    /// A hardware frame mapped as dmabufs ([`map`](Self::map)).
+    mapped: Ptr,
+    /// The I420 picture last made for rendering ([`slot_i420`](Self::slot_i420)).
+    scratch: Vec<u8>,
 }
 
 // SAFETY: the FFmpeg objects are owned and used by one thread at a time (Java serializes).
 unsafe impl Send for Decoder {}
 
 impl Decoder {
-    /// A decoder for `codec`, with `csd` from the MediaFormat.
+    /// A decoder for `codec`, with `csd` from the MediaFormat: with `hardware` on the GPU
+    /// with that API (in software if that fails for the stream), its frames offered to a
+    /// compositor as they are when the flag says so, else read back, for which software
+    /// decodes the first [`SOFTWARE_FIRST`] frames; without it in software.
     pub(crate) fn new(
+        codec: &'static Codec,
+        params: Params,
+        csd: Vec<Vec<u8>>,
+        hardware: Option<(Family, bool)>,
+    ) -> Result<Self, String> {
+        let mut d = Self::software(codec, params, csd)?;
+        if let Some((family, direct)) = hardware {
+            let mut hw = Hardware::new(codec.ffmpeg, family, false, direct);
+            // Frames for a compositor are worth the GPU from the first; frames read back
+            // only once the decoder has shown that it stays.
+            hw.later = if direct { 0 } else { SOFTWARE_FIRST };
+            d.hw = Some(hw);
+        }
+        Ok(d)
+    }
+
+    /// Starts a decoder that would decode on the GPU in software instead, because opening
+    /// the GPU's decoder now would hold the stream's first pictures back: the GPU takes over
+    /// at the first key frame that closes its group at which `ready` says its device is
+    /// open (asked at each such key frame).
+    pub(crate) fn software_until(&mut self, ready: fn(Family) -> bool) {
+        if let Some(hw) = &mut self.hw {
+            hw.later = hw.later.max(1);
+            hw.ready = Some(ready);
+        }
+    }
+
+    /// A decoder for `codec` that decodes with `family` or fails (the probe).
+    pub(super) fn hardware_only(codec: &'static Codec, family: Family) -> Result<Self, String> {
+        let mut d = Self::software(codec, Params::default(), Vec::new())?;
+        d.hw = Some(Hardware::new(codec.ffmpeg, family, true, false));
+        Ok(d)
+    }
+
+    /// A decoder for `codec` that decodes in software.
+    pub(super) fn software(
         codec: &'static Codec,
         params: Params,
         csd: Vec<Vec<u8>>,
@@ -220,6 +376,47 @@ impl Decoder {
             params,
             csd,
         )
+    }
+
+    /// The hardware API this decoder decodes with (`"vaapi"`, ...), once a hardware frame
+    /// came out; `None` in software.
+    pub(crate) fn accel(&self) -> Option<&'static str> {
+        let hw = self.hw.as_ref()?;
+        (hw.proven && !hw.degraded)
+            .then_some(hw.family)
+            .flatten()
+            .map(hwdec::accel)
+    }
+
+    /// Whether a hardware frame of this decoder is worth offering to a Surface as it is.
+    pub(crate) fn direct(&self) -> bool {
+        self.hw.as_ref().is_some_and(|hw| hw.direct)
+    }
+
+    /// A Surface took a hardware frame as it is (`Ok`), or could not and why (`Err`: later
+    /// frames are converted without asking). Logged when it changes.
+    pub(crate) fn presented(&mut self, direct: Result<(), &str>) {
+        let (name, accel) = (self.name, self.accel().unwrap_or("software"));
+        let Some(hw) = &mut self.hw else {
+            return;
+        };
+        let path = if direct.is_ok() { 1 } else { 2 };
+        hw.direct = direct.is_ok();
+        // Frames that are downloaded cost more than software ones: software takes over at
+        // the next key frame (`grow`).
+        hw.degraded |= direct.is_err();
+        if std::mem::replace(&mut hw.path, path) == path {
+            return;
+        }
+        match direct {
+            Ok(()) => eprintln!(
+                "I/droiduin: MediaCodec: {name}: {accel} frames go to the compositor as dmabufs"
+            ),
+            Err(why) => eprintln!(
+                "I/droiduin: MediaCodec: {name}: {accel} frames are downloaded and converted \
+                 for the Surface, software decodes from the next key frame: {why}"
+            ),
+        }
     }
 
     /// A decoder for a demuxed stream, from its `AVCodecParameters` (copied).
@@ -300,6 +497,12 @@ impl Decoder {
             eos_pending: false,
             format: Format::None,
             live: false,
+            hw: None,
+            eos_sent: false,
+            slots: [std::ptr::null_mut(); SLOTS],
+            sw_frame: std::ptr::null_mut(),
+            mapped: std::ptr::null_mut(),
+            scratch: Vec::new(),
         };
         if pkt.is_null() || frame.is_null() {
             return Err("out of memory".into());
@@ -347,20 +550,168 @@ impl Decoder {
             .aac_config()
             .and_then(csd::usac_frame_length)
             .unwrap_or(1024);
-        let ctx = self.context()?;
+        if let Some(family) = self
+            .hw
+            .as_ref()
+            .filter(|hw| hw.later == 0)
+            .and_then(|hw| hw.family)
+            && let Err(e) = self.open_hardware(family)
+        {
+            self.hardware_failed(family, &e)?;
+        }
+        if !self.ctx.is_null() {
+            return Ok(());
+        }
+        self.open_software(first)
+    }
+
+    /// Opens a software context for the stream that starts with packet `first`.
+    fn open_software(&mut self, first: &[u8]) -> Result<(), String> {
+        let ctx = self.context(self.av_codec)?;
         // Ours from here, so a failure below still frees it.
         self.ctx = ctx;
         self.threads = self.threads_for(ctx, first);
-        self.start(ctx, self.threads)
+        self.start(ctx, self.av_codec, self.threads)
     }
 
-    /// A context for the stream, not yet open.
-    fn context(&self) -> Result<Ptr, String> {
+    /// Opens a context that decodes with `family` on its shared device. Whether the driver
+    /// takes this stream shows only when a frame comes out ([`receive`](Self::receive)).
+    fn open_hardware(&mut self, family: Family) -> Result<(), String> {
+        let api = self.api;
+        let name = self.hw.as_ref().map_or(c"", |hw| hw.name);
+        let open = hwdec::Open::new(api, name, family).ok_or("no device")?;
+        let mut ctx = self.context(open.av_codec)?;
+        // SAFETY: an unopened context of ours, which takes its own reference to the device;
+        // `extra_hw_frames` is an AVCodecContext option.
+        unsafe {
+            let device = (api.av_buffer_ref)(open.device.device());
+            if device.is_null() {
+                (api.avcodec_free_context)(&mut ctx);
+                return Err("out of memory".into());
+            }
+            layout::set(ctx, layout::ctx::hw_device_ctx(api.major), device);
+            (api.av_opt_set_int)(ctx, c"extra_hw_frames".as_ptr(), EXTRA_HW_FRAMES, 0);
+            if let Err(e) = self.start(ctx, open.av_codec, 1) {
+                (api.avcodec_free_context)(&mut ctx);
+                return Err(e);
+            }
+        }
+        self.ctx = ctx;
+        self.threads = 1;
+        if let Some(hw) = &mut self.hw {
+            hw.format = Some(open.format);
+            hw.proven = false;
+            hw.degraded = false;
+            hw.wait = match family {
+                Family::Vaapi => hwdec::vaapi::Waiter::new(open.device.device(), api.major),
+                _ => None,
+            };
+            hw.device = Some(open.device);
+        }
+        Ok(())
+    }
+
+    /// Hardware decoding with `family` failed for this stream (`why`): this decoder decodes
+    /// in software from here. An error for the probe, which asked for hardware only.
+    fn hardware_failed(&mut self, family: Family, why: &str) -> Result<(), String> {
+        let Some(hw) = &mut self.hw else {
+            return Ok(());
+        };
+        hw.family = None;
+        hw.format = None;
+        hw.wait = None;
+        hw.device = None;
+        let api = hwdec::accel(family);
+        if hw.strict {
+            return Err(format!("{}: {api}: {why}", self.name));
+        }
+        eprintln!(
+            "W/droiduin: MediaCodec: {}: {api} decoding failed ({why}); decoding in software",
+            self.name
+        );
+        Ok(())
+    }
+
+    /// The hardware context gave no hardware frame (`ret`: what it gave instead): a software
+    /// context takes over and decodes what the hardware one was sent.
+    fn fall_back(&mut self, ret: c_int) -> Result<(), String> {
+        let Some(family) = self.hw.as_ref().and_then(|hw| hw.family) else {
+            return Ok(());
+        };
+        let why = match ret {
+            r if r < 0 && r != api::EAGAIN && r != api::EOF => self.api.error(r),
+            _ => "no hardware frame".to_owned(),
+        };
+        self.hardware_failed(family, &why)?;
+        // SAFETY: our context, replaced below.
+        unsafe { (self.api.avcodec_free_context)(&mut self.ctx) };
+        let packets = self
+            .hw
+            .as_mut()
+            .map(|hw| std::mem::take(&mut hw.unproven))
+            .unwrap_or_default();
+        self.open_software(packets.first().map_or(&[], |p| &p.data))?;
+        if let Some(hw) = &mut self.hw {
+            hw.replay = packets.into();
+        }
+        // The software context has not been told the stream ended.
+        self.eos_pending |= self.eos_sent;
+        self.eos_sent = false;
+        Ok(())
+    }
+
+    /// Whether `ctx` is a hardware context that has not given a frame yet.
+    fn unproven(&self) -> bool {
+        self.hw
+            .as_ref()
+            .is_some_and(|hw| hw.format.is_some() && !hw.proven)
+    }
+
+    /// Sends the packets kept for the software context, as many as it takes now.
+    fn feed_replay(&mut self) -> Result<(), String> {
+        while let Some(p) = self.hw.as_ref().and_then(|hw| hw.replay.front()) {
+            let ret = self.send(&p.data, p.pts_us);
+            if ret == api::EAGAIN {
+                break;
+            }
+            if let Some(hw) = &mut self.hw {
+                hw.replay.pop_front();
+            }
+            if ret < 0 && ret != api::EOF && ret != api::INVALIDDATA {
+                self.check(ret)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn replaying(&self) -> usize {
+        self.hw.as_ref().map_or(0, |hw| hw.replay.len())
+    }
+
+    /// Sends `data` to `ctx` as one packet; FFmpeg's answer.
+    fn send(&self, data: &[u8], pts_us: i64) -> c_int {
+        let api = self.api;
+        // SAFETY: the packet is ours; FFmpeg copies non-refcounted data before returning.
+        unsafe {
+            (api.av_packet_unref)(self.pkt);
+            layout::set(self.pkt, packet::DATA, data.as_ptr().cast_mut());
+            layout::set(self.pkt, packet::SIZE, data.len() as c_int);
+            layout::set(self.pkt, packet::PTS, pts_us);
+            layout::set(self.pkt, packet::DTS, api::NOPTS);
+            let ret = (api.avcodec_send_packet)(self.ctx, self.pkt);
+            layout::set(self.pkt, packet::DATA, std::ptr::null_mut::<u8>());
+            layout::set(self.pkt, packet::SIZE, 0 as c_int);
+            ret
+        }
+    }
+
+    /// A context of decoder `av_codec` for the stream, not yet open.
+    fn context(&self, av_codec: Ptr) -> Result<Ptr, String> {
         let api = self.api;
         // SAFETY: fresh FFmpeg objects; extradata is av_malloc'd with zeroed padding and owned
         // by the parameters, then copied by avcodec_parameters_to_context.
         unsafe {
-            let mut ctx = (api.avcodec_alloc_context3)(self.av_codec);
+            let mut ctx = (api.avcodec_alloc_context3)(av_codec);
             if ctx.is_null() {
                 return Err("out of memory".into());
             }
@@ -387,8 +738,9 @@ impl Decoder {
         threads::count(self.name, size, threads::cores())
     }
 
-    /// Opens `ctx`, a context from [`context`](Self::context), with `threads` threads.
-    fn start(&self, ctx: Ptr, threads: usize) -> Result<(), String> {
+    /// Opens `ctx`, a context from [`context`](Self::context) of `av_codec`, with `threads`
+    /// threads.
+    fn start(&self, ctx: Ptr, av_codec: Ptr, threads: usize) -> Result<(), String> {
         let api = self.api;
         // SAFETY: an unopened context of our codec; option names exist on AVCodecContext.
         unsafe {
@@ -396,25 +748,25 @@ impl Decoder {
                 (api.av_opt_set_int)(ctx, c"threads".as_ptr(), threads as i64, 0);
             }
             (api.av_opt_set)(ctx, c"pkt_timebase".as_ptr(), c"1/1000000".as_ptr(), 0);
-            self.check((api.avcodec_open2)(
-                ctx,
-                self.av_codec,
-                std::ptr::null_mut(),
-            ))
+            self.check((api.avcodec_open2)(ctx, av_codec, std::ptr::null_mut()))
         }
     }
 
     /// Before key frame `key` goes in: when its pictures need more threads than the open
-    /// context has, a new context takes over from this packet on and the old one drains.
+    /// context has, or the open one is a hardware context that fell to software inside, a new
+    /// software context takes over from this packet on and the old one drains.
     fn grow(&mut self, key: &[u8]) {
         let api = self.api;
-        let Ok(mut ctx) = self.context() else {
+        let Ok(mut ctx) = self.context(self.av_codec) else {
             return;
         };
         let threads = self.threads_for(ctx, key);
+        let degraded = self.hw.as_ref().is_some_and(|hw| hw.degraded);
         // SAFETY: `ctx` is ours until it replaces the open one; a null packet starts draining.
         unsafe {
-            if threads <= self.threads || self.start(ctx, threads).is_err() {
+            if !(threads > self.threads || degraded)
+                || self.start(ctx, self.av_codec, threads).is_err()
+            {
                 (api.avcodec_free_context)(&mut ctx);
                 return;
             }
@@ -422,6 +774,60 @@ impl Decoder {
         }
         self.retiring = std::mem::replace(&mut self.ctx, ctx);
         self.threads = threads;
+        if let Some(hw) = &mut self.hw {
+            hw.family = None;
+            hw.format = None;
+            hw.wait = None;
+            hw.device = None;
+        }
+    }
+
+    /// Whether software has decoded the frames it was to decode first and the GPU's decoder
+    /// is still to open.
+    fn promotable(&self) -> bool {
+        !self.ctx.is_null()
+            && self
+                .hw
+                .as_ref()
+                .is_some_and(|hw| {
+                    hw.format.is_none()
+                        && hw.later == 0
+                        && hw
+                            .family
+                            .is_some_and(|family| hw.ready.is_none_or(|ready| ready(family)))
+                })
+    }
+
+    /// Before a key frame goes in: the GPU's decoder takes over from this packet on and the
+    /// software context drains. Software keeps decoding if the GPU's does not open; if it
+    /// opens and then gives no frame, a software context decodes its packets again
+    /// ([`fall_back`](Self::fall_back)).
+    fn promote(&mut self) {
+        let Some(family) = self.hw.as_ref().and_then(|hw| hw.family) else {
+            return;
+        };
+        let old = std::mem::replace(&mut self.ctx, std::ptr::null_mut());
+        match self.open_hardware(family) {
+            Ok(()) => {
+                // SAFETY: our open context; a null packet starts draining.
+                unsafe { (self.api.avcodec_send_packet)(old, std::ptr::null_mut()) };
+                self.retiring = old;
+            }
+            Err(e) => {
+                self.ctx = old;
+                // Not the probe's decoder: this only logs and keeps software.
+                let _ = self.hardware_failed(family, &e);
+            }
+        }
+    }
+
+    /// Whether key frames may bring a new context ([`grow`](Self::grow)): never a working
+    /// hardware one, whose single thread is not what decodes.
+    fn may_grow(&self) -> bool {
+        match &self.hw {
+            Some(hw) if hw.format.is_some() => hw.degraded,
+            _ => self.threads < threads::MAX,
+        }
     }
 
     /// Sets up `ctx` from the csd buffers and [`Params`].
@@ -500,32 +906,46 @@ impl Decoder {
         if self.silence.is_some() {
             return Ok(false);
         }
-        if !data.is_empty() {
-            if flags & FLAG_KEY != 0
-                && self.video
-                && !self.live
-                && self.threads < threads::MAX
-                && self.retiring.is_null()
-            {
-                self.grow(data);
+        if self.replaying() > 0 {
+            self.feed_replay()?;
+            if self.replaying() > 0 {
+                return Ok(false);
             }
-            let api = self.api;
-            // SAFETY: the packet is ours; FFmpeg copies non-refcounted data before returning.
-            let ret = unsafe {
-                (api.av_packet_unref)(self.pkt);
-                layout::set(self.pkt, packet::DATA, data.as_ptr().cast_mut());
-                layout::set(self.pkt, packet::SIZE, data.len() as c_int);
-                layout::set(self.pkt, packet::PTS, pts_us);
-                layout::set(self.pkt, packet::DTS, api::NOPTS);
-                let ret = (api.avcodec_send_packet)(self.ctx, self.pkt);
-                layout::set(self.pkt, packet::DATA, std::ptr::null_mut::<u8>());
-                layout::set(self.pkt, packet::SIZE, 0 as c_int);
-                ret
-            };
+        }
+        if !data.is_empty() {
+            if flags & FLAG_KEY != 0 && self.video && !self.live && self.retiring.is_null() {
+                // A context that takes over from another decoder's pictures, not only for
+                // larger ones, must start where no picture needs the group before.
+                let hands_over =
+                    self.promotable() || self.hw.as_ref().is_some_and(|hw| hw.degraded);
+                if hands_over && !csd::closes_group(self.name, data) {
+                    // Wait for a key frame that does.
+                } else if self.promotable() {
+                    self.promote();
+                } else if self.may_grow() {
+                    self.grow(data);
+                }
+            }
+            let ret = self.send(data, pts_us);
             if ret == api::EAGAIN {
                 return Ok(false);
             }
-            if ret == api::PATCHWELCOME && !self.video {
+            if self.unproven() {
+                let failed = ret < 0 && ret != api::EOF;
+                let Some(hw) = &mut self.hw else {
+                    unreachable!("an unproven context is a hardware one");
+                };
+                if !hw.strict {
+                    hw.unproven.push(Packet {
+                        data: data.to_vec(),
+                        pts_us,
+                    });
+                }
+                if failed || hw.unproven.len() > UNPROVEN_LIMIT {
+                    // The packet is among those the software context gets.
+                    self.fall_back(ret)?;
+                }
+            } else if ret == api::PATCHWELCOME && !self.video {
                 if !self.warned {
                     self.warned = true;
                     eprintln!(
@@ -548,11 +968,12 @@ impl Decoder {
     }
 
     fn send_eos(&mut self) {
-        if self.eos_pending && !self.ctx.is_null() {
+        if self.eos_pending && !self.ctx.is_null() && self.replaying() == 0 {
             // SAFETY: a null packet starts draining.
             let ret = unsafe { (self.api.avcodec_send_packet)(self.ctx, std::ptr::null_mut()) };
             if ret != api::EAGAIN {
                 self.eos_pending = false;
+                self.eos_sent = true;
             }
         }
     }
@@ -591,9 +1012,51 @@ impl Decoder {
             }
             // SAFETY: an open context and our frame.
             ret = unsafe { (api.avcodec_receive_frame)(self.ctx, self.frame) };
+            if ret == api::EAGAIN && self.replaying() > 0 {
+                let left = self.replaying();
+                self.feed_replay()?;
+                if self.replaying() < left {
+                    continue;
+                }
+            }
             if ret == api::EAGAIN && self.eos_pending {
                 self.send_eos();
                 if !self.eos_pending {
+                    continue;
+                }
+            }
+            if let Some(hw) = &mut self.hw
+                && let Some(format) = hw.format
+            {
+                // SAFETY: a live frame when `ret` is not an error.
+                let hardware = ret >= 0
+                    && unsafe { layout::get::<c_int>(self.frame, frame::FORMAT) } == format;
+                if hardware {
+                    if let Some(wait) = &hw.wait {
+                        wait.wait(self.frame);
+                    }
+                    if !hw.proven {
+                        hw.proven = true;
+                        hw.unproven = Vec::new();
+                        if !hw.strict
+                            && let Some(family) = hw.family
+                        {
+                            eprintln!(
+                                "I/droiduin: MediaCodec: {} decodes with {}",
+                                self.name,
+                                hwdec::accel(family)
+                            );
+                        }
+                    }
+                } else if hw.proven {
+                    hw.degraded |= ret >= 0;
+                } else if ret >= 0
+                    || !(ret == api::EAGAIN || ret == api::EOF && hw.unproven.is_empty())
+                {
+                    // A software frame, an error, or the end with nothing decoded.
+                    // SAFETY: our frame.
+                    unsafe { (api.av_frame_unref)(self.frame) };
+                    self.fall_back(ret)?;
                     continue;
                 }
             }
@@ -610,6 +1073,9 @@ impl Decoder {
             _ => Held::Frame,
         };
         self.held = held;
+        if let Some(hw) = &mut self.hw {
+            hw.later = hw.later.saturating_sub(1);
+        }
         let format = self.frame_format();
         if held == Held::Frame && !self.video {
             // SAFETY: a live audio frame.
@@ -658,6 +1124,42 @@ impl Decoder {
         }
     }
 
+    /// The decoded video's colour description, from the bitstream (or the container, for a
+    /// demuxed stream), as MediaFormat `[color-standard, color-range, color-transfer]`, 0 where
+    /// it is unspecified. A matrix without primaries gives that matrix's standard: Android
+    /// fills such primaries in from its defaults, which keeps the matrix. JPEG pixel formats
+    /// are full range.
+    pub(crate) fn color(&self) -> [i32; 3] {
+        if !self.video || self.ctx.is_null() {
+            return [0; 3];
+        }
+        let get = |name: &CStr| {
+            let mut v = 0i64;
+            // SAFETY: an open context; the names are AVCodecContext options.
+            unsafe { (self.api.av_opt_get_int)(self.ctx, name.as_ptr(), 0, &mut v) };
+            v as i32
+        };
+        // AVColorPrimaries, AVColorSpace and AVColorRange values.
+        let matrix = get(c"colorspace");
+        let primaries = match (get(c"color_primaries"), matrix) {
+            (2, 1) => 1,
+            (2, 5) => 5,
+            (2, 6) => 6,
+            (2, 9 | 10) => 9,
+            (p, _) => p,
+        };
+        let mut range = get(c"color_range");
+        if range == 0 && self.held == Held::Frame {
+            let ids = &self.api.ids;
+            // SAFETY: a live frame.
+            let fmt: c_int = unsafe { layout::get(self.frame, frame::FORMAT) };
+            if fmt == ids.yuvj420p || fmt == ids.yuvj422p {
+                range = 2;
+            }
+        }
+        track_meta::color(primaries, matrix, range, get(c"color_trc"))
+    }
+
     /// Bytes [`copy`](Self::copy) writes for the held frame.
     fn frame_size(&self) -> usize {
         match self.format {
@@ -693,14 +1195,135 @@ impl Decoder {
                 Format::Audio { channels, .. } => {
                     self.copy_pcm(&mut dst[..size], channels as usize)
                 }
-                Format::Video { width, height } => {
-                    self.copy_i420(&mut dst[..size], width as usize, height as usize)
-                }
+                Format::Video { width, height } => self.copy_i420(
+                    self.frame,
+                    &mut dst[..size],
+                    width as usize,
+                    height as usize,
+                ),
                 Format::None => Ok(()),
             }
         };
         self.release();
         result.map(|()| size)
+    }
+
+    /// Moves the held video frame into output buffer `slot`, where it stays as decoded until
+    /// [`release_slot`](Self::release_slot); a frame the slot still had is dropped. False when
+    /// no video frame is held.
+    pub(crate) fn hold(&mut self, slot: usize) -> bool {
+        if !self.video || self.held != Held::Frame || slot >= SLOTS {
+            return false;
+        }
+        let api = self.api;
+        // SAFETY: frames of ours; `av_frame_move_ref` wants an empty destination.
+        unsafe {
+            if self.slots[slot].is_null() {
+                self.slots[slot] = (api.av_frame_alloc)();
+                if self.slots[slot].is_null() {
+                    return false;
+                }
+            }
+            (api.av_frame_unref)(self.slots[slot]);
+            (api.av_frame_move_ref)(self.slots[slot], self.frame);
+        }
+        self.held = Held::None;
+        true
+    }
+
+    /// The frame held in `slot`, if any (a frame with pixels has a size).
+    fn slot(&self, slot: usize) -> Option<Ptr> {
+        let f = *self.slots.get(slot)?;
+        // SAFETY: a frame of ours.
+        (!f.is_null() && unsafe { layout::get::<c_int>(f, frame::WIDTH) } > 0).then_some(f)
+    }
+
+    /// Drops the frame held in `slot`.
+    pub(crate) fn release_slot(&mut self, slot: usize) {
+        if let Some(f) = self.slot(slot) {
+            // SAFETY: a frame of ours.
+            unsafe { (self.api.av_frame_unref)(f) };
+        }
+    }
+
+    /// Writes the frame held in `slot` into `dst` as I420 (the app reads an output buffer of
+    /// a Surface decoder); the frame stays held. Returns the bytes written, 0 for an empty
+    /// slot.
+    pub(crate) fn copy_slot(&mut self, slot: usize, dst: &mut [u8]) -> Result<usize, String> {
+        let Some(f) = self.slot(slot) else {
+            return Ok(0);
+        };
+        let (w, h) = dims(f);
+        let size = i420_size(w, h);
+        if dst.len() < size {
+            return Err(format!("output buffer too small ({} < {size})", dst.len()));
+        }
+        self.copy_i420(f, &mut dst[..size], w, h).map(|()| size)
+    }
+
+    /// The frame held in `slot` as I420, for a consumer that takes pixels: the picture and its
+    /// size. Valid until the next call.
+    pub(crate) fn slot_i420(&mut self, slot: usize) -> Result<(&[u8], usize, usize), String> {
+        let f = self.slot(slot).ok_or("no frame")?;
+        let (w, h) = dims(f);
+        let mut scratch = std::mem::take(&mut self.scratch);
+        scratch.resize(i420_size(w, h), 0);
+        let copied = self.copy_i420(f, &mut scratch, w, h);
+        self.scratch = scratch;
+        copied.map(|()| (&self.scratch[..], w, h))
+    }
+
+    /// Takes the frame held in `slot` out when it is a hardware frame, to present it as it
+    /// is; [`put_back`](Self::put_back) returns one that could not be.
+    pub(crate) fn take_hardware(&mut self, slot: usize) -> Option<HardwareFrame> {
+        let f = self.slot(slot)?;
+        if !self.is_hardware(f) {
+            return None;
+        }
+        self.slots[slot] = std::ptr::null_mut();
+        Some(HardwareFrame {
+            api: self.api,
+            frame: f,
+        })
+    }
+
+    /// Returns a frame from [`take_hardware`](Self::take_hardware) to `slot`.
+    pub(crate) fn put_back(&mut self, slot: usize, frame: HardwareFrame) {
+        if slot < SLOTS && self.slots[slot].is_null() {
+            self.slots[slot] = frame.into_raw();
+        }
+    }
+
+    /// Describes `frame` as dmabufs, waiting for its picture to be decoded; `None` when the
+    /// driver exports no such frame. The file descriptors are open until
+    /// [`unmap`](Self::unmap).
+    pub(crate) fn map(&mut self, frame: &HardwareFrame) -> Option<Dmabuf> {
+        // SAFETY: a live hardware frame and a frame of ours.
+        unsafe {
+            if self.mapped.is_null() {
+                self.mapped = (self.api.av_frame_alloc)();
+                if self.mapped.is_null() {
+                    return None;
+                }
+            }
+            frames::map(self.api, frame.frame, self.mapped)
+        }
+    }
+
+    /// Closes what [`map`](Self::map) opened.
+    pub(crate) fn unmap(&mut self) {
+        if !self.mapped.is_null() {
+            // SAFETY: a frame of ours.
+            unsafe { (self.api.av_frame_unref)(self.mapped) };
+        }
+    }
+
+    /// Whether `f` (a live frame) is in GPU memory.
+    fn is_hardware(&self, f: Ptr) -> bool {
+        let ids = &self.api.ids;
+        // SAFETY: per the contract.
+        let format: c_int = unsafe { layout::get(f, frame::FORMAT) };
+        format >= 0 && [ids.vaapi, ids.cuda].contains(&format)
     }
 
     /// Drops the held frame.
@@ -756,17 +1379,35 @@ impl Decoder {
         Ok(())
     }
 
-    fn copy_i420(&self, dst: &mut [u8], w: usize, h: usize) -> Result<(), String> {
-        let ids = &self.api.ids;
+    /// Writes live video frame `src` (`w`x`h`) into `dst` as I420; a hardware frame is
+    /// downloaded first.
+    fn copy_i420(&mut self, src: Ptr, dst: &mut [u8], w: usize, h: usize) -> Result<(), String> {
+        let api = self.api;
+        let ids = &api.ids;
+        let mut src = src;
+        if self.is_hardware(src) {
+            // SAFETY: a live hardware frame and a frame of ours.
+            let ret = unsafe {
+                if self.sw_frame.is_null() {
+                    self.sw_frame = (api.av_frame_alloc)();
+                    if self.sw_frame.is_null() {
+                        return Err("out of memory".into());
+                    }
+                }
+                frames::download(api, src, self.sw_frame)
+            };
+            self.check(ret)?;
+            src = self.sw_frame;
+        }
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
         let (y, uv) = dst.split_at_mut(w * h);
         let (u, v) = uv.split_at_mut(cw * ch);
         // SAFETY: a live video frame of `w`x`h` in its pixel format: planes per `data`, rows of
         // `linesize` bytes.
         unsafe {
-            let fmt: c_int = layout::get(self.frame, frame::FORMAT);
-            let data: [*const u8; 3] = layout::get(self.frame, frame::DATA);
-            let line: [c_int; 3] = layout::get(self.frame, frame::LINESIZE);
+            let fmt: c_int = layout::get(src, frame::FORMAT);
+            let data: [*const u8; 3] = layout::get(src, frame::DATA);
+            let line: [c_int; 3] = layout::get(src, frame::LINESIZE);
             let row = |p: usize, r: usize, len: usize| {
                 std::slice::from_raw_parts(data[p].offset(r as isize * line[p] as isize), len)
             };
@@ -813,6 +1454,21 @@ impl Decoder {
                     down(&mut u[r * cw..][..cw], row(1, r, cw * 2));
                     down(&mut v[r * cw..][..cw], row(2, r, cw * 2));
                 }
+            } else if fmt == ids.p010le {
+                // 10 bits in the high bits of 16 (a hardware decoder's 10-bit layout), to 8.
+                for r in 0..h {
+                    let src = row(0, r, w * 2);
+                    for (d, s) in y[r * w..][..w].iter_mut().zip(src.as_chunks::<2>().0) {
+                        *d = s[1];
+                    }
+                }
+                for r in 0..ch {
+                    let src = row(1, r, cw * 4);
+                    for (i, pair) in src.as_chunks::<4>().0.iter().enumerate() {
+                        u[r * cw + i] = pair[1];
+                        v[r * cw + i] = pair[3];
+                    }
+                }
             } else {
                 return Err(format!("unsupported pixel format {fmt}"));
             }
@@ -823,8 +1479,16 @@ impl Decoder {
     /// Drops queued input and output (MediaCodec.flush); the codec stays configured.
     pub(crate) fn flush(&mut self) {
         self.release();
+        for slot in 0..SLOTS {
+            self.release_slot(slot);
+        }
         self.silence = None;
         self.eos_pending = false;
+        self.eos_sent = false;
+        if let Some(hw) = &mut self.hw {
+            hw.unproven.clear();
+            hw.replay.clear();
+        }
         if let Some(fdk) = &mut self.fdk {
             fdk.flush();
         }
@@ -847,8 +1511,61 @@ impl Drop for Decoder {
             (api.avcodec_free_context)(&mut self.retiring);
             (api.avcodec_parameters_free)(&mut self.stream);
             (api.av_frame_free)(&mut self.frame);
+            (api.av_frame_free)(&mut self.sw_frame);
+            (api.av_frame_free)(&mut self.mapped);
+            for slot in &mut self.slots {
+                (api.av_frame_free)(slot);
+            }
             (api.av_packet_free)(&mut self.pkt);
         }
+    }
+}
+
+/// The size of live video frame `f`.
+fn dims(f: Ptr) -> (usize, usize) {
+    // SAFETY: per the contract.
+    let (w, h): (c_int, c_int) =
+        unsafe { (layout::get(f, frame::WIDTH), layout::get(f, frame::HEIGHT)) };
+    (w.max(0) as usize, h.max(0) as usize)
+}
+
+/// A decoded frame in GPU memory, taken out of its decoder ([`Decoder::take_hardware`]):
+/// while it lives, the decoder does not decode into its picture buffer.
+pub(crate) struct HardwareFrame {
+    api: &'static Api,
+    /// `AVFrame *`, ours.
+    frame: Ptr,
+}
+
+// SAFETY: an owned, reference-counted FFmpeg frame, used by one thread at a time.
+unsafe impl Send for HardwareFrame {}
+
+impl HardwareFrame {
+    pub(crate) fn size(&self) -> (usize, usize) {
+        dims(self.frame)
+    }
+
+    /// Gives up ownership: the `AVFrame *`, for [`from_raw`](Self::from_raw).
+    pub(crate) fn into_raw(self) -> Ptr {
+        let frame = self.frame;
+        std::mem::forget(self);
+        frame
+    }
+
+    /// # Safety
+    /// `frame` is from [`into_raw`](Self::into_raw), not used since.
+    pub(crate) unsafe fn from_raw(frame: Ptr) -> Option<Self> {
+        Some(Self {
+            api: api::api()?,
+            frame,
+        })
+    }
+}
+
+impl Drop for HardwareFrame {
+    fn drop(&mut self) {
+        // SAFETY: our frame, freed once.
+        unsafe { (self.api.av_frame_free)(&mut self.frame) };
     }
 }
 
@@ -984,7 +1701,7 @@ mod tests {
         };
         // FFmpeg alone: the speech-mode frames are silent, the rest decode. FFmpeg before
         // 9.1 refuses this stream when it opens it.
-        let mut d = Decoder::new(aac, params, vec![asc.clone()]).unwrap();
+        let mut d = Decoder::new(aac, params, vec![asc.clone()], None).unwrap();
         match d.open_ffmpeg(&[]) {
             Ok(()) => {
                 let (frames, samples, rms, zero) = decode_xhe(&mut d);
@@ -996,7 +1713,7 @@ mod tests {
         }
         // FDK, when the system has it: every frame.
         if fdk::available() {
-            let mut d = Decoder::new(aac, params, vec![asc]).unwrap();
+            let mut d = Decoder::new(aac, params, vec![asc], None).unwrap();
             let (frames, samples, rms, zero) = decode_xhe(&mut d);
             assert_eq!((frames, samples, zero), (22, 22 * 2048, 0));
             assert!((rms - 0.185).abs() < 0.02, "rms {rms}");
@@ -1095,7 +1812,7 @@ mod tests {
 
         // The first packet sets the threads; larger pictures at a flagged key frame get a
         // new context, and every frame still comes out, in order.
-        let mut d = Decoder::new(avc, Params::default(), Vec::new()).unwrap();
+        let mut d = Decoder::new(avc, Params::default(), Vec::new(), None).unwrap();
         let mut out = Vec::new();
         play(&mut d, &small, 0, true, &mut out);
         assert_eq!(d.threads, 1);
@@ -1109,14 +1826,14 @@ mod tests {
         assert_eq!(out, want);
 
         // Unflagged key frames keep the context; a stream that starts large has the threads.
-        let mut d = Decoder::new(avc, Params::default(), Vec::new()).unwrap();
+        let mut d = Decoder::new(avc, Params::default(), Vec::new(), None).unwrap();
         let mut out = Vec::new();
         play(&mut d, &small, 0, false, &mut out);
         play(&mut d, &large, 10, false, &mut out);
         assert_eq!(d.threads, 1);
         end(&mut d, &mut out);
         assert_eq!(out, want);
-        let mut d = Decoder::new(avc, Params::default(), Vec::new()).unwrap();
+        let mut d = Decoder::new(avc, Params::default(), Vec::new(), None).unwrap();
         play(&mut d, &large, 0, false, &mut Vec::new());
         assert_eq!(d.threads, most);
     }

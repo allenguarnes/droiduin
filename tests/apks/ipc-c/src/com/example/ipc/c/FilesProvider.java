@@ -6,7 +6,11 @@ import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
 
-/** Not exported: other apps reach it only with a URI grant. */
+/**
+ * Not exported: other apps reach it only with a URI grant. A query answers with the URI's last
+ * segment, an insert with the URI plus the value of "v", a call with its method, argument and
+ * this process's name (OwnService, from :own).
+ */
 public class FilesProvider extends ContentProvider {
     @Override
     public boolean onCreate() {
@@ -23,7 +27,14 @@ public class FilesProvider extends ContentProvider {
 
     @Override
     public Uri insert(Uri uri, ContentValues values) {
-        return null;
+        return uri.buildUpon().appendPath(values.getAsString("v")).build();
+    }
+
+    @Override
+    public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+        android.os.Bundle answer = new android.os.Bundle();
+        answer.putString("answer", method + ":" + arg + "@" + android.os.Process.myProcessName());
+        return answer;
     }
 
     @Override

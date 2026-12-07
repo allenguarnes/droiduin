@@ -650,7 +650,7 @@ fn package_replaced(prefix: &Prefix, package: &str, app_dir: &Path) {
         return;
     }
     if let Err(e) = crate::broker::send_package_replaced(prefix, package) {
-        eprintln!("droiduin: warning: {package} was not told it was replaced: {e}");
+        eprintln!("W/droiduin: {package} was not told it was replaced: {e}");
     }
 }
 
@@ -1090,7 +1090,7 @@ pub(crate) fn migrate_native_libs(prefix: &Prefix, package: &str) {
         Ok(())
     };
     if let Err(e) = moved() {
-        eprintln!("droiduin: the native libraries of {package} were not moved: {e}");
+        eprintln!("W/droiduin: the native libraries of {package} were not moved: {e}");
     }
 }
 

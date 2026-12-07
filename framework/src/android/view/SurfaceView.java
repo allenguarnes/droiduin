@@ -1,3 +1,21 @@
+/*
+ * Copyright (C) 2006 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// Derived from AOSP frameworks/base/core/java/android/view/SurfaceView.java @ android-15.0.0_r36
+
 package android.view;
 
 import android.content.Context;
@@ -18,15 +36,24 @@ import java.util.ArrayList;
  * {@link SurfaceHolder#lockCanvas} or EGL without going through the view tree.
  *
  * <p>The surface follows the view on every traversal (a pre-draw listener, as AOSP's): it is
- * created once the view is attached, shown and laid out, moved and resized with it (the
- * buffer is the view's size, or {@link SurfaceHolder#setFixedSize}, scaled to the view's
- * bounds in the window after its and its ancestors' transforms, as hwui places it: CameraX's
- * PreviewView sizes the view to the camera resolution, then scales and moves it), and
- * destroyed when the view is hidden or detached, or its window's Activity stops (its window
- * covered or hidden: {@code surfaceDestroyed} before {@code onStop}; created again after it
- * restarts). Callbacks run on the main thread: created,
- * changed, then redraw-needed (which GLSurfaceView answers by rendering a frame) on creation
- * and resize; destroyed before the native surface goes away.
+ * created at the first pre-draw once the view is attached and laid out (never while it is
+ * being attached or told its window shows, as AOSP), moved and resized with it (the buffer is
+ * the view's size, or {@link SurfaceHolder#setFixedSize}, scaled to the view's bounds in the
+ * window after its and its ancestors' transforms, as hwui places it: CameraX's PreviewView
+ * sizes the view to the camera resolution, then scales and moves it).
+ *
+ * <p>Its lifecycle is AOSP's {@code updateSurface}: with the default
+ * {@link #setSurfaceLifecycle lifecycle} the surface exists while the view itself is
+ * {@link #VISIBLE} and its window shows ({@code surfaceDestroyed} when either goes, which on
+ * an Activity stop comes before {@code onStop}); with {@link #SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT}
+ * while the view is attached and its window has a surface (an Activity stop destroys it after
+ * {@code onStop}, when the window's surface goes). Everything else only hides it, keeping its
+ * buffers and the {@link Surface} the app holds, without callbacks, as hwui does: an ancestor
+ * not {@code VISIBLE}, a size of zero, an alpha of 0 (above the window; below it the hole is
+ * punched with the view's alpha), and the view's own visibility under
+ * {@code FOLLOWS_ATTACHMENT}. Callbacks run on the main thread: created, changed, then
+ * redraw-needed (which GLSurfaceView answers by rendering a frame) on creation and resize,
+ * redraw-needed alone when the alpha changes; destroyed before the native surface goes away.
  *
  * <p>Stacking: by default the surface is below the window, which punches a transparent hole
  * at the view once the app has drawn (after redraw-needed); {@link #setZOrderOnTop} puts it
@@ -41,6 +68,8 @@ public class SurfaceView extends View {
     public static final int SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT = 2;
     public static final int SURFACE_LIFECYCLE_FOLLOWS_VISIBILITY = 1;
 
+    private static final Rect NO_CLIP = new Rect();
+
     private final ArrayList<SurfaceHolder.Callback> mCallbacks = new ArrayList<>();
     private final Surface mSurface = new Surface();
     private final Rect mSurfaceFrame = new Rect();
@@ -48,8 +77,8 @@ public class SurfaceView extends View {
     private final Rect mBounds = new Rect();
     private final RectF mMapped = new RectF();
     /** The view's visible rect in the window (cut by its ancestors); empty when none. */
-    private final Rect mVisible = new Rect();
-    private final Rect mPlacedVisible = new Rect();
+    private final Rect mClip = new Rect();
+    private final Rect mPlacedClip = new Rect();
 
     /** Native surface; 0 when there is none. */
     private long mNative;
@@ -59,12 +88,32 @@ public class SurfaceView extends View {
      */
     private SurfaceControl mSurfaceControl;
     private ViewRoot mRoot;
+    /** AOSP {@code mAttachedToWindow}. */
     private boolean mAttached;
+    /**
+     * AOSP {@code mHaveFrame}: the last pre-draw saw the view laid out to a nonzero size since
+     * it was attached. Until then nothing changes the surface (none is created while the view
+     * attaches, inside {@code onWindowVisibilityChanged}, or before layout); at a size of zero
+     * an existing one is only hidden.
+     */
+    private boolean mHaveFrame;
+    /** AOSP {@code mViewVisibility}: the view itself is VISIBLE (its ancestors don't count). */
+    private boolean mViewVisibility;
     /**
      * AOSP {@code mWindowVisibility}: what {@code onWindowVisibilityChanged} said last, as
      * the window still shows while a detached view is told it went away.
      */
-    private boolean mWindowVisible;
+    private boolean mWindowVisibility;
+    /** AOSP {@code mRequestedVisible}: the view and its window are visible. */
+    private boolean mRequestedVisible;
+    /** AOSP {@code mVisible}: {@link #mRequestedVisible} as the last update applied it. */
+    private boolean mVisible;
+    /**
+     * The stopped window's own surface is gone (AOSP's {@code ViewRootImpl.mSurface} invalid):
+     * set a message after the stop (once {@code onStop} ran, as AOSP's next traversal finds it)
+     * or when attached to a stopped window, cleared when the window shows again.
+     */
+    private boolean mWindowSurfaceLost;
     private boolean mIsCreating;
     /** The app drew after creation (redraw-needed returned): punch the hole. */
     private boolean mDrawFinished;
@@ -74,7 +123,10 @@ public class SurfaceView extends View {
     private int mFormat = PixelFormat.RGB_565;
     private int mRequestedWidth = -1;
     private int mRequestedHeight = -1;
+    private int mRequestedSurfaceLifecycle = SURFACE_LIFECYCLE_DEFAULT;
     private int mSurfaceLifecycle = SURFACE_LIFECYCLE_DEFAULT;
+    /** AOSP {@code mAlpha}: the view's alpha as the last update applied it. */
+    private float mAlpha = 1f;
 
     /** What the native surface was last placed as. */
     private int mPlacedX;
@@ -85,11 +137,15 @@ public class SurfaceView extends View {
     private int mBufferHeight = -1;
     private boolean mPlacedAbove;
     private boolean mPlacedOpaque;
+    private float mPlacedAlpha = 1f;
+    /** Placed hidden (unmapped, buffers kept): see {@link #hideSurface}. */
+    private boolean mPlacedHidden;
 
     private final ViewTreeObserver.OnPreDrawListener mDrawListener =
             new ViewTreeObserver.OnPreDrawListener() {
                 @Override
                 public boolean onPreDraw() {
+                    mHaveFrame = getWidth() > 0 && getHeight() > 0;
                     updateSurface();
                     return true;
                 }
@@ -102,6 +158,17 @@ public class SurfaceView extends View {
                     updateSurface();
                 }
             };
+
+    /** The stopped window's surface goes: AOSP's traversal after the stop finds it invalid. */
+    private final Runnable mWindowSurfaceLostRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (mAttached && mRoot != null && mRoot.isWindowStopped() && !mWindowSurfaceLost) {
+                mWindowSurfaceLost = true;
+                updateSurface();
+            }
+        }
+    };
 
     public SurfaceView(Context context) {
         this(context, null);
@@ -124,12 +191,18 @@ public class SurfaceView extends View {
         return mSurfaceHolder;
     }
 
+    private void updateRequestedVisibility() {
+        mRequestedVisible = mViewVisibility && mWindowVisibility;
+    }
+
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        mAttached = true;
-        mWindowVisible = true;
         mRoot = mAttachInfo != null ? mAttachInfo.root : null;
+        mWindowSurfaceLost = mRoot != null && mRoot.isWindowStopped();
+        mViewVisibility = getVisibility() == VISIBLE;
+        updateRequestedVisibility();
+        mAttached = true;
         if (mParent != null) {
             mParent.requestTransparentRegion(this); // as AOSP: the window shows through
         }
@@ -145,7 +218,13 @@ public class SurfaceView extends View {
         observer.removeOnPreDrawListener(mDrawListener);
         observer.removeOnScrollChangedListener(mScrollListener);
         mAttached = false;
+        mRequestedVisible = false;
+        updateSurface();
+        // AOSP releases a surface hidden at a size of zero without telling the app (updateSurface
+        // returns early without a frame); here the app is told, so it never leaks it.
         destroySurface();
+        mHaveFrame = false;
+        removeCallbacks(mWindowSurfaceLostRunnable);
         mRoot = null;
         super.onDetachedFromWindow();
     }
@@ -153,14 +232,36 @@ public class SurfaceView extends View {
     @Override
     public void setVisibility(int visibility) {
         super.setVisibility(visibility);
+        mViewVisibility = visibility == VISIBLE;
+        boolean requestedVisible = mWindowVisibility && mViewVisibility;
+        if (requestedVisible != mRequestedVisible) {
+            requestLayout(); // as AOSP: the transparent region changes with it
+        }
+        mRequestedVisible = requestedVisible;
         updateSurface();
+    }
+
+    @Override
+    public void setAlpha(float alpha) {
+        super.setAlpha(alpha);
+        updateSurface(); // AOSP onSetAlpha
     }
 
     @Override
     protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(visibility);
-        mWindowVisible = visibility == VISIBLE;
-        updateSurface();
+        mWindowVisibility = visibility == VISIBLE;
+        updateRequestedVisibility();
+        if (mWindowVisibility) {
+            // AOSP: the window's surface comes back after the visibility dispatch (it is
+            // invalid during it), so the surface is created at the pre-draw of this traversal.
+            mWindowSurfaceLost = false;
+            return;
+        }
+        updateSurface(); // destroyed now (default lifecycle): before onStop, before the detach
+        if (mAttached && mRoot != null && mRoot.isWindowStopped() && !mWindowSurfaceLost) {
+            post(mWindowSurfaceLostRunnable);
+        }
     }
 
     @Override
@@ -203,25 +304,42 @@ public class SurfaceView extends View {
         }
     }
 
-    /** Creates, places, resizes or destroys the native surface to match the view. */
+    /**
+     * Creates, places, resizes, hides or destroys the native surface to match the view
+     * (AOSP {@code updateSurface}).
+     */
     private void updateSurface() {
-        if (!mAttached || mRoot == null) {
+        if (!mHaveFrame) {
+            hideSurface(); // hwui: a node laid out to nothing shows nothing
+            return;
+        }
+        if (mRoot == null) {
+            return;
+        }
+        if (mWindowSurfaceLost && mRoot.isWindowStopped()) {
+            destroySurface(); // AOSP: the window's surface is invalid, whatever the lifecycle
             return;
         }
         final int width = getWidth();
         final int height = getHeight();
-        if (!isShown() || !mWindowVisible || getWindowVisibility() != VISIBLE || width <= 0
-                || height <= 0) {
-            if (mSurfaceLifecycle != SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT) {
-                destroySurface();
-            }
+        final float alpha = getAlpha();
+        final boolean visibleChanged = mVisible != mRequestedVisible;
+        final boolean alphaChanged = mAlpha != alpha;
+        mVisible = mRequestedVisible;
+        mAlpha = alpha;
+        mSurfaceLifecycle = mRequestedSurfaceLifecycle;
+        final boolean respectVisibility =
+                mSurfaceLifecycle != SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT;
+        final boolean shouldExist = respectVisibility ? mVisible : mAttached;
+        if (!shouldExist) {
+            destroySurface();
             return;
         }
         windowBounds(mBounds);
         // Wayland doesn't clip a subsurface to its window (the window grows instead), nor to
         // the view's ancestors: the surface shows only this part.
-        if (!getGlobalVisibleRect(mVisible)) {
-            mVisible.setEmpty();
+        if (!getGlobalVisibleRect(mClip)) {
+            mClip.setEmpty();
         }
         final int bufferWidth = mRequestedWidth > 0 ? mRequestedWidth : width;
         final int bufferHeight = mRequestedHeight > 0 ? mRequestedHeight : height;
@@ -234,16 +352,28 @@ public class SurfaceView extends View {
         }
         // Android's surfaces are opaque unless the format has alpha (TRANSLUCENT, RGBA_8888).
         final boolean opaque = !PixelFormat.formatHasAlpha(mFormat);
+        // Above the window the surface takes the view's alpha; below it the hole does.
+        final float placedAlpha = mZOnTop ? alpha : 1f;
         final int placedWidth = mBounds.width();
         final int placedHeight = mBounds.height();
-        if (created || resized || mBounds.left != mPlacedX || mBounds.top != mPlacedY
-                || placedWidth != mPlacedWidth || placedHeight != mPlacedHeight
-                || mZOnTop != mPlacedAbove || opaque != mPlacedOpaque
-                || !mVisible.equals(mPlacedVisible)) {
+        // hwui hides the surface of a node not drawn: an ancestor (or the view itself, when
+        // that keeps the surface) not VISIBLE, or a window not showing.
+        if (!isShown() || !mWindowVisibility || placedAlpha <= 0f) {
+            mBufferWidth = bufferWidth; // placed below with this size
+            mBufferHeight = bufferHeight;
+            hideSurface();
+        } else if (created || resized || mPlacedHidden || mBounds.left != mPlacedX
+                || mBounds.top != mPlacedY || placedWidth != mPlacedWidth
+                || placedHeight != mPlacedHeight || mZOnTop != mPlacedAbove
+                || opaque != mPlacedOpaque || placedAlpha != mPlacedAlpha
+                || !mClip.equals(mPlacedClip)) {
             Subsurface.place(mNative, mRoot, mBounds.left, mBounds.top, placedWidth,
-                    placedHeight, bufferWidth, bufferHeight, mZOnTop, opaque, mVisible);
-            mPlacedVisible.set(mVisible);
+                    placedHeight, bufferWidth, bufferHeight, mZOnTop, opaque, mClip,
+                    placedAlpha);
+            mPlacedHidden = false;
+            mPlacedClip.set(mClip);
             mPlacedOpaque = opaque;
+            mPlacedAlpha = placedAlpha;
             mPlacedX = mBounds.left;
             mPlacedY = mBounds.top;
             mPlacedWidth = placedWidth;
@@ -251,7 +381,8 @@ public class SurfaceView extends View {
             mPlacedAbove = mZOnTop;
             updateLayer();
         }
-        if (!created && !resized) {
+        final boolean changed = created || resized || (respectVisibility && visibleChanged);
+        if (!changed && !alphaChanged) {
             return;
         }
         mBufferWidth = bufferWidth;
@@ -266,8 +397,10 @@ public class SurfaceView extends View {
                     c.surfaceCreated(mSurfaceHolder);
                 }
             }
-            for (SurfaceHolder.Callback c : callbacks) {
-                c.surfaceChanged(mSurfaceHolder, mFormat, bufferWidth, bufferHeight);
+            if (changed) {
+                for (SurfaceHolder.Callback c : callbacks) {
+                    c.surfaceChanged(mSurfaceHolder, mFormat, bufferWidth, bufferHeight);
+                }
             }
             for (SurfaceHolder.Callback c : callbacks) {
                 if (c instanceof SurfaceHolder.Callback2) {
@@ -281,6 +414,23 @@ public class SurfaceView extends View {
             mDrawFinished = true;
             invalidate();
         }
+    }
+
+    /**
+     * Unmaps the surface while it stays alive (its buffers, frame and the app's
+     * {@link Surface} kept): placed fully clipped and transparent, which the compositor
+     * unmaps and a headless snapshot skips. The next placement maps it again with its frame.
+     */
+    private void hideSurface() {
+        if (mNative == 0 || mPlacedHidden || mRoot == null) {
+            return;
+        }
+        Subsurface.place(mNative, mRoot, mPlacedX, mPlacedY, Math.max(mPlacedWidth, 1),
+                Math.max(mPlacedHeight, 1), Math.max(mBufferWidth, 1),
+                Math.max(mBufferHeight, 1), mZOnTop, mPlacedOpaque, NO_CLIP, 0f);
+        mPlacedHidden = true;
+        mPlacedClip.setEmpty();
+        updateLayer();
     }
 
     /**
@@ -334,8 +484,10 @@ public class SurfaceView extends View {
         long handle = mNative;
         mNative = 0;
         mDrawFinished = false;
+        mAlpha = 1f; // AOSP releaseSurfaces
         mBufferWidth = mBufferHeight = -1;
         mPlacedWidth = mPlacedHeight = -1;
+        mPlacedHidden = false;
         Subsurface.destroy(handle);
         mSurface.setNative(0, 1, 1);
         Subsurface.release(handle);
@@ -400,7 +552,7 @@ public class SurfaceView extends View {
         synchronized (SurfaceLayers.LOCK) {
             l.viewX = mPlacedX;
             l.viewY = mPlacedY;
-            l.viewClip.set(mPlacedVisible);
+            l.viewClip.set(mPlacedClip);
             l.z = getCompositionOrder();
             SurfaceLayers.dirty(l);
         }
@@ -418,8 +570,15 @@ public class SurfaceView extends View {
     }
     public void setSecure(boolean p0) {
     }
+    /**
+     * When the surface exists ({@link #SURFACE_LIFECYCLE_DEFAULT} and
+     * {@link #SURFACE_LIFECYCLE_FOLLOWS_VISIBILITY}: while the view and its window are
+     * visible; {@link #SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT}: while it is attached), applied at
+     * once as AOSP does: a surface the new lifecycle wants is created, one it doesn't destroyed.
+     */
     public void setSurfaceLifecycle(int lifecycleStrategy) {
-        mSurfaceLifecycle = lifecycleStrategy;
+        mRequestedSurfaceLifecycle = lifecycleStrategy;
+        updateSurface();
     }
     public void setZOrderMediaOverlay(boolean isMediaOverlay) {
         mMediaOverlay = isMediaOverlay;

@@ -11,12 +11,23 @@
 //!   the app as a load error;
 //! - the extra headers `loadUrl` gave, or the body `postUrl` gave (the navigation then is a
 //!   POST), applied to the main-frame navigation that follows;
-//! - navigations carry `X-Requested-With: <the app's package>` (from
-//!   `DROIDUIN_WEBVIEW_PACKAGE`) unless the page set it, as Android's WebView sends it. There
-//!   every request gets it, exempt from CORS; here it would make a cross-origin `fetch` or
-//!   font load need a preflight the server may refuse, also after a same-origin request
-//!   redirects to another origin (CEF cannot drop a header at a redirect), so only
-//!   navigations, which CORS does not check, get it;
+//! - `X-Requested-With: <the app's package>` (from `DROIDUIN_WEBVIEW_PACKAGE`) on navigations
+//!   and on same-origin subresources whose mode is `no-cors` or `same-origin` by default,
+//!   unless the page set it, as Android's WebView sends it. There every request gets it
+//!   (frames and subresources, XHR and `fetch` too), as a CORS-exempt header, unless the
+//!   request already has one (`AwProxyingURLLoaderFactory::SetRequestedWithHeader`,
+//!   `android_webview/browser/network_service/aw_proxying_url_loader_factory.cc` @ Chromium
+//!   158.0.8127.18, the version of our CEF; the androidx allow-list,
+//!   `setRequestedWithHeaderOriginAllowList`, no longer does anything). The name is on the
+//!   network context's CORS-exempt list in our Chromium too
+//!   (`StoragePartitionImpl::InitNetworkContext`), but CEF's request handler sets only
+//!   ordinary headers (`CefRequestImpl::Get` writes `ResourceRequest::headers`, never
+//!   `cors_exempt_headers`), in front of CORS: on a cross-origin request in CORS mode it makes
+//!   a preflight the server may refuse, which Android never sends. So it goes only where CORS
+//!   never looks at it ([`sends_requested_with`]): CEF tells neither a request's mode nor its
+//!   initiator (only its frame), and calls the handler again at a navigation's redirect but
+//!   not at a subresource's, so the header cannot come off when a same-origin `fetch`
+//!   redirects to another origin (a sign-in flow's XHR does);
 //! - everything else goes to the network untouched.
 //!
 //! With detailed logs on (`diagnostics::enabled`), every request also reports its outcome to
@@ -171,6 +182,15 @@ pub unsafe extern "C" fn get_resource_request_handler(
     let url = userfree(call!(request, get_url));
     let kind = call!(request, get_resource_type);
     let image = kind == RT_IMAGE;
+    // A subresource's initiator, as far as CEF tells it: its frame's document, when that has
+    // a site for cookies (none for an opaque origin: a sandboxed frame's requests are
+    // cross-origin even to its own server).
+    let initiator = (is_navigation == 0 && !frame.is_null())
+        .then(|| {
+            let site = userfree(call!(request, get_first_party_for_cookies));
+            (!site.is_empty()).then(|| userfree(call!(frame, get_url)))
+        })
+        .flatten();
     // SAFETY: callback arguments carry one reference each, ours to release.
     unsafe {
         drop(Ref::own(browser));
@@ -203,7 +223,8 @@ pub unsafe extern "C" fn get_resource_request_handler(
         Some(Source::Ready(Some(Arc::new(Page::refused(&url, why)))))
     } else {
         next = main_navigation.then(|| view.take_next_load()).flatten();
-        requested_with = package().filter(|_| is_navigation != 0 && is_network(&url));
+        requested_with = package()
+            .filter(|_| sends_requested_with(is_navigation != 0, kind, initiator.as_deref(), &url));
         // Without diagnostics, nothing to do: CEF handles the request alone.
         if next.is_none() && requested_with.is_none() && !diagnostics::enabled() {
             return std::ptr::null_mut();
@@ -426,6 +447,56 @@ fn set_cookie_names(response: *mut cef_response_t) -> Vec<String> {
     names
 }
 
+/// Whether request `url` (a network URL) of type `kind` gets `X-Requested-With`, `initiator`
+/// being the URL of the document that makes it (when known, and of a document with a site for
+/// cookies: an opaque origin has none). CORS never checks it on these:
+/// - navigations, which CORS does not check;
+/// - same-origin requests whose mode is `no-cors` by default (images, classic scripts,
+///   stylesheets, media, plugin objects, prefetches, the favicon): to their own origin they
+///   are no CORS requests, and a redirect to another origin keeps them `no-cors`; worker
+///   scripts, whose mode is `same-origin` (a redirect to another origin fails them anyway).
+///
+/// Not XHR and `fetch` (CORS mode): one that redirects to another origin would then need a
+/// preflight for it, nor fonts and other CORS-mode types. A `crossorigin` element or module
+/// script of one's own origin redirected to another would still ask for a preflight that
+/// Android's does not (CEF does not tell the mode); everything else stays as it was.
+fn sends_requested_with(
+    navigation: bool,
+    kind: cef_resource_type_t,
+    initiator: Option<&str>,
+    url: &str,
+) -> bool {
+    is_network(url)
+        && (navigation
+            || matches!(
+                kind,
+                RT_IMAGE
+                    | RT_SCRIPT
+                    | RT_STYLESHEET
+                    | RT_MEDIA
+                    | RT_OBJECT
+                    | RT_PREFETCH
+                    | RT_FAVICON
+                    | RT_WORKER
+                    | RT_SHARED_WORKER
+                    | RT_SERVICE_WORKER
+            ) && initiator.is_some_and(|i| same_origin(i, url)))
+}
+
+/// The origin of URL `url` as Chromium writes URLs (scheme and host in lower case, no default
+/// port): its scheme and `host[:port]`, without user info; `None` without a host.
+fn origin(url: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    (!host.is_empty()).then_some((scheme, host))
+}
+
+/// Whether `url` has the origin of the document at `initiator` (both with a host).
+fn same_origin(initiator: &str, url: &str) -> bool {
+    origin(initiator).is_some_and(|o| origin(url) == Some(o))
+}
+
 /// Sets header `name`, replacing a value the request has if `replace`.
 fn set_header(request: *mut cef_request_t, name: &str, value: &str, replace: bool) {
     let (name, value) = (CefStr::new(name), CefStr::new(value));
@@ -624,5 +695,46 @@ mod tests {
         let mut html = String::new();
         escape("<a href=\"x\">&", &mut html);
         assert_eq!(html, "&lt;a href=&quot;x&quot;&gt;&amp;");
+    }
+
+    #[test]
+    fn requested_with_only_where_cors_never_checks_it() {
+        let page = Some("https://a.example/page");
+        let own = "https://a.example/x";
+        let other = "https://b.example/x";
+        // Navigations, to any origin.
+        assert!(sends_requested_with(true, RT_MAIN_FRAME, None, other));
+        assert!(sends_requested_with(true, RT_SUB_FRAME, page, other));
+        // Same-origin no-cors (and same-origin mode) types.
+        for kind in [RT_IMAGE, RT_SCRIPT, RT_STYLESHEET, RT_MEDIA, RT_WORKER] {
+            assert!(sends_requested_with(false, kind, page, own));
+            assert!(!sends_requested_with(false, kind, page, other));
+            // No known initiator, or an opaque one (a sandboxed frame).
+            assert!(!sends_requested_with(false, kind, None, own));
+        }
+        // CORS-mode types, even to the page's own origin (a redirect could leave it).
+        for kind in [RT_XHR, RT_FONT_RESOURCE, RT_PING, RT_SUB_RESOURCE] {
+            assert!(!sends_requested_with(false, kind, page, own));
+        }
+        assert!(!sends_requested_with(
+            true,
+            RT_MAIN_FRAME,
+            None,
+            "data:text/html,x"
+        ));
+    }
+
+    #[test]
+    fn same_origin_requests() {
+        let page = "https://u:p@a.example:8443/dir/page?q#f";
+        assert!(same_origin(page, "https://a.example:8443/x.png"));
+        assert!(same_origin(page, "https://a.example:8443?x"));
+        assert!(!same_origin(page, "https://a.example/x.png"));
+        assert!(!same_origin(page, "http://a.example:8443/"));
+        assert!(!same_origin(page, "https://b.example:8443/"));
+        assert!(!same_origin(page, "https://a.example:84430/"));
+        // Documents without a host have no origin a request can share.
+        assert!(!same_origin("about:blank", "about:blank"));
+        assert!(!same_origin("file:///a.html", "file:///b.png"));
     }
 }

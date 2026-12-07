@@ -71,7 +71,9 @@ framework/src/android/os/Vibrator.java  frameworks/base core/java/android/os/Vib
   framework/src/android/net/LocalSocketAddress.java              frameworks/base core/java/android/net/LocalSocketAddress.java
   framework/src/android/net/LocalSocketImpl.java                 frameworks/base core/java/android/net/LocalSocketImpl.java
   framework/src/android/os/Build.java (Partition, getFingerprintedPartitions)  frameworks/base core/java/android/os/Build.java
+  framework/src/android/content/{IContentProvider,ContentProviderNative}.java, android/os/RemoteCallback.java  frameworks/base core/java/android/content/{IContentProvider,ContentProviderNative}.java, core/java/android/os/RemoteCallback.java
   framework/src/android/view/Surface.java (CREATOR, parcel layout)  frameworks/base core/java/android/view/Surface.java
+  framework/src/android/view/SurfaceView.java (updateSurface visibility and lifecycle logic)  frameworks/base core/java/android/view/SurfaceView.java
   framework/src/android/os/VibrationEffect.java (Composition checks, one-shot and waveform)  frameworks/base core/java/android/os/VibrationEffect.java, vibrator/PrimitiveSegment.java
   framework/src/droiduin/app/ApplicationPackageManager.java (getLaunchIntentSenderForPackage)  frameworks/base services/core/java/com/android/server/pm/ResolveIntentHelper.java
   framework/src/android/system/SystemCleaner.java                 libcore luni/src/main/java/android/system/SystemCleaner.java
@@ -174,6 +176,7 @@ framework/src/android/os/Vibrator.java  frameworks/base core/java/android/os/Vib
   framework/src/android/view/animation/{Animation,AnimationSet,AlphaAnimation,TranslateAnimation,ScaleAnimation,RotateAnimation,Transformation,LayoutAnimationController,GridLayoutAnimationController}.java  frameworks/base core/java/android/view/animation/
   framework/src/android/widget/Scroller.java  frameworks/base core/java/android/widget/Scroller.java
   framework/src/android/app/LoaderManager.java  frameworks/base core/java/android/app/LoaderManager.java
+  framework/src/android/app/ResourcesManager.java  frameworks/base core/java/android/app/ResourcesManager.java
   framework/src/android/content/{Loader,AsyncTaskLoader,CursorLoader}.java  frameworks/base core/java/android/content/
   framework/src/android/content/UriMatcher.java  frameworks/base core/java/android/content/UriMatcher.java
   framework/src/android/app/IntentService.java  frameworks/base core/java/android/app/IntentService.java

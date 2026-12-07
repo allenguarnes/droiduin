@@ -114,7 +114,7 @@ Android 15 (API level 35) is the target, and apps built with classic views or Je
 
 - **Looks:** apps should look exactly as on an Android 15 phone of the same size and density; much of what they show is AOSP's own code, and any difference is treated as a bug. GPU drawing, animations, vector graphics, custom fonts, OpenGL ES and Vulkan games.
 - **Windows:** resizable, with remembered sizes and per-app size modes, a title bar colored to match the app with a Back button, large-screen layouts in wide windows, and floating windows.
-- **Media:** audio playback and recording, audio effects, video playback, and encoding and decoding through your system's FFmpeg, with hardware encoders.
+- **Media:** audio playback and recording, audio effects, video playback, and encoding and decoding through your system's FFmpeg, with hardware encoders and, where your GPU and compositor allow it, hardware video decoding.
 - **Desktop:** notifications, clipboard, input methods, game controllers, screen readers, location, dark mode and accent color, file and link handlers, app shortcuts, your desktop's file chooser and print dialog, the webcam, and text-to-speech.
 - **Privacy:** Android's permissions, managed per app in the Hub, with **Allow privately** as the default answer, and a sandbox per app with limited access to your files, desktop and network.
 - **Networking:** per-app network access, IP block rules, Private DNS, custom DNS and domain blocklists, HTTP and SOCKS5 proxies, an optional activity log, and Android VPN apps covering your Droiduin apps.
@@ -130,7 +130,7 @@ The full list, with details, is in **[docs/features.md](docs/features.md)**.
 
 Not supported, yet or by design:
 
-- **Apps whose native code exists only for ARM**, or whose x86_64 native code is incomplete (X, for one). Droiduin runs x86_64 native code and refuses such apps. [ARM translation](docs/features.md#arm-translation-experimental) runs many of them, but is experimental, off by default and built on your computer.
+- **Apps whose native code exists only for ARM**, or whose x86_64 native code is incomplete (X, for one). Droiduin runs x86_64 native code and refuses such apps. [ARM translation](docs/features.md#arm-translation-experimental) runs many of them, but is experimental and off by default; the release packages' Hub downloads it, and a build from source builds it on your computer.
 - **Google services that need Google's servers:** Google Sign-In in apps and Firebase push messages. Google sign-in through microG and Play license checks are done, but untested against Google's real servers. Location through microG works; maps through microG are untested.
 - **Play Integrity and SafetyNet** aren't expected to pass.
 - **DRM-protected video.**

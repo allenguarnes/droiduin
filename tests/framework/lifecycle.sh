@@ -1,7 +1,8 @@
 #!/bin/sh
 # End-to-end lifecycle test: builds framework.jar and framework-res.apk (if missing) and the
 # lifecycle test APK, runs it with `droiduin run`, and checks the app's log
-# lines: Application and Activity lifecycle in order, the window's system bar state (theme
+# lines: Application and Activity lifecycle in order, the Activity in ActivityThread's records
+# (read by reflection, as libraries do), the window's system bar state (theme
 # colors and light bars, setters, insets controller appearance/behavior, legacy system UI
 # flags), a layout requested in a frame's animation phase (View.postOnAnimation, a frame
 # callback) done in that frame, a Handler.postDelayed that calls finish(), then teardown, posts
@@ -44,7 +45,7 @@ D/Lifecycle: onPostResume
 D/Lifecycle: same-frame layout postOnAnimation=true,20 frameCallback=true,30
 D/Lifecycle: postDelayed fired, finishing
 D/Lifecycle: finish() returned, isFinishing=true
-D/Lifecycle: onPause isFinishing=true
+D/Lifecycle: onPause isFinishing=true front=MainActivity/1
 D/Lifecycle: onStop
 D/Lifecycle: onDestroy isDestroyed=true
 D/Lifecycle: late posts accepted=true,true

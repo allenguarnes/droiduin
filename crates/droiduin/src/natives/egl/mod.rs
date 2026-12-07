@@ -65,6 +65,7 @@ pub(super) use self::{
         wayland_display,
     },
     readback::notify_frame,
+    texture::{forget as forget_lent, lend, lends},
     window::{destroy_window, set_swap_interval, swap, take_error, window_surface},
 };
 use super::surface::subsurface;

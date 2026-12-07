@@ -1,6 +1,7 @@
 //! `droiduin.app.Processes` natives: the app process's side of the supervisor's channel
 //! (`crate::supervisor`): sending envelopes, signal requests and isolated process starts, and
-//! reading the inbox; saying it showed a window (`supervisor::shown`); and ending the process
+//! reading the inbox; saying whether it has a task open (`supervisor::task_state`); whether
+//! the user restricted the app's background activity (`live_settings`); and ending the process
 //! (`supervisor::exiting`, `supervisor::end`).
 
 use std::{ffi::c_void, ptr};
@@ -36,8 +37,17 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 "(ILjava/lang/String;)Z",
                 start_isolated as *mut c_void,
             ),
-            native("nExiting", "(Z)V", exiting as *mut c_void),
-            native("nShown", "()V", shown as *mut c_void),
+            native(
+                "nExiting",
+                "(ZLjava/lang/String;Ljava/lang/String;I)V",
+                exiting as *mut c_void,
+            ),
+            native("nTask", "(Z)V", task as *mut c_void),
+            native(
+                "nBackgroundRestricted",
+                "()Z",
+                background_restricted as *mut c_void,
+            ),
             native("nEnd", "(I)V", end as *mut c_void),
         ],
     )
@@ -103,14 +113,38 @@ extern "system" fn start_isolated(
     }
 }
 
-/// Tells the supervisor that this process showed a window (`supervisor::shown`).
-extern "system" fn shown(_: JNIEnv, _: JClass) {
-    let _ = supervisor::shown();
+/// Tells the supervisor whether this process has a task open (`supervisor::task_state`).
+extern "system" fn task(_: JNIEnv, _: JClass, open: jboolean) {
+    let _ = supervisor::task_state(Some(open != 0));
+}
+
+/// Whether the user restricted the app's background activity, now
+/// (`live_settings::background_restricted`).
+extern "system" fn background_restricted(_: JNIEnv, _: JClass) -> jboolean {
+    crate::live_settings::background_restricted().into()
 }
 
 /// Tells the supervisor that this process ends itself, to start again when `again`
-/// (`supervisor::exiting`).
-extern "system" fn exiting(_: JNIEnv, _: JClass, again: jboolean) {
+/// (`supervisor::exiting`). `call` (null when unknown) is the app's call that ends it, from
+/// `place` (where it was called, then the frames that led there, one a line): logged now
+/// when `status` is the one it ends with, else noted for the VM's exit, which knows it
+/// (-1: `jvm::ending_call`).
+extern "system" fn exiting(
+    mut env: JNIEnv,
+    _: JClass,
+    again: jboolean,
+    call: JString,
+    place: JString,
+    status: jint,
+) {
+    if !call.is_null() {
+        let mut text = |s: &JString| env.get_string(s).map(String::from).unwrap_or_default();
+        let (call, place) = (text(&call), text(&place));
+        match status {
+            -1 => crate::jvm::ending_call(call, place),
+            _ => crate::jvm::report_ended_by(status, &call, &place),
+        }
+    }
     let _ = supervisor::exiting(again != 0);
 }
 

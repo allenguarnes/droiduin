@@ -11,15 +11,25 @@
 //! approximation with O(1) hits and amortized O(1) misses.
 //!
 //! Advances follow minikin (AOSP `frameworks/minikin/libs/minikin/LayoutCore.cpp`, `Layout.cpp`)
-//! over hwui's Skia: each glyph advances by its hinted width (whole pixels at the integer ppem,
-//! [`fonts::hinted_scale`]) while kerning and mark offsets stay at the real size. Letter
-//! spacing gives each cluster `spacing` px more advance with its glyphs centered in it, except
-//! control characters and scripts that don't letter-space (Arabic, Devanagari, ...); a run
-//! marked as a line edge (`Paint.TEXT_RUN_FLAG_LEFT_EDGE`/`RIGHT_EDGE`) drops the half spacing
-//! outside its first and last character. Optional ligatures (`liga`, `clig`) are off above 0.03
-//! em of spacing, `chws` is on unless the settings set it or `halt`/`palt`, word spacing widens
-//! every space, and the shaping language is the paint's first locale that writes the run's
-//! script (else its first).
+//! over hwui's Skia, @ android-15.0.0_r36:
+//! - text lays out at the paint's size truncated to whole pixels unless it is linear text
+//!   (hwui `MinikinUtils.cpp` 41-42, [`fonts::layout_size`]), at the paint's scale X and skew;
+//! - HarfBuzz is scaled to `size × scaleX` by `size` (`LayoutCore.cpp` 355-356) and takes each
+//!   glyph's advance from Skia (`harfbuzzGetGlyphHorizontalAdvances`, 71-94, through hwui's
+//!   `MinikinSkia.cpp` `GetHorizontalAdvances`: `SkFont::getWidths` at the size, scale X, skew
+//!   and font flags), hinted or not by Skia's rule ([`fonts::hint_widths`]), converted to
+//!   HarfBuzz's 24.8 fixed point by truncation (`HbUtils.h` `HBFloatToFixed`, [`hb_fixed`]);
+//!   color bitmap fonts (emoji) take HarfBuzz's own advances instead (`getFontFuncsForEmoji`);
+//! - a glyph advances by that plus HarfBuzz's kerning at the scaled size (462, summed at 492),
+//!   and a mark's offset leans with the skew, `x += y × skewX` (455-458).
+//!
+//! Letter spacing gives each cluster `spacing` px more advance with its glyphs centered in it,
+//! except control characters and scripts that don't letter-space (Arabic, Devanagari, ...); a
+//! run marked as a line edge (`Paint.TEXT_RUN_FLAG_LEFT_EDGE`/`RIGHT_EDGE`) drops the half
+//! spacing outside its first and last character. Optional ligatures (`liga`, `clig`) are off
+//! above 0.03 em of spacing, `chws` is on unless the settings set it or `halt`/`palt`, word
+//! spacing widens every space, and the shaping language is the paint's first locale that writes
+//! the run's script (else its first).
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
@@ -166,27 +176,7 @@ impl Shaped {
             let glyphs = &self.glyphs[r.start..r.end];
             bounds.clear();
             bounds.resize(glyphs.len(), Rect::default());
-            let mut f = self.layout_font(r);
-            // Android's Skia emboldens with FreeType ([`fonts::embolden_strength`]): the outline
-            // grows by the strength rightwards and upwards. The host's Skia emboldens otherwise,
-            // so bounds are taken unemboldened and grown here.
-            let bold = f.is_embolden().then(|| fonts::embolden_strength(f.size()));
-            f.set_embolden(false);
-            f.get_bounds(glyphs, bounds, None);
-            if let Some(s) = bold {
-                // Skia's glyph bounds are the emboldened outline's, rounded out.
-                for (b, &g) in bounds.iter_mut().zip(glyphs) {
-                    if let Some(path) = f.get_path(g) {
-                        let o = path.bounds();
-                        *b = Rect::new(
-                            o.left.floor(),
-                            (o.top - s).floor(),
-                            (o.right + s).ceil(),
-                            o.bottom.ceil(),
-                        );
-                    }
-                }
-            }
+            fonts::widths_bounds(&self.layout_font(r), glyphs, None, bounds);
             for (b, p) in bounds.iter().zip(&self.pos[r.start..r.end]) {
                 if !b.is_empty() {
                     out.join(b.with_offset(*p));
@@ -317,7 +307,9 @@ struct Shaping {
     /// UTF-16 index of each UTF-8 byte offset that starts a character.
     to_utf16: Vec<u32>,
     features: Vec<Feature>,
+    /// [`hint`]'s glyph widths, as shaped and at the paint's scale X.
     widths: Vec<f32>,
+    scaled_widths: Vec<f32>,
     /// Font runs (end byte offset, font) and bidi runs (end byte offset, level).
     items: Vec<(usize, Font)>,
     levels: Vec<(usize, u8)>,
@@ -335,6 +327,7 @@ impl Shaping {
             to_utf16: Vec::new(),
             features: Vec::new(),
             widths: Vec::new(),
+            scaled_widths: Vec::new(),
             items: Vec::new(),
             levels: Vec::new(),
             unit_levels: Vec::new(),
@@ -464,18 +457,8 @@ impl Shaping {
 
         merge_marks(&mut out.clusters, text);
         let mut out = visual(out);
-        if scale_x != 1.0 {
-            for p in out.pos.iter_mut().chain(&mut out.offsets) {
-                p.x *= scale_x;
-            }
-            for a in &mut out.advances {
-                *a *= scale_x;
-            }
-            for r in &mut out.runs {
-                r.font.set_scale_x(scale_x);
-            }
-        }
-        let mut advance = hint(&mut out, &mut self.widths, text);
+        let scaled = (&mut self.widths, &mut self.scaled_widths, scale_x);
+        let mut advance = hint(&mut out, scaled, style.font.skew_x, text);
         // Glyphs draw at the paint's size (hwui draws with the paint's font).
         for r in &mut out.runs {
             r.font.set_subpixel(subpixel).set_size(style.font.size);
@@ -540,25 +523,42 @@ impl Shaping {
     }
 }
 
-/// Rebuilds glyph positions with hinted advances, as minikin gets them from hwui's Skia, and
-/// adds HarfBuzz's offsets. Each glyph advances by its hinted width plus HarfBuzz's adjustment
-/// to its unhinted one (kerning), or by nothing when HarfBuzz zeroed it (marks). Kerning with a
-/// glyph across a word boundary is dropped: minikin shapes each word on its own
-/// (`LayoutSplitter`); HarfBuzz puts a pair's kerning on the logically first glyph, the left
-/// one in a left-to-right run and the right one in a right-to-left run. Returns the run
-/// advance, summed as minikin sums it: per word piece, then the pieces (so that
-/// `measureText`'s ceiling lands where Android's does).
-fn hint(c: &mut Collect, widths: &mut Vec<f32>, text: &str) -> f32 {
+/// Rebuilds glyph positions with Android's advances (module docs) and adds HarfBuzz's offsets,
+/// and gives the run fonts the paint's `scale_x`. `c` is shaped unscaled (Skia's HarfBuzz shaper
+/// would scale twice); `widths` holds the shaping fonts' widths, `scaled` the run fonts'
+/// advances. Each glyph advances by its advance plus HarfBuzz's adjustment to its shaped width
+/// (kerning), scaled, or by nothing when HarfBuzz zeroed it (marks). Kerning with a glyph across
+/// a word boundary is dropped: minikin shapes each word on its own (`LayoutSplitter`); HarfBuzz
+/// puts a pair's kerning on the logically first glyph, the left one in a left-to-right run and
+/// the right one in a right-to-left run. Offsets lean with the paint's `skew_x`. Returns the run
+/// advance, summed as minikin sums it: per word piece, then the pieces (so that `measureText`'s
+/// ceiling lands where Android's does).
+fn hint(
+    c: &mut Collect,
+    (widths, scaled, scale_x): (&mut Vec<f32>, &mut Vec<f32>, f32),
+    skew_x: f32,
+    text: &str,
+) -> f32 {
     let mut pen = 0.0f32;
     let mut run_start = 0.0f32;
     let (mut total, mut piece) = (0f32, 0f32);
     let mut prev: Option<(u32, u8)> = None;
-    for (k, r) in c.runs.iter().enumerate() {
+    for (k, r) in c.runs.iter_mut().enumerate() {
         let glyphs = &c.glyphs[r.start..r.end];
         widths.clear();
         widths.resize(glyphs.len(), 0.0);
         fonts::widths(&r.font, glyphs, widths);
-        let hints = fonts::hints(&r.font);
+        scaled.clear();
+        if scale_x == 1.0 {
+            scaled.extend_from_slice(widths);
+        } else {
+            r.font.set_scale_x(scale_x);
+            scaled.resize(glyphs.len(), 0.0);
+            fonts::widths(&r.font, glyphs, scaled);
+        }
+        fonts::hint_widths(&r.font, scaled);
+        // minikin's HarfBuzz callback, except for color bitmap fonts.
+        let fixed = !fonts::is_color_bitmap(&r.font.typeface());
         let rtl = c.levels.get(k).is_some_and(|l| l & 1 == 1);
         let run_end = run_start + c.advances[k];
         // The pen positions are read ahead of being rewritten.
@@ -571,7 +571,6 @@ fn hint(c: &mut Collect, widths: &mut Vec<f32>, text: &str) -> f32 {
                 run_end
             };
             let advance = next_old - old;
-            let w = widths[i];
             let partner = if rtl {
                 g.checked_sub(1).filter(|&p| p >= r.start)
             } else {
@@ -579,9 +578,13 @@ fn hint(c: &mut Collect, widths: &mut Vec<f32>, text: &str) -> f32 {
             };
             let kern = match partner {
                 Some(p) if word_boundary(text, c.clusters[g], c.clusters[p]) => 0.0,
-                _ => advance - w,
+                _ => (advance - widths[i]) * scale_x,
             };
-            c.pos[g] = Point::new(pen, c.pos[g].y) + c.offsets[g];
+            let mut offset = c.offsets[g];
+            if scale_x != 1.0 || skew_x != 0.0 {
+                offset.x = offset.x * scale_x + offset.y * skew_x;
+            }
+            c.pos[g] = Point::new(pen, c.pos[g].y) + offset;
             let level = c.levels.get(k).copied().unwrap_or(0);
             let cluster = c.clusters[g];
             if let Some((q, l)) = prev
@@ -593,7 +596,11 @@ fn hint(c: &mut Collect, widths: &mut Vec<f32>, text: &str) -> f32 {
             }
             prev = Some((cluster, level));
             if advance != 0.0 {
-                let a = if hints { fonts::hinted_advance(w) } else { w } + kern;
+                let a = if fixed {
+                    hb_fixed(scaled[i])
+                } else {
+                    scaled[i]
+                } + kern;
                 pen += a;
                 piece += a;
             }
@@ -601,6 +608,12 @@ fn hint(c: &mut Collect, widths: &mut Vec<f32>, text: &str) -> f32 {
         run_start = run_end;
     }
     total + piece
+}
+
+/// `width` through HarfBuzz's 24.8 fixed point as minikin converts it (`HBFloatToFixed`: scaled
+/// by 256, truncated to an integer; whole-pixel hinted widths pass unchanged).
+fn hb_fixed(width: f32) -> f32 {
+    (width * 256.0) as i32 as f32 / 256.0
 }
 
 /// Gives combining marks, joiners, variation selectors, emoji modifiers and tags the cluster of
@@ -1191,7 +1204,7 @@ fn parse_features(settings: &str) -> Vec<Setting> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fonts::{ANTI_ALIAS, tests::bundled, typeface_id};
+    use super::super::fonts::{ANTI_ALIAS, LINEAR_TEXT as LINEAR, tests::bundled, typeface_id};
     use super::*;
 
     fn style(bidi: i32, spacing: f32) -> Style {
@@ -1248,6 +1261,49 @@ mod tests {
         );
         assert!((scaled.pos[1].x - 2.0 * plain.pos[1].x).abs() <= 1.0);
         assert_eq!(scaled.runs[0].font.scale_x(), 2.0);
+    }
+
+    #[test]
+    fn advances_follow_minikin() {
+        if !bundled() {
+            return;
+        }
+        let run = |text: &str, size: f32, scale_x: f32, skew_x: f32, flags: i32| {
+            let mut st = style(BIDI_DEFAULT_LTR, 0.0);
+            st.font.size = size;
+            st.font.scale_x = scale_x;
+            st.font.skew_x = skew_x;
+            st.font.flags = ANTI_ALIAS | flags;
+            shape(&units(text), &st).unwrap()
+        };
+        // Roboto's 'n' (1131 of 2048 units). Hinted at the scaled size, with no residue of the
+        // unscaled shaping: 1131 × 26 / 2048 = 14.358 rounds to 14; 10.4 px lays out at 10,
+        // 13 px wide, 7.18 rounding to 7.
+        assert_eq!(run("n", 20.0, 1.3, 0.0, 0).advance, 14.0);
+        assert_eq!(run("n", 10.4, 1.3, 0.0, 0).advance, 7.0);
+        assert_eq!(run("nnn", 10.4, 1.3, 0.0, 0).advance, 21.0);
+        // Skewed: unhinted 11.044921875, through HarfBuzz's 24.8 fixed point (2827.5 / 256,
+        // truncated).
+        assert_eq!(run("n", 20.0, 1.0, -0.25, 0).advance, 2827.0 / 256.0);
+        assert_eq!(run("n", 20.0, 1.0, 0.0, LINEAR).advance, 2827.0 / 256.0);
+        // A natively hinted font (Droid Sans Mono has hinting bytecode) at scale X takes
+        // FreeType's advance at the scaled size, not the unscaled one scaled.
+        let mono = typeface_id("monospace", 400, false).unwrap();
+        let mut st = style(BIDI_DEFAULT_LTR, 0.0);
+        st.font.typeface = mono;
+        st.font.size = 11.0;
+        st.font.scale_x = 1.3;
+        let f = fonts::font(st.font).unwrap();
+        let mut w = [0.0];
+        fonts::widths(&f, &[f.unichar_to_glyph('0' as i32)], &mut w);
+        assert_eq!(shape(&units("0"), &st).unwrap().advance, w[0]);
+        // A mark's offset leans with the skew (minikin's x += y × skewX): a stacked acute,
+        // against the same unhinted advances unskewed (linear text).
+        let lean = |s: &Shaped| s.pos[2].x - s.unit_adv[0];
+        let upright = run("x\u{301}\u{301}", 20.0, 1.0, 0.0, LINEAR);
+        let skewed = run("x\u{301}\u{301}", 20.0, 1.0, 0.5, 0);
+        assert!(upright.pos[2].y < -1.0, "{:?}", upright.pos);
+        assert!((lean(&skewed) - lean(&upright) - upright.pos[2].y * 0.5).abs() < 1e-3);
     }
 
     #[test]

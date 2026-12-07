@@ -123,6 +123,7 @@ public class MainActivity extends Activity {
         permissions();
         fillIn();
         resolveType();
+        Log.d(TAG, ProviderHook.run(this));
         recentSuggestions();
         systemProviders();
         documents();
@@ -699,7 +700,11 @@ public class MainActivity extends Activity {
 
     // ---- content providers ----
 
-    /** Answers {@code vnd.content/item} for every URI (Intent.resolveType through it). */
+    /**
+     * Answers {@code vnd.content/item} for every URI (Intent.resolveType through it); a query
+     * answers with the URI's last segment, an insert with the URI plus the value of "v", a call
+     * with its method and argument ({@link ProviderHook}).
+     */
     public static final class Types extends ContentProvider {
         @Override
         public boolean onCreate() {
@@ -714,12 +719,22 @@ public class MainActivity extends Activity {
         @Override
         public Cursor query(Uri uri, String[] projection, String selection, String[] args,
                 String sortOrder) {
-            return null;
+            android.database.MatrixCursor c = new android.database.MatrixCursor(
+                    new String[] {"segment"});
+            c.addRow(new Object[] {uri.getLastPathSegment()});
+            return c;
         }
 
         @Override
         public Uri insert(Uri uri, ContentValues values) {
-            return null;
+            return uri.buildUpon().appendPath(values.getAsString("v")).build();
+        }
+
+        @Override
+        public Bundle call(String method, String arg, Bundle extras) {
+            Bundle answer = new Bundle();
+            answer.putString("answer", method + ":" + arg);
+            return answer;
         }
 
         @Override

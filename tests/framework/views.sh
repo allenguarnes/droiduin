@@ -37,7 +37,8 @@
 # TextView errors, key events for characters, the circular reveal's outline clip, the
 # magnifier never shown, a floating window's title layout and pixel format, drag and drop
 # refused with DragEvent and the shadow builder as values, no display cutout or rounded corners
-# on a window with app-made ones as values, ContentInfo through a Parcel, an ActionProvider on
+# on a window with app-made ones as values, no status or navigation bar in any source (bar
+# dimens by name, root, stable and system window insets, window metrics, visible frame), ContentInfo through a Parcel, an ActionProvider on
 # a menu item, temporary detach through a group, overscroll clamping, fading edge flags, the
 # visible rect walk, views by content description, ViewConfiguration handwriting sizes,
 # WindowManagerGlobal.mViews swapped for a list that hears a dialog come and go (Curtains),
@@ -211,6 +212,7 @@ D/Views: magnifier position=null size=80x40 zoom=1.25 source=64
 D/Views: dialogTitle title=Titled format=-3
 D/Views: drag started=false shadow=230x100@115,50 view=true event=3,12.5,7.0,true,text,label,null permissions=null
 D/Views: cutout window=null,null top=80 rects=[Rect(400, 0 - 680, 80)] left=true waterfall=Insets{left=0, top=0, right=0, bottom=0} path=null old=60,300 built=false,true corner=1,40,Point(1040, 40)
+D/Views: systemBars dimens=0,0,0,0,0,0,0 showNav=false root=Insets{left=0, top=0, right=0, bottom=0},Insets{left=0, top=0, right=0, bottom=0},true stable=true system=true metrics=true cutout=null,null frame=true
 D/Views: contentInfo 1,1,https://x.org/a,3 parcel=pasted,1,https://x.org/a,3 copy=0,true badSource=IllegalArgument
 D/Views: actionProvider view=true subMenu=false default=false changes=false itemVisible=false itemView=true
 D/Views: detachAndScroll detach=start:true finish:false now=false overScroll=true,0,120,01 fading=true,false found=1 visibleRect=true,true,Point(20, 20) overlapping=false,true handwriting=true,true cache=true

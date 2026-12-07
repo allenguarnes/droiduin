@@ -142,7 +142,8 @@ framework/res/        build of Android's system resources, with Droiduin's devic
 framework/fonts/      fetch of the bundled fonts (those AOSP's fonts.xml names) and the hyphenation patterns
 framework/aot-base.classlist   the classes in the shared startup archive (regenerate with tests/bench/aot-base-classes.sh)
 framework/<library>/  shared libraries and system providers (see below)
-bridge/               the arm64 bridge (ARM translation, experimental; not part of the normal build)
+bridge/               the arm64 bridge (ARM translation, experimental; not part of the normal build,
+                      the release build publishes its archive)
 packaging/            the release packages and their container smoke test (see Releases)
 tools/wl-inject/      test tool: drives an app inside a headless cage with real Wayland input
 tools/cefgen/         generates the CEF C API bindings
@@ -178,7 +179,7 @@ More detail on the larger parts:
   - `framework/android-common/`: AOSP's frameworks/ex/common classes, compiled into both providers' jars.
 
   A provider is installed in a prefix only while an app allowed the calendar (or contacts or call log) needs it (`crates/droiduin/src/preinstalled.rs`). The same code also runs as the private store of an app allowed them privately, in that app's process: `PrivateStore`, `droiduin.app.PrivateStores`, and `PrivateCalendar` for its alarms. Moves between the stores: `StoreMove` and `crates/droiduin/src/private_stores.rs`. Account owners: `droiduin.app.StoreOwners`.
-- **`bridge/`:** the out-of-Soong build of Berberis' arm64 -> x86_64 runtime for a glibc host from pinned sources (`build.sh`, `patches/`, `tools/`); our glibc host layer, JNI entry library and the proxies that route guest NDK libraries to Droiduin's NDK shim (`glibc_host/`, `glibc_host/proxy_ndk/`); and the component packaging (`package.sh`: the archive the Hub's Components page installs, with a `SHA256SUMS` list it checks).
+- **`bridge/`:** the out-of-Soong build of Berberis' arm64 -> x86_64 runtime for a glibc host from pinned sources (`build.sh`, `patches/`, `tools/`); our glibc host layer, JNI entry library and the proxies that route guest NDK libraries to Droiduin's NDK shim (`glibc_host/`, `glibc_host/proxy_ndk/`); and the component packaging (`package.sh`: the archive the Hub's Components page installs, with a `SHA256SUMS` list it checks). The release build publishes that archive, and the Hub it builds downloads it (`DROIDUIN_ARM_COMPONENT`, below).
 - **`tools/wl-inject/`** also has `kwin-input`, fake input for headless KWin when a test needs protocols cage lacks.
 
 ### Life of an app
@@ -232,7 +233,7 @@ The framework calls into Rust for drawing (Skia), windows and input (Wayland), r
 - **Identity:** each app gets its connection from trusted code (the sandbox host, `sandbox/host.rs`). The broker stamps every call with the caller's uid, which `droiduin install` gives each package in `packages.list`, so an app can't pose as another.
 - **Activity manager** (`crates/system/src/broker/am/`): the broker plays Android's activity manager for components across apps. `droiduin install` writes each package's component index (`data/app/<pkg>/components`, `crates/droiduin/src/components.rs`). The broker resolves intents against it, enforces `exported`, permissions and package visibility, and starts a target app in the background (`droiduin run --background`) when needed.
 - **Alarms** (`am/alarms.rs`, after Android's AlarmManagerService): apps' `PendingIntent` alarms are timer descriptors in the broker's epoll. When one fires, the app is started in the background; inexact alarms fire within their windows. The broker saves alarms in `data/system/alarms` and restores them after its own restart (an update is no boot). `droiduin stop`, `clear-data` and `uninstall` drop an app's alarms.
-- **App Standby** (`am/standby.rs`): quotas come from each app's last foreground use and the Hub's per-app Background activity switch, which also keeps the broker from starting a restricted app for background work.
+- **App Standby** (`am/standby.rs`): quotas come from each app's last foreground use and the Hub's per-app Background activity switch, which also keeps the broker from starting a restricted app for background work. The supervisor (`crates/droiduin/src/supervisor.rs`) ends every process of a restricted app once it has had no window for 10 s.
 - **Stopped state** (`crates/prefix/src/stopped.rs`): kept per package, as on Android. A new install or `droiduin stop` sets it; launching the app or another app using it clears it. Implicit broadcasts skip stopped apps.
 - **Boot:** the broker sends `BOOT_COMPLETED`, one receiver at a time, when told the session started (`droiduin boot-completed`). The `droiduin-boot.service` unit that `droiduin setup` writes runs it at login, and is enabled only while an installed app receives `BOOT_COMPLETED`.
 - **Framework side:** `droiduin.app.AmClient` (calls to the broker), `AppThread` (calls from it: idle exit, or staying cached) and the `Remote*` classes for services, broadcasts, providers and activities. With the Hub's Background caching on (off by default), the broker keeps a few idle background processes in an LRU (`am/cached.rs`, `settings::background`).
@@ -326,9 +327,9 @@ Apps run sandboxed in tests too. A path an app reads or writes outside the prefi
 
 [`packaging/`](packaging/) builds the release packages:
 
-1. `packaging/deps.sh` installs the pinned toolchains (`packaging/versions.sh`) in an `ubuntu:24.04` container (glibc 2.39, the oldest supported base).
-2. `packaging/build.sh` builds everything once there and stages Droiduin under `/usr/lib/droiduin` with a jlink'd Temurin runtime (`packaging/jre-modules`).
-3. It writes the `.deb`, the Arch package, the tarball and `SHA256SUMS` to `target/pkg/out`.
+1. `packaging/deps.sh` installs the pinned toolchains (`packaging/versions.sh`) in an `ubuntu:24.04` container (glibc 2.39, the oldest supported base), with Clang from apt.llvm.org for ARM translation's component (its libc++ needs a newer Clang than Ubuntu's).
+2. `packaging/build.sh` builds everything once there and stages Droiduin under `/usr/lib/droiduin` with a jlink'd Temurin runtime (`packaging/jre-modules`). It first builds ARM translation's component archive (`bridge/build.sh`, `bridge/package.sh`) and gives the Hub's build its SHA-256, size and file name (`DROIDUIN_ARM_COMPONENT`): the Hub's **Download** fetches the archive from the release of its own version and installs it only if both match. A Hub built without it (any build from source) offers no download.
+3. It writes the `.deb`, the Arch package, the tarball, the component archive (with its `.sha256`) and `SHA256SUMS` of them all to `target/pkg/out`.
 
 The packages' dependencies come from `packaging/deps`. Packaging fails when a binary links a library missing there, or needs a newer glibc than 2.39.
 

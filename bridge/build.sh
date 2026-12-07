@@ -39,7 +39,11 @@ FORK=https://github.com/allenguarnes/platform_frameworks_libs_binary_translation
 aosp_file() { # project path dest-in-src sha256
   d=$W/dl/aosp/$1/$2
   [ -f "$d" ] || { mkdir -p "$(dirname "$d")"
-    curl -fsSL "https://android.googlesource.com/$1/+/refs/tags/$AOSP_TAG/$2?format=TEXT" | base64 -d > "$d.tmp"; mv "$d.tmp" "$d"; }
+    # googlesource answers 503/429 under load: retry, and keep nothing of a failed download.
+    curl -fsSL --retry 8 --retry-delay 5 --retry-all-errors -o "$d.b64" \
+      "https://android.googlesource.com/$1/+/refs/tags/$AOSP_TAG/$2?format=TEXT" &&
+      base64 -d "$d.b64" > "$d.tmp" && mv "$d.tmp" "$d" || { rm -f "$d.b64" "$d.tmp"; echo "bridge: download failed: $1/$2" >&2; exit 1; }
+    rm -f "$d.b64"; }
   if [ "$4" = - ]; then sha256sum "$d"; else echo "$4  $d" | sha256sum -c --quiet; fi
   mkdir -p "$(dirname "$SRC/$3")"; cp "$d" "$SRC/$3"
 }
@@ -68,13 +72,15 @@ if [ "$(cat "$SRC/.done" 2>/dev/null)" != "$STAMP" ]; then
   . "$B/tools/ndk_headers.sh"
   . "$B/tools/vulkan.sh"
   cp "$B/tools/extra.bp" "$SRC/Android.bp"
-  # Our own sources for a glibc host (not patches: whole new files). The thread record becomes
-  # part of guest_os_primitives, the host signal chain part of base; the libc proxy and the JNI
+  # Our own sources for a glibc host (not patches: whole new files). The thread record and the
+  # report of a guest's own abort or exit become part of guest_os_primitives, the host signal chain part of base; the libc proxy and the JNI
   # bridge are their own modules (glibc_host/{proxy_libc,proxy_ndk,jni_bridge}/Android.bp).
   BT=$SRC/frameworks/libs/binary_translation
   cp "$B/glibc_host/base/host_signal_chain.cc" "$BT/base/"
   cp "$B/glibc_host/guest_os_primitives/bionic_host_thread.cc" "$BT/guest_os_primitives/"
   cp "$B/glibc_host/guest_os_primitives/bionic_host_thread.h" "$BT/guest_os_primitives/include/berberis/guest_os_primitives/"
+  cp "$B/glibc_host/guest_os_primitives/guest_ending.cc" "$BT/guest_os_primitives/"
+  cp "$B/glibc_host/guest_os_primitives/guest_ending.h" "$BT/guest_os_primitives/include/berberis/guest_os_primitives/"
   mkdir -p "$BT/glibc_host"; cp -r "$B/glibc_host/proxy_libc" "$B/glibc_host/proxy_ndk" "$B/glibc_host/jni_bridge" "$BT/glibc_host/"
   python3 -I "$B/tools/ndk_forward.py" "$SRC" "$BT/glibc_host/proxy_ndk"
   for p in "$B"/patches/*.patch; do [ -f "$p" ] || continue

@@ -65,7 +65,8 @@ import java.util.concurrent.CountDownLatch;
  * framework loaders (load, restart, destroy), then AsyncTasks, then finishes. With
  * {@code -Dsystem.crash=1} it crashes a thread through the default handler instead; with
  * {@code -Dsystem.kill=1} it logs the component state the first run left and kills its own
- * process; with {@code -Dsystem.build=1} it logs
+ * process; with {@code -Dsystem.exit=<n>} it ends its process with {@code System.exit(n)}; with
+ * {@code -Dsystem.build=1} it logs
  * the device identity (Build, the hidden SystemProperties, the user agents) and finishes
  * ({@code =wait}: stays open); with {@code -Dsystem.network=1} it follows the network
  * ({@link Networks}).
@@ -74,6 +75,11 @@ public class MainActivity extends Activity {
     static final String TAG = "System";
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
+
+    /** Ends the process with {@code System.exit(status)}: the log names this call. */
+    private static void quit(int status) {
+        System.exit(status);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -93,6 +99,10 @@ public class MainActivity extends Activity {
         }
         if (System.getProperty("system.network") != null) {
             Networks.run(this);
+            return;
+        }
+        if (System.getProperty("system.exit") != null) {
+            quit(Integer.getInteger("system.exit"));
             return;
         }
         if (System.getProperty("system.kill") != null) {

@@ -155,7 +155,16 @@ pub(crate) fn class_file(t: &Translator, def: &ClassDef) -> Result<ClassFile> {
 pub(crate) fn method(t: &Translator, def: &ClassDef, method: &Method) -> Result<JMethod> {
     let dex = t.dex;
     let mut acc = method.access as u16;
-    if method.access & crate::dex::access::DECLARED_SYNCHRONIZED != 0 {
+    // Dex code locks with its own monitor instructions; the flag only records the source's
+    // `synchronized` (dex format: "no effect on execution"), which reflection reports
+    // (libcore `Executable.fixMethodFlags`). The JVM's flag also locks on entry: `this`, which
+    // the code locks anyway, or for a static method the class. An instance method an
+    // optimizer made static (Redex, in Meta's apps) keeps the flag and locks its first
+    // parameter, so the class lock would be one Android never takes, and deadlocks against
+    // the object's (Facebook's main thread). Static methods therefore go without it.
+    if method.access & crate::dex::access::DECLARED_SYNCHRONIZED != 0
+        && method.access & crate::dex::access::STATIC == 0
+    {
         acc |= access::SYNCHRONIZED;
     }
     let r = dex
@@ -1021,5 +1030,29 @@ mod tests {
         let jm = method(&t, &info, &m).unwrap();
         assert_eq!(jm.annotation_default, None);
         assert!(jm.visible_parameter_annotations.is_empty());
+    }
+
+    /// `ACC_DECLARED_SYNCHRONIZED` becomes the JVM's lock-on-entry flag for instance methods
+    /// only: a static method's would lock the class, which the dex code may not.
+    #[test]
+    fn declared_synchronized_locks_on_entry_only_for_instance_methods() {
+        use crate::dex::access as dex_access;
+        let mut b = DexBuilder::default();
+        let run = b.method("LLocks;", "run", &[], "V");
+        let class = b.class("LLocks;", dex_access::PUBLIC, vec![]);
+        let dex = b.0;
+        let app =
+            crate::translate::App::new(std::slice::from_ref(&dex), &crate::translate::NoClassInfo);
+        let t = Translator::new(&app, 0);
+        let flags = |extra: u32| {
+            let m = Method {
+                method: run,
+                access: dex_access::PUBLIC | dex_access::DECLARED_SYNCHRONIZED | extra,
+                ..Method::default()
+            };
+            method(&t, &class, &m).unwrap().access
+        };
+        assert_eq!(flags(0), access::PUBLIC | access::SYNCHRONIZED);
+        assert_eq!(flags(dex_access::STATIC), access::PUBLIC | access::STATIC);
     }
 }

@@ -90,11 +90,12 @@ use wayland_client::{
     protocol::{wl_shm::WlShm, wl_surface::WlSurface},
 };
 
-use crate::natives::graphics::hardware;
+use crate::{ffmpeg::hwdec, natives::graphics::hardware};
 
 use super::{
     State, WindowId, WindowSize,
     caption::paint::{self, Look},
+    import::{Importer, frames},
     metrics::SCALE_DENOM,
     window::Retired,
 };
@@ -131,6 +132,12 @@ trait Backend {
 
     /// The Skia GPU context, for the backends that have one.
     fn gpu(&mut self) -> Option<&mut DirectContext> {
+        None
+    }
+
+    /// The Skia GPU context with what imports decoder pictures into it (`display::import`),
+    /// for the backends whose GPU can.
+    fn importer(&mut self) -> Option<(&mut DirectContext, Importer<'_>)> {
         None
     }
 
@@ -523,6 +530,12 @@ impl Ctx {
         let mut next = 0;
         // The GPU backend comes after the app's first frame.
         let mut gpu_pending = false;
+        // What decoders may count on for their pictures until the GPU backend is made.
+        frames::expect(match kinds[0] {
+            Kind::Vulkan => Some(hwdec::Renderer::Vulkan),
+            Kind::Gl => Some(hwdec::Renderer::Gl),
+            Kind::Raster => None,
+        });
         let mut backend = match kinds[0] {
             Kind::Raster => self.select(kinds, &mut next),
             _ => {
@@ -585,9 +598,7 @@ impl Ctx {
                         drop(q);
                         backend.save_shaders();
                         // Before the windows' last pictures and the backend go.
-                        if let Some(context) = backend.gpu() {
-                            hardware::detach(context);
-                        }
+                        detach_textures(&mut *backend, true);
                         return;
                     }
                     if let Some(Made(mut gpu, after)) = q.gpu.take() {
@@ -613,6 +624,9 @@ impl Ctx {
                         drop(q);
                         if let Some(context) = backend.gpu() {
                             hardware::serve(context);
+                        }
+                        if let Some((context, importer)) = backend.importer() {
+                            frames::serve(context, &importer);
                         }
                         q = self.shared.lock();
                         continue;
@@ -726,14 +740,12 @@ impl Ctx {
                 match drawn {
                     Ok(drawn) => break drawn,
                     Err(e) if next == kinds.len() => {
-                        eprintln!("droiduin: raster render failed: {e}");
+                        eprintln!("E/droiduin: raster render failed: {e}");
                         break true;
                     }
                     Err(e) => {
-                        eprintln!("droiduin: render failed ({e}); trying the next renderer");
-                        if let Some(context) = backend.gpu() {
-                            hardware::detach(context);
-                        }
+                        eprintln!("W/droiduin: render failed ({e}); trying the next renderer");
+                        detach_textures(&mut *backend, false);
                         backend = self.select(kinds, &mut next);
                         self.attach_textures(&mut *backend);
                     }
@@ -806,15 +818,27 @@ impl Ctx {
     /// Lets HARDWARE bitmaps go to `backend`'s GPU, if it has one: their uploads and
     /// read-backs wake this thread from now on, and the bitmaps waiting are uploaded now.
     fn attach_textures(&self, backend: &mut dyn Backend) {
+        let wake = || {
+            let shared = self.shared.clone();
+            Box::new(move || {
+                shared.lock().textures = true;
+                shared.wake.notify_one();
+            })
+        };
         let Some(context) = backend.gpu() else {
+            frames::expect(None);
             return;
         };
-        let shared = self.shared.clone();
-        hardware::attach(Box::new(move || {
-            shared.lock().textures = true;
-            shared.wake.notify_one();
-        }));
+        hardware::attach(wake());
         hardware::serve(context);
+        // Decoder pictures too, where the backend imports them.
+        match backend.importer() {
+            Some((context, importer)) => {
+                frames::attach(importer.renderer(), wake());
+                frames::serve(context, &importer);
+            }
+            None => frames::expect(None),
+        }
     }
 
     /// Backends to try, from `DROIDUIN_RENDERER` (an override), else the
@@ -824,11 +848,11 @@ impl Ctx {
             .ok()
             .or_else(|| crate::live_settings::renderer().map(str::to_owned));
         let kinds = order(env.as_deref(), self.gpu_buffers).unwrap_or_else(|()| {
-            eprintln!("droiduin: unknown DROIDUIN_RENDERER={env:?}; using auto");
+            eprintln!("W/droiduin: unknown DROIDUIN_RENDERER={env:?}; using auto");
             order(None, self.gpu_buffers).unwrap()
         });
         if !self.gpu_buffers && kinds == [Kind::Raster] && env.as_deref() != Some("raster") {
-            eprintln!("droiduin: compositor takes no dmabufs; skipping GPU renderers");
+            eprintln!("I/droiduin: compositor takes no dmabufs; skipping GPU renderers");
         }
         kinds
     }
@@ -889,10 +913,10 @@ impl Ctx {
                     // Else dropped here, while the connection is still open.
                     return;
                 }
-                eprintln!("droiduin: renderer Raster on wl_shm (no GPU renderer)");
+                eprintln!("I/droiduin: renderer Raster on wl_shm (no GPU renderer)");
             });
         if let Err(e) = spawned {
-            eprintln!("droiduin: no GPU renderer: {e}");
+            eprintln!("W/droiduin: no GPU renderer: {e}");
         }
     }
 
@@ -1088,8 +1112,19 @@ impl Trace {
             let _ = writeln!(out, "r {start} {took} {acquire} {draw} {present}");
         }
         if let Err(e) = std::fs::write(&self.path, out) {
-            eprintln!("droiduin: framestats: {e}");
+            eprintln!("W/droiduin: framestats: {e}");
         }
+    }
+}
+
+/// Before `backend`'s GPU context goes: HARDWARE bitmaps get their pixels back and imported
+/// decoder pictures are freed.
+fn detach_textures(backend: &mut dyn Backend, quitting: bool) {
+    if let Some(context) = backend.gpu() {
+        hardware::detach(context);
+    }
+    if let Some((context, importer)) = backend.importer() {
+        frames::detach(context, &importer, quitting);
     }
 }
 
@@ -1112,13 +1147,13 @@ fn made_or_log(
     match made {
         Ok((backend, device)) => {
             eprintln!(
-                "droiduin: renderer {kind:?} on {device} (init {:.1} ms)",
+                "I/droiduin: renderer {kind:?} on {device} (init {:.1} ms)",
                 start.elapsed().as_secs_f64() * 1e3
             );
             Some(backend)
         }
         Err(e) => {
-            eprintln!("droiduin: renderer {kind:?} unavailable: {e}");
+            eprintln!("W/droiduin: renderer {kind:?} unavailable: {e}");
             None
         }
     }

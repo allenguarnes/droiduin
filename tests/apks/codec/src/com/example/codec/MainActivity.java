@@ -88,11 +88,18 @@ public class MainActivity extends Activity {
         MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
         String aac = list.findDecoderForFormat(
                 MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 44100, 2));
-        String avc = list.findDecoderForFormat(
+        String found = list.findDecoderForFormat(
                 MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 1280, 720));
+        // The software decoder, on every machine (HardwareActivity checks what is listed
+        // before it where the GPU decodes).
+        String avc = null;
         boolean listed = false;
         for (MediaCodecInfo info : list.getCodecInfos()) {
-            listed |= info.getName().equals(avc) && !info.isEncoder();
+            listed |= info.getName().equals(found) && !info.isEncoder();
+            if (!info.isEncoder() && info.isSoftwareOnly()
+                    && info.getSupportedTypes()[0].equals(MediaFormat.MIMETYPE_VIDEO_AVC)) {
+                avc = info.getName();
+            }
         }
         MediaCodecInfo.CodecCapabilities caps = null;
         try {

@@ -18,6 +18,8 @@ android.app.ActionBar$LayoutParams
 android.app.ActionBar$Tab
 android.app.Activity
 android.app.Activity$Access
+android.app.ActivityThread
+android.app.ActivityThread$ActivityClientRecord
 android.app.AlertDialog
 android.app.AppComponentFactory
 android.app.Application
@@ -517,9 +519,9 @@ droiduin.a11y.AtSpi
 droiduin.a11y.AtSpi$1
 droiduin.app.ActivityTask
 droiduin.app.ActivityTask$1
-droiduin.app.ActivityTask$15
 droiduin.app.ActivityTask$16
-droiduin.app.ActivityTask$16$1
+droiduin.app.ActivityTask$17
+droiduin.app.ActivityTask$17$1
 droiduin.app.ActivityTask$2
 droiduin.app.ActivityTask$3
 droiduin.app.ActivityTask$4

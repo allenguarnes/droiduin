@@ -1,19 +1,29 @@
 //! The ARM translation component (`components/arm64-bridge`): the translator that runs
 //! native code built only for ARM phones, and the ARM system libraries that code needs.
 //! Used when ARM translation is on (the Developer page's Experimental section, which links
-//! here while the component is missing). For now it is built on this computer ([`build`]:
-//! `droiduin component build arm64-bridge`, with its progress and output) or installed from
-//! a file, the archive the source tree's `bridge/package.sh` makes
-//! (`prefix::arm64_bridge`); a download is offered once one is published ([`DOWNLOAD`]).
-//! Check its files, remove it; and the credits of what it holds.
+//! here while the component is missing). A release build downloads the archive published
+//! with it ([`download`]: progress and cancel, checked against the SHA-256 and size the hub
+//! carries); any build can build it on this computer ([`build`]: `droiduin component build
+//! arm64-bridge`, with its progress and output) or install it from a file, the archive the
+//! source tree's `bridge/package.sh` makes (`prefix::arm64_bridge`, which a download goes
+//! through too). Check its files, remove it; and the credits of what it holds.
 //!
 //! `DROIDUIN_ARM_COMPONENT_ARCHIVE` names the archive "Install from file…" installs without
-//! asking for one, and `DROIDUIN_ARM_BUILD_STANDIN` (read by the command) a script the build
+//! asking for one, `DROIDUIN_ARM_COMPONENT_DOWNLOAD` the archive Download fetches
+//! ([`download`]), and `DROIDUIN_ARM_BUILD_STANDIN` (read by the command) a script the build
 //! runs instead of the real one (tests). Log lines start with `hub: components`.
 
 mod build;
+mod download;
 
-use std::{collections::VecDeque, path::Path};
+use std::{
+    collections::VecDeque,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use gpui::{
     Context, ParentElement as _, PathPromptOptions, SharedString, Styled as _, Window, div,
@@ -24,6 +34,7 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
+    progress::Progress as ProgressBar,
     spinner::Spinner,
     v_flex,
 };
@@ -32,17 +43,19 @@ use prefix::{arm64_bridge as install, components::Component};
 use super::{
     ComponentsPage,
     card::{ComponentCard, Credit, Status},
+    megabytes,
 };
+use crate::http;
 
 /// The entry's key: `--page components:arm`.
 pub const KEY: &str = "arm";
 
-/// Where the component is downloaded from: nowhere yet (no release is published), so the
-/// Download button is disabled.
-const DOWNLOAD: Option<&str> = None;
-
 pub struct Arm {
     component: Component,
+    /// What Download fetches; `None` in a build from source.
+    download: Option<download::Published>,
+    /// The running download.
+    downloading: Option<Downloading>,
     /// The last job's result.
     message: Option<SharedString>,
     /// The running build.
@@ -58,11 +71,17 @@ struct Building {
     cancelled: bool,
 }
 
+struct Downloading {
+    /// Bytes downloaded.
+    done: u64,
+    cancel: Arc<AtomicBool>,
+}
+
 /// How many of the build's last output lines are shown.
 const LOG_LINES: usize = 12;
 
 /// What the component holds, with its licenses.
-const CREDITS: [Credit; 4] = [
+const CREDITS: [Credit; 5] = [
     Credit {
         name: "Berberis",
         by: "The Android Open Source Project; maintained by the Digitalis project",
@@ -87,21 +106,98 @@ const CREDITS: [Credit; 4] = [
         license: "MIT",
         url: "https://github.com/fmtlib/fmt/blob/master/LICENSE",
     },
+    Credit {
+        name: "Vulkan registry (the Vulkan proxy's type descriptions)",
+        by: "The Khronos Group Inc.",
+        license: "Apache-2.0 OR MIT",
+        url: "https://github.com/KhronosGroup/Vulkan-Headers/blob/main/LICENSE.md",
+    },
 ];
 
 impl Arm {
     pub fn new(prefix: &prefix::Prefix) -> Arm {
         Arm {
             component: prefix.arm64_bridge(),
+            download: download::published(),
+            downloading: None,
             message: None,
             building: None,
             log: VecDeque::new(),
         }
     }
 
+    fn busy(&self) -> bool {
+        self.building.is_some() || self.downloading.is_some()
+    }
+
+    fn download(page: &mut ComponentsPage, cx: &mut Context<ComponentsPage>) {
+        let arm = &mut page.arm;
+        let Some(published) = arm.download.clone().filter(|_| !arm.busy()) else {
+            return;
+        };
+        eprintln!(
+            "hub: components: downloading ARM translation from {}",
+            published.url
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        arm.downloading = Some(Downloading {
+            done: 0,
+            cancel: cancel.clone(),
+        });
+        arm.message = None;
+        arm.log.clear();
+        let (tx, rx) = async_channel::unbounded::<Result<u64, Result<String, String>>>();
+        let component = arm.component.clone();
+        std::thread::spawn(move || {
+            let result = download::install(
+                &component,
+                &published,
+                &cancel,
+                &mut |n| _ = tx.send_blocking(Ok(n)),
+                &mut http::open,
+            );
+            _ = tx.send_blocking(Err(result));
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(report) = rx.recv().await {
+                let alive = this.update(cx, |p, cx| {
+                    let arm = &mut p.arm;
+                    match report {
+                        Ok(n) => {
+                            if let Some(d) = &mut arm.downloading {
+                                d.done = n;
+                            }
+                        }
+                        Err(result) => {
+                            arm.downloading = None;
+                            arm.report(match result {
+                                Ok(version) => Ok(format!("ARM translation {version} installed")),
+                                Err(e) if e == http::CANCELLED => Ok("Download cancelled".into()),
+                                Err(e) => Err(e),
+                            });
+                        }
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cancel_download(&mut self) {
+        if let Some(d) = &self.downloading {
+            eprintln!("hub: components: cancelling the ARM translation download");
+            d.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn build(page: &mut ComponentsPage, cx: &mut Context<ComponentsPage>) {
         let arm = &mut page.arm;
-        if arm.building.is_some() {
+        if arm.busy() {
             return;
         }
         eprintln!("hub: components: building ARM translation");
@@ -170,7 +266,7 @@ impl Arm {
     }
 
     // shortcut: unpacks and checks on the UI thread (31 MB, well under a second in a release
-    // build); move it to a thread with progress, as the other components', when it downloads.
+    // build); Download installs on its own thread.
     fn install(&mut self, archive: &Path) {
         eprintln!("hub: components: installing ARM translation from a file");
         let result = install::install(&self.component, archive)
@@ -225,7 +321,7 @@ impl Arm {
     pub fn card(&self, cx: &mut Context<ComponentsPage>) -> ComponentCard {
         let version = self.component.current();
         let installed = version.is_some();
-        let busy = self.building.is_some();
+        let busy = self.busy();
         let status = match installed {
             true => Status::Installed,
             false => Status::NotInstalled,
@@ -238,11 +334,13 @@ impl Arm {
             status,
             version,
         )
+        .size((self.download.as_ref()).map(|d| format!("{} MB", megabytes(d.size).max(1))))
         .action(
             Button::new("arm-build")
                 .icon(IconName::Settings)
                 .label("Build ARM translation")
-                .primary()
+                .when(self.download.is_none(), |b| b.primary())
+                .when(self.download.is_some(), |b| b.outline())
                 .disabled(busy)
                 .tooltip("Builds it on this computer from its pinned sources (a few minutes)")
                 .on_click(cx.listener(|p, _, _, cx| Self::build(p, cx))),
@@ -258,14 +356,20 @@ impl Arm {
                     cx.notify();
                 })),
         )
-        .action(
-            Button::new("arm-download")
+        .action(match &self.download {
+            Some(d) => Button::new("arm-download")
+                .icon(IconName::ArrowDown)
+                .label(format!("Download ({} MB)", megabytes(d.size).max(1)))
+                .primary()
+                .disabled(busy)
+                .on_click(cx.listener(|p, _, _, cx| Self::download(p, cx))),
+            None => Button::new("arm-download")
                 .icon(IconName::ArrowDown)
                 .label("Download")
                 .outline()
-                .disabled(DOWNLOAD.is_none())
-                .accessibility_label("Download (not available yet)"),
-        );
+                .disabled(true)
+                .accessibility_label("Download (not available in this build)"),
+        });
         if installed {
             card = card
                 .action(
@@ -290,13 +394,53 @@ impl Arm {
                 );
         }
         let message = self.message.clone().or_else(|| {
-            (DOWNLOAD.is_none() && !busy).then(|| {
-                "No download is published yet: build it on this computer (a few minutes; it \
-                 needs clang, LLVM, make, Python 3, zstd, git, curl and patch, and downloads \
-                 its pinned sources), or install an archive made from Droiduin's source \
-                 (bridge/package.sh)."
+            (self.download.is_none() && !busy).then(|| {
+                "This build of Droiduin, made from source, has no download: build it on this \
+                 computer (a few minutes; it needs clang, LLVM, make, Python 3, zstd, git, curl \
+                 and patch, and downloads its pinned sources), or install an archive made from \
+                 Droiduin's source (bridge/package.sh). Droiduin's release packages download it."
                     .into()
             })
+        });
+        let downloading = self.downloading.as_ref().map(|d| {
+            let total = self.download.as_ref().map_or(0, |p| p.size);
+            let (text, cancellable) = match d.done {
+                done if done >= total => ("Installing…".to_owned(), false),
+                done => (
+                    format!(
+                        "Downloading… {} of {} MB",
+                        megabytes(done),
+                        megabytes(total).max(1)
+                    ),
+                    !d.cancel.load(Ordering::Relaxed),
+                ),
+            };
+            v_flex()
+                .gap_2()
+                .child(
+                    ProgressBar::new("arm-download-progress")
+                        .value(d.done as f32 * 100. / total.max(1) as f32)
+                        .accessibility_label("Download progress"),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Spinner::new().small())
+                        .child(Label::new(text).text_sm())
+                        .when(cancellable, |d| {
+                            d.child(
+                                Button::new("arm-download-cancel")
+                                    .label("Cancel")
+                                    .small()
+                                    .ghost()
+                                    .ml_auto()
+                                    .on_click(cx.listener(|p, _, _, cx| {
+                                        p.arm.cancel_download();
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
         });
         let progress = self.building.as_ref().map(|b| {
             let can_cancel = !b.cancelled && &*b.step != "Installing";
@@ -329,9 +473,9 @@ impl Arm {
                 .text_xs()
                 .children(self.log.iter().map(|l| div().child(l.clone())))
         });
-        let progress = match (progress, log) {
-            (None, None) => None,
-            (p, l) => Some(v_flex().gap_2().children(p).children(l)),
+        let progress = match (downloading, progress, log) {
+            (None, None, None) => None,
+            (d, p, l) => Some(v_flex().gap_2().children(d).children(p).children(l)),
         };
         card.progress(progress).message(message).credits(
             "Built from the Android Open Source Project and the Digitalis project's sources.",

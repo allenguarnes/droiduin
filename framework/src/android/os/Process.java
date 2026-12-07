@@ -133,7 +133,7 @@ public class Process {
     public static final void sendSignal(int p0, int p1) {
         if (p0 == myPid()) {
             if (p1 == SIGNAL_KILL) {
-                droiduin.app.Processes.exiting();
+                droiduin.app.Processes.exiting(128 + SIGNAL_KILL);
                 droiduin.app.Processes.end(128 + SIGNAL_KILL);
                 Runtime.getRuntime().halt(128 + SIGNAL_KILL);
             } else if (p1 == SIGNAL_USR1) {

@@ -13,6 +13,15 @@
 //! a process only what it could trace (`sandbox::mounts::proc`): `mountinfo` has no check of
 //! its own.
 //!
+//! "Gone" is the process's own end, which the launcher watches through a pidfd it inherits
+//! from it, not the socket's: anything that still holds the app process's end of the socket
+//! (a child it forked, which inherits every descriptor) would keep the socket open, and with
+//! it the launcher, its helper and the helper's lock on the WebView profile, so that the
+//! process the app starts next (a restart after an update or a first-run setup) finds the
+//! profile "in use by another process". When the app process ends, however it ends, the
+//! launcher kills its process group: itself, its helpers and their Chromium processes, none
+//! of which leaves it (the launcher made the group, `sandbox::enter`).
+//!
 //! What it starts is not the app's to choose, or the app would have it read the mount table
 //! on its behalf: only the helper beside this binary, with the prefix's CEF, in the app
 //! process's environment as it was before its VM started ([`environment`]: the first
@@ -27,7 +36,7 @@ use std::{
     ffi::{OsStr, OsString},
     io,
     os::{
-        fd::{AsFd as _, AsRawFd as _, OwnedFd, RawFd},
+        fd::{AsFd as _, AsRawFd as _, FromRawFd as _, OwnedFd, RawFd},
         unix::{
             ffi::{OsStrExt as _, OsStringExt as _},
             process::CommandExt as _,
@@ -71,19 +80,42 @@ fn valid(name: &str, value: &[u8], data_dir: &Path) -> bool {
 /// This process's end of its launcher's socket.
 static LAUNCHER: OnceLock<OwnedFd> = OnceLock::new();
 
-/// Forks this process's launcher (see the module docs). Returns its end of the socket in the
-/// launcher, which finishes entering the sandbox and then calls [`serve`], and `None` in the
-/// app process. Single-threaded callers only.
-pub(crate) fn fork() -> io::Result<Option<OwnedFd>> {
+/// What the launcher has of the app process it serves.
+pub(crate) struct Twin {
+    /// Its end of the socket.
+    socket: OwnedFd,
+    /// A pidfd of the app process: readable once it has ended.
+    app: OwnedFd,
+}
+
+/// Forks this process's launcher (see the module docs). Returns its [`Twin`] in the launcher,
+/// which finishes entering the sandbox and then calls [`serve`], and `None` in the app
+/// process. Single-threaded callers only.
+pub(crate) fn fork() -> io::Result<Option<Twin>> {
     let (ours, theirs) = seqpacket()?;
+    // Opened here, as the launcher could not open it once its parent is gone.
+    let app = pidfd_open(std::process::id())?;
     // SAFETY: fork(2) in a single-threaded process.
     match unsafe { libc::fork() } {
         -1 => Err(io::Error::last_os_error()),
-        0 => Ok(Some(theirs)),
+        0 => Ok(Some(Twin {
+            socket: theirs,
+            app,
+        })),
         _ => {
             let _ = LAUNCHER.set(ours);
             Ok(None)
         }
+    }
+}
+
+/// A pidfd (close-on-exec) of process `pid`.
+fn pidfd_open(pid: u32) -> io::Result<OwnedFd> {
+    // SAFETY: pidfd_open(2) with integer arguments; the result is checked.
+    match unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) } {
+        -1 => Err(io::Error::last_os_error()),
+        // SAFETY: a new descriptor we own.
+        fd => Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) }),
     }
 }
 
@@ -111,15 +143,26 @@ pub(crate) fn environment() {
 
 /// The launcher: see the module docs.
 /// `package` is the app's.
-pub(crate) fn serve(socket: OwnedFd, package: &str) -> ! {
+pub(crate) fn serve(twin: Twin, package: &str) -> ! {
     // Named by the environment the launcher starts with: the app's own names no prefix.
     let prefix = prefix::Prefix::from_env().map_err(|e| e.to_string());
     let mut configured = false;
+    let mut helpers = 0;
     loop {
-        let (message, fds) = match receive(&socket) {
-            Ok((message, fds)) if !message.is_empty() => (message, fds),
-            // SAFETY: ends this process, a fork, without the app process's exit handlers.
-            _ => unsafe { libc::_exit(0) },
+        let Some((message, fds)) = next_request(&twin) else {
+            if helpers > 0 {
+                eprintln!("webview: the app process is gone: ending its WebView helpers");
+            }
+            // SAFETY: kill(2) of this process's own group (see the module docs), only when
+            // this process leads it (its setsid succeeded: never another process's group),
+            // then _exit(2), which ends this process, a fork, without the app process's exit
+            // handlers, should the signal not have.
+            unsafe {
+                if libc::getpgrp() == libc::getpid() {
+                    libc::kill(0, libc::SIGKILL);
+                }
+                libc::_exit(0)
+            }
         };
         if !configured {
             configured = true;
@@ -135,14 +178,40 @@ pub(crate) fn serve(socket: OwnedFd, package: &str) -> ! {
         });
         let reply = match started {
             Ok(started) => {
+                helpers += 1;
                 let pid = started.child.id().to_string();
                 std::thread::spawn(|| started.wait());
                 pid
             }
             Err(e) => format!("error: {e}"),
         };
-        let _ = send(&socket, reply.as_bytes(), &[]);
+        let _ = send(&twin.socket, reply.as_bytes(), &[]);
     }
+}
+
+/// The app process's next message, `None` once that process has ended (whatever still holds
+/// its end of the socket) or closed the socket.
+fn next_request(twin: &Twin) -> Option<(Vec<u8>, Vec<OwnedFd>)> {
+    let mut fds = [twin.socket.as_raw_fd(), twin.app.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    loop {
+        // SAFETY: poll(2) on a live array of its length.
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } >= 0 {
+            break;
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return None;
+        }
+    }
+    if fds[1].revents != 0 {
+        return None;
+    }
+    receive(&twin.socket)
+        .ok()
+        .filter(|(message, _)| !message.is_empty())
 }
 
 /// Replaces the environment with `block` ([`environment`]'s).
@@ -369,6 +438,22 @@ mod tests {
             pulse: Some((dir, "/data/user/0/a.b/app_webview/cookie".into())),
             camera: None,
         }
+    }
+
+    #[test]
+    fn the_app_process_ending_ends_the_launcher() {
+        let (app_end, socket) = seqpacket().unwrap();
+        let mut app = Command::new("sleep").arg("0.3").spawn().unwrap();
+        let twin = Twin {
+            socket,
+            app: pidfd_open(app.id()).unwrap(),
+        };
+        send(&app_end, b"request", &[]).unwrap();
+        assert_eq!(next_request(&twin).unwrap().0, b"request");
+        // The app process's end stays open, as in a child it forked: its exit counts.
+        assert!(next_request(&twin).is_none());
+        app.wait().unwrap();
+        drop(app_end);
     }
 
     #[test]

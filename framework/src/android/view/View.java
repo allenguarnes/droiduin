@@ -3516,12 +3516,19 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 ((OnAttachStateChangeListener) l).onViewAttachedToWindow(this);
             }
         }
+        // AOSP: the view is told its window's visibility as it attaches, as the detach told it
+        // GONE (what it builds on VISIBLE and releases on GONE comes back), and whether it can
+        // be seen (scroll bars show as it appears).
+        final int vis = info.windowVisibility;
+        if (vis != GONE) {
+            onWindowVisibilityChanged(vis);
+            if (isShown()) {
+                onVisibilityAggregated(vis == VISIBLE);
+            }
+        }
+        onVisibilityChanged(this, visibility);
         if ((mPrivateFlags & PFLAG_DRAWABLE_STATE_DIRTY) != 0 || mDrawableState != null) {
             refreshDrawableState();
-        }
-        if (info.windowVisibility == VISIBLE && isShown()) {
-            // AOSP onVisibilityAggregated at attach: scroll bars show as the view appears.
-            initialAwakenScrollBars();
         }
         // AOSP: a field focused before it was attached enters autofill now (after layout).
         if (isFocused()) {

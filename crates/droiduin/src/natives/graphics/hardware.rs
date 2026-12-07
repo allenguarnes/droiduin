@@ -186,7 +186,12 @@ pub(crate) fn detach(ctx: &mut DirectContext) {
         }
     }
     with(|r| r.waiting.extend(requeue));
-    if textures.iter().any(|t| !t.image.can_send()) {
+    if let Some(t) = textures.iter().find(|t| !t.image.can_send()) {
+        // One reference is never released: an image holds its context, and a Vulkan
+        // context frees its allocator's memory when it goes (`GrVkGpu::~GrVkGpu`, abandoned
+        // or not), which crashes in the driver when it happens on another thread after the
+        // device is gone. One small object per context that goes with textures still drawn.
+        std::mem::forget(t.image.clone());
         ctx.abandon();
     }
     drop(textures);

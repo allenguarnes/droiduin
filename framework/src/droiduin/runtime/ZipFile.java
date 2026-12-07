@@ -16,7 +16,7 @@ import java.util.zip.ZipEntry;
  * name that starts with "/" or has a ".." element makes the constructor throw
  * {@code ZipException}.
  */
-public class ZipFile extends java.util.zip.ZipFile {
+public class ZipFile extends java.util.zip.ZipFile implements StandIns.StandIn {
     public ZipFile(String name) throws IOException {
         super(name);
         validate();

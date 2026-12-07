@@ -39,7 +39,8 @@
 # through the PackageManager (as microG's companion finds microG's services), binds it
 # implicitly, is refused a service guarded by a permission it lacks, starts and stops it; binds ipc-c's service of a process of its own
 # (:own, which the supervisor starts for it, with its own Application; a provider of :own
-# answers from the same pid, and :own itself queries a provider of ipc-c's main process), and
+# answers from the same pid, and :own itself queries a provider of ipc-c's main process, also
+# through its hidden IContentProvider: query, call and insert reach it there), and
 # :own exits idle once unbound; sends an ordered broadcast through ipc-c's
 # manifest receiver (result code and data back) whose PONG reaches A's runtime receiver;
 # queries ipc-c's provider (which sees A as its calling package; its read permission held,
@@ -250,7 +251,7 @@ D/IpcA: implicit same binder true
 D/IpcA: guarded refused
 D/IpcA: started .EchoService
 D/IpcA: stopped true
-D/IpcA: own process com.example.ipc.c:own, its provider there true, the main process's provider gave it from-own
+D/IpcA: own process com.example.ipc.c:own, its provider there true, the main process's provider gave it from-own, through its IContentProvider from-icp,ping:x@com.example.ipc.c,new
 D/IpcA: ordered result 2 a,c
 D/IpcA: pong from c
 D/IpcA: query 2 rows, first hello, provider saw me true com.example.ipc.a

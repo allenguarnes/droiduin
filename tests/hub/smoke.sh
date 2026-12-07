@@ -762,7 +762,12 @@ grep -q '^com\.example\.intents	' "$root/prefix/data/system/packages.list" || {
 # line and leaves the archive where package.sh would), which installs it through the same
 # checked path and leaves no work files. A stand-in that never ends is cancelled
 # (993,269): its process is gone and nothing is installed. An archive with a
-# changed file is refused and installs nothing.
+# changed file is refused and installs nothing. Then Download (768,278; with a download the
+# card has a Download size row, which moves the buttons down) fetches a stand-in published
+# archive (DROIDUIN_ARM_COMPONENT_DOWNLOAD: a file with its SHA-256, size and URL, served
+# locally; needs python3 too): an archive whose SHA-256 differs is refused, names both hashes
+# and leaves nothing; the right one installs, Check files (903,278) finds it intact and
+# Remove (366,318) removes it.
 if command -v zstd > /dev/null; then
     arm=$root/arm
     mkdir -p "$arm/9.9/lib"
@@ -832,6 +837,56 @@ EOF
         { echo "FAIL: a cancelled build kept running" >&2; exit 1; }
     [ ! -e "$root/prefix/components/arm64-bridge/current" ] ||
         { echo "FAIL: a cancelled build installed the component" >&2; exit 1; }
+    if command -v python3 > /dev/null; then
+        mkdir -p "$arm/files"
+        cp "$arm/good.tar.zst" "$arm/files/good.tar.zst"
+        cp "$arm/good.tar.zst" "$arm/files/changed.tar.zst"
+        size=$(stat -c %s "$arm/good.tar.zst")
+        # The same size, its last byte changed: only its SHA-256 differs.
+        printf x | dd of="$arm/files/changed.tar.zst" bs=1 seek=$((size - 1)) conv=notrunc 2> /dev/null
+        ! cmp -s "$arm/files/good.tar.zst" "$arm/files/changed.tar.zst" ||
+            { echo "FAIL: the changed stand-in archive is unchanged" >&2; exit 1; }
+        python3 -I -u -m http.server 0 --bind 127.0.0.1 --directory "$arm/files" > "$arm/http.log" 2>&1 &
+        pids="$pids $!"
+        wait_for "$arm/http.log" ' port [0-9]'
+        port=$(sed -n 's/.* port \([0-9]*\) .*/\1/p' "$arm/http.log" | head -1)
+        good=$(sha256sum "$arm/good.tar.zst" | cut -d' ' -f1)
+        echo "$good $size http://127.0.0.1:$port/changed.tar.zst" > "$arm/download-bad"
+        echo "$good $size http://127.0.0.1:$port/good.tar.zst" > "$arm/download"
+        cat > "$root/arm-download-bad.steps" << EOF
+wait-log "^hub: components: showing arm" 20000
+wait 1200
+click 768 278
+wait-log "^hub: components: Failed: changed.tar.zst: SHA-256 [0-9a-f]*, expected $good$" 20000
+wait 800
+screenshot $root/components-arm-download-failed.png
+EOF
+        cat > "$root/arm-download.steps" << EOF
+wait-log "^hub: components: showing arm" 20000
+wait 1200
+screenshot $root/components-arm-download.png
+click 768 278
+wait-log "^hub: components: ARM translation 9.9 installed" 20000
+wait 800
+click 903 278
+wait-log "^hub: components: All files are intact"
+click 366 318
+wait-log "^hub: components: ARM translation removed"
+EOF
+        hub_env="$saved_env DROIDUIN_ARM_COMPONENT_DOWNLOAD=$arm/download-bad"
+        run_hub arm-download-bad --page components:arm
+        [ -z "$(ls -A "$root/prefix/components/arm64-bridge")" ] ||
+            { echo "FAIL: a refused ARM translation download left files" >&2; exit 1; }
+        hub_env="$saved_env DROIDUIN_ARM_COMPONENT_DOWNLOAD=$arm/download"
+        run_hub arm-download --page components:arm
+        hub_env=$saved_env
+        grep -q "^hub: components: downloading ARM translation from http://127.0.0.1:$port/good.tar.zst$" \
+            "$root/arm-download.log" || { echo "FAIL: the download didn't start" >&2; exit 1; }
+        [ -z "$(ls -A "$root/prefix/components/arm64-bridge")" ] ||
+            { echo "FAIL: the downloaded ARM translation was not removed" >&2; exit 1; }
+    else
+        echo "skip: ARM translation download (no python3 for the local release server)"
+    fi
 else
     echo "skip: ARM translation component run (no zstd)"
 fi

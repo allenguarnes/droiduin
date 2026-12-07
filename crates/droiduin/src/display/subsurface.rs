@@ -33,10 +33,15 @@
 //!
 //! Sizes: producers draw at the buffer size (the view's size in px, or
 //! `SurfaceHolder.setFixedSize`); `wp_viewport` maps the buffer to the view's size in logical
-//! units, else the integer buffer scale is used. Headless subsurfaces have no protocol objects:
+//! units, else the integer buffer scale is used. A decoder's pictures are committed at their
+//! own size where there is a viewport ([`Subsurface::post_pixels`]), so the compositor scales
+//! them. Headless subsurfaces have no protocol objects:
 //! software frames go to a heap buffer and EGL uses a pbuffer, each swap read back into it;
 //! their placement is kept ([`Subsurface::placement`]) so a window snapshot can composite
 //! them.
+//!
+//! A decoder's GPU pictures are attached as they are ([`Subsurface::post_dmabuf`],
+//! `dmabuf.rs`) where the compositor takes them, with no copy and no conversion here.
 //!
 //! A SurfaceTexture's surface ([`Subsurface::texture`]) is headless too, with a consumer: the
 //! TextureView drawing it. Its frames count up ([`Subsurface::frames`]), EGL swaps read the
@@ -62,7 +67,7 @@
 //! ([`Display::restack_subsurfaces`]).
 //!
 //! Spec: wayland.xml (`wl_subcompositor`, `wl_subsurface`, `wl_shm`), viewporter.xml,
-//! alpha-modifier-v1.xml.
+//! alpha-modifier-v1.xml, linux-dmabuf-v1.xml, color-representation-v1.xml.
 
 use std::{
     ffi::c_void,
@@ -86,6 +91,8 @@ use smithay_client_toolkit::{
             wp_alpha_modifier_surface_v1::WpAlphaModifierSurfaceV1,
             wp_alpha_modifier_v1::WpAlphaModifierV1,
         },
+        color_representation::v1::client::wp_color_representation_surface_v1::WpColorRepresentationSurfaceV1,
+        linux_dmabuf::zv1::client::zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
 };
@@ -108,6 +115,8 @@ use wayland_egl::WlEglSurface;
 
 use super::{
     Display, NoEvents, WindowId,
+    dmabuf::{self, Hold, Posted},
+    import::frames::Frame,
     metrics::{SCALE_DENOM, px_to_logical},
     reader,
     window::px_to_logical_signed,
@@ -119,6 +128,8 @@ const FRAME_TIMEOUT: Duration = Duration::from_millis(20);
 /// The same wait in a hidden window; also how often a TextureView's producer may swap while
 /// every window of the app is hidden.
 const HIDDEN_FRAME_TIMEOUT: Duration = Duration::from_secs(1);
+/// Longest wait for the compositor's answer to a new dmabuf buffer.
+const CREATE_TIMEOUT: Duration = Duration::from_millis(500);
 /// Every toplevel of the app is hidden (`visibility`): TextureView producers, whose surfaces
 /// belong to no window here, slow down too.
 static APP_HIDDEN: AtomicBool = AtomicBool::new(false);
@@ -171,6 +182,11 @@ pub struct Subsurface {
     paced: AtomicBool,
     /// Frames stored so far (texture surfaces).
     frames: AtomicU64,
+    /// A view draws a texture surface's frames with the window renderer
+    /// ([`Subsurface::set_drawn`]).
+    drawn: AtomicBool,
+    /// An app's GLES latches a texture surface's frames ([`Subsurface::set_latched`]).
+    latched: AtomicBool,
     /// The next frame's presentation time, ns (`eglPresentationTimeANDROID`), or
     /// [`NO_TIMESTAMP`].
     timestamp: AtomicI64,
@@ -202,6 +218,9 @@ struct Io {
     crop: Crop,
     /// The alpha multiplier last sent ([`OPAQUE_ALPHA`] until one is).
     alpha: u32,
+    /// A texture surface's latest frame while it is a decoder's picture on the GPU
+    /// ([`Subsurface::post_frame`]), and whether `pixels` holds a copy of it.
+    gpu: Option<(Arc<Frame>, bool)>,
 }
 
 /// The part of the buffer a clipped surface shows: set by the main thread, sent as the
@@ -259,6 +278,8 @@ struct Events {
     frame_pending: bool,
     /// The compositor holds the shm buffer.
     busy: [bool; BUFFERS],
+    /// The buffers of GPU pictures ([`Subsurface::post_dmabuf`]).
+    dma: dmabuf::Buffers,
 }
 
 /// Software frame storage.
@@ -395,6 +416,8 @@ impl Subsurface {
             texture,
             paced: AtomicBool::new(true),
             frames: AtomicU64::new(0),
+            drawn: AtomicBool::new(false),
+            latched: AtomicBool::new(false),
             timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
             io: Mutex::new(Io {
@@ -404,6 +427,7 @@ impl Subsurface {
                 egl: None,
                 crop: Crop::default(),
                 alpha: OPAQUE_ALPHA,
+                gpu: None,
             }),
         };
         s.set_size(width, height);
@@ -487,18 +511,103 @@ impl Subsurface {
         let mut io = self.lock();
         let data = heap(&mut io.pixels, (width, height));
         if fill(data) {
+            io.gpu = None;
             self.frames.fetch_add(1, Ordering::AcqRel);
         }
     }
 
-    /// Runs `f` on the last frame of a headless surface (BGRA premultiplied rows, its size)
-    /// and the frame count; `None` before the first frame.
-    pub fn read_frame<R>(&self, f: impl FnOnce(&[u8], (i32, i32), u64) -> R) -> Option<R> {
+    /// Makes `frame`, a decoder's picture its consumer's GPU API has imported, the latest
+    /// frame: held until the next one, drawn as it is by a view or sampled as it is by an
+    /// app's GLES ([`Subsurface::gpu_frame`]) and converted only for a consumer that reads
+    /// pixels ([`Subsurface::read_frame`]).
+    /// Headless surfaces only (false otherwise).
+    pub fn post_frame(&self, frame: Arc<Frame>) -> bool {
+        if self.wl.is_some() {
+            return false;
+        }
+        // The frame it replaces goes outside the lock.
+        let old = self.lock().gpu.replace((frame, false));
+        self.frames.fetch_add(1, Ordering::AcqRel);
+        drop(old);
+        true
+    }
+
+    /// The latest frame when it is a decoder's picture on the GPU, and the frame count.
+    pub fn gpu_frame(&self) -> Option<(Arc<Frame>, u64)> {
         let io = self.lock();
+        let (frame, _) = io.gpu.as_ref()?;
+        Some((frame.clone(), self.frames()))
+    }
+
+    /// Drops the latest frame (`SurfaceTexture.releaseTexImage`): a picture on the GPU goes
+    /// back to its decoder, and readers see nothing until the next frame.
+    pub fn release_frame(&self) {
+        let mut io = self.lock();
+        let old = io.gpu.take();
+        if self.wl.is_none() {
+            io.pixels = None;
+        }
+        drop(io);
+        drop(old);
+    }
+
+    /// The size of the last frame of a headless surface; `None` before the first.
+    pub fn frame_size(&self) -> Option<(i32, i32)> {
+        let io = self.lock();
+        match (&io.gpu, &io.pixels) {
+            (Some((frame, _)), _) => {
+                let (w, h) = frame.size();
+                Some((w as i32, h as i32))
+            }
+            (None, Some(Pixels::Heap { size, .. })) => Some(*size),
+            _ => None,
+        }
+    }
+
+    /// Runs `f` on the last frame of a headless surface (BGRA premultiplied rows, its size)
+    /// and the frame count; `None` before the first frame. A picture on the GPU is copied
+    /// into system memory for it, once.
+    pub fn read_frame<R>(&self, f: impl FnOnce(&[u8], (i32, i32), u64) -> R) -> Option<R> {
+        let mut io = self.lock();
+        let io = &mut *io;
+        if let Some((frame, copied)) = &mut io.gpu
+            && !*copied
+        {
+            let (w, h) = frame.size();
+            let data = heap(&mut io.pixels, (w as i32, h as i32));
+            if !frame.read(data) {
+                // Unreadable: black rather than whatever the buffer held.
+                for px in data.as_chunks_mut::<4>().0 {
+                    *px = [0, 0, 0, 0xff];
+                }
+            }
+            *copied = true;
+        }
         match &io.pixels {
             Some(Pixels::Heap { data, size }) => Some(f(data, *size, self.frames())),
             _ => None,
         }
+    }
+
+    /// Whether a view draws this texture surface's frames with the window renderer, which
+    /// then takes a decoder's pictures as they are.
+    pub fn is_drawn(&self) -> bool {
+        self.drawn.load(Ordering::Acquire)
+    }
+
+    pub fn set_drawn(&self, drawn: bool) {
+        self.drawn.store(drawn, Ordering::Release);
+    }
+
+    /// Whether an app's GLES latches this texture surface's frames into a texture of its
+    /// own (a SurfaceTexture attached to a GL context), which then samples a decoder's
+    /// pictures as they are where the app's EGL display imports them.
+    pub fn is_latched(&self) -> bool {
+        self.latched.load(Ordering::Acquire)
+    }
+
+    pub fn set_latched(&self, latched: bool) {
+        self.latched.store(latched, Ordering::Release);
     }
 
     /// Buffer size producers draw at, px.
@@ -540,6 +649,7 @@ impl Subsurface {
     fn free_buffers(&self) {
         if let Ok(mut io) = self.io.try_lock() {
             io.pixels = None;
+            io.events.dma.leave();
         }
     }
 
@@ -556,21 +666,31 @@ impl Subsurface {
     /// `dirty`, only that rect (px) is drawn and damaged, and the rest keeps the last frame.
     /// `Ok(false)`: the surface is gone or no buffer came free; the frame is dropped.
     pub fn post(&self, picture: &Picture, dirty: Option<IRect>) -> io::Result<bool> {
-        self.post_with(Pacing::Display, dirty, |pixels, size, dirty| {
+        self.post_with(Pacing::Display, None, dirty, |pixels, size, dirty| {
             draw(pixels, size, picture, dirty)
         })
     }
 
-    /// Writes the next frame's pixels (BGRA premultiplied rows of the buffer size, top first;
-    /// `fill` gets the rows and the size) and commits it, as [`Subsurface::post`] does with a
-    /// picture, but as a stream ([`Pacing::Mailbox`]: camera and decoder frames).
-    pub fn post_pixels(&self, fill: impl FnOnce(&mut [u8], (i32, i32))) -> io::Result<bool> {
-        self.post_with(Pacing::Mailbox, None, |pixels, size, _| fill(pixels, size))
+    /// Writes the next frame's pixels (BGRA premultiplied rows, top first; `fill` gets the
+    /// rows and their size) and commits it, as [`Subsurface::post`] does with a picture, but
+    /// as a stream ([`Pacing::Mailbox`]: camera and decoder frames). The rows are of the
+    /// buffer size, or with `own` (a decoder's picture size) of that size where the
+    /// compositor scales buffers to the view (`wp_viewport`): Android's codecs size a
+    /// Surface's buffers to the video and SurfaceFlinger scales them, filtered.
+    pub fn post_pixels(
+        &self,
+        own: Option<(i32, i32)>,
+        fill: impl FnOnce(&mut [u8], (i32, i32)),
+    ) -> io::Result<bool> {
+        self.post_with(Pacing::Mailbox, own, None, |pixels, size, _| {
+            fill(pixels, size)
+        })
     }
 
     fn post_with(
         &self,
         pacing: Pacing,
+        own: Option<(i32, i32)>,
         dirty: Option<IRect>,
         paint: impl FnOnce(&mut [u8], (i32, i32), Option<IRect>),
     ) -> io::Result<bool> {
@@ -578,7 +698,7 @@ impl Subsurface {
             return Ok(false);
         }
         let (w, h) = self.size();
-        let size = (w as i32, h as i32);
+        let mut size = (w as i32, h as i32);
         let mut io = self.lock();
         let io = &mut *io;
         let Some(wl) = &self.wl else {
@@ -586,7 +706,11 @@ impl Subsurface {
             self.frames.fetch_add(1, Ordering::AcqRel);
             return Ok(true);
         };
+        if let Some(own) = own.filter(|o| o.0 > 0 && o.1 > 0 && wl.viewport.is_some()) {
+            size = own;
+        }
         let queue = io.queue.as_mut().expect("wl subsurface has a queue");
+        io.events.dma.leave();
         match pacing {
             Pacing::Display => wait(
                 wl,
@@ -656,6 +780,119 @@ impl Subsurface {
         Ok(true)
     }
 
+    /// What a dmabuf picture of MediaFormat `standard` and `range` needs of this surface and
+    /// its compositor, or why it can't be shown as it is.
+    fn dmabuf_target(
+        &self,
+        standard: i32,
+        range: i32,
+    ) -> Result<(&Wl, &'static dmabuf::Globals, dmabuf::Tag), &'static str> {
+        if self.texture {
+            return Err("the Surface's consumer reads pixels");
+        }
+        let Some(wl) = &self.wl else {
+            return Err("the surface is not on a compositor");
+        };
+        // The picture has its own size: without a viewport the surface would take it.
+        if wl.viewport.is_none() {
+            return Err("the compositor has no wp_viewporter");
+        }
+        let Some(globals) = dmabuf::globals(&wl.conn, &wl.wake) else {
+            return Err("the compositor has no zwp_linux_dmabuf_v1");
+        };
+        let Some(tag) = globals.tag(standard, range) else {
+            return Err("the compositor can't be told this colour matrix");
+        };
+        Ok((wl, globals, tag))
+    }
+
+    /// Whether a decoder's pictures of DRM `format`, MediaFormat `standard` and `range` can be
+    /// shown here as dmabufs ([`post_dmabuf`](Self::post_dmabuf)), as far as that is known
+    /// before one exists (its modifier is the driver's choice); else why not.
+    pub fn takes_dmabuf(&self, format: u32, standard: i32, range: i32) -> Result<(), &'static str> {
+        let (_, globals, _) = self.dmabuf_target(standard, range)?;
+        if !globals.takes_format(format) {
+            return Err("the compositor takes no buffer of this format");
+        }
+        if self.lock().events.dma.refused {
+            return Err("the compositor refused such a buffer");
+        }
+        Ok(())
+    }
+
+    /// Shows a GPU picture as it is, as a stream ([`Pacing::Mailbox`]): its dmabufs become a
+    /// `wl_buffer` the compositor converts and scales to the view. `hold` owns the picture's
+    /// memory and is released once the compositor lets go of the buffer. A surface or
+    /// compositor that can't show it gives the hold back with the reason, and the caller
+    /// posts converted pixels instead ([`Subsurface::post_pixels`]).
+    pub fn post_dmabuf(&self, picture: &dmabuf::Picture, hold: Hold) -> Posted {
+        if self.dead.load(Ordering::Acquire) {
+            return Posted::Dropped;
+        }
+        let (wl, globals, tag) = match self.dmabuf_target(picture.standard, picture.range) {
+            Ok(target) => target,
+            Err(why) => return Posted::Unsupported(hold, why),
+        };
+        if !globals.takes(picture.format, picture.modifier) {
+            return Posted::Unsupported(hold, "the compositor takes no buffer of this layout");
+        }
+        let Some(key) = dmabuf::Key::of(picture) else {
+            return Posted::Unsupported(hold, "not a two-plane picture");
+        };
+        let mut io = self.lock();
+        let io = &mut *io;
+        if io.events.dma.refused {
+            return Posted::Unsupported(hold, "the compositor refused such a buffer");
+        }
+        let queue = io.queue.as_mut().expect("wl subsurface has a queue");
+        // Takes in the releases that have arrived.
+        if wait(wl, queue, &mut io.events, Duration::ZERO, |_| false).is_err() {
+            return Posted::Dropped;
+        }
+        let found = match io.events.dma.find(&key) {
+            Some(i) => Some(i),
+            None => {
+                let params = globals.params(&wl.qh);
+                dmabuf::request(&params, picture);
+                io.events.dma.making = dmabuf::Making::Waiting;
+                let waited = wait(wl, queue, &mut io.events, CREATE_TIMEOUT, |e| {
+                    !e.dma.is_waiting()
+                });
+                params.destroy();
+                match std::mem::take(&mut io.events.dma.making) {
+                    dmabuf::Making::Made(buffer) if waited.is_ok() => {
+                        io.events.dma.keep(key, buffer)
+                    }
+                    dmabuf::Making::Made(buffer) => {
+                        buffer.destroy();
+                        None
+                    }
+                    _ => None,
+                }
+            }
+        };
+        let Some(i) = found else {
+            io.events.dma.refused = true;
+            return Posted::Unsupported(hold, "the compositor refused such a buffer");
+        };
+        io.events.dma.set_color(globals, &wl.surface, &wl.qh, tag);
+        io.crop.apply(wl.viewport.as_ref(), picture.size);
+        io.crop.buffer = Some(picture.size);
+        let s = &wl.surface;
+        s.attach(Some(io.events.dma.buffer(i)), 0, 0);
+        s.damage_buffer(0, 0, picture.size.0, picture.size.1);
+        s.commit();
+        io.events.dma.posted(i, hold);
+        // The software buffers of an earlier frame are not needed beside it.
+        if io.pixels.is_some() {
+            io.pixels = None;
+            io.events.busy = [false; BUFFERS];
+        }
+        self.frames.fetch_add(1, Ordering::AcqRel);
+        flush(&wl.conn);
+        Posted::Shown
+    }
+
     /// The `wl_egl_window` of this surface at the current buffer size: made on first use,
     /// resized for a new EGL surface on it (GLSurfaceView makes one per size). `None` when
     /// headless (EGL uses a pbuffer then) or unmapped.
@@ -669,6 +906,7 @@ impl Subsurface {
         let (w, h) = self.size();
         let (w, h) = (w as i32, h as i32);
         let mut io = self.lock();
+        io.events.dma.leave();
         match &io.egl {
             Some(win) if win.get_size() != (w, h) => win.resize(w, h, 0, 0),
             Some(_) => {}
@@ -691,6 +929,9 @@ impl Subsurface {
         let (w, h) = self.size();
         let mut io = self.lock();
         let io = &mut *io;
+        if !io.events.dma.is_empty() {
+            io.events.dma.leave();
+        }
         // The frame being swapped was drawn at the window's size before this resize.
         let frame = io.egl.as_ref().map(|win| {
             let frame = win.get_size();
@@ -764,6 +1005,7 @@ impl Drop for Subsurface {
         // The EGL window and buffers go before the surface they belong to.
         io.egl = None;
         io.pixels = None;
+        io.events.dma.leave();
         if let Some(wl) = &self.wl {
             if let Some(role) = wl.role.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 role.destroy();
@@ -883,6 +1125,42 @@ impl Dispatch<WlBuffer, usize> for Events {
     }
 }
 
+impl Dispatch<WlBuffer, dmabuf::Dma> for Events {
+    fn event(
+        state: &mut Events,
+        buffer: &WlBuffer,
+        event: wl_buffer::Event,
+        _: &dmabuf::Dma,
+        _: &Connection,
+        _: &QueueHandle<Events>,
+    ) {
+        if let wl_buffer::Event::Release = event {
+            state.dma.released(buffer);
+        }
+    }
+}
+
+impl Dispatch<ZwpLinuxBufferParamsV1, ()> for Events {
+    fn event(
+        state: &mut Events,
+        _: &ZwpLinuxBufferParamsV1,
+        event: zwp_linux_buffer_params_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Events>,
+    ) {
+        match event {
+            zwp_linux_buffer_params_v1::Event::Created { buffer } => state.dma.made(Some(buffer)),
+            zwp_linux_buffer_params_v1::Event::Failed => state.dma.made(None),
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(Events, ZwpLinuxBufferParamsV1, [
+        zwp_linux_buffer_params_v1::EVT_CREATED_OPCODE => (WlBuffer, dmabuf::Dma),
+    ]);
+}
+
 impl Dispatch<WlCallback, ()> for Events {
     fn event(
         state: &mut Events,
@@ -903,6 +1181,7 @@ delegate_noop!(Events: WlShmPool);
 delegate_noop!(Events: WlRegion);
 delegate_noop!(Events: WpViewport);
 delegate_noop!(Events: WpAlphaModifierSurfaceV1);
+delegate_noop!(Events: WpColorRepresentationSurfaceV1);
 
 /// Where a subsurface goes in its window, px.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -979,6 +1258,8 @@ impl SurfaceFactory {
             texture: false,
             paced: AtomicBool::new(true),
             frames: AtomicU64::new(0),
+            drawn: AtomicBool::new(false),
+            latched: AtomicBool::new(false),
             timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
             io: Mutex::new(Io {
@@ -988,6 +1269,7 @@ impl SurfaceFactory {
                 egl: None,
                 crop: Crop::default(),
                 alpha: OPAQUE_ALPHA,
+                gpu: None,
             }),
         });
         sub.set_size(width, height);

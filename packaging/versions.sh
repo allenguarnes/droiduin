@@ -13,3 +13,9 @@ TEMURIN_SOURCE_URL=https://github.com/adoptium/temurin25-binaries/releases/downl
 CMDLINE_TOOLS_URL=https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip
 CMDLINE_TOOLS_SHA256=0877a1d048fe4a24efe2eff536ca4223f7adeb58648bb81909d33c446918cfa8
 BUILD_TOOLS=36.0.0
+# Clang/LLVM for ARM translation's component (bridge/): its pinned libc++ needs Clang 21 or
+# later, newer than Ubuntu 24.04 has. From apt.llvm.org's llvm-toolchain-noble-<major> (the
+# newest <major>.x build there), its signing key pinned by SHA-256.
+LLVM_MAJOR=23
+LLVM_APT_KEY_URL=https://apt.llvm.org/llvm-snapshot.gpg.key
+LLVM_APT_KEY_SHA256=8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d

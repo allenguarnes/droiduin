@@ -5,7 +5,9 @@
 # a process of their own (:worker, bound from the main process) and in :crash; two more, in :ping
 # and :pong, bound to each other, a receiver in :pong for a broadcast from :ping, and runtime
 # receivers in both for its answer. An android:isolatedProcess service (in :sandboxed), bound
-# three times from IsolatedActivity. Unsigned.
+# three times from IsolatedActivity. ChannelActivity starts a sticky service with a thread of
+# its own in :channel (as a push channel's process), and with exit=kill ends its own process
+# while that service runs. Unsigned.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh

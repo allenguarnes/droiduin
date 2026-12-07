@@ -199,6 +199,8 @@ public final class ActivityTask {
             }
         });
         sCurrent = this;
+        // The supervisor keeps a restricted app's processes while a task is open.
+        Processes.task(true);
         BackgroundStarts.update(window == null || window.isVisible());
         // In use now: the background clock and setup's state file (AppThread).
         AppThread.idle();
@@ -1180,6 +1182,14 @@ public final class ActivityTask {
                 sCurrent = null;
             }
             AppThread.idle();
+            // A restricted app's processes end once its windows are gone (the supervisor),
+            // overlay windows included.
+            droiduin.display.Window.afterOverlays(new Runnable() {
+                @Override
+                public void run() {
+                    Processes.task(false);
+                }
+            });
             return;
         }
         AppThread.exiting();
@@ -1193,6 +1203,7 @@ public final class ActivityTask {
         droiduin.display.Window.afterOverlays(new Runnable() {
             @Override
             public void run() {
+                Processes.task(false);
                 mMainLooper.getQueue().addIdleHandler(new MessageQueue.IdleHandler() {
                     @Override
                     public boolean queueIdle() {

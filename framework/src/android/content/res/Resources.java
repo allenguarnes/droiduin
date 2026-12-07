@@ -761,9 +761,12 @@ public class Resources {
 
     /**
      * AOSP's hidden method (without its CompatibilityInfo): the system Resources, when loaded,
-     * take the new global configuration and display metrics. ResourcesManager calls it with
-     * every configuration it applies, so {@link #getSystem} follows the display's density,
-     * as apps sizing bitmaps from it rely on.
+     * take the new global configuration and display metrics, so {@link #getSystem} follows
+     * the display's density, as apps sizing bitmaps from it rely on. The window calls it with
+     * each global configuration change, after configuring the app's Resources and before
+     * components hear of it; as AOSP's {@code ResourcesManager.applyConfigurationToResources}
+     * does next, the process's other live Resources (a configuration context's, another
+     * package's) then take it too, with their override configurations.
      */
     @droiduin.Internal
     public static void updateSystemConfiguration(Configuration config,
@@ -775,6 +778,7 @@ public class Resources {
         if (system != null) {
             system.updateConfiguration(config, metrics);
         }
+        android.app.ResourcesManager.getInstance().applyConfigurationToResources(config, metrics);
     }
 
     /** How {@link #getSystem} loads the framework-only resources on first use. */

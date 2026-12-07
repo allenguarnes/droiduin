@@ -91,6 +91,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 configure as *mut c_void,
             ),
             native("nMouse", "(IIIIIIIII)V", mouse as *mut c_void),
+            native("nTouch", "(IIIFFI)V", touch as *mut c_void),
             native("nKey", "(IIIIIZ)V", key as *mut c_void),
             native("nFocus", "(IZ)V", focus as *mut c_void),
             native("nShowFrame", "(IJII)J", show_frame as *mut c_void),
@@ -399,6 +400,27 @@ extern "system" fn mouse(
         meta: meta as u32,
         dx,
         dy,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "system" fn touch(
+    _: JNIEnv,
+    _: JClass,
+    view: jint,
+    kind: jint,
+    id: jint,
+    x: jfloat,
+    y: jfloat,
+    meta: jint,
+) {
+    webview::send(&Request::Touch {
+        view: view as u32,
+        kind: kind as u8,
+        id: id as u32,
+        x,
+        y,
+        meta: meta as u32,
     });
 }
 
@@ -1303,7 +1325,9 @@ fn report_failure(env: &mut JNIEnv, result: jni::errors::Result<()>) {
 
 #[cfg(test)]
 mod tests {
-    use ::webview::protocol::{Event, dialog, edit, key, menu, mouse, nav, resource, settings};
+    use ::webview::protocol::{
+        Event, dialog, edit, key, menu, mouse, nav, resource, settings, touch,
+    };
 
     const JAVA: &str = include_str!("../../../../framework/src/android/webkit/WebViewHost.java");
 
@@ -1345,6 +1369,10 @@ mod tests {
             ("MOUSE_SWIPE_BEGIN", u32::from(mouse::SWIPE_BEGIN)),
             ("MOUSE_SWIPE", u32::from(mouse::SWIPE)),
             ("MOUSE_SWIPE_END", u32::from(mouse::SWIPE_END)),
+            ("TOUCH_RELEASED", u32::from(touch::RELEASED)),
+            ("TOUCH_PRESSED", u32::from(touch::PRESSED)),
+            ("TOUCH_MOVED", u32::from(touch::MOVED)),
+            ("TOUCH_CANCELLED", u32::from(touch::CANCELLED)),
             ("BUTTON_LEFT", u32::from(mouse::LEFT)),
             ("BUTTON_MIDDLE", u32::from(mouse::MIDDLE)),
             ("BUTTON_RIGHT", u32::from(mouse::RIGHT)),

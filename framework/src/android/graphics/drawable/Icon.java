@@ -42,12 +42,23 @@ import java.io.InputStream;
  * An image from a resource, a bitmap, compressed bytes or a URI, loaded into a
  * {@link Drawable} on demand with its tint. Resources of other packages are unknown
  * (Droiduin keeps no package database), so such icons load as null, as AOSP does for a
- * missing package. No parceling.
+ * missing package. Parceled as AOSP parcels it (the bitmap inline, not in ashmem).
  */
 public final class Icon implements android.os.Parcelable {
     private static final String TAG = "Icon";
 
-    public static final android.os.Parcelable.Creator<android.graphics.drawable.Icon> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.graphics.drawable.Icon> CREATOR =
+            new android.os.Parcelable.Creator<Icon>() {
+                @Override
+                public Icon createFromParcel(android.os.Parcel in) {
+                    return new Icon(in);
+                }
+
+                @Override
+                public Icon[] newArray(int size) {
+                    return new Icon[size];
+                }
+            };
     public static final int TYPE_ADAPTIVE_BITMAP = 5;
     public static final int TYPE_BITMAP = 1;
     public static final int TYPE_DATA = 3;
@@ -75,6 +86,46 @@ public final class Icon implements android.os.Parcelable {
 
     private Icon(int type) {
         mType = type;
+    }
+
+    private Icon(android.os.Parcel in) {
+        this(in.readInt());
+        switch (mType) {
+            case TYPE_BITMAP:
+            case TYPE_ADAPTIVE_BITMAP:
+                mObj1 = Bitmap.CREATOR.createFromParcel(in);
+                break;
+            case TYPE_RESOURCE:
+                mString1 = in.readString();
+                mInt1 = in.readInt();
+                in.readBoolean(); // mUseMonochrome: no monochrome icons here
+                in.readFloat(); // mInsetScale
+                break;
+            case TYPE_DATA:
+                final int len = in.readInt();
+                final byte[] a = in.readBlob();
+                if (len != a.length) {
+                    throw new RuntimeException("internal unparceling error: blob length ("
+                            + a.length + ") != expected length (" + len + ")");
+                }
+                mInt1 = len;
+                mObj1 = a;
+                break;
+            case TYPE_URI:
+            case TYPE_URI_ADAPTIVE_BITMAP:
+                mString1 = in.readString();
+                break;
+            default:
+                throw new RuntimeException("invalid "
+                        + this.getClass().getSimpleName() + " type in parcel: " + mType);
+        }
+        if (in.readInt() == 1) {
+            mTintList = ColorStateList.CREATOR.createFromParcel(in);
+        }
+        // AOSP's BlendMode value is the SkBlendMode, which our ordinals are.
+        int mode = in.readInt();
+        BlendMode[] modes = BlendMode.values();
+        mBlendMode = mode >= 0 && mode < modes.length ? modes[mode] : null;
     }
 
     /** The bitmap of a bitmap icon, else null (AOSP's hidden getter throws instead). */
@@ -382,8 +433,37 @@ public final class Icon implements android.os.Parcelable {
                 ? android.os.Parcelable.CONTENTS_FILE_DESCRIPTOR : 0;
     }
 
-    public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.graphics.drawable.Icon#writeToParcel(android.os.Parcel,int)");
+    public void writeToParcel(android.os.Parcel dest, int flags) {
+        dest.writeInt(mType);
+        switch (mType) {
+            case TYPE_BITMAP:
+            case TYPE_ADAPTIVE_BITMAP:
+                getBitmap().writeToParcel(dest, flags);
+                break;
+            case TYPE_RESOURCE:
+                dest.writeString(getResPackage());
+                dest.writeInt(getResId());
+                dest.writeBoolean(false); // mUseMonochrome
+                dest.writeFloat(0f); // mInsetScale
+                break;
+            case TYPE_DATA:
+                dest.writeInt(mInt1);
+                dest.writeBlob((byte[]) mObj1, mInt2, mInt1);
+                break;
+            case TYPE_URI:
+            case TYPE_URI_ADAPTIVE_BITMAP:
+                dest.writeString(mString1);
+                break;
+            default:
+                break;
+        }
+        if (mTintList == null) {
+            dest.writeInt(0);
+        } else {
+            dest.writeInt(1);
+            mTintList.writeToParcel(dest, flags);
+        }
+        dest.writeInt(mBlendMode == null ? -1 : mBlendMode.ordinal());
     }
 
     public static interface OnDrawableLoadedListener {

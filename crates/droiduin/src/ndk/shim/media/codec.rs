@@ -274,7 +274,7 @@ unsafe extern "C" fn configure(
         return ERROR_INVALID_PARAMETER;
     };
     if !window.is_null() || !crypto.is_null() {
-        eprintln!("droiduin: AMediaCodec_configure: output windows and crypto are not supported");
+        eprintln!("W/droiduin: AMediaCodec_configure: output windows and crypto are not supported");
         return ERROR_UNSUPPORTED;
     }
     with_env(|env| {

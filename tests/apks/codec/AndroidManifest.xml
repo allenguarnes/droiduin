@@ -10,5 +10,6 @@
         </activity>
         <activity android:name=".VideoActivity" android:exported="true" />
         <activity android:name=".PlaybackActivity" android:exported="true" />
+        <activity android:name=".HardwareActivity" android:exported="true" />
     </application>
 </manifest>

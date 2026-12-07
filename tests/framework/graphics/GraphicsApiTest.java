@@ -23,6 +23,7 @@ import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.Region;
 import android.graphics.RegionIterator;
 import android.graphics.Shader;
@@ -82,6 +83,8 @@ public class GraphicsApiTest {
         camera();
         movie();
         glyphs();
+        glyphBounds();
+        textAdvances();
         animatedImage();
         exifOrientation();
         decodedColorSpaces();
@@ -250,6 +253,27 @@ public class GraphicsApiTest {
         check("getFillPath " + b, filled && b.equals(new RectF(0, -5, 100, 5)));
         stroke.setStrokeWidth(0);
         check("getFillPath hairline", !stroke.getFillPath(line, fill));
+
+        // reset() keeps the fill type (AOSP restores it around the native reset) and rewind()
+        // does not: a frame drawn as an even-odd rect around a round rect, rebuilt after
+        // reset() on each bounds change as Facebook's rounded-corner foreground is, leaves
+        // what is inside it showing.
+        Path frame = new Path();
+        frame.setFillType(Path.FillType.EVEN_ODD);
+        frame.reset();
+        frame.addRect(0, 0, 40, 40, Path.Direction.CW);
+        frame.addRoundRect(new RectF(0, 0, 40, 40), 8, 8, Path.Direction.CW);
+        Bitmap bitmap = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888);
+        Paint red = new Paint();
+        red.setColor(0xffff0000);
+        new Canvas(bitmap).drawPath(frame, red);
+        check("reset keeps the fill type: " + frame.getFillType() + " "
+                + Integer.toHexString(bitmap.getPixel(20, 20)) + " "
+                + Integer.toHexString(bitmap.getPixel(0, 0)),
+                frame.getFillType() == Path.FillType.EVEN_ODD && bitmap.getPixel(20, 20) == 0
+                && bitmap.getPixel(0, 0) == 0xffff0000);
+        frame.rewind();
+        check("rewind resets the fill type", frame.getFillType() == Path.FillType.WINDING);
 
         p.setWordSpacing(3);
         p.setStartHyphenEdit(Paint.START_HYPHEN_EDIT_INSERT_HYPHEN);
@@ -454,9 +478,201 @@ public class GraphicsApiTest {
     }
 
     /**
+     * Font.getGlyphBounds and getMetrics of a shaped font: per glyph id, the advance and ink
+     * bounds Paint gives for the character (getRunAdvance, getTextBounds) at two sizes, with
+     * scale X, skew and fake bold; the paint's typeface ignored; AOSP's argument handling; the
+     * cost of a call. {@link #textAdvances} derives the advances themselves.
+     */
+    static void glyphBounds() {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        String text = "Hg/";
+        PositionedGlyphs g = TextRunShaper.shapeTextRun(text, 0, 3, 0, 3, 0, 0, false, p);
+        Font f = g.getFont(0);
+        RectF b = new RectF();
+        Rect want = new Rect();
+        for (float size : new float[] {20, 37}) {
+            p.setTextSize(size);
+            for (float[] style : new float[][] {{1, 0, 0}, {2, 0, 0}, {1, -0.25f, 0}, {1, 0, 1}}) {
+                p.setTextScaleX(style[0]);
+                p.setTextSkewX(style[1]);
+                p.setFakeBoldText(style[2] != 0);
+                for (int i = 0; i < 3; i++) {
+                    float adv = f.getGlyphBounds(g.getGlyphId(i), p, b);
+                    // The same Skia advance minikin lays a one-glyph run out with (whole sizes:
+                    // the same layout size), through HarfBuzz's 24.8 fixed point.
+                    float run = p.getRunAdvance(text, i, i + 1, i, i + 1, false, i + 1);
+                    p.getTextBounds(text, i, i + 1, want);
+                    check("glyph bounds " + size + Arrays.toString(style) + " " + text.charAt(i)
+                            + " " + adv + " " + b + " / " + run + " " + want,
+                            run == hbFixed(adv) && b.left == want.left && b.top == want.top
+                            && b.right == want.right && b.bottom == want.bottom);
+                }
+            }
+        }
+        p.setTextScaleX(1);
+        p.setTextSkewX(0);
+        p.setFakeBoldText(false);
+        int h = g.getGlyphId(0);
+        float plain = f.getGlyphBounds(h, p, b);
+        RectF upright = new RectF(b);
+        p.setTextScaleX(2);
+        float wide = f.getGlyphBounds(h, p, b);
+        check("glyph scaleX " + plain + " " + upright + " / " + wide + " " + b,
+                Math.abs(wide - 2 * plain) <= 1 && b.width() > 1.8f * upright.width());
+        p.setTextScaleX(1);
+        p.setLinearText(true);
+        float unhinted = f.getGlyphBounds(h, p, null);
+        p.setLinearText(false);
+        p.setTextSkewX(-0.5f);
+        float skewed = f.getGlyphBounds(h, p, b);
+        // Skew turns Skia's hinting off: the unhinted advance.
+        check("glyph skew " + skewed + " " + b + " / " + upright + " " + unhinted,
+                skewed == unhinted && skewed != plain && b.left == upright.left
+                && b.right > upright.right + 5 && Math.abs(b.top - upright.top) <= 1);
+        p.setTextSkewX(0);
+        p.setTypeface(Typeface.MONOSPACE);
+        p.setFontVariationSettings("'wght' 900");
+        check("glyph paint typeface ignored", f.getGlyphBounds(h, p, b) == plain
+                && b.equals(upright));
+        Paint.FontMetrics fm = new Paint.FontMetrics();
+        f.getMetrics(p, fm);
+        f.getMetrics(p, null);
+        p.setTypeface(null);
+        p.setFontVariationSettings(null);
+        Paint.FontMetrics pm = p.getFontMetrics();
+        check("font metrics " + fm.ascent + " " + fm.descent + " / " + pm.ascent + " "
+                + pm.descent, fm.top == pm.top && fm.ascent == pm.ascent
+                && fm.descent == pm.descent && fm.bottom == pm.bottom && fm.leading == pm.leading);
+        check("glyph without box", f.getGlyphBounds(h, p, null) == plain);
+        b.set(1, 2, 3, 4);
+        // Glyph ids are 16-bit natively: -1 is 65535, past the font's glyphs.
+        check("glyph out of range " + b, f.getGlyphBounds(-1, p, b) == 0 && b.isEmpty()
+                && f.getGlyphBounds(65536 + h, p, b) == plain);
+        try {
+            f.getGlyphBounds(h, null, b);
+            check("glyph null paint throws", false);
+        } catch (NullPointerException expected) {
+        }
+        int n = 1_000_000;
+        float sum = 0;
+        for (int k = 0; k < 2; k++) {
+            long t0 = System.nanoTime();
+            for (int i = 0; i < n; i++) {
+                sum += f.getGlyphBounds(g.getGlyphId(i % 3), p, b);
+            }
+            if (k == 1) {
+                System.out.println("getGlyphBounds " + (System.nanoTime() - t0) / n + " ns/call "
+                        + (sum > 0));
+            }
+        }
+    }
+
+    /** minikin's HBFloatToFixed and back (HbUtils.h): 24.8 fixed point, truncated. */
+    static float hbFixed(float v) {
+        return (int) (v * 256) / 256f;
+    }
+
+    /**
+     * Android's run advance of one Roboto glyph advancing {@code units} of its 2048-unit em
+     * (hmtx), AOSP @ android-15.0.0_r36:
+     * <ol>
+     * <li>minikin lays out at the paint's size, truncated unless linear text (hwui
+     * MinikinUtils.cpp 41-42);
+     * <li>Skia sizes FreeType at the text matrix scale {@code size × scaleX}, in 26.6 truncated
+     * (SkScalerContext.cpp computeMatrices, kFull; SkFontHost_FreeType.cpp 1035-1037);
+     * <li>hinting is off for skewed text (isAxisAligned, 711-715, 840-844), HINTING_OFF and
+     * linear text, which measure FreeType's linearHoriAdvance, {@code FT_MulDiv(units,
+     * x_scale, 64)} in 16.16, times the remaining matrix's x scale, {@code a × (1 / a)} when
+     * skewed (computeMatrices 961-964) and 1 otherwise (958-964, 1371-1374);
+     * <li>hinted, FreeType loads TrueType at the integer ppem Roboto's head flags ask for
+     * (ttobjs.c 1416-1428; ppem = 26.6 size rounded, ftobjs.c 3353-3364) and rounds the
+     * advance, {@code FT_PIX_ROUND(FT_MulFix(units, x_scale))} (ftobjs.c 889);
+     * <li>minikin hands it to HarfBuzz in 24.8 fixed point, truncated (LayoutCore.cpp 71-94).
+     * </ol>
+     * Subpixel positioning and fake bold leave it alone.
+     */
+    static float androidAdvance(int units, float size, float scaleX, float skewX, boolean linear,
+            boolean hintingOff) {
+        float layout = linear ? size : (int) size;
+        float a = layout * scaleX;
+        int p64 = (int) (a * 64);
+        if (skewX != 0 || linear || hintingOff) {
+            long xScale = (p64 * 65536L + 1024) / 2048;  // FT_DivFix(p64, upem)
+            long lin = (units * xScale + 32) / 64;  // FT_MulDiv(units, x_scale, 64)
+            return hbFixed(lin / 65536f * (skewX != 0 ? a * (1 / a) : 1));
+        }
+        long ppem = (p64 + 32) >> 6;
+        long xScale = (ppem * 64 * 65536L + 1024) / 2048;
+        long adv = (units * xScale + 0x8000) >> 16;  // FT_MulFix
+        return hbFixed(((adv + 32) & ~63) / 64f);
+    }
+
+    /**
+     * Text advances under scale X, skew, fake bold, linear text, subpixel positioning and
+     * HINTING_OFF at two whole sizes and a fractional one, against {@link #androidAdvance} for
+     * Roboto's 'n' (1131 units) and 'H' (1461): getRunAdvance per glyph and of "nH" (no
+     * kerning between them), getTextWidths, measureText (the sum's ceiling) and, at whole sizes,
+     * Font.getGlyphBounds (Skia's advance, before HarfBuzz's fixed point).
+     */
+    static void textAdvances() {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        PositionedGlyphs shaped = TextRunShaper.shapeTextRun("nH", 0, 2, 0, 2, 0, 0, false, p);
+        Font f = shaped.getFont(0);
+        int nGlyph = shaped.getGlyphId(0);
+        int[] units = {1131, 1461};
+        float[] widths = new float[2];
+        int cases = 0;
+        for (float size : new float[] {20, 37, 13.7f}) {
+            for (float scaleX : new float[] {1, 0.5f, 2, 1.3f}) {
+                for (float skewX : new float[] {0, -0.25f, 0.5f}) {
+                    for (int flags : new int[] {0, Paint.LINEAR_TEXT_FLAG,
+                            Paint.SUBPIXEL_TEXT_FLAG, Paint.FAKE_BOLD_TEXT_FLAG,
+                            Paint.LINEAR_TEXT_FLAG | Paint.SUBPIXEL_TEXT_FLAG, -1}) {
+                        boolean hintingOff = flags == -1;
+                        p.setFlags(Paint.ANTI_ALIAS_FLAG | (hintingOff ? 0 : flags));
+                        p.setHinting(hintingOff ? Paint.HINTING_OFF : Paint.HINTING_ON);
+                        p.setTextSize(size);
+                        p.setTextScaleX(scaleX);
+                        p.setTextSkewX(skewX);
+                        boolean linear = (flags & Paint.LINEAR_TEXT_FLAG) != 0 && !hintingOff;
+                        float n = androidAdvance(units[0], size, scaleX, skewX, linear,
+                                hintingOff);
+                        float h = androidAdvance(units[1], size, scaleX, skewX, linear,
+                                hintingOff);
+                        p.getTextWidths("nH", widths);
+                        float runN = p.getRunAdvance("n", 0, 1, 0, 1, false, 1);
+                        float runH = p.getRunAdvance("H", 0, 1, 0, 1, false, 1);
+                        float runNH = p.getRunAdvance("nH", 0, 2, 0, 2, false, 2);
+                        boolean ok = runN == n && runH == h && runNH == n + h
+                                && widths[0] == n && widths[1] == h
+                                && p.measureText("nH") == (float) Math.ceil(n + h);
+                        if (size == (int) size) {
+                            // Skia's own advance, rounded or not, before the 24.8 conversion.
+                            ok &= hbFixed(f.getGlyphBounds(nGlyph, p, null)) == n;
+                        }
+                        check("advance " + size + " x" + scaleX + " skew " + skewX + " flags "
+                                + flags + ": " + runN + " " + runH + " " + runNH + " "
+                                + Arrays.toString(widths) + " / " + n + " " + h, ok);
+                        cases++;
+                    }
+                }
+            }
+        }
+        p.setFlags(Paint.ANTI_ALIAS_FLAG);
+        p.setHinting(Paint.HINTING_ON);
+        p.setTextSkewX(0);
+        // A single glyph's run at scale X carries no shaping residue (was 6.005 for 'g').
+        p.setTextSize(8);
+        p.setTextScaleX(1.3f);
+        float g = p.getRunAdvance("g", 0, 1, 0, 1, false, 1);
+        check("advance residue " + g, g == (int) g);
+        System.out.println("text advances: " + cases + " cases");
+    }
+
+    /**
      * Glyph-level text: TextRunShaper's glyphs and fonts (a fallback font for CJK when the
      * system has one), drawGlyphs of them drawing exactly what drawText draws, and MeasuredText
-     * widths and drawTextRun.
+     * widths and drawTextRun. {@link #glyphBounds} checks Font's per-glyph measurement.
      */
     static void glyphs() {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
