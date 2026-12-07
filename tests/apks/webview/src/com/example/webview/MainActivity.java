@@ -63,6 +63,7 @@ import java.util.Collections;
  * {@code webtest.mode=restart} ({@link Restart}) ends the main process and starts it again.
  * {@code webtest.mode=scripts} ({@link Scripts}) turns JavaScript on and off on a live WebView.
  * {@code webtest.mode=look} ({@link Look}) reports how an unstyled page looks.
+ * {@code webtest.mode=taps} ({@link Taps}) shows a canvas game that needs a touchscreen.
  * {@code webtest.mode=media} ({@link Media}) asks for the camera and the microphone.
  * {@code webtest.mode=bench} ({@link Bench}) times a page load and a scroll for the benchmarks.
  * {@code webtest.mode=sound} ({@link Sound}) plays a tone and measures the microphone.
@@ -312,6 +313,10 @@ public class MainActivity extends Activity {
         }
         if ("look".equals(System.getProperty("webtest.mode"))) {
             new Look(this).start();
+            return;
+        }
+        if ("taps".equals(System.getProperty("webtest.mode"))) {
+            new Taps(this).start();
             return;
         }
         if ("media".equals(System.getProperty("webtest.mode"))) {
