@@ -166,6 +166,7 @@ impl View {
         if flags & settings::JAVASCRIPT == 0 {
             calls.push(self.apply_javascript(false, None));
         }
+        calls.push(self.devtools_call(devtools::set_touch_screen));
         calls.push(self.devtools_call(devtools::enable_page));
         self.devtools_call(devtools::remove_window_chrome);
         self.devtools_call(devtools::auto_attach);
