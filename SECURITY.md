@@ -4,7 +4,7 @@ Droiduin is in early development. The app sandbox hasn't had an outside security
 
 ## Supported versions
 
-Only the latest release gets security fixes.
+Security fixes go into the latest release only.
 
 ## Reporting a vulnerability
 
@@ -15,7 +15,7 @@ Please report security problems privately, not in a public issue:
 
 Useful in a report: the Droiduin version (`droiduin --version`), your Linux distribution and desktop, what an app or a file can do that it shouldn't, and steps or a small test app that show it.
 
-You should get a first answer within a week. Please give us a reasonable time to fix the problem before you publish it. Reporters are credited in the release notes unless they ask not to be.
+Droiduin is a one-person project, so there is no promised response or fix time. Please allow a reasonable time for a fix before you publish the problem.
 
 ## What counts
 
