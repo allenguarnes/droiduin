@@ -270,7 +270,8 @@ struct Path {
     /// The window renderer that draws them, for a SurfaceTexture.
     renderer: Option<hwdec::Renderer>,
     /// The GPU's device did not open within a moment ([`hwdec::opens`]), and waiting longer
-    /// would hold the first pictures back: software decodes until a key frame at which it is.
+    /// would hold the first pictures back: software decodes until an access point at which it
+    /// is.
     software_first: bool,
 }
 

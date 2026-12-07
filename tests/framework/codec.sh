@@ -63,6 +63,10 @@
 # Feed playback (live, in a cage, PlaybackActivity): a 1080x1920 video into a TextureView for
 # 5 s reaches the view while two more decoders stay alive beside it, the older one replaced
 # each second (a feed's preloaded players); frame counts, latency, CPU and memory are printed.
+# Open-GOP HEVC (live, in a cage, PlaybackActivity; x265's default groups: CRA pictures with
+# leading RASL pictures) into a TextureView: every pass through the clip gives as many frames
+# as it had samples, and a decoder that started in software while the GPU's device opened
+# moved to the GPU at a CRA within two groups.
 # Hardware video decoders (live, in a cage, HardwareActivity; the cage renders on the GPU
 # where it can, so it takes dmabufs, else on the CPU): whatever decoder MediaCodecList lists
 # first for H.264 and HEVC, its flags, sizes, rates and performance points fit its kind (a
@@ -149,6 +153,11 @@ for size in 720x1280 1080x1920; do
     optional "surf-av1-$size.mp4" -f lavfi -i "$src" -c:v libsvtav1 -preset 12 \
         -pix_fmt yuv420p
 done
+# Open groups of pictures as x265 makes them by default (an IDR, then a CRA picture with
+# leading RASL pictures every second), 3 s.
+optional open-hevc-720x1280.mp4 -f lavfi -i testsrc2=s=720x1280:r=30:d=3 -c:v libx265 \
+    -preset ultrafast -pix_fmt yuv420p \
+    -x265-params log-level=error:keyint=30:min-keyint=30:scenecut=0:open-gop=1
 # HEVC with BT.601 color aspects, for the extractor's profile, level and color keys.
 optional hevc.mp4 -f lavfi -i color=c=red:s=320x240:r=10:d=1 -c:v libx265 -preset ultrafast \
     -x265-params log-level=error:colorprim=smpte170m:transfer=smpte170m:colormatrix=smpte170m:range=limited \
@@ -584,8 +593,39 @@ if grep -q '^D/HwInfo: .* hardware=true\|^I/droiduin: MediaCodec: .* decodes wit
     grep '^D/HwInfo: \|^I/droiduin: MediaCodec' "$sw_log" >&2
     exit 1
 fi
+# Open-GOP HEVC into a TextureView (live, in a cage on the renderer the hardware run used):
+# every pass through the clip gives all
+# its frames. A decoder that starts in software while the GPU's device opens (NVIDIA) moves
+# to the GPU at a CRA picture within a group or two (the device opens in under a second),
+# software decoding that CRA's leading pictures.
+if [ -s "$fx/open-hevc-720x1280.mp4" ]; then
+    olog=$root/open-gop.log
+    timeout -k 10 120 target/debug/wl-inject --renderer "$hw_renderer" --size 540x960 --log "$olog" \
+        --script "$root/playback.steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
+        --framework target/framework -J-Ddroiduin.density=1 -J-Dplayback.seconds=5 \
+        -J-Dplayback.asset=open-hevc-720x1280.mp4 \
+        tests/apks/codec/build/codec.apk --component .PlaybackActivity || {
+        echo "FAIL: the open-GOP playback run failed:" >&2
+        cat "$olog" >&2
+        exit 1
+    }
+    if ! grep -q '^D/Playback: summary .* passes=[1-9][0-9]* complete=true' "$olog"; then
+        echo "FAIL: open-GOP HEVC lost or repeated frames:" >&2
+        grep '^D/Playback\|MediaCodec\|^E/' "$olog" >&2 || cat "$olog" >&2
+        exit 1
+    fi
+    if grep -q '^I/droiduin: MediaCodec: hevc starts in software' "$olog"; then
+        moved=$(sed -n 's/^I\/droiduin: MediaCodec: hevc decodes with .*, \([0-9]*\) frames in software first$/\1/p' "$olog")
+        if [ -z "$moved" ] || [ "$moved" -gt 60 ]; then
+            echo "FAIL: open-GOP HEVC started in software and did not move to the GPU at a CRA:" >&2
+            grep '^D/Playback\|MediaCodec' "$olog" >&2
+            exit 1
+        fi
+    fi
+fi
 echo "$log" | grep '^D/CodecPerf: '
 grep '^D/Playback: summary' "$plog"
+[ ! -s "$fx/open-hevc-720x1280.mp4" ] || grep '^D/Playback: summary\|MediaCodec: hevc' "$olog"
 echo "$vlog" | grep '^D/CodecPerf: \|^D/MediaPlayer: video '
 grep '^D/CodecPerf: ' "$hlog"
 grep '^D/Video: stop surfaceDestroyed after' "$slog"

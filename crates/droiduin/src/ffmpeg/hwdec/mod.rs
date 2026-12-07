@@ -27,8 +27,8 @@
 //!   background at the first sign that video is coming (a view drawing a SurfaceTexture, an
 //!   extractor's video track, a video decoder being made: [`warm_ahead`]). A decoder made
 //!   before it is open waits for it a moment ([`opens`]); where it is not open by then, the
-//!   decoder starts in software and moves to the GPU at a key frame once it is ([`warm`],
-//!   `Decoder::software_until`).
+//!   decoder starts in software and moves to the GPU at the first random access point
+//!   (`access.rs`) once it is ([`warm`], `Decoder::software_until`).
 //! - `frames.rs`: a decoded hardware frame as dmabufs for the compositor or the renderer, or
 //!   downloaded.
 //! - `vaapi.rs`: the wait a driver needs after each picture so that it loses none.
@@ -48,6 +48,7 @@
 //! exports its Vulkan frames with no layout (see `frames.rs`), so they would be downloaded
 //! anyway.
 
+pub(crate) mod access;
 pub(crate) mod frames;
 pub(super) mod probe;
 pub(crate) mod vaapi;
@@ -416,8 +417,7 @@ static OPENED: Condvar = Condvar::new();
 /// How long a decoder being made waits for its device ([`opens`]): under a frame at 30 fps.
 /// A device that opens within it (VA-API on Mesa: 20 ms with the first picture) decodes from
 /// the first picture; one that doesn't (NVIDIA: 0.45 s) leaves it to start in software,
-/// which costs more CPU and moves to the GPU only at a key frame that closes its group (an
-/// open-GOP HEVC stream has none after its first).
+/// which costs more CPU until the GPU takes over at a random access point.
 const OPEN_WAIT: Duration = Duration::from_millis(30);
 
 /// [`warm`], and where the device is not open yet, waiting up to [`OPEN_WAIT`] for it: whether

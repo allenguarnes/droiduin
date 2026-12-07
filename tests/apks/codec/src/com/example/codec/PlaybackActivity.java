@@ -32,7 +32,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code -Dplayback.seconds} (default 20). Each second it logs the native memory of the process
  * ({@code [heap]} resident, RSS), the frames released to the surface, the frames that reached
  * the view, frames dropped for lateness, and the mean time from releasing a frame to the view
- * having it ({@code D/Playback}); then a summary line and {@code D/Playback: done}.
+ * having it ({@code D/Playback}); then a summary line and {@code D/Playback: done}. The
+ * summary also counts the passes through the video that ended and whether each gave as many
+ * frames as it was given samples ({@code passes= complete=}).
  *
  * <p>{@code -Dplayback.asset=NAME} plays another of the assets.
  *
@@ -190,6 +192,10 @@ public class PlaybackActivity extends Activity {
         boolean inEos = false;
         int released = 0;
         int dropped = 0;
+        int passes = 0;
+        int incomplete = 0;
+        int passIn = 0;
+        int passOut = 0;
         long maxHeap = 0;
         long maxRss = 0;
         long sumHeap = 0;
@@ -211,6 +217,7 @@ public class PlaybackActivity extends Activity {
                         // The sync flag is the key frame flag, as players pass it on.
                         c.queueInputBuffer(i, 0, n, ex.getSampleTime(), ex.getSampleFlags());
                         ex.advance();
+                        passIn++;
                     }
                 }
             }
@@ -218,6 +225,13 @@ public class PlaybackActivity extends Activity {
             if (o >= 0) {
                 if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
                     c.releaseOutputBuffer(o, false);
+                    passes++;
+                    if (passOut != passIn) {
+                        incomplete++;
+                        Log.d(TAG, "pass " + passes + " frames=" + passOut + " samples=" + passIn);
+                    }
+                    passIn = 0;
+                    passOut = 0;
                     // Loop: as a player does, flush and start over from the first sample.
                     c.flush();
                     ex.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
@@ -225,6 +239,7 @@ public class PlaybackActivity extends Activity {
                     inEos = false;
                     continue;
                 }
+                passOut++;
                 lastPtsUs = info.presentationTimeUs;
                 long due = start + (loopOffsetUs + info.presentationTimeUs) / 1000;
                 long now = SystemClock.uptimeMillis();
@@ -268,7 +283,8 @@ public class PlaybackActivity extends Activity {
         mPlaying = false;
         Log.d(TAG, "summary view=" + (surfaceView ? "surface" : "texture") + " seconds="
                 + seconds + " released=" + released + " shown=" + mShown.get() + " dropped="
-                + dropped + " preloaded=" + mPreloaded.get() + " churned=" + mChurned.get()
+                + dropped + " passes=" + passes + " complete=" + (incomplete == 0)
+                + " preloaded=" + mPreloaded.get() + " churned=" + mChurned.get()
                 + " heapMaxKb=" + maxHeap + " heapMeanKb="
                 + sumHeap / Math.max(1, samples) + " rssMaxKb=" + maxRss + " rssMeanKb="
                 + sumRss / Math.max(1, samples) + " cpuPct="
