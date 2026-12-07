@@ -66,7 +66,8 @@ import android.util.Log;
  * picker's ({@link DocumentPicker}), as resolving to Android's chooser activity, so apps that
  * check {@code resolveActivity} before starting one keep the feature. Apps that start the
  * component they got ({@code setComponent(intent.resolveActivity(pm))}) reach the same place:
- * those components stand for the intent itself ({@link #standsIn}). Android's chooser for
+ * those components stand for the intent itself ({@link #standsIn}). An APK install intent
+ * resolves to Android's package installer, which {@link Installer} stands in for. Android's chooser for
  * several of the app's own activities is Droiduin's dialog ({@link #choose}).
  */
 public final class HostIntents {
@@ -79,6 +80,10 @@ public final class HostIntents {
      * {@code packageName} is the app asking, never its own handler.
      */
     static ResolveInfo resolve(Intent intent, String packageName) {
+        if (Installer.handles(intent)) {
+            return activity(Installer.COMPONENT.getPackageName(),
+                    Installer.COMPONENT.getClassName());
+        }
         Intent target = unwrap(intent);
         // A web link resolves to the browser, as to the default browser on Android.
         ResolveInfo browser = target == intent ? HostBrowser.resolve(intent) : null;
@@ -126,12 +131,13 @@ public final class HostIntents {
 
     /**
      * Whether {@code component} is one {@link #resolve} reports (Android's resolver or
-     * chooser, or its Settings app): started explicitly, as apps do with what
+     * chooser, its Settings app, or its package installer): started explicitly, as apps do with what
      * {@code resolveActivity} returned, it stands for the intent's action and data, as those
      * activities on Android read them.
      */
     static boolean standsIn(android.content.ComponentName component) {
         return component != null && (component.equals(RESOLVER)
+                || component.equals(Installer.COMPONENT)
                 || component.getPackageName().equals(SETTINGS_PACKAGE)
                 || component.getPackageName().equals("android") && component.getClassName()
                         .equals("com.android.internal.app.ChooserActivity"));

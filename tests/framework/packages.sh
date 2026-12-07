@@ -50,6 +50,8 @@
 #   host): RESULT_OK with EXTRA_INSTALL_RESULT 1 and PACKAGE_REMOVED. The app pauses (not
 #   stops) under each dialog, as under UninstallerActivity, and gets each result before
 #   onResume.
+# - view (in a cage): ACTION_VIEW and ACTION_INSTALL_PACKAGE of APKs (Android's package
+#   installer); then a self-update in a prefix of its own (see the steps below).
 set -eu
 cd "$(dirname "$0")/../.."
 # Detailed logs: what this test checks or reports includes Droiduin's diagnostic lines.
@@ -365,6 +367,52 @@ check "delete: lifecycle" \
     "$(grep '^D/PackagesLife: ' "$t/delete.log" | sed 's/^D\/PackagesLife: //' | head -n 10 |
         tr '\n' ' ' | sed 's/ $//')"
 check "delete: uninstalled" "" "$(grep "^$ext	" "$t/prefix/data/system/packages.list" || true)"
+
+# Install intents (Android's package installer): ACTION_VIEW of the plugin's APK through the
+# app's own provider resolves to the package installer, asks (the user installs) and returns
+# RESULT_OK with INSTALL_SUCCEEDED; ACTION_INSTALL_PACKAGE of the plugin signed by someone
+# else is refused without asking: RESULT_FIRST_USER, INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+check view "D/Packages: view resolves com.android.packageinstaller/.InstallStart
+D/Packages: view install 4 -1 result=1
+D/Packages: view event=android.intent.action.PACKAGE_ADDED package:$ext installed=true
+D/Packages: view other signer 5 1 result=-7" "$(allowed_step view)"
+check "view dialog" 'I/SystemDialog: showing "Packages: install app" (Do you want to install Packages Test: Hello?): Install, Cancel' \
+    "$(grep '^I/SystemDialog: showing' "$t/view.ui.log")"
+
+# A self-update, as an app's updater does it: the app (signed, installed by the user, in a
+# prefix of its own) opens a newer version of itself with ACTION_VIEW; the user confirms the
+# update; once it is in place the app ends (as Android kills a replaced package), its data
+# kept.
+s=$t/self
+mkdir -p "$s"
+DROIDUIN_ROOT="$s/prefix" XDG_DATA_HOME="$s/xdg-data" $d install --framework target/framework \
+    tests/apks/packages/build/packages-signed-1.apk > /dev/null 2>&1
+printf '[app."%s"]\ninstall_packages = "true"\n' "$pkg" >> "$s/prefix/data/system/permissions.toml"
+mkdir -p "$s/prefix/data/data/$pkg/files"
+cp tests/apks/packages/build/packages-signed-2.apk "$s/prefix/data/data/$pkg/files/update.apk"
+cat > "$s/steps" <<'STEPS'
+wait-log "^I/SystemDialog: showing .* install app. .Do you want to install an update to " 120000
+wait 600
+key Tab
+key Return
+wait-exit 120000
+STEPS
+timeout -k 10 300 target/debug/wl-inject --size 480x800 --log "$s/ui.log" --script "$s/steps" \
+    -- env DROIDUIN_ROOT="$s/prefix" XDG_DATA_HOME="$s/xdg-data" $d run \
+    --framework target/framework "$pkg" --component "$pkg.MainActivity" \
+    --extra step=self-update > "$s/wl.log" 2>&1 || true
+# Ended by the update (SIGTERM, as `droiduin stop`), not by its own end of the step.
+grep -q '^I/droiduin: stopping the app' "$s/ui.log" || {
+    echo "FAIL: self-update: the app was not ended:" >&2
+    cat "$s/wl.log" "$s/ui.log" >&2
+    exit 1
+}
+check "self-update" "D/Packages: self-update version 1" \
+    "$(grep '^D/Packages: self-update' "$s/ui.log")"
+check "self-update dialog" 'I/SystemDialog: showing "Packages: install app" (Do you want to install an update to Packages? Your existing data will not be lost.): Install, Cancel' \
+    "$(grep '^I/SystemDialog: showing' "$s/ui.log")"
+check "self-updated" "version=2 marker=1" \
+    "version=$(grep "^$pkg	" "$s/prefix/data/system/packages.list" | cut -f2) marker=$(cat "$s/prefix/data/data/$pkg/files/marker")"
 
 [ "$fail" = 0 ] || exit 1
 echo "ok: packages"

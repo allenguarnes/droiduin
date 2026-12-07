@@ -207,9 +207,10 @@ public class PackageInstaller {
             }
         }
         boolean replacing = installed(s.packageName);
-        String error = InstalledPackages.install(apks, mPackageName);
+        String error = InstalledPackages.install(apks, mPackageName, false);
         if (error != null) {
-            int code = error.contains("signatures do not match") ? STATUS_FAILURE_CONFLICT
+            int code = error.contains("update incompatible")
+                    || error.contains("it can't be replaced") ? STATUS_FAILURE_CONFLICT
                     : error.contains("may not install") ? STATUS_FAILURE_BLOCKED
                     : error.contains("the user cancelled") ? STATUS_FAILURE_ABORTED
                     : error.contains("this device's ABI)") ? STATUS_FAILURE_INCOMPATIBLE

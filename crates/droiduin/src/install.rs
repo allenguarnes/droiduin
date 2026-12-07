@@ -40,13 +40,17 @@
 //! native libraries for our ABI are incomplete (it may fail loading one).
 //!
 //! An app's install ([`install_for`]) needs its "install unknown apps" access, the user's
-//! master switch; then a first install by that app, or one over a package another installer
-//! installed, asks the user once every check passed (`crate::consent::install_app`: the
+//! master switch; then a first install by that app, one over a package another installer
+//! installed, or any install the app asked for with an intent (`--confirm`: `ACTION_VIEW` of
+//! an APK, `ACTION_INSTALL_PACKAGE`, which Android's package installer always confirms) asks
+//! the user once every check passed (`crate::consent::install_app`: the
 //! package's label and icon, drawn confined from the private copy, `crate::icons::preview`,
 //! and the installer's name), as Android confirms an app's `PackageInstaller` session, while
 //! an update of a package the app installed stays silent (Android 12+
 //! `USER_ACTION_NOT_REQUIRED`). What the user is shown is the private copy, which is what gets
-//! installed.
+//! installed. An app may update itself so; an update by an app ends the updated app if it
+//! runs, once the update is in place, as Android kills a replaced package's processes: it
+//! starts on the new version when next opened.
 //!
 //! An installed package's app dir is bound into the sandbox of every running app that sees it
 //! by that app's sandbox host, which watches `packages.list` (`crate::sandbox`): a sandbox gets
@@ -103,8 +107,10 @@ pub fn install(args: &[String]) -> Result<()> {
         _ => (None, args),
     };
     let mut overrides = Overrides::default();
+    let mut confirm = false;
     loop {
         match args.first().map(String::as_str) {
+            Some("--confirm") if installer.is_some() => confirm = true,
             Some("--as-unsigned") => overrides.as_unsigned = true,
             Some("--replace-signers") => overrides.replace_signers = true,
             Some("--allow-missing-native") => overrides.allow_missing_native = true,
@@ -187,11 +193,20 @@ pub fn install(args: &[String]) -> Result<()> {
         }
         // The Hub's Components page installs microG's packages, never an app; Droiduin itself
         // its preinstalled ones.
-        let update = installed.is_some_and(|p| p.installer.as_deref() == installer);
+        let update = installed
+            .as_ref()
+            .is_some_and(|p| p.installer.as_deref() == installer);
         if let Some(installer) = installer
             .filter(|i| *i != prefix::microg::INSTALLER && *i != prefix::preinstalled::INSTALLER)
-            && !update
-            && !ask_user(&prefix, &framework, installer, &set, incoming.as_ref())?
+            && (confirm || !update)
+            && !ask_user(
+                &prefix,
+                &framework,
+                installer,
+                &set,
+                incoming.as_ref(),
+                installed.is_some(),
+            )?
         {
             return Err(format!("the user cancelled installing {package}").into());
         }
@@ -306,6 +321,11 @@ pub fn install(args: &[String]) -> Result<()> {
         "Installed {package} {} ({label}), icon: {icon_source}{splits}",
         manifest.version_name
     );
+    if by_app && !first {
+        // Android kills a replaced package's processes; the installing app itself, for a
+        // self-update, so last.
+        crate::stop::end(&prefix, package)?;
+    }
     if let Some(bundle) = &bundle {
         // `Context.getObbDir`, which stays in `data/media/0` in every storage mode (see
         // `sandbox`).
@@ -762,7 +782,7 @@ fn remove_installer_file(app_dir: &Path) -> Result<()> {
 /// `PackageInstaller`), in a `droiduin install` process: only with the app's "install
 /// unknown apps" access, and never over the app itself or a package signed by someone else.
 /// Returns the installed package's name.
-pub(crate) fn install_for(installer: &str, apks: &[PathBuf]) -> Result<String> {
+pub(crate) fn install_for(installer: &str, apks: &[PathBuf], confirm: bool) -> Result<String> {
     let prefix = Prefix::from_env()?;
     let permissions = settings::Permissions::load(&settings::permissions_path(&prefix.root))?;
     let requests = Manifest::read(&prefix.app_dir(installer).join("base.apk"))
@@ -777,11 +797,11 @@ pub(crate) fn install_for(installer: &str, apks: &[PathBuf]) -> Result<String> {
     };
     // `install` checks that every APK is of the same package.
     let package = Manifest::read(first)?.package;
-    if package == installer {
-        return Err("an app can't replace itself this way".into());
-    }
     let apks: Vec<String> = apks.iter().map(|a| a.display().to_string()).collect();
     let mut args = vec!["install", "--installer", installer];
+    if confirm {
+        args.push("--confirm");
+    }
     let framework = env::var(FRAMEWORK_ENV).unwrap_or_default();
     if !framework.is_empty() {
         args.extend(["--framework", &framework]);
@@ -792,13 +812,15 @@ pub(crate) fn install_for(installer: &str, apks: &[PathBuf]) -> Result<String> {
 }
 
 /// Asks the user whether app `installer` may install `set` (in `incoming`'s dir, or a
-/// bundle's), with its label and icon drawn confined from the private copy.
+/// bundle's), with its label and icon drawn confined from the private copy; `update`: over an
+/// installed version.
 fn ask_user(
     prefix: &Prefix,
     framework: &Path,
     installer: &str,
     set: &ApkSet,
     incoming: Option<&Incoming>,
+    update: bool,
 ) -> Result<bool> {
     let dir = match incoming {
         Some(i) => i.dir.clone(),
@@ -815,6 +837,7 @@ fn ask_user(
         &set.manifest.package,
         &label,
         icon.as_deref(),
+        update,
     );
     let _ = fs::remove_dir_all(&stage);
     Ok(allowed?)

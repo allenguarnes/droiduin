@@ -280,20 +280,28 @@ pub(crate) fn grant_credentials(
 
 /// Asks the user whether app `installer` may install `package` (Android's
 /// `PackageInstallerActivity`), showing its label, its launcher icon (`icon`, a PNG drawn by
-/// `crate::icons::preview`) and who installs it. Whether the user chose Install.
+/// `crate::icons::preview`) and who installs it; an `update` over an installed version asks
+/// as Android's does for one. Whether the user chose Install.
 pub(crate) fn install_app(
     prefix: &Prefix,
     installer: &str,
     package: &str,
     label: &str,
     icon: Option<&Path>,
+    update: bool,
 ) -> io::Result<bool> {
     let name = safe_label(label, package);
     let from = self::label(prefix, installer);
     eprintln!("I/droiduin: asking to install {package} for {installer}");
+    let question = match update {
+        true => format!(
+            "Do you want to install an update to {name}? Your existing data will not be lost."
+        ),
+        false => format!("Do you want to install {name}?"),
+    };
     let answer = show(
         &format!("{from}: install app"),
-        &format!("Do you want to install {name}?"),
+        &question,
         &name,
         &format!("{package}, from {from}"),
         &["Install".to_owned(), "Cancel".to_owned()],

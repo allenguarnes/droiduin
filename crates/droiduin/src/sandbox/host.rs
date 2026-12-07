@@ -75,8 +75,9 @@
 //!     launches (`takePersistableUriPermission`), only for what the user picked in this
 //!     run or the app already keeps, and never wider;
 //!   - `release-document <path>`: forgets one;
-//!   - `install <path>...`: installs APKs of the app's own files (`PackageInstaller`: a base
-//!     APK and its splits), only
+//!   - `install [--confirm] <path>...`: installs APKs of the app's own files
+//!     (`PackageInstaller`: a base APK and its splits; `--confirm`: an install intent, which
+//!     the user always confirms), only
 //!     with its "install unknown apps" access (`crate::install::install_for`), then binds
 //!     the new package's app dir into the sandbox (it installed it, so it sees it); the
 //!     answer is `ok` and the package name;
@@ -685,14 +686,18 @@ impl Host {
                 self.persist(Path::new(path), kind == "tree", write == "write")?;
                 Ok(Vec::new())
             }
-            ["install", ref paths @ ..] if !paths.is_empty() => {
+            ["install", ref args @ ..] if !args.is_empty() => {
+                let (confirm, paths) = match args {
+                    ["--confirm", paths @ ..] => (true, paths),
+                    paths => (false, paths),
+                };
                 let apks = paths
                     .iter()
                     .map(|p| self.own_file(Path::new(p)))
                     .collect::<io::Result<Vec<_>>>()?;
                 // The install binds the new package's dir into this app's sandbox, as into
                 // every running app's that sees it.
-                let package = crate::install::install_for(&self.package, &apks)
+                let package = crate::install::install_for(&self.package, &apks, confirm)
                     .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
                 Ok(vec![package])
             }

@@ -10,5 +10,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <provider android:name=".Files" android:authorities="com.example.packages.files"
+            android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>
