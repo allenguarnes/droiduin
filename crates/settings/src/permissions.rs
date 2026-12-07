@@ -49,6 +49,8 @@
 //! locales = "de-DE,fr"
 //! locale_config = "en,de-DE,fr"
 //! window = "ratio:16:9"
+//! density_factor = "1.25"
+//! render_scale = "2"
 //! touch_input = "true"
 //! max_heap = "2048"
 //! full_logs_until = "1800000000"
@@ -102,7 +104,8 @@
 //! of its manifest's. `window` is the app's own [`SizeMode`] (none: `window_mode`'s);
 //! `window_size`, `window_mode`, `window_remember`, `title_bar` and the `back_*` switches in
 //! `[default]` are the [`WindowDefaults`], and `[window_sizes]` and `[window_ratios]` the
-//! user's [`WindowPresets`] ([`crate::window`]). `touch_input` makes the primary mouse button
+//! user's [`WindowPresets`] ([`crate::window`]). `density_factor` and `render_scale` are the
+//! app's own Display size and Render resolution (none: the settings'). `touch_input` makes the primary mouse button
 //! the app's finger (touchscreen taps and swipes), read at each press. `max_heap` is the app's memory limit in MB
 //! ([`crate::heap`]; none: [`heap::DEFAULT_MB`]), read at launch. `full_logs_until` is when the
 //! app's full logs turn themselves off (Unix seconds; [`crate::full_logs_on`]), read at
@@ -497,6 +500,12 @@ pub struct AppPermissions {
     pub locale_config: Option<Vec<String>>,
     /// How its window may be sized; `None` follows [`WindowDefaults::mode`].
     pub window: Option<SizeMode>,
+    /// Its own Display size, a factor on the output's density; `None` follows
+    /// `droiduin.density_factor`.
+    pub density_factor: Option<f32>,
+    /// Its own Render resolution ([`crate::window::RENDER_SCALES`]); `None` follows
+    /// `droiduin.render_scale`.
+    pub render_scale: Option<f32>,
     /// The primary mouse button is a finger on the touchscreen ("Touch input").
     pub touch_input: bool,
     /// Its memory limit in MB, one of [`heap::CHOICES_MB`] but the default; `None` has
@@ -895,6 +904,10 @@ impl Permissions {
                         app.device = Identity::from_key(&value);
                     } else if key == "window" {
                         app.window = SizeMode::from_key(&value);
+                    } else if key == "density_factor" {
+                        app.density_factor = crate::window::density_factor(&value);
+                    } else if key == "render_scale" {
+                        app.render_scale = crate::window::render_scale(&value);
                     } else if key == "touch_input" {
                         app.touch_input = value == "true";
                     } else if key == "max_heap" {
@@ -1060,6 +1073,8 @@ impl Permissions {
                 && app.locales.is_empty()
                 && app.locale_config.is_none()
                 && app.window.is_none()
+                && app.density_factor.is_none()
+                && app.render_scale.is_none()
                 && !app.touch_input
                 && app.max_heap.is_none()
                 && app.full_logs_until.is_none()
@@ -1105,6 +1120,12 @@ impl Permissions {
             }
             if let Some(mode) = app.window {
                 let _ = writeln!(out, "window = \"{}\"", mode.key());
+            }
+            if let Some(f) = app.density_factor {
+                let _ = writeln!(out, "density_factor = \"{f}\"");
+            }
+            if let Some(r) = app.render_scale {
+                let _ = writeln!(out, "render_scale = \"{r}\"");
             }
             if app.touch_input {
                 out.push_str("touch_input = \"true\"\n");
@@ -1552,6 +1573,8 @@ mod tests {
         p.set_full_logs_until("org.x", Some(1_800_000_000));
         p.apps.entry("org.x".into()).or_default().links_off = true;
         p.apps.entry("org.x".into()).or_default().touch_input = true;
+        p.apps.entry("org.x".into()).or_default().density_factor = Some(1.25);
+        p.apps.entry("org.x".into()).or_default().render_scale = Some(2.0);
         p.apps
             .entry("com.example.maps".into())
             .or_default()
@@ -1585,6 +1608,10 @@ mod tests {
         assert!(p.vpn("org.x") && !p.vpn("com.example.maps"));
         assert!(p.touch_input("org.x") && !p.touch_input("com.example.maps"));
         assert!(text.contains("\ntouch_input = \"true\"\n"), "{text}");
+        assert!(
+            text.contains("\ndensity_factor = \"1.25\"\nrender_scale = \"2\"\n"),
+            "{text}"
+        );
         assert!(p.background_restricted("org.x") && !p.background_restricted("com.example.maps"));
         assert!(text.contains("\nbackground = \"restricted\"\n"), "{text}");
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);

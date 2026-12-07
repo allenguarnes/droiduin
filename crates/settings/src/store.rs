@@ -118,6 +118,7 @@ pub(crate) const ACCENT: (Namespace, &str) = (Namespace::Droiduin, "accent");
 pub(crate) const LOCALE: (Namespace, &str) = (Namespace::Droiduin, "locale");
 pub(crate) const RENDERER: (Namespace, &str) = (Namespace::Droiduin, "renderer");
 pub(crate) const DENSITY_FACTOR: (Namespace, &str) = (Namespace::Droiduin, "density_factor");
+pub(crate) const RENDER_SCALE: (Namespace, &str) = (Namespace::Droiduin, "render_scale");
 /// Replaced by [`FULL_LOGS_UNTIL`] ([`Store::migrate_detailed_logs`]).
 const DETAILED_LOGS: (Namespace, &str) = (Namespace::Droiduin, "detailed_logs");
 const FULL_LOGS_UNTIL: (Namespace, &str) = (Namespace::Droiduin, "full_logs_until");
@@ -313,6 +314,23 @@ impl Store {
             Some(f) => self.set(DENSITY_FACTOR.0, DENSITY_FACTOR.1, f.to_string()),
             None => {
                 self.remove(DENSITY_FACTOR.0, DENSITY_FACTOR.1);
+            }
+        }
+    }
+
+    /// `droiduin.render_scale`: how many times the window's resolution apps draw at
+    /// ([`crate::window::render_scale`]), `None` for the default (missing or not such a
+    /// value).
+    pub fn render_scale(&self) -> Option<f32> {
+        self.get(RENDER_SCALE.0, RENDER_SCALE.1)
+            .and_then(crate::window::render_scale)
+    }
+
+    pub fn set_render_scale(&mut self, scale: Option<f32>) {
+        match scale {
+            Some(r) => self.set(RENDER_SCALE.0, RENDER_SCALE.1, r.to_string()),
+            None => {
+                self.remove(RENDER_SCALE.0, RENDER_SCALE.1);
             }
         }
     }
@@ -796,6 +814,13 @@ accent = "#4285f4"
         assert_eq!(store.accent(), Pref::FollowHost);
         assert_eq!(store.locales(), Pref::FollowHost);
         assert_eq!(store.density_factor(), None);
+        store.set(Namespace::Droiduin, "render_scale", "sharp");
+        assert_eq!(store.render_scale(), None);
+        // Held to what the display takes.
+        store.set(Namespace::Droiduin, "render_scale", "3");
+        assert_eq!(store.render_scale(), Some(2.0));
+        store.set(Namespace::Droiduin, "render_scale", "0.5");
+        assert_eq!(store.render_scale(), Some(1.0));
         assert_eq!(store.renderer(), Renderer::Auto);
         assert_eq!(store.full_logs_until(), None);
     }
@@ -813,6 +838,7 @@ accent = "#4285f4"
         store.set_time_12_24(Pref::Set(TimeFormat::H24));
         store.set_renderer(Renderer::Vulkan);
         store.set_density_factor(Some(1.25));
+        store.set_render_scale(Some(1.5));
         store.set_full_logs_until(Some(1_800_000_000));
         store.set(Namespace::Secure, "odd\nkey", "tab\there \"q\" \u{1}");
 
@@ -828,6 +854,7 @@ accent = "#4285f4"
         assert_eq!(back.animator_duration_scale(), Pref::Set(0.0));
         assert_eq!(back.renderer(), Renderer::Vulkan);
         assert_eq!(back.density_factor(), Some(1.25));
+        assert_eq!(back.render_scale(), Some(1.5));
         assert_eq!(back.full_logs_until(), Some(1_800_000_000));
 
         store.set_night_mode(Pref::FollowHost);

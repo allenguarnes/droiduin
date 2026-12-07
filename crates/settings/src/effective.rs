@@ -34,6 +34,8 @@ pub struct Effective {
     pub renderer: Renderer,
     /// Multiplier on the output's density (1.0 = the compositor's scale alone).
     pub density_factor: f32,
+    /// How many times the window's resolution apps draw at (1.0 = the window's own).
+    pub render_scale: f32,
     /// Text-to-speech defaults for apps that set none (multipliers; the hub's Speech page).
     pub tts_rate: f32,
     pub tts_pitch: f32,
@@ -71,6 +73,7 @@ impl Effective {
             time_format: or(store.time_12_24(), host.time_format),
             renderer: store.renderer(),
             density_factor: store.density_factor().unwrap_or(1.0),
+            render_scale: store.render_scale().unwrap_or(1.0),
             tts_rate: store.tts_rate().unwrap_or(1.0),
             tts_pitch: store.tts_pitch().unwrap_or(1.0),
             tts_engine: store.tts_engine().map(str::to_owned),
