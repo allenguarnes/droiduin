@@ -20,13 +20,17 @@ set -eu
 B=$(cd "$(dirname "$0")" && pwd)
 W=${DROIDUIN_BRIDGE_DIR:-$(dirname "$B")/target/bridge}
 # Bump with every change to what the component contains (build.sh's pins, patches/, glibc_host/).
-VERSION=0.4.3+digitalis.5d66dd11
+VERSION=0.4.4+digitalis.5d66dd11
 OUT=$W/out; GSYS=$W/guest_system
 [ -f "$OUT/lib/libdroiduin_arm64_bridge.so" ] && [ -f "$GSYS/.done" ] || { echo "package: run bridge/build.sh first" >&2; exit 1; }
 C=$W/component; D=$C/$VERSION
 rm -rf "$D"; mkdir -p "$D/lib"
 for l in libberberis_arm64 libdroiduin_arm64_bridge libdroiduin_ndk_forward $(cd "$OUT/lib" && ls libberberis_proxy_*.so | sed 's/\.so$//'); do
   llvm-strip --strip-debug -o "$D/lib/$l.so" "$OUT/lib/$l.so"; done
+# A library asking for an executable stack is refused by dlopen in glibc 2.41 and later.
+for f in "$D"/lib/*.so; do
+  if llvm-readelf -lW "$f" | grep -q 'GNU_STACK.*RWE'; then echo "package: $f asks for an executable stack" >&2; exit 1; fi
+done
 cp -r "$GSYS/system" "$D/system"
 cp "$GSYS/LICENSE" "$GSYS/MANIFEST.txt" "$GSYS/SOURCES.json" "$D/"
 cat > "$D/NOTICE" <<'NOTICE'

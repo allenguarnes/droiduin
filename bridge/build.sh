@@ -126,11 +126,13 @@ mkdir -p "$OUT"
 TC="$CXXFLAGS_COMMON $SOONG $(clang --version | head -1)"
 [ "$(cat "$OUT/toolchain.flags" 2>/dev/null)" = "$TC" ] || printf %s "$TC" > "$OUT/toolchain.flags"
 python3 -I "$B/tools/bp.py" "$SRC" "$OUT" $(cat "$B/tools/targets.txt") > "$OUT/build.mk"
+# noexecstack: assembly objects without a .note.GNU-stack section make GNU ld (Ubuntu's
+# default) mark the library's stack executable, and glibc 2.41 and later refuse to dlopen it.
 make -s -j"$JOBS" -f "$OUT/build.mk" -k \
   CC=clang CXX=clang++ AR=llvm-ar \
   CFLAGS="-O2 -g1 -fPIC $SOONG -Wno-everything" ASFLAGS="-fPIC" \
   CXXFLAGS="$CXXFLAGS_COMMON" \
-  LDFLAGS="-nostdlib++ -L$LIBCXX/lib -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -lpthread -ldl -lrt -lm"
+  LDFLAGS="-Wl,-z,noexecstack -nostdlib++ -L$LIBCXX/lib -Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -lpthread -ldl -lrt -lm"
 # test data the host tests read relative to their binary (Soong installs it the same way)
 for f in cpu_emulation/decoder/arm64_test/arm64_decoder_encodings.txt cpu_emulation/decoder/arm64_test/arm64_decoder_undefined_baseline.txt cpu_emulation/heavy_optimizer/arm64/arm64_tier_coverage.txt; do
   mkdir -p "$OUT/bin/$(dirname $f)"; cp "$SRC/frameworks/libs/binary_translation/$f" "$OUT/bin/$f"; done
