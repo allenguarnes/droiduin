@@ -242,9 +242,13 @@ public class SurfaceView extends View {
     }
 
     @Override
-    public void setAlpha(float alpha) {
-        super.setAlpha(alpha);
-        updateSurface(); // AOSP onSetAlpha
+    protected boolean onSetAlpha(int alpha) {
+        // As AOSP: the view applies its alpha itself, to the hole below the window or to the
+        // surface above it, so its render node has none and an alpha change records again.
+        if (Math.round(mAlpha * 255) != alpha) {
+            updateSurface();
+        }
+        return true;
     }
 
     @Override
@@ -410,7 +414,9 @@ public class SurfaceView extends View {
         } finally {
             mIsCreating = false;
         }
-        if (!mDrawFinished && mNative != 0) {
+        if (mNative != 0) {
+            // AOSP performDrawFinished, after every redraw-needed: the hole is punched again,
+            // with the alpha the view has now.
             mDrawFinished = true;
             invalidate();
         }

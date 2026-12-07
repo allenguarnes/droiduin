@@ -57,9 +57,11 @@ public class BitmapFactory {
     }
 
     public static Bitmap decodeFile(String pathName, Options opts) {
+        validate(opts);
         try (java.io.InputStream in = new java.io.FileInputStream(pathName)) {
             return decodeStream(in, null, opts);
-        } catch (java.io.IOException e) {
+        } catch (Exception e) {
+            // AOSP swallows every exception of the open and the decode (a null path's too).
             android.util.Log.e("BitmapFactory", "Unable to decode file: " + e);
             return null;
         }
@@ -103,13 +105,25 @@ public class BitmapFactory {
     }
 
     public static Bitmap decodeResource(Resources res, int id, Options opts) {
-        TypedValue value = new TypedValue();
+        validate(opts);
+        Bitmap bm = null;
         try {
-            res.getValue(id, value, true);
-        } catch (Resources.NotFoundException e) {
-            // AOSP swallows every exception of the open and returns null.
-            return null;
+            bm = decodeResourceOrThrow(res, id, opts);
+        } catch (Exception e) {
+            // AOSP swallows every exception of the open and the decode: an unknown id (a
+            // native caller that made one up would abort on the pending exception), a null
+            // Resources, a resource that is no file.
         }
+        if (bm == null && opts != null && opts.inBitmap != null) {
+            throw new IllegalArgumentException("Problem decoding into existing bitmap");
+        }
+        return bm;
+    }
+
+    private static Bitmap decodeResourceOrThrow(Resources res, int id, Options opts)
+            throws java.io.IOException {
+        TypedValue value = new TypedValue();
+        res.getValue(id, value, true);
         if (opts == null) {
             opts = new Options();
         }
@@ -118,20 +132,13 @@ public class BitmapFactory {
             // AOSP.
             try (java.io.InputStream is = res.openRawResource(id, value)) {
                 return decodeResourceStream(res, value, is, null, opts);
-            } catch (Resources.NotFoundException | java.io.IOException e) {
-                return null;
             }
         }
         resourceDensities(res, value, opts);
         boolean scales = scales(opts);
         int[] info = new int[5];
-        long h;
-        try {
-            h = res.decodeImage(value, id, scales ? opts.inDensity : 0,
-                    scales ? opts.inTargetDensity : 0, info);
-        } catch (Resources.NotFoundException e) {
-            return null;
-        }
+        long h = res.decodeImage(value, id, scales ? opts.inDensity : 0,
+                scales ? opts.inTargetDensity : 0, info);
         opts.outWidth = info[0];
         opts.outHeight = info[1];
         opts.outConfig = Bitmap.Config.ARGB_8888;

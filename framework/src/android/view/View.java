@@ -764,6 +764,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mMinHeight;
 
     private float mAlpha = 1f;
+    /** {@link #onSetAlpha} took the last {@link #setAlpha}: the render node has none of it. */
+    private boolean mAlphaBySubclass;
     private float mTransitionAlpha = 1f;
     private android.graphics.Matrix mAnimationMatrix;
     /** {@link #animate()}'s animator, created on first use. */
@@ -2041,7 +2043,18 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setAlpha(float alpha) {
         if (mAlpha != alpha) {
             mAlpha = alpha;
-            invalidateViewProperty();
+            // AOSP: a subclass that applies the alpha itself (onSetAlpha) records again, and
+            // its render node gets none of it.
+            mAlphaBySubclass = onSetAlpha((int) (alpha * 255));
+            if (mAlphaBySubclass) {
+                mPrivateFlags |= PFLAG_ALPHA_SET;
+                syncRenderNodeProperties();
+                invalidateParentCaches();
+                invalidate();
+            } else {
+                mPrivateFlags &= ~PFLAG_ALPHA_SET;
+                invalidateViewProperty();
+            }
         }
     }
 
@@ -2253,7 +2266,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             n.resetPivot();
         }
         n.setCameraDistance(mCameraDistance);
-        n.setAlpha(mAlpha * mTransitionAlpha);
+        n.setAlpha(mAlphaBySubclass ? mTransitionAlpha : mAlpha * mTransitionAlpha);
         n.setClipRect(mClipBounds);
         n.setClipToOutline(mClipToOutline);
         if (mOutlineDirty && mAttachInfo != null) {
