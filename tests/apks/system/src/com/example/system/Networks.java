@@ -21,7 +21,8 @@ import java.util.ArrayList;
  * {@code -Dsystem.network=1}: the host's network as the app sees it, then its changes, which
  * tests/framework/system.sh makes in a network namespace of its own: the default-network
  * callback, a Wi-Fi-only request (never satisfied there) and the legacy broadcasts. Finishes
- * once the network is lost.
+ * once the network is lost. The callbacks run on Android's ConnectivityThread (no handler
+ * given), so their lines and the receiver's (main thread) interleave in no fixed order.
  */
 @SuppressWarnings("deprecation")
 final class Networks {
@@ -74,7 +75,8 @@ final class Networks {
                 NetworkInfo active = cm.getActiveNetworkInfo();
                 Log.d(TAG, "net available " + network + " active=" + network.equals(
                         cm.getActiveNetwork()) + " type=" + active.getTypeName()
-                        + " metered=" + cm.isActiveNetworkMetered());
+                        + " metered=" + cm.isActiveNetworkMetered()
+                        + " thread=" + Thread.currentThread().getName());
             }
 
             @Override

@@ -8,8 +8,10 @@ package android.net;
  * MTU and the host's resolver as link properties (no routes). Each new default link is a new
  * {@link Network}.
  *
- * <p>Callbacks hear changes on their handler (the main thread by default), as Android sends
- * them: {@code onAvailable}, {@code onCapabilitiesChanged}, {@code onLinkPropertiesChanged},
+ * <p>Callbacks hear changes on their handler, by default Android's {@code ConnectivityThread}
+ * (one background looper per process, never the main thread: a callback registered while the
+ * main thread is busy hears the network at once, as on Android), as Android sends them:
+ * {@code onAvailable}, {@code onCapabilitiesChanged}, {@code onLinkPropertiesChanged},
  * {@code onBlockedStatusChanged} for a network that starts to satisfy them,
  * {@code onLost} when it goes (a default-network callback hears only the new network when
  * the default moves), and the two changed calls for a network that stays. The legacy
@@ -271,6 +273,8 @@ public class ConnectivityManager {
     private volatile Network mBound;
     /** The HTTP proxy; null for none. */
     private ProxyInfo mProxy;
+    /** {@link #defaultHandler}'s; null until first used. */
+    private android.os.Handler mDefaultHandler;
 
     /** The process's connectivity service. */
     @droiduin.Internal
@@ -373,9 +377,8 @@ public class ConnectivityManager {
     private void register(NetworkRequest request, final NetworkCallback callback,
             android.os.Handler handler) {
         java.util.Objects.requireNonNull(callback, "null NetworkCallback");
-        android.os.Handler h = handler != null ? handler
-                : new android.os.Handler(android.os.Looper.getMainLooper());
-        Registration r = new Registration(callback, request, h);
+        Registration r = new Registration(callback, request,
+                handler != null ? handler : defaultHandler());
         synchronized (mLock) {
             for (Registration other : mCallbacks) {
                 if (other.callback == callback) {
@@ -386,6 +389,21 @@ public class ConnectivityManager {
             if (r.matches(mState)) {
                 available(r, mNetwork, mState);
             }
+        }
+    }
+
+    /**
+     * The handler of callbacks registered without one: AOSP's {@code getDefaultHandler}, on
+     * the process's {@code ConnectivityThread}, started on first use.
+     */
+    private android.os.Handler defaultHandler() {
+        synchronized (mLock) {
+            if (mDefaultHandler == null) {
+                android.os.HandlerThread t = new android.os.HandlerThread("ConnectivityThread");
+                t.start();
+                mDefaultHandler = new android.os.Handler(t.getLooper());
+            }
+            return mDefaultHandler;
         }
     }
 
