@@ -22,11 +22,12 @@
 //!   and the device closes a while after the last one is gone unless an encoder has it. A decoder
 //!   whose hardware context fails here continues in software ([`Open`] is only where to
 //!   start).
-//! - Opening a device takes long (0.45 s on NVIDIA), which a stream shown on screen would
-//!   start late by. For those the device is opened in the background at the first sign that
-//!   video is coming (a view drawing a SurfaceTexture, an extractor's video track, a video
-//!   decoder being made: [`warm_ahead`]), and a decoder made before it is open starts in
-//!   software and moves to the GPU at a key frame once it is ([`warm`],
+//! - Opening a device may take long (0.45 s on NVIDIA; 20 ms with Mesa's VA-API), which a
+//!   stream shown on screen would start late by. For those the device is opened in the
+//!   background at the first sign that video is coming (a view drawing a SurfaceTexture, an
+//!   extractor's video track, a video decoder being made: [`warm_ahead`]). A decoder made
+//!   before it is open waits for it a moment ([`opens`]); where it is not open by then, the
+//!   decoder starts in software and moves to the GPU at a key frame once it is ([`warm`],
 //!   `Decoder::software_until`).
 //! - `frames.rs`: a decoded hardware frame as dmabufs for the compositor or the renderer, or
 //!   downloaded.
@@ -54,7 +55,7 @@ pub(crate) mod vaapi;
 use std::{
     ffi::{CStr, c_int},
     fmt::Write as _,
-    sync::Mutex,
+    sync::{Condvar, Mutex},
     time::{Duration, Instant},
 };
 
@@ -409,6 +410,41 @@ struct Warm {
 
 static WARM: Mutex<Vec<Warm>> = Mutex::new(Vec::new());
 
+/// Told when a [`Warm`] device has opened or failed to.
+static OPENED: Condvar = Condvar::new();
+
+/// How long a decoder being made waits for its device ([`opens`]): under a frame at 30 fps.
+/// A device that opens within it (VA-API on Mesa: 20 ms with the first picture) decodes from
+/// the first picture; one that doesn't (NVIDIA: 0.45 s) leaves it to start in software,
+/// which costs more CPU and moves to the GPU only at a key frame that closes its group (an
+/// open-GOP HEVC stream has none after its first).
+const OPEN_WAIT: Duration = Duration::from_millis(30);
+
+/// [`warm`], and where the device is not open yet, waiting up to [`OPEN_WAIT`] for it: whether
+/// it is open.
+pub(crate) fn opens(family: Family) -> bool {
+    if warm(family) {
+        return true;
+    }
+    let deadline = Instant::now() + OPEN_WAIT;
+    let mut all = WARM.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        match all.iter().find(|w| w.family == family) {
+            Some(w) if w.held.is_some() => return true,
+            Some(w) if w.kept => {}
+            // It failed to open.
+            _ => return false,
+        }
+        let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        all = OPENED
+            .wait_timeout(all, left)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+}
+
 /// Whether `family`'s device is open already, so that a decoder on it starts at once. It is
 /// opened in the background otherwise, and stays open [`KEEP_WARM`] past the last call.
 pub(crate) fn warm(family: Family) -> bool {
@@ -448,6 +484,7 @@ fn keep_warm(family: Family) {
         };
         w.kept = device.is_some();
         w.held = device;
+        OPENED.notify_all();
         if !w.kept {
             return;
         }
