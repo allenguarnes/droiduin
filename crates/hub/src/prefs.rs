@@ -5,8 +5,37 @@
 
 use std::path::PathBuf;
 
-use gpui::{AppContext as _, Context, Entity};
+use gpui::{AppContext as _, Context, Entity, Subscription};
+use gpui_component::slider::{SliderEvent, SliderState};
 use settings::{Effective, Snapshot, Store, Watcher};
+
+/// A slider writing a `Pref<f32>`-like value to the store on release; the page re-renders
+/// while it is dragged, for the value shown beside it.
+pub fn slider<T: 'static>(
+    prefs: &Entity<Prefs>,
+    range: (f32, f32, f32),
+    value: f32,
+    write: fn(&mut Store, f32),
+    cx: &mut Context<T>,
+) -> (Entity<SliderState>, Subscription) {
+    let (min, max, step) = range;
+    let state = cx.new(|_| {
+        SliderState::new()
+            .min(min)
+            .max(max)
+            .step(step)
+            .default_value(value)
+    });
+    let prefs = prefs.clone();
+    let sub = cx.subscribe(&state, move |_, _, e: &SliderEvent, cx| match e {
+        SliderEvent::Change(_) => cx.notify(),
+        SliderEvent::Release(v) => {
+            let v = v.start();
+            prefs.update(cx, |p, cx| p.edit(cx, |s| write(s, v)));
+        }
+    });
+    (state, sub)
+}
 
 pub struct Prefs {
     path: PathBuf,

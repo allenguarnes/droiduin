@@ -6,6 +6,10 @@
 //! Automatic, Resizable, a locked size or a locked ratio). All live in `permissions.toml`
 //! (`settings::window`); apps read sizes, modes and the title bar when they start, the Back
 //! shortcuts at once, and the lists each time their size menu opens.
+//!
+//! How apps are drawn is here too: the page's "Display" section has Display size (the
+//! `droiduin.density_factor` setting) and Render resolution (`droiduin.render_scale`), and
+//! an app's "Window" section its own of each, or the default. Apps read them when they start.
 
 use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
@@ -17,13 +21,17 @@ use gpui_component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     label::Label,
+    slider::{SliderEvent, SliderState},
     switch::Switch,
     v_flex,
 };
-use settings::{PresetKind, SizeMode, TitleBar, WindowPresets, window::parse_size};
+use settings::{
+    PresetKind, SizeMode, TitleBar, WindowPresets,
+    window::{RENDER_SCALES, parse_size},
+};
 
 use crate::{
-    prefs::Prefs,
+    prefs::{Prefs, slider},
     toc::Toc,
     ui::{self, Card, Page, Row},
     window_presets::{PresetList, value_error},
@@ -74,6 +82,28 @@ const APP_MODES: [(&str, &str); 5] = [
     ("size", "Locked size"),
     ("ratio", "Locked ratio"),
 ];
+
+/// The Display size slider's range: from, to, step.
+const DENSITY_RANGE: (f32, f32, f32) = (0.5, 2.0, 0.05);
+
+/// What Display size does, and Render resolution.
+const DENSITY_HELP: &str = "Larger values make everything in apps bigger.";
+const RENDER_HELP: &str = "Apps draw at a higher resolution and are scaled down to the window. \
+    Sharper text and higher-quality video; uses more GPU and memory.";
+
+/// The Render resolution choices, in [`RENDER_SCALES`]' order.
+const RENDER_CHOICES: [(&str, &str); 3] = [("1", "1×"), ("1.5", "1.5×"), ("2", "2×")];
+
+/// An app's: the setting's, then its own.
+const APP_RENDER_CHOICES: [(&str, &str); 4] = [
+    ("default", "Use default"),
+    RENDER_CHOICES[0],
+    RENDER_CHOICES[1],
+    RENDER_CHOICES[2],
+];
+
+/// An app's Display size choices: the setting's, or its own.
+const APP_DENSITY_CHOICES: [(&str, &str); 2] = [("default", "Use default"), ("own", "Custom")];
 
 /// `mode`'s key in [`DEFAULT_MODES`] and [`APP_MODES`].
 fn mode_key(mode: SizeMode) -> &'static str {
@@ -232,6 +262,8 @@ pub struct WindowsPage {
     height: Entity<InputState>,
     sizes: Entity<PresetList>,
     ratios: Entity<PresetList>,
+    /// Display size.
+    density: Entity<SliderState>,
     /// Custom is picked for the default size but no valid size typed yet.
     custom: bool,
     error: Option<SharedString>,
@@ -273,9 +305,18 @@ impl WindowsPage {
         };
         let sizes = cx.new(|cx| PresetList::new(prefs.clone(), PresetKind::Size, window, cx));
         let ratios = cx.new(|cx| PresetList::new(prefs.clone(), PresetKind::Ratio, window, cx));
+        let (density, density_sub) = slider(
+            &prefs,
+            DENSITY_RANGE,
+            prefs.read(cx).effective().density_factor,
+            |s, v| s.set_density_factor(Some(v)),
+            cx,
+        );
         WindowsPage {
-            toc: Toc::new(&["New windows", "Sizes", "Ratios", "Back"]),
+            toc: Toc::new(&["New windows", "Display", "Sizes", "Ratios", "Back"]),
+            density,
             _subscriptions: vec![
+                density_sub,
                 cx.observe(&prefs, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&width, window, on_enter),
                 cx.subscribe_in(&height, window, on_enter),
@@ -470,6 +511,51 @@ impl WindowsPage {
         });
     }
 
+    /// The "Display" section: Display size and Render resolution, for apps without their
+    /// own.
+    fn display_section(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let render = self.prefs.read(cx).effective().render_scale;
+        let prefs = self.prefs.clone();
+        let scales = ui::segmented(
+            "render-scale",
+            RENDER_CHOICES,
+            RENDER_SCALES.iter().position(|&r| r == render),
+            move |i, _, cx| {
+                let r = RENDER_SCALES[i];
+                eprintln!("hub: render scale = {r}");
+                prefs.update(cx, |p, cx| {
+                    p.edit(cx, |s| s.set_render_scale((r != 1.0).then_some(r)))
+                });
+            },
+        );
+        ui::section(
+            "Display",
+            format!(
+                "How big apps draw, and how sharp. An app's own values, set on its page, \
+                     come first. {NEXT_START}"
+            ),
+            cx,
+        )
+        .child(
+            Card::new()
+                .child(
+                    Row::new("Display size")
+                        .description(DENSITY_HELP)
+                        .control(ui::slider(
+                            &self.density,
+                            "Display size",
+                            |v| format!("{v:.2}×"),
+                            cx,
+                        )),
+                )
+                .child(
+                    Row::new("Render resolution")
+                        .description(RENDER_HELP)
+                        .control(scales),
+                ),
+        )
+    }
+
     fn reset_apps(&mut self, cx: &mut Context<Self>) {
         self.prefs.update(cx, |p, cx| {
             p.edit_permissions(cx, settings::Permissions::reset_windows)
@@ -486,6 +572,7 @@ impl Render for WindowsPage {
         let size_row = self.size_row(cx);
         let mode_row = self.mode_row(cx);
         let reset_row = self.reset_row(cx);
+        let display = self.display_section(cx);
         let prefs = self.prefs.clone();
         let remember = Row::new("Remember each app's last size")
             .description(
@@ -578,11 +665,12 @@ impl Render for WindowsPage {
                     ),
                 ),
             )
-            .child(toc.section(1, self.sizes.clone()))
-            .child(toc.section(2, self.ratios.clone()))
+            .child(toc.section(1, display))
+            .child(toc.section(2, self.sizes.clone()))
+            .child(toc.section(3, self.ratios.clone()))
             .child(
                 toc.section(
-                    3,
+                    4,
                     ui::section(
                         "Back",
                         "Besides the title bar's Back button, these work as Android's Back. \
@@ -604,6 +692,8 @@ pub struct AppWindow {
     /// Custom fields are open for this list, not yet applied.
     custom: Option<PresetKind>,
     error: Option<SharedString>,
+    /// The app's own Display size.
+    density: Entity<SliderState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -620,12 +710,23 @@ impl AppWindow {
                 this.apply_typed(cx);
             }
         };
+        let (min, max, step) = DENSITY_RANGE;
+        let density = cx.new(|_| SliderState::new().min(min).max(max).step(step));
+        let on_density = |this: &mut Self,
+                          _: Entity<SliderState>,
+                          e: &SliderEvent,
+                          cx: &mut Context<Self>| match e {
+            SliderEvent::Change(_) => cx.notify(),
+            SliderEvent::Release(v) => this.set_density(Some(v.start()), cx),
+        };
         AppWindow {
             _subscriptions: vec![
                 cx.observe(&prefs, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&first, window, on_enter),
                 cx.subscribe_in(&second, window, on_enter),
+                cx.subscribe(&density, on_density),
             ],
+            density,
             prefs,
             package: String::new(),
             first,
@@ -636,14 +737,112 @@ impl AppWindow {
     }
 
     /// Shows `package`'s choice.
-    pub fn show(&mut self, package: &str, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn show(&mut self, package: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.package == package {
             return;
         }
         self.package = package.to_owned();
         self.custom = None;
         self.error = None;
+        let p = self.prefs.read(cx);
+        let factor = (p.permissions().apps.get(package))
+            .and_then(|a| a.density_factor)
+            .unwrap_or(p.effective().density_factor);
+        self.density
+            .update(cx, |s, cx| s.set_value(factor, window, cx));
         cx.notify();
+    }
+
+    /// Makes `own` the app's own Display size (`None`: the setting's).
+    fn set_density(&mut self, own: Option<f32>, cx: &mut Context<Self>) {
+        // Whole steps of the slider, without float noise in the file.
+        let own = own.map(|f| (f * 100.0).round() / 100.0);
+        eprintln!("hub: {} display size = {own:?}", self.package);
+        let package = self.package.clone();
+        self.prefs.update(cx, |p, cx| {
+            p.edit_permissions(cx, |ps| {
+                ps.apps.entry(package).or_default().density_factor = own
+            })
+        });
+    }
+
+    /// Makes `own` the app's own Render resolution (`None`: the setting's).
+    fn set_render(&mut self, own: Option<f32>, cx: &mut Context<Self>) {
+        eprintln!("hub: {} render scale = {own:?}", self.package);
+        let package = self.package.clone();
+        self.prefs.update(cx, |p, cx| {
+            p.edit_permissions(cx, |ps| {
+                ps.apps.entry(package).or_default().render_scale = own
+            })
+        });
+    }
+
+    /// The app's "Display size" row: the setting's, or its own on a slider.
+    fn density_row(&self, cx: &mut Context<Self>) -> Row {
+        let p = self.prefs.read(cx);
+        let default = p.effective().density_factor;
+        let own = (p.permissions().apps.get(&self.package)).and_then(|a| a.density_factor);
+        let section = cx.entity();
+        let choices = ui::segmented(
+            SharedString::from(format!("display-size-{}", self.package)),
+            APP_DENSITY_CHOICES,
+            Some(usize::from(own.is_some())),
+            move |i, window, cx| {
+                section.update(cx, |this, cx| {
+                    // Its own starts at the setting's.
+                    this.density
+                        .update(cx, |s, cx| s.set_value(default, window, cx));
+                    this.set_density((i == 1).then_some(default), cx)
+                })
+            },
+        );
+        let description = match own {
+            None => {
+                format!("Follows Display size on the Windows page ({default:.2}×). {DENSITY_HELP}")
+            }
+            Some(_) => DENSITY_HELP.to_owned(),
+        };
+        Row::new("Display size")
+            .description(description)
+            .control(choices)
+            .when(own.is_some(), |row| {
+                row.below(ui::slider(
+                    &self.density,
+                    "Display size",
+                    |v| format!("{v:.2}×"),
+                    cx,
+                ))
+            })
+    }
+
+    /// The app's "Render resolution" row: the setting's, or its own.
+    fn render_row(&self, cx: &mut Context<Self>) -> Row {
+        let p = self.prefs.read(cx);
+        let default = p.effective().render_scale;
+        let own = (p.permissions().apps.get(&self.package)).and_then(|a| a.render_scale);
+        let section = cx.entity();
+        let selected = match own {
+            None => Some(0),
+            Some(r) => RENDER_SCALES.iter().position(|&s| s == r).map(|i| i + 1),
+        };
+        let choices = ui::segmented(
+            SharedString::from(format!("render-scale-{}", self.package)),
+            APP_RENDER_CHOICES,
+            selected,
+            move |i, _, cx| {
+                let own = i.checked_sub(1).map(|i| RENDER_SCALES[i]);
+                section.update(cx, |this, cx| this.set_render(own, cx))
+            },
+        );
+        let description = match own {
+            None => {
+                format!("Follows Render resolution on the Windows page ({default}×). {RENDER_HELP}")
+            }
+            Some(_) => RENDER_HELP.to_owned(),
+        };
+        Row::new("Render resolution")
+            .description(description)
+            .control(choices)
     }
 
     /// Makes `own` the app's own mode (`None`: the default mode).
@@ -781,13 +980,18 @@ impl Render for AppWindow {
                     ))
                 })
         });
+        let density_row = self.density_row(cx);
+        let render_row = self.render_row(cx);
         ui::section("Window", NEXT_START, cx).child(
-            Card::new().child(
-                Row::new("Size")
-                    .description(description)
-                    .control(modes)
-                    .when_some(below, |row, below| row.below(below)),
-            ),
+            Card::new()
+                .child(
+                    Row::new("Size")
+                        .description(description)
+                        .control(modes)
+                        .when_some(below, |row, below| row.below(below)),
+                )
+                .child(density_row)
+                .child(render_row),
         )
     }
 }
@@ -825,5 +1029,13 @@ mod tests {
             first_lock(PresetKind::Ratio, &p, (1, 1)),
             SizeMode::Ratio(1, 1)
         );
+    }
+
+    #[test]
+    fn render_choices_name_their_scales() {
+        for (i, r) in RENDER_SCALES.into_iter().enumerate() {
+            assert_eq!(RENDER_CHOICES[i].1, format!("{r}×"));
+            assert_eq!(APP_RENDER_CHOICES[i + 1], RENDER_CHOICES[i]);
+        }
     }
 }
