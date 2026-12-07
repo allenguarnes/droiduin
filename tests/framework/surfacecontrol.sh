@@ -19,7 +19,9 @@
 # (own visibility, an ancestor's, alpha, size, Activity stop/start, detach/attach, with the
 # default lifecycle and SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT). Last, live: a surface above the
 # window hidden without being destroyed (ancestor INVISIBLE, alpha 0, size zero, own
-# visibility under FOLLOWS_ATTACHMENT) leaves no frame on screen and shows its old one again.
+# visibility under FOLLOWS_ATTACHMENT) leaves no frame on screen and shows its old one again;
+# and a surface below the window whose view has alpha 0 from the start shows once the alpha
+# is 1 (the window's hole follows the view's alpha, as Google Maps needs for its map).
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -179,6 +181,7 @@ hide=$root/hide.log
     echo 'wait-log "^D/ScHide: drawn" 30000'
     echo 'wait 1000'
     echo 'expect-pixel 170 120 #e53935 4'
+    echo 'expect-pixel 170 400 #fafafa 4'
     for n in 1 2 3 4 5 6 7 8; do
         echo 'key space'
         echo "wait-log \"^D/ScHide: hide step $n\$\""
@@ -188,6 +191,12 @@ hide=$root/hide.log
             echo 'expect-pixel 170 120 #fafafa 4'
         else
             echo 'expect-pixel 170 120 #e53935 4'
+        fi
+        # The view below the window: no hole while its alpha is 0, one from step 4 on.
+        if [ $n -lt 4 ]; then
+            echo 'expect-pixel 170 400 #fafafa 4'
+        else
+            echo 'expect-pixel 170 400 #1565c0 4'
         fi
     done
     echo 'key Escape'
