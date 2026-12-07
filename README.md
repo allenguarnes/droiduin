@@ -76,6 +76,8 @@ Each release has a `SHA256SUMS` file. To check your download, run `sha256sum --c
 
 To build it yourself instead, see [Building from source](#building-from-source).
 
+**Containers:** install Droiduin on your system, not inside a Docker or Podman container with default settings. The app sandbox can't be set up there, so apps don't start.
+
 ### Optional libraries
 
 Most apps want these. The `.deb` pulls them in where your distribution has them; on Arch they are optional dependencies: `sudo pacman -S --asdeps ffmpeg libpulse libfdk-aac vulkan-icd-loader`.
