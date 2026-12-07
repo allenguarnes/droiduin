@@ -104,7 +104,12 @@ public class BitmapFactory {
 
     public static Bitmap decodeResource(Resources res, int id, Options opts) {
         TypedValue value = new TypedValue();
-        res.getValue(id, value, true);
+        try {
+            res.getValue(id, value, true);
+        } catch (Resources.NotFoundException e) {
+            // AOSP swallows every exception of the open and returns null.
+            return null;
+        }
         if (opts == null) {
             opts = new Options();
         }
