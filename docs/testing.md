@@ -36,7 +36,7 @@ Most scripts are in `tests/framework/` and run in the gate; the opt-in ones are 
 |---|---|---|
 | `documents.sh` | the document picker | |
 | `media.sh` | the media store | |
-| `packages.sh` | package archives, split APKs and bundles, PackageInstaller sessions, package visibility, uninstall confirmation | |
+| `packages.sh` | package archives, split APKs and bundles, PackageInstaller sessions, APK install intents and self-updates, package visibility, uninstall confirmation | |
 | `microg.sh` | microG's reserved package names and Google-signature rule | a stand-in GmsCore (`tests/apks/gms`) |
 | `accounts.sh` | the account manager in `droiduin-system` (`crates/system/src/broker/am/accounts/`: store, keyring, authenticator calls between apps) and `droiduin accounts` | an authenticator app and a client (`tests/apks/accounts-auth`, `tests/apks/accounts-client`) |
 | `autofill.sh` | Android's autofill: choosing the service through Droiduin's dialog, filling, the provider's unlock activity, saving | a fixture password manager and login form (`tests/apks/autofill-provider`, `tests/apks/autofill-login`). The session host and pickers are in `framework/src/droiduin/autofill/` |

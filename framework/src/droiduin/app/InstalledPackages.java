@@ -8,7 +8,7 @@ package droiduin.app;
  * those it installed or that installed it, and the force-queryable system packages:
  * microG's), who installed a package, an APK file's
  * signer certificates, and installs and uninstalls for its {@link
- * android.content.pm.PackageInstaller} and {@link Uninstaller}, which the host checks (the
+ * android.content.pm.PackageInstaller}, {@link Installer} and {@link Uninstaller}, which the host checks (the
  * app's "install unknown apps" access; it uninstalls only packages the app installed), and
  * its own App Link states ({@link #linkStates}), and a package's install-time translation
  * ({@link #installedCode}).
@@ -93,10 +93,11 @@ public final class InstalledPackages {
 
     /**
      * Installs APK files {@code apks} (a base APK and its splits, or splits of an installed
-     * package) for app {@code me}: null, else why it was not.
+     * package) for app {@code me}: null, else why it was not. {@code confirm}: the user
+     * confirms it whatever installed the package before (an install intent, {@link Installer}).
      */
-    public static String install(String[] apks, String me) {
-        return nativeInstall(apks, me);
+    public static String install(String[] apks, String me, boolean confirm) {
+        return nativeInstall(apks, me, confirm);
     }
 
     /**
@@ -151,7 +152,7 @@ public final class InstalledPackages {
 
     private static native boolean nativeCanInstall(String packageName);
 
-    private static native String nativeInstall(String[] apks, String me);
+    private static native String nativeInstall(String[] apks, String me, boolean confirm);
 
     private static native String nativeUninstall(String packageName, String me);
 

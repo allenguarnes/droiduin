@@ -55,7 +55,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             method(
                 "nativeInstall",
-                "([Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                "([Ljava/lang/String;Ljava/lang/String;Z)Ljava/lang/String;",
                 install as *mut c_void,
             ),
             method("nativeUninstall", SS_S, uninstall as *mut c_void),
@@ -272,8 +272,16 @@ extern "system" fn can_install(mut env: JNIEnv, _: JClass, package: JString) -> 
     allowed.into()
 }
 
-/// `nativeInstall(apks, own package)`: null when installed, else why not.
-extern "system" fn install(mut env: JNIEnv, _: JClass, apks: JObjectArray, me: JString) -> jstring {
+/// `nativeInstall(apks, own package, confirm)`: null when installed, else why not; `confirm`:
+/// the user confirms it whatever the installer (an install intent).
+extern "system" fn install(
+    mut env: JNIEnv,
+    _: JClass,
+    apks: JObjectArray,
+    me: JString,
+    confirm: jboolean,
+) -> jstring {
+    let confirm = confirm != 0;
     let Some(me) = string(&mut env, &me) else {
         return new_string(&mut env, Some("no package"));
     };
@@ -291,6 +299,9 @@ extern "system" fn install(mut env: JNIEnv, _: JClass, apks: JObjectArray, me: J
     let result: Result<()> = match sandbox::host_socket() {
         Some(_) => {
             let mut request = vec!["install"];
+            if confirm {
+                request.push("--confirm");
+            }
             request.extend(paths.iter().map(String::as_str));
             sandbox::request_values(&request, true)
                 .map(drop)
@@ -298,7 +309,7 @@ extern "system" fn install(mut env: JNIEnv, _: JClass, apks: JObjectArray, me: J
         }
         None => {
             let apks: Vec<std::path::PathBuf> = paths.iter().map(Into::into).collect();
-            install::install_for(&me, &apks).map(drop)
+            install::install_for(&me, &apks, confirm).map(drop)
         }
     };
     let error = result.err().map(|e| e.to_string());
