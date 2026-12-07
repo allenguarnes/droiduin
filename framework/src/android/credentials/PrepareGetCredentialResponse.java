@@ -10,8 +10,10 @@ import droiduin.credentials.ClientRequest;
  * CredentialManager#getCredential(android.content.Context, PendingGetCredentialHandle,
  * android.os.CancellationSignal, java.util.concurrent.Executor, android.os.OutcomeReceiver)},
  * which shows Droiduin's selector. Querying what was found needs
- * {@code CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS}, which no app holds here: the queries
- * throw {@link SecurityException}, as AOSP's for such callers.
+ * {@code CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS}, a normal permission an app holds by
+ * declaring it: the queries answer for such an app and throw {@link SecurityException} for
+ * any other, as AOSP's {@code PrepareGetCredentialResponseInternal}. No provider offers a
+ * remote entry here.
  */
 public final class PrepareGetCredentialResponse {
     /** A pending get-credential operation. */
@@ -70,9 +72,17 @@ public final class PrepareGetCredentialResponse {
     }
 
     private final PendingGetCredentialHandle mHandle;
+    private final boolean mHasQueryApiPermission;
+    /** The credential types the providers offer entries of; null when none. */
+    private final java.util.Set<String> mCredentialResultTypes;
+    private final boolean mHasAuthenticationResults;
 
-    PrepareGetCredentialResponse(PendingGetCredentialHandle handle) {
+    PrepareGetCredentialResponse(PendingGetCredentialHandle handle, boolean hasQueryApiPermission,
+            java.util.Set<String> credentialResultTypes, boolean hasAuthenticationResults) {
         mHandle = handle;
+        mHasQueryApiPermission = hasQueryApiPermission;
+        mCredentialResultTypes = credentialResultTypes;
+        mHasAuthenticationResults = hasAuthenticationResults;
         handle.mPrepared = true;
     }
 
@@ -81,19 +91,26 @@ public final class PrepareGetCredentialResponse {
     }
 
     public boolean hasAuthenticationResults() {
-        throw denied();
+        if (!mHasQueryApiPermission) {
+            throw new SecurityException(
+                    "caller doesn't have the permission to query authentication results");
+        }
+        return mHasAuthenticationResults;
     }
 
     public boolean hasCredentialResults(String p0) {
-        throw denied();
+        if (!mHasQueryApiPermission) {
+            throw new SecurityException(
+                    "caller doesn't have the permission to query credential results");
+        }
+        return mCredentialResultTypes != null && mCredentialResultTypes.contains(p0);
     }
 
     public boolean hasRemoteResults() {
-        throw denied();
-    }
-
-    private static SecurityException denied() {
-        return new SecurityException(
-                "caller doesn't have the permission to query credential results");
+        if (!mHasQueryApiPermission) {
+            throw new SecurityException(
+                    "caller doesn't have the permission to query remote results");
+        }
+        return false;
     }
 }

@@ -380,18 +380,25 @@ public final class ProviderHost extends Binder {
                 return;
             }
             int[] counts = new int[4];
+            java.util.LinkedHashSet<String> types = new java.util.LinkedHashSet<>();
             for (Selection.Entry e : found) {
                 counts[e.kind]++;
+                if (e.type != null) {
+                    types.add(e.type);
+                }
             }
             call(Wire.ENTRIES, p -> {
                 p.writeString(token);
                 p.writeIntArray(counts);
+                p.writeStringArray(types.toArray(new String[0]));
             });
         }
 
         /** The user picked entry {@code index} in the selector. */
         void select(int index) {
             if (index < 0 || index >= entries.size()) {
+                failed(kind == GET ? GetCredentialException.TYPE_UNKNOWN
+                        : CreateCredentialException.TYPE_UNKNOWN, "No such entry");
                 return;
             }
             Selection.Entry e = entries.get(index);

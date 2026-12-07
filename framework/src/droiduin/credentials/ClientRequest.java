@@ -56,8 +56,13 @@ public final class ClientRequest {
 
     /** What the request ends with, on the main thread. */
     public interface Listener {
-        /** The providers answered and offer something (a prepared request). */
-        default void onPrepared() {}
+        /**
+         * The providers answered and offer something (a prepared request): the credential
+         * types of their credential entries, and whether any offers an unlock
+         * (authentication) entry.
+         */
+        default void onPrepared(java.util.Set<String> credentialTypes,
+                boolean hasAuthentication) {}
 
         /** The final response ({@code GetCredentialResponse}, {@code CreateCredentialResponse}, or null for a clear). */
         void onResult(Parcelable response);
@@ -234,7 +239,13 @@ public final class ClientRequest {
             return;
         }
         if (!mShowWhenReady) {
-            mListener.onPrepared();
+            java.util.HashSet<String> types = new java.util.HashSet<>();
+            boolean authentication = false;
+            for (Provider p : offering) {
+                types.addAll(java.util.Arrays.asList(p.types));
+                authentication |= p.counts[Selection.UNLOCK] > 0;
+            }
+            mListener.onPrepared(types, authentication);
             mMain.postDelayed(mTimeout, PREPARED_TIMEOUT_MS);
             return;
         }
@@ -277,6 +288,12 @@ public final class ClientRequest {
         Provider p = offering.get(picked[0]);
         Log.i(TAG, "Picked entry " + picked[1] + " of "
                 + p.component.flattenToShortString());
+        if (p.ended) {
+            // Its process went while the selector showed its entries.
+            error(mKind == GET ? GetCredentialException.TYPE_UNKNOWN
+                    : CreateCredentialException.TYPE_UNKNOWN, "The provider went away");
+            return;
+        }
         // Stays "selecting" until the provider answers: a result, an error, or new entries.
         p.answered = false;
         mPicked = p;
@@ -340,6 +357,8 @@ public final class ClientRequest {
         boolean ended;
         String token;
         int[] counts = new int[4];
+        /** The credential types of its credential entries. */
+        String[] types = new String[0];
         String failedType;
         String failedMessage;
 
@@ -459,6 +478,7 @@ public final class ClientRequest {
                     if (counts == null || counts.length != 4) {
                         counts = new int[4];
                     }
+                    types = v[2] != null ? (String[]) v[2] : new String[0];
                     answered = true;
                     failedType = null;
                     // After an unlock the selector shows again, with the new entries.
@@ -478,8 +498,15 @@ public final class ClientRequest {
                     maybeSelect();
                 }
                 case Wire.RESULT -> {
-                    if (mSelecting && v[0] != null) {
+                    if (!mSelecting) {
+                        return;
+                    }
+                    if (v[0] != null) {
                         finish((Parcelable) v[0]);
+                    } else {
+                        error(mKind == GET ? GetCredentialException.TYPE_UNKNOWN
+                                : CreateCredentialException.TYPE_UNKNOWN,
+                                "The provider's response could not be read");
                     }
                 }
                 case Wire.CLEARED -> {
@@ -510,15 +537,29 @@ public final class ClientRequest {
                 return true;
             }
             // Read here (the parcel is recycled after this call), handled on the main thread.
-            Object[] v = switch (code) {
-                case Wire.ENTRIES -> new Object[] {data.readString(), data.createIntArray()};
-                case Wire.FAILED -> new Object[] {data.readString(), data.readString()};
-                case Wire.RESULT -> new Object[] {mKind == GET
-                        ? data.readTypedObject(android.credentials.GetCredentialResponse.CREATOR)
-                        : data.readTypedObject(
-                                android.credentials.CreateCredentialResponse.CREATOR)};
-                default -> new Object[0];
-            };
+            Object[] v;
+            try {
+                v = switch (code) {
+                    case Wire.ENTRIES -> new Object[] {data.readString(),
+                            data.createIntArray(), data.createStringArray()};
+                    case Wire.FAILED -> new Object[] {data.readString(), data.readString()};
+                    case Wire.RESULT -> new Object[] {mKind == GET
+                            ? data.readTypedObject(
+                                    android.credentials.GetCredentialResponse.CREATOR)
+                            : data.readTypedObject(
+                                    android.credentials.CreateCredentialResponse.CREATOR)};
+                    default -> new Object[0];
+                };
+            } catch (RuntimeException e) {
+                // An answer that can't be read still ends the provider's part: as its failure.
+                Log.w(TAG, "Unreadable answer " + code + " from "
+                        + mProvider.component.flattenToShortString(), e);
+                mMain.post(() -> mProvider.answer(Wire.FAILED, new Object[] {
+                        mKind == CREATE ? CreateCredentialException.TYPE_UNKNOWN
+                                : GetCredentialException.TYPE_UNKNOWN,
+                        "The provider's answer could not be read"}));
+                return true;
+            }
             mMain.post(() -> mProvider.answer(code, v));
             return true;
         }
