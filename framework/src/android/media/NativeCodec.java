@@ -33,6 +33,14 @@ final class NativeCodec {
     static native boolean nXheAac();
 
     /**
+     * Video is coming (a video decoder is asked about or made before it is configured, a
+     * MediaPlayer gets a surface): the GPU's video decoder starts opening in the background,
+     * so that it is ready when the decoder is configured. Nothing without a hardware decoder
+     * for the screen.
+     */
+    static native void nVideoComing();
+
+    /**
      * A decoder. With {@code hardware} it decodes on the GPU where the machine has a proven
      * decoder for the type and that pays for its output: {@code surface} (a native surface's
      * handle) shows its pictures as they are, which the format's {@code width}, {@code height}

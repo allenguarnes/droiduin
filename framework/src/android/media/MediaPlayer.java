@@ -1213,6 +1213,9 @@ public class MediaPlayer implements android.media.AudioRouting, android.media.Vo
         // No screen lock to hold.
     }
     public void setSurface(android.view.Surface p0) {
+        if (p0 != null) {
+            NativeCodec.nVideoComing();
+        }
         synchronized (mLock) {
             mSurface = p0;
             Session s = mSession;

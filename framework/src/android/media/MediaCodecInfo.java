@@ -80,6 +80,11 @@ public final class MediaCodecInfo {
         if (p0 == null || !p0.equalsIgnoreCase(mCaps.mMime)) {
             throw new IllegalArgumentException("codec does not support type");
         }
+        if (!mEncoder && mCaps.mMime.startsWith("video/")) {
+            // A player picks its video decoder (ExoPlayer does so through this, not
+            // MediaExtractor): it is configured soon.
+            NativeCodec.nVideoComing();
+        }
         return mCaps;
     }
     public String getName() {

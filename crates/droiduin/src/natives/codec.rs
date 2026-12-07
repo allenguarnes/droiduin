@@ -72,6 +72,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 hardware_decoders as *mut c_void,
             ),
             native("nXheAac", "()Z", xhe_aac as *mut c_void),
+            native("nVideoComing", "()V", video_coming as *mut c_void),
             native(
                 "nCreate",
                 "(Ljava/lang/String;ZIIZ[[BJIIII)J",
@@ -196,6 +197,12 @@ extern "system" fn hardware_decoders(mut env: JNIEnv, _: JClass) -> jobjectArray
 /// Whether the AAC decoder takes xHE-AAC (the system has the FDK decoder).
 extern "system" fn xhe_aac(_: JNIEnv, _: JClass) -> jboolean {
     (codec::available().any(|c| c.short == "aac") && fdk::available()).into()
+}
+
+/// Video is coming (a video decoder is asked about or made, a MediaPlayer gets a surface):
+/// the GPU's decoder opens meanwhile ([`hwdec::warm_ahead`]).
+extern "system" fn video_coming(_: JNIEnv, _: JClass) {
+    hwdec::warm_ahead();
 }
 
 /// A `String[]` of `list` (null on a JNI failure).

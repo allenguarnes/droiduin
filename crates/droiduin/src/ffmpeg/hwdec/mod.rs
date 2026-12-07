@@ -25,11 +25,11 @@
 //! - Opening a device may take long (0.45 s on NVIDIA; 20 ms with Mesa's VA-API), which a
 //!   stream shown on screen would start late by. For those the device is opened in the
 //!   background at the first sign that video is coming (a view drawing a SurfaceTexture, an
-//!   extractor's video track, a video decoder being made: [`warm_ahead`]). A decoder made
-//!   before it is open waits for it a moment ([`opens`]); where it is not open by then, the
-//!   decoder starts in software while its GPU context is prepared in the background
-//!   (`prepare.rs`), which takes over at the first random access point (`access.rs`) after it
-//!   is ready (`Decoder::software_until`).
+//!   extractor's video track, a video decoder asked about or made, a MediaPlayer given a
+//!   surface: [`warm_ahead`]). A decoder made before it is open waits for it a moment
+//!   ([`opens`]); where it is not open by then, the decoder starts in software while its GPU
+//!   context is prepared in the background (`prepare.rs`), which takes over at the first
+//!   random access point (`access.rs`) after it is ready (`Decoder::software_until`).
 //! - `frames.rs`: a decoded hardware frame as dmabufs for the compositor or the renderer, or
 //!   downloaded.
 //! - `vaapi.rs`: the wait a driver needs after each picture so that it loses none.
@@ -512,8 +512,9 @@ fn keep_warm(family: Family) {
 }
 
 /// Video is coming (a view draws a SurfaceTexture, an extractor has a video track, a video
-/// decoder is made): the devices of the decoders whose frames are shown as they are open
-/// ahead, in the background. Nothing where no such decoder is proven.
+/// decoder is asked about or made, a MediaPlayer gets a surface): the devices of the decoders
+/// whose frames are shown as they are open ahead, in the background. Nothing where no such
+/// decoder is proven.
 pub(crate) fn warm_ahead() {
     /// One look per this long: the signals come in bursts.
     const EVERY: Duration = Duration::from_secs(2);
