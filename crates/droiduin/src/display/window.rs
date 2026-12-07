@@ -129,7 +129,7 @@ impl Display {
         (width, height): (u32, u32),
         insets: [u32; 4],
     ) -> io::Result<WindowId> {
-        let scale_120 = self.parent_scale(parent)?;
+        let (host_scale_120, scale_120) = self.parent_scale(parent)?;
         let qh = self.queue.handle();
         let s = &self.state;
         let Some(sub) = &s.subcompositor else {
@@ -161,7 +161,7 @@ impl Display {
             fractional_scale,
             viewport,
             logical,
-            scale_120,
+            host_scale_120,
         );
         let w = self.state.win_mut(id).expect("window just added");
         w.pos = (x, y);
@@ -171,7 +171,7 @@ impl Display {
         if insets != [0; 4] {
             self.set_dialog_input(id, true)?;
         }
-        self.state.resize(id, logical, scale_120);
+        self.state.resize(id, logical, host_scale_120);
         if crate::run::verbose() {
             eprintln!(
                 "I/droiduin: window {id}: dialog in {parent} at {x},{y} size {width}x{height} px"
@@ -192,7 +192,7 @@ impl Display {
         input: bool,
         insets: [u32; 4],
     ) -> io::Result<WindowId> {
-        let scale_120 = self.parent_scale(parent)?;
+        let (host_scale_120, scale_120) = self.parent_scale(parent)?;
         let qh = self.queue.handle();
         let s = &self.state;
         let (parent_surface, shift) = s
@@ -233,7 +233,7 @@ impl Display {
             fractional_scale,
             viewport,
             logical,
-            scale_120,
+            host_scale_120,
         );
         if let Some(w) = self.state.win_mut(id) {
             w.insets = insets;
@@ -277,7 +277,7 @@ impl Display {
         let Shell::Dialog { role, .. } = &w.shell else {
             return Err(io::Error::other("not a dialog"));
         };
-        let scale_120 = w.size.scale_120;
+        let (host_scale_120, scale_120) = (w.size.host_scale_120, w.size.scale_120);
         let insets = w.insets;
         let resized = w.content != (width, height);
         w.pos = (x, y);
@@ -287,7 +287,7 @@ impl Display {
         if resized && insets != [0; 4] && w.input {
             self.set_dialog_input(id, true)?;
         }
-        self.state.resize(id, logical, scale_120);
+        self.state.resize(id, logical, host_scale_120);
         Ok(())
     }
 
@@ -387,10 +387,11 @@ impl Display {
         );
     }
 
-    fn parent_scale(&self, parent: WindowId) -> io::Result<u32> {
+    /// A new sub-window's first scale, its parent's: the compositor's, and the buffer's.
+    fn parent_scale(&self, parent: WindowId) -> io::Result<(u32, u32)> {
         self.state
             .win(parent)
-            .map(|w| w.size.scale_120)
+            .map(|w| (w.size.host_scale_120, w.size.scale_120))
             .ok_or_else(|| io::Error::other("parent window is gone"))
     }
 }
@@ -567,8 +568,7 @@ impl PopupHandler for State {
             x: s.to_px(x as f64).round() as i32 - shift.0,
             y: s.to_px(y as f64).round() as i32 - shift.1,
         });
-        let scale_120 = s.scale_120;
-        self.resize(id, logical, scale_120);
+        self.resize(id, logical, s.host_scale_120);
         if self.is_menu(id) {
             self.redecorate(id);
         }

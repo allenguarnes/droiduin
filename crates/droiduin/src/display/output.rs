@@ -2,12 +2,19 @@
 //! on (the one it entered last, else the first one), and an [`Event::Outputs`] whenever an
 //! output appears, changes or goes away.
 //!
+//! With a render scale (`metrics`) a window has more px than the part of the output it
+//! covers, so the modes' sizes grow by the same ratio: the app's display stays as large as
+//! its windows can get (players cap the video size they pick at the display's).
+//!
 //! Spec: wl_output v4 (`mode` events: size in px, refresh in mHz, the current flag).
 
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use wayland_client::{Connection, QueueHandle, protocol::wl_output};
 
-use super::{Display, Event, State, WindowId};
+use super::{
+    Display, Event, State, WindowId,
+    metrics::{buffer_scale_120, initial_scale_120},
+};
 
 /// One mode of an output.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,12 +35,19 @@ impl Display {
             .and_then(|w| w.output.clone())
             .or_else(|| s.output.outputs().next())?;
         let info = s.output.info(&output)?;
+        // Buffer px per output px: 1 without a render scale.
+        let host = s.win(window).map_or_else(
+            || initial_scale_120([info.scale_factor]),
+            |w| w.size.host_scale_120,
+        );
+        let buffer = buffer_scale_120(host, s.scaling());
+        let px = |v: i32| (v as i64 * buffer as i64 / host.max(1) as i64) as i32;
         let modes: Vec<OutputMode> = info
             .modes
             .iter()
             .map(|m| OutputMode {
-                width: m.dimensions.0,
-                height: m.dimensions.1,
+                width: px(m.dimensions.0),
+                height: px(m.dimensions.1),
                 refresh_mhz: m.refresh_rate,
             })
             .collect();
