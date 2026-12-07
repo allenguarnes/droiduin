@@ -675,6 +675,7 @@ public final class ActivityTask {
                 }
                 return;
             }
+            Installer.checkFileUri(intent);
             if (!blocked && n == 1 && Installer.handles(intent)) {
                 Installer.start(intent, caller, requestCode);
                 return;

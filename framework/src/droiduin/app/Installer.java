@@ -13,10 +13,16 @@ import android.widget.Toast;
  * Android's package installer (PackageInstaller's InstallStart, InstallStaging,
  * PackageInstallerActivity, InstallInstalling and InstallSuccess/InstallFailed) for
  * {@code ACTION_VIEW} of an APK ({@code application/vnd.android.package-archive}) and
- * {@code ACTION_INSTALL_PACKAGE}, with a {@code content:} URI (or a {@code file:} one, which
- * older Android versions took): what apps start to install a downloaded APK, an update of
+ * {@code ACTION_INSTALL_PACKAGE}, with a {@code content:} URI, as Android 15's InstallStart
+ * takes them: what apps start to install a downloaded APK, an update of
  * themselves among them. The package manager reports it as AOSP's
  * {@code com.android.packageinstaller/.InstallStart} ({@link HostIntents#resolve}).
+ *
+ * <p>A {@code file:} URI resolves to nothing, as there: an app targeting API 24+ gets
+ * {@link android.os.FileUriExposedException} from {@code startActivity} (Android's default
+ * {@code StrictMode} policy for those apps, {@link #checkFileUri}), an older one
+ * {@code ActivityNotFoundException}. {@code package:} (installing an existing package for
+ * another user) has no meaning with one user and resolves to nothing either.
  *
  * <p>As InstallStart: a caller targeting API 26+ that does not request
  * {@code REQUEST_INSTALL_PACKAGES} gets {@code RESULT_CANCELED}. Without the "install unknown
@@ -67,12 +73,34 @@ final class Installer {
         Uri data = intent.getData();
         String scheme = data != null ? data.getScheme() : null;
         if (intent.getComponent() != null
-                || !"content".equals(scheme) && !"file".equals(scheme)) {
+                || !"content".equals(scheme)) {
             return false;
         }
         String action = intent.getAction();
         return Intent.ACTION_INSTALL_PACKAGE.equals(action)
                 || Intent.ACTION_VIEW.equals(action) && APK_TYPE.equals(intent.getType());
+    }
+
+    /**
+     * Throws what Android's {@code Intent.prepareToLeaveProcess} throws for an install intent
+     * with a {@code file:} URI from an app targeting API 24+ (outside {@code /system/}).
+     */
+    static void checkFileUri(Intent intent) {
+        Uri data = intent.getData();
+        String action = intent.getAction();
+        if (intent.getComponent() != null || data == null || !"file".equals(data.getScheme())
+                || !Intent.ACTION_INSTALL_PACKAGE.equals(action)
+                        && !(Intent.ACTION_VIEW.equals(action)
+                                && APK_TYPE.equals(intent.getType()))
+                || data.getPath() != null && data.getPath().startsWith("/system/")) {
+            return;
+        }
+        Application app = android.app.ActivityThread.currentApplication();
+        if (app != null && app.getApplicationInfo().targetSdkVersion
+                >= android.os.Build.VERSION_CODES.N) {
+            throw new android.os.FileUriExposedException(
+                    data + " exposed beyond app through Intent.getData()");
+        }
     }
 
     /** Installs {@code intent}'s APK; {@code caller} gets the result for {@code requestCode}. */
