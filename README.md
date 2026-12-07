@@ -162,9 +162,11 @@ The full command and Hub reference, where Droiduin keeps things, and its logs: *
 
 1. **Run `droiduin doctor`.** It checks your system, the installation and your apps, and says what to do about each problem. `droiduin doctor --fix` repairs what Droiduin can rebuild by itself; it never deletes app data.
 2. **Turn on full logs** for the app: its page in the Hub, **Advanced**, **Full logs** (or run `droiduin run --log --verbose <package>`). They turn off by themselves after a day.
-3. **Reproduce the problem** and [open an issue](https://github.com/allenguarnes/droiduin/issues) with the app's name and version, your Linux distribution and desktop, and the app's log, `~/.droiduin/log/<package>.log`. If it crashed in native code, also attach `~/.droiduin/log/<package>.crash.txt`.
+3. **Reproduce the problem** and [open an issue](https://github.com/allenguarnes/droiduin/issues/new/choose) (the **An app doesn't work** form asks for all of this) with the app's name and version, your Linux distribution and desktop, and the app's log, `~/.droiduin/log/<package>.log`. If it crashed in native code, also attach `~/.droiduin/log/<package>.crash.txt`.
 
 Logs and crash reports never leave your computer unless you attach them yourself. Passwords, tokens and email names are blanked out of logs, but the crash report isn't filtered: read both before you share them. More in [Logs](docs/usage.md#logs).
+
+Found a security problem? Please report it privately: see [SECURITY.md](SECURITY.md).
 
 ## How it works
 

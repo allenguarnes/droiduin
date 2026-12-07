@@ -1,0 +1,19 @@
+name: Feature request
+description: Something Droiduin doesn't do yet.
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What you would like
+      description: What you want to do and can't do today. Name the apps that need it, if any.
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: How Android or another program does it, links, screenshots.
+    validations:
+      required: false

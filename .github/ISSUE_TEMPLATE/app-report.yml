@@ -1,0 +1,113 @@
+name: An app doesn't work
+description: An Android app crashes, doesn't start, doesn't install, or looks or behaves wrong.
+title: "[App] <app name>: <what goes wrong>"
+labels: ["app compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report: every one of these improves app compatibility.
+
+        Before you file it:
+        1. Run `droiduin doctor` and fix what it names.
+        2. Turn on full logs for the app: its page in the Hub, **Advanced**, **Full logs** (or run `droiduin run --log --verbose <package>`).
+        3. Make the problem happen again, then attach the log below.
+
+        One app and one problem per issue, please.
+  - type: input
+    id: app
+    attributes:
+      label: App
+      description: Name, package and version, as `droiduin list` or the app's Hub page shows them.
+      placeholder: "Example App, com.example.app, 4.2.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Where the app came from
+      options:
+        - Aurora Store or another store running in Droiduin
+        - F-Droid
+        - APKMirror, APKPure or a similar site
+        - The developer's own site or GitHub
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What goes wrong
+      options:
+        - It doesn't install
+        - It doesn't start
+        - It crashes or closes by itself
+        - It freezes or stops responding
+        - It looks wrong
+        - Something in it doesn't work
+        - It is slow or uses too much memory
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: What you do, what happens, and what should happen. Screenshots help for anything that looks wrong.
+      placeholder: |
+        1. Open the app
+        2. Tap ...
+        3. The app closes
+    validations:
+      required: true
+  - type: dropdown
+    id: always
+    attributes:
+      label: How often
+      options:
+        - Every time
+        - Often
+        - Rarely
+        - Once so far
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Droiduin version
+      description: The output of `droiduin --version`, and how you installed it (.deb, Arch package, tarball, source).
+      placeholder: "droiduin 0.1.0, .deb"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Linux distribution, desktop and GPU with its driver.
+      placeholder: "Fedora 43, GNOME 49, AMD RX 7800 XT (Mesa 25.3)"
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: App log
+      description: |
+        Drag `~/.droiduin/log/<package>.log` here (rename it to `.txt` if GitHub refuses it). If the log has a `crash report:` line, attach `~/.droiduin/log/<package>.crash.txt` too.
+
+        Passwords, tokens and email names are blanked out of logs, but the crash report isn't filtered. Read both before you share them.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: droiduin doctor
+      description: Paste the output of `droiduin doctor`.
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: "For example: it worked in an older version, it needs Google Play services, it happens only signed in."
+    validations:
+      required: false
