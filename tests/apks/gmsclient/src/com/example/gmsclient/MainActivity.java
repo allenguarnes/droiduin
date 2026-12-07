@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentSender;
 import android.content.ServiceConnection;
 import android.database.Cursor;
 import android.location.Location;
@@ -20,9 +21,13 @@ import com.google.android.gms.common.internal.IGmsCallbacks;
 import com.google.android.gms.common.internal.IGmsServiceBroker;
 import com.google.android.gms.location.ILocationListener;
 import com.google.android.gms.location.LocationRequest;
+import com.google.android.gms.location.LocationSettingsRequest;
+import com.google.android.gms.location.LocationSettingsResult;
 import com.google.android.gms.location.internal.IGoogleLocationManagerService;
+import com.google.android.gms.location.internal.ISettingsCallbacks;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -38,6 +43,12 @@ import java.util.concurrent.TimeUnit;
  * <p>With {@code -Dgmsclient.location=1}, asks fused location instead (GoogleLocationManagerService,
  * the API's old listener calls): requests updates at high accuracy, logs the first fix (or none
  * within a few seconds), its last location, and removes the request.
+ *
+ * <p>With {@code -Dgmsclient.settings=1}, checks the location settings for a high-accuracy
+ * request as SettingsClient.checkLocationSettings does (requestLocationSettingsDialog, the
+ * dialog always shown when needed), logs microG's status, and when it needs the user starts
+ * its resolution for a result (microG's "turn on device location" dialog) and logs the result
+ * (within {@code gmsclient.wait} seconds, default 300).
  */
 public class MainActivity extends Activity {
     private static final String TAG = "GmsClient";
@@ -61,6 +72,8 @@ public class MainActivity extends Activity {
             try {
                 if (System.getProperty("gmsclient.location") != null) {
                     location();
+                } else if (System.getProperty("gmsclient.settings") != null) {
+                    settings();
                 } else {
                     run();
                 }
@@ -144,6 +157,53 @@ public class MainActivity extends Activity {
         Log.d(TAG, "location last " + describe(location.getLastLocation()));
         location.removeLocationUpdatesWithListener(listener);
         unbindService(conn[0]);
+    }
+
+    private final BlockingQueue<Integer> mResults = new LinkedBlockingQueue<>();
+
+    private void settings() throws Exception {
+        ServiceConnection[] conn = new ServiceConnection[1];
+        IBinder binder = api(LOCATION_START, LOCATION_MANAGER, conn);
+        if (binder == null) {
+            Log.d(TAG, "settings api none");
+            return;
+        }
+        BlockingQueue<LocationSettingsResult> answers = new LinkedBlockingQueue<>();
+        IGoogleLocationManagerService.Stub.asInterface(binder).requestLocationSettingsDialog(
+                new LocationSettingsRequest(Collections.singletonList(
+                        new LocationRequest(LocationRequest.PRIORITY_HIGH_ACCURACY, 1000)), true),
+                new ISettingsCallbacks.Stub() {
+                    @Override
+                    public void onLocationSettingsResult(LocationSettingsResult result) {
+                        answers.add(result);
+                    }
+                }, getPackageName());
+        LocationSettingsResult answer = answers.poll(60, TimeUnit.SECONDS);
+        unbindService(conn[0]);
+        if (answer == null) {
+            Log.d(TAG, "settings no answer");
+            return;
+        }
+        Log.d(TAG, "settings status " + answer.statusCode + " resolution "
+                + (answer.resolution != null));
+        if (answer.resolution == null) {
+            return;
+        }
+        runOnUiThread(() -> {
+            try {
+                startIntentSenderForResult(answer.resolution.getIntentSender(), 1, null, 0, 0, 0);
+            } catch (IntentSender.SendIntentException e) {
+                Log.e(TAG, "resolution not started", e);
+                mResults.add(Integer.MIN_VALUE);
+            }
+        });
+        Integer result = mResults.poll(Long.getLong("gmsclient.wait", 300), TimeUnit.SECONDS);
+        Log.d(TAG, "settings resolution result " + result);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        mResults.add(resultCode);
     }
 
     private static String describe(Location l) {

@@ -1,6 +1,6 @@
 //! Doctor's checks of the machine and session: the platform, the Wayland session and the JDK
-//! (required); FFmpeg, FDK AAC, PipeWire, the app sandbox, the display's security context
-//! and the desktop keyring (optional).
+//! (required); FFmpeg, FDK AAC, PipeWire, the app sandbox, the display's security context,
+//! the desktop keyring and the location service (optional).
 
 use std::{env, fs};
 
@@ -22,6 +22,7 @@ pub(super) fn optional(ctx: &Context) -> Vec<Check> {
         sandbox(ctx),
         security_context(ctx),
         keyring(),
+        location(system::location_source::available()),
     ]
 }
 
@@ -309,6 +310,29 @@ fn keyring() -> Check {
     }
 }
 
+/// The location service (`system::location_source`): asked whether it is there, which
+/// activates nothing.
+fn location(found: std::io::Result<bool>) -> Check {
+    let new = |status, detail: String| {
+        Check::new("location", Group::Optional, "Location", status, detail)
+    };
+    let without = "apps allowed your real location get none; apps allowed privately get your \
+                   custom location";
+    match found {
+        Ok(true) => new(
+            Status::Ok,
+            "location service available: apps allowed your real location get it".into(),
+        ),
+        Ok(false) => new(Status::Info, format!("no location service: {without}")).hint(
+            "For apps that need a location, choose Allow privately in Droiduin Hub's Privacy page",
+        ),
+        Err(e) => new(
+            Status::Info,
+            format!("the location service can't be asked ({e}): {without}"),
+        ),
+    }
+}
+
 fn secret_service(bus: &mut Connection) -> std::io::Result<bool> {
     const NAME: &str = "org.freedesktop.secrets";
     let (dbus, path) = ("org.freedesktop.DBus", "/org/freedesktop/DBus");
@@ -332,6 +356,15 @@ mod tests {
         assert!(!kernel_older_than("5.12.0", (5, 12)));
         assert!(!kernel_older_than("7.3.5-2-cachyos", (5, 12)));
         assert!(!kernel_older_than("", (5, 12)));
+    }
+
+    #[test]
+    fn no_location_service_points_to_allow_privately() {
+        let c = location(Ok(false));
+        assert_eq!(c.status, Status::Info);
+        assert!(c.detail.contains("no location service"));
+        assert!(c.hint.unwrap().contains("Allow privately"));
+        assert_eq!(location(Ok(true)).status, Status::Ok);
     }
 
     #[test]

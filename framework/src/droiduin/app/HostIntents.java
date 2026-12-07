@@ -48,6 +48,11 @@ import android.util.Log;
  * desktop's settings app at the matching module for what the desktop owns (Wi-Fi,
  * Bluetooth, display, language, sound, keyboard, power, location: {@code systemsettings} on
  * KDE, {@code gnome-control-center} on GNOME, when installed), and do nothing otherwise.
+ * Location settings ({@code ACTION_LOCATION_SOURCE_SETTINGS}) open the hub's Privacy page,
+ * where each app's location answer is, when the desktop has no location module or when the
+ * app is allowed the real location but the machine has no location service: the app can't
+ * turn location on, as on a phone whose user leaves it off, and the user is told why once
+ * ({@link android.location.LocationManager#tellIfNoSource}).
  * "Display over other apps" ({@code ACTION_MANAGE_OVERLAY_PERMISSION}) opens nothing: it is
  * always granted, and the app returns at once.
  * Text-to-speech's settings and voice installs open the hub too ({@link TtsIntents}: the Speech
@@ -299,6 +304,8 @@ public final class HostIntents {
                     "MANAGE_ALL_APPLICATIONS_SETTINGS", "MANAGE_DEFAULT_APPS_SETTINGS",
                     "IGNORE_BATTERY_OPTIMIZATION_SETTINGS", "NOTIFICATION_SETTINGS",
                     "MANAGE_ALL_FILES_ACCESS_PERMISSION" -> "apps";
+            case "LOCATION_SOURCE_SETTINGS" ->
+                    noLocationService() || desktopSettings(action) == null ? "privacy" : null;
             case "SETTINGS" -> "preferences";
             case "APPLICATION_DEVELOPMENT_SETTINGS" -> "developer";
             case "DEVICE_INFO_SETTINGS" -> "about";
@@ -307,6 +314,17 @@ public final class HostIntents {
             case "CREDENTIAL_PROVIDER" -> "passwords";
             default -> null;
         };
+    }
+
+    /**
+     * Whether this app is allowed the real location but the machine has no location service;
+     * if so, the user is told (once per process).
+     */
+    private static boolean noLocationService() {
+        android.app.Application app = android.app.ActivityThread.currentApplication();
+        android.location.LocationManager lm = app != null
+                ? app.getSystemService(android.location.LocationManager.class) : null;
+        return lm != null && lm.tellIfNoSource();
     }
 
     /** Whether app {@code packageName} sees installed package {@code pkg} (or is it). */

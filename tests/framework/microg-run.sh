@@ -33,6 +33,11 @@
 #   nothing, though microG holds that fix (microG checks its clients' app ops, which
 #   droiduin-system answers: never the user's own data to an app allowed only stand-in data);
 #   with microG at Allow privately, both get the stand-in place;
+# - location settings (the client asks microG as SettingsClient.checkLocationSettings does):
+#   with microG at Allow privately they pass without a dialog; with microG at Allow and no
+#   location service, microG's "turn on device location" dialog opens in a headless cage, OK
+#   tells why and asks for the hub's Privacy page, microG shows the dialog again, and Back
+#   cancels it (the client gets RESULT_CANCELED). Apps never find the user's own hub on PATH;
 # - a client app (tests/apks/gmsclient, targeting API 35 with no <queries>, as Instagram:
 #   droiduin-system sees microG's packages as force-queryable system packages) speaking
 #   Google Play services' binder protocol binds microG's Clearcut logger service (which
@@ -175,6 +180,11 @@ export DROIDUIN_VERBOSE=1 DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_KEYRIN
 # Apps the broker starts inherit its environment: never a window on the desktop, never the
 # desktop's session bus (its keyring).
 unset WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS DROIDUIN_KEYRING_BUS
+# Nor the user's own hub, which an app opening a settings page finds on PATH.
+PATH=$(printf '%s' "$PATH" | tr ':' '\n' | while read -r dir; do
+    [ -x "$dir/droiduin-hub" ] || printf '%s:' "$dir"
+done)
+export PATH="${PATH%:}"
 t=$PWD/target/framework-tests/microg-run
 rm -rf "$t" && mkdir -p "$t"
 export DROIDUIN_ROOT="$t/prefix" XDG_DATA_HOME="$t/xdg-data"
@@ -255,7 +265,7 @@ for _ in $(seq 100); do
 done
 target/debug/examples/fake_geoclue "$addr" > "$t/geoclue.log" 2>&1 &
 geoclue=$!
-cleanup="kill $bus $geoclue 2> /dev/null; $cleanup"
+cleanup="kill $bus $geoclue 2> /dev/null || true; $cleanup"
 for _ in $(seq 100); do
     grep -qx ready "$t/geoclue.log" 2> /dev/null && break
     sleep 0.1
@@ -352,6 +362,68 @@ D/GmsClient: done"
 check "fused location, microG Allow privately, client Allow privately" "$standin" "$(fused)"
 sed -i '/^\[app."com.example.gmsclient"\]$/,/^location/s/"private"/"allow"/' "$permissions"
 check "fused location, microG Allow privately, client Allow" "$standin" "$(fused)"
+
+# Location settings (SettingsClient.checkLocationSettings, a high-accuracy request): with
+# microG at Allow privately its location is on (the stand-in place), so microG answers
+# success and shows no dialog, whatever the client's own answer.
+settings() { # the client's settings lines, with more run options
+    timeout 300 $d run --framework "$fw" -J-Dgmsclient.settings=1 "$@" com.example.gmsclient \
+        > "$t/settings.log" 2>&1 || {
+        echo "FAIL: the location settings client exited nonzero:" >&2
+        cat "$t/settings.log" >&2
+        exit 1
+    }
+    grep '^D/GmsClient: ' "$t/settings.log" || true
+}
+check "location settings, microG Allow privately" "D/GmsClient: settings status 0 resolution false
+D/GmsClient: done" "$(settings -J-Ddroiduin.headless=1)"
+# microG at Allow with no location service (GeoClue gone): location is off and microG can't
+# turn it on, so it asks for its "turn on device location" dialog, which the client starts
+# for a result, in the test's cage. OK starts the location settings, which tell the user why
+# (once) and come back at once with nothing changed, so microG shows its dialog again, as on a
+# phone whose user leaves location off; Back then cancels it, and the client gets
+# RESULT_CANCELED.
+kill "$geoclue"
+wait "$geoclue" 2> /dev/null || true
+sed -i '/^\[app."com.google.android.gms"\]$/,/^location/s/"private"/"allow"/' "$permissions"
+$d stop com.google.android.gms > /dev/null 2>&1 || true
+for _ in $(seq 300); do
+    flock -n "$gms_lock" true && break
+    sleep 0.1
+done
+rt=$XDG_RUNTIME_DIR
+cat > "$t/settings-steps" <<STEPS
+wait-log "LocationSettingsCheckerActivity onCreate" 120000
+wait 3000
+screenshot $t/settings-dialog.png
+click 410 645
+wait 3000
+screenshot $t/settings-ok.png
+key Escape
+wait-exit 60000
+STEPS
+target/debug/wl-inject --size 480x1000 --log "$t/settings-cage.log" --script "$t/settings-steps" \
+    -- sh -c 'tail -n 0 -F "$DROIDUIN_ROOT/log/com.google.android.gms.log" 2> /dev/null &
+        tp=$!
+        WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" XDG_RUNTIME_DIR="$1" \
+            "$2" run --framework "$3" -J-Dgmsclient.settings=1 com.example.gmsclient
+        kill $tp' sh "$rt" "$PWD/$d" "$fw" > /dev/null 2>&1 || {
+    echo "FAIL: wl-inject (location settings dialog) failed:" >&2
+    cat "$t/settings-cage.log" >&2
+    fail=1
+}
+export XDG_RUNTIME_DIR="$rt"
+check "location settings, no location service" "D/GmsClient: settings status 6 resolution true
+D/GmsClient: settings resolution result 0
+D/GmsClient: done" "$(grep '^D/GmsClient: ' "$t/settings-cage.log" || true)"
+# OK: the user told why (no notification server here), and the hub's page asked for (no hub
+# here either); then the dialog again (a second window), which Back closed.
+check "location settings, OK" "I/droiduin: no location service for com.google.android.gms, the desktop not told: DROIDUIN_HOST=none and no DROIDUIN_NOTIFICATIONS_BUS
+[com.google.android.gms:ui] I/HostIntents: No droiduin-hub for android.settings.LOCATION_SOURCE_SETTINGS; ignored
+I/droiduin: window 1: closed: hidden
+I/droiduin: window 2: closed: hidden" "$(sed -n '/LocationSettingsCheckerActivity onCreate/,$p' \
+    "$t/prefix/log/com.google.android.gms.log" | grep -e 'no location service' -e 'HostIntents' \
+    -e 'window [0-9]*: closed' || true)"
 
 # A Gservices value, as check-in would store it, in microG's database (its schema, version 3,
 # as its gservices DatabaseHelper creates it on first use).
@@ -471,4 +543,4 @@ grep -h -e '^I/Launcher: Resumed' "$t/selfcheck.log" | sed 's/^/  /'
 echo "$log" | grep -e '^I/GmsClient: ' | sed 's/^/  /'
 echo "$signin" | grep -e '^I/SignIn: ' | sed 's/^/  /'
 echo "$lvl" | grep -e '^I/LvlClient: ' | sed 's/^/  /'
-echo "ok: microg-run (self-check, fused location by grant, GMS service broker round trip, Gservices provider, sign-in, Play licensing, device check switch; offline)"
+echo "ok: microg-run (self-check, fused location by grant, location settings, GMS service broker round trip, Gservices provider, sign-in, Play licensing, device check switch; offline)"
