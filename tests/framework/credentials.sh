@@ -16,6 +16,17 @@
 #   Fixture Keys" (whose activity adds carol, and the selector shows again); the picks come
 #   back as the provider's responses; Escape in the fifth cancels (TYPE_USER_CANCELED); the
 #   app pauses (not stops) under each request's selector and resumes when it ends;
+# - the provider's locked vault, shaped as Bitwarden's (a translucent trampoline activity
+#   that starts the vault's own screen for a result, a master password prompt on top, the
+#   screen recreating itself once unlocked), asked as ChatGPT asks (prepareGetCredential, the
+#   prepared response's queries, which the app's CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS
+#   permission allows, then the prepared handle), in three runs, each from a cold, locked
+#   provider: the prepared response reports the unlock entry and no passkey; picking "Unlock
+#   vault" and confirming the prompt brings the selector back with the vault's passkeys, whose
+#   pick (confirmed again) answers with the assertion; a passkey whose activity answers with
+#   an exception gives the app that exception; closing the vault's window instead of
+#   unlocking gives TYPE_USER_CANCELED; the provider's process stopped under the selector
+#   gives TYPE_UNKNOWN on the pick: the app always gets an answer;
 # - the app creates a passkey: the selector offers the provider's create entry, whose
 #   activity gets the full request and answers with the registration response;
 # - the app clears its credential state: the provider hears it;
@@ -231,7 +242,70 @@ check "get: the selector" \
     'I/SystemDialog: showing "Fixture Shop: sign-in" (Choose a saved sign-in for Fixture Shop): alice · Password · Fixture Keys, bob · Password · Fixture Keys, alice@example · ask1 · Passkey · Fixture Keys, Unlock Fixture Keys · Fixture Keys, Cancel' \
     "$(grep -m1 '^I/SystemDialog: showing' "$t/get.log")"
 
-# 4. Create a passkey.
+# 4. The locked vault: sign in, a passkey that fails, the vault's window closed.
+unlock='wait-log "^I/SystemDialog: showing .Fixture Shop: sign-in.*Unlock vault" 60000
+wait 600
+key Tab
+key Return
+wait-log "^D/Keys: vault screen unlock" 30000
+wait 800'
+confirm='click 240 400
+wait-log "^D/Keys: vault verify" 30000
+wait 800
+click 240 400'
+pick='wait-log "^I/SystemDialog: showing .Fixture Shop: sign-in.*vault@example" 30000
+wait 600
+key Tab'
+printf '%s\n' "$unlock" "$confirm" "$pick" 'key Return' \
+    'wait-log "^D/Keys: vault screen passkey" 30000' 'wait 800' "$confirm" \
+    'wait-log "^D/Shop: vault (got|error)" 30000' 'wait-exit 30000' > "$t/steps-vault"
+cage vault "$t/steps-vault" $client --component $client.VaultActivity
+prepared="D/Shop: vault prepared: passkeys false passwords false unlock true remote false"
+check "vault: the app" "$prepared
+D/Shop: vault got {\"id\":\"vault-1\",\"type\":\"public-key\",\"response\":{}}" \
+    "$(grep '^D/Shop: ' "$t/vault.log")"
+check "vault: the provider" "D/Keys: started slowly
+D/Keys: begin get for the vault, locked
+D/Keys: vault trampoline unlock
+D/Keys: vault screen unlock
+D/Keys: vault verify
+D/Keys: vault screen unlock
+D/Keys: vault screen recreated
+D/Keys: vault unlocked for $caller
+D/Keys: vault trampoline result -1
+D/Keys: vault trampoline passkey
+D/Keys: vault screen passkey
+D/Keys: vault verify
+D/Keys: vault passkey for $caller json {\"challenge\":\"vault\",\"rpId\":\"vault.example\"}
+D/Keys: vault trampoline result -1" "$(grep '^D/Keys: ' "$t/vault.log")"
+check "vault: the selector, unlocked" \
+    'I/SystemDialog: showing "Fixture Shop: sign-in" (Choose a saved sign-in for Fixture Shop): vault@example · Passkey · Fixture Keys, broken@example · Passkey · Fixture Keys, Cancel' \
+    "$(grep '^I/SystemDialog: showing.*vault@example' "$t/vault.log")"
+
+printf '%s\n' "$unlock" "$confirm" "$pick" 'key Down' 'key Return' \
+    'wait-log "^D/Shop: vault (got|error)" 30000' 'wait-exit 30000' > "$t/steps-vault-error"
+cage vault-error "$t/steps-vault-error" $client --component $client.VaultActivity
+check "vault: a passkey that fails" "$prepared
+D/Shop: vault error android.credentials.GetCredentialException.TYPE_UNKNOWN: The vault's passkey is broken" \
+    "$(grep '^D/Shop: ' "$t/vault-error.log")"
+
+printf '%s\n' "$unlock" 'close-window' \
+    'wait-log "^D/Shop: vault (got|error)" 30000' 'wait-exit 30000' > "$t/steps-vault-close"
+cage vault-close "$t/steps-vault-close" $client --component $client.VaultActivity
+check "vault: its window closed" "$prepared
+D/Shop: vault error android.credentials.GetCredentialException.TYPE_USER_CANCELED: null" \
+    "$(grep '^D/Shop: ' "$t/vault-close.log")"
+
+# The provider's process goes while the selector shows its entry: the pick still answers.
+printf '%s\n' 'wait-log "^I/SystemDialog: showing .Fixture Shop: sign-in.*Unlock vault" 60000' \
+    "run $PWD/$d stop com.example.credentials.provider" 'wait 1500' 'key Tab' 'key Return' \
+    'wait-log "^D/Shop: vault (got|error)" 30000' 'wait-exit 30000' > "$t/steps-vault-gone"
+cage vault-gone "$t/steps-vault-gone" $client --component $client.VaultActivity
+check "vault: the provider gone" "$prepared
+D/Shop: vault error android.credentials.GetCredentialException.TYPE_UNKNOWN: The provider went away" \
+    "$(grep '^D/Shop: ' "$t/vault-gone.log")"
+
+# 5. Create a passkey.
 cat > "$t/steps-create" << 'STEPS'
 wait-log "^I/SystemDialog: showing .Fixture Shop: sign-in" 60000
 wait 600
@@ -251,7 +325,7 @@ check "create: the selector" \
     'I/SystemDialog: showing "Fixture Shop: sign-in" (Create passkey to sign in to Fixture Shop?): alice@example · Fixture Keys, Cancel' \
     "$(grep -m1 '^I/SystemDialog: showing' "$t/create.log")"
 
-# 5. Clear the credential state.
+# 6. Clear the credential state.
 cat > "$t/steps-clear" << 'STEPS'
 wait-log "^D/Shop: clear" 60000
 wait-exit 30000
@@ -261,7 +335,7 @@ check "clear" "D/Keys: started slowly
 D/Keys: clear from $caller
 D/Shop: cleared" "$(grep -e '^D/Keys: ' -e '^D/Shop: ' "$t/clear.log")"
 
-# 6. The provider disabled (the Hub's switch): nothing binds it any more.
+# 7. The provider disabled (the Hub's switch): nothing binds it any more.
 sed -i '/^credential_service/d' "$DROIDUIN_ROOT/data/system/settings.toml"
 cage disabled "$t/steps-none" $client
 check "disabled provider" "D/Shop: asking 1

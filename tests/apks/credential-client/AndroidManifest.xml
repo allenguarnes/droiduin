@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The app of tests/framework/credentials.sh asking Credential Manager: GetActivity asks
      for a password or a passkey several times in a row, CreateActivity creates a passkey,
-     ClearActivity clears the credential state. Each logs what it gets. -->
+     ClearActivity clears the credential state, VaultActivity prepares a passkey request for
+     the provider's locked vault, asks what was found (the permission below, a normal one)
+     and shows it. Each logs what it gets. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.example.credentials.client">
+    <uses-permission
+        android:name="android.permission.CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS" />
     <application android:label="@string/app_name">
         <activity android:name=".GetActivity" android:exported="true">
             <intent-filter>
@@ -13,5 +17,6 @@
         </activity>
         <activity android:name=".CreateActivity" android:exported="true" />
         <activity android:name=".ClearActivity" android:exported="true" />
+        <activity android:name=".VaultActivity" android:exported="true" />
     </application>
 </manifest>

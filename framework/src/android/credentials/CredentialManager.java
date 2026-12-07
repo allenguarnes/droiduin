@@ -24,10 +24,11 @@ import java.util.concurrent.Executor;
  * ({@code TYPE_USER_CANCELED}), the provider's own. A cancelled request ends without an
  * answer.
  *
- * <p>No app holds {@code CREDENTIAL_MANAGER_SET_ORIGIN} (privileged browsers) or
- * {@code CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS}: a request with an origin throws
- * {@link SecurityException}, as do the prepared response's queries. Credential descriptions
- * (registry-based providers) are off, as AOSP's default device config has them.
+ * <p>An app that declares {@code CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS} (a normal
+ * permission) may ask a prepared response what the providers found; for any other app those
+ * queries throw {@link SecurityException}. A request with an origin
+ * ({@code CREDENTIAL_MANAGER_SET_ORIGIN}, privileged browsers) is refused with one. Credential
+ * descriptions (registry-based providers) are off, as AOSP's default device config has them.
  */
 public final class CredentialManager {
     private static final String TAG = "CredentialManager";
@@ -129,11 +130,17 @@ public final class CredentialManager {
         checkOrigin(p0.getOrigin());
         PrepareGetCredentialResponse.PendingGetCredentialHandle handle =
                 new PrepareGetCredentialResponse.PendingGetCredentialHandle();
+        // A normal permission: an app that declares it holds it (AOSP PermissionUtils).
+        final boolean mayQuery = mContext.checkSelfPermission(
+                android.Manifest.permission.CREDENTIAL_MANAGER_QUERY_CANDIDATE_CREDENTIALS)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
         ClientRequest r = start(ClientRequest.GET, 0, true, d -> p0.writeToParcel(d, 0), p1,
                 new ClientRequest.Listener() {
                     @Override
-                    public void onPrepared() {
-                        p2.execute(() -> p3.onResult(new PrepareGetCredentialResponse(handle)));
+                    public void onPrepared(java.util.Set<String> credentialTypes,
+                            boolean hasAuthentication) {
+                        p2.execute(() -> p3.onResult(new PrepareGetCredentialResponse(handle,
+                                mayQuery, credentialTypes, hasAuthentication)));
                     }
 
                     @Override
@@ -148,7 +155,7 @@ public final class CredentialManager {
                             // (nothing to offer) answers with an empty response.
                             if (GetCredentialException.TYPE_NO_CREDENTIAL.equals(type)) {
                                 p2.execute(() -> p3.onResult(new PrepareGetCredentialResponse(
-                                        handle.empty())));
+                                        handle.empty(), mayQuery, null, false)));
                             } else {
                                 p2.execute(() -> p3.onError(new GetCredentialException(type, message)));
                             }

@@ -45,6 +45,14 @@ public class KeysService extends CredentialProviderService {
     public void onBeginGetCredential(BeginGetCredentialRequest request,
             CancellationSignal cancel,
             OutcomeReceiver<BeginGetCredentialResponse, GetCredentialException> callback) {
+        if (Vault.asked(request)) {
+            Log.d(TAG, "begin get for the vault, " + (Vault.sUnlocked ? "unlocked" : "locked"));
+            callback.onResult(Vault.answer(this, request));
+            // As Bitwarden: a cancelled request is answered again, with an error.
+            cancel.setOnCancelListener(() -> callback.onError(new GetCredentialException(
+                    GetCredentialException.TYPE_USER_CANCELED)));
+            return;
+        }
         List<String> types = new ArrayList<>();
         BeginGetCredentialResponse.Builder b = new BeginGetCredentialResponse.Builder();
         for (BeginGetCredentialOption o : request.getBeginGetCredentialOptions()) {
