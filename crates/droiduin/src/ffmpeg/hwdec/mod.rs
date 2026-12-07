@@ -26,7 +26,8 @@
 //!   stream shown on screen would start late by. For those the device is opened in the
 //!   background at the first sign that video is coming (a view drawing a SurfaceTexture, an
 //!   extractor's video track, a video decoder asked about or made, a MediaPlayer given a
-//!   surface: [`warm_ahead`]). A decoder made before it is open waits for it a moment
+//!   surface: [`warm_ahead`]), and kept a while; signs alone keep it only while hardware
+//!   decoders use it ([`Warm::ask`]). A decoder made before it is open waits for it a moment
 //!   ([`opens`]); where it is not open by then, the decoder starts in software while its GPU
 //!   context is prepared in the background (`prepare.rs`), which takes over at the first
 //!   random access point (`access.rs`) after it is ready (`Decoder::software_until`).
@@ -399,7 +400,7 @@ pub(crate) fn for_renderer(name: &str, renderer: Renderer) -> Option<&'static Pr
         .find(|p| p.codec.ffmpeg_name() == name && p.role.imports(renderer))
 }
 
-/// How long a device opened ahead stays open after the last view or decoder asked for it.
+/// How long a device opened ahead stays open after the last decoder asked for it or used it.
 const KEEP_WARM: Duration = Duration::from_secs(30);
 
 /// A device opened ahead of the decoders of views ([`warm`]).
@@ -410,6 +411,63 @@ struct Warm {
     /// A thread is opening it or keeping it.
     kept: bool,
     until: Instant,
+    /// A hardware decoder opened on the device since its stay was last made longer, and at
+    /// all during this stay ([`used`]).
+    used: bool,
+    stay_used: bool,
+    /// The last stay ended with no hardware decoder on the device: signs of video
+    /// ([`warm_ahead`]) open it no more until a decoder asks for it ([`opens`]) or uses it.
+    wasted: bool,
+}
+
+impl Warm {
+    fn new(family: Family, now: Instant) -> Self {
+        Self {
+            family,
+            held: None,
+            kept: false,
+            until: now,
+            used: false,
+            stay_used: false,
+            wasted: false,
+        }
+    }
+
+    /// Asked for at `now` by a decoder that would decode on it (`needed`), or by a sign of
+    /// video: makes its stay longer where that is due. True: a thread is to open it now.
+    ///
+    /// Signs alone keep a device open [`KEEP_WARM`] once: a stay grows with them only after a
+    /// hardware decoder used it, so a video decoded in software (whose player keeps giving
+    /// signs) does not keep the driver's memory (over 100 MB with NVIDIA's).
+    fn ask(&mut self, now: Instant, needed: bool) -> bool {
+        if self.kept {
+            if needed || self.used {
+                self.until = now + KEEP_WARM;
+                self.used = false;
+            }
+            return false;
+        }
+        if !needed && self.wasted {
+            return false;
+        }
+        self.until = now + KEEP_WARM;
+        self.used = false;
+        self.stay_used = false;
+        true
+    }
+
+    /// A hardware decoder opened on the device.
+    fn use_it(&mut self) {
+        self.used = true;
+        self.stay_used = true;
+        self.wasted = false;
+    }
+
+    /// Its stay is over: the device is let go.
+    fn end(&mut self) {
+        self.kept = false;
+        self.wasted = !self.stay_used;
+    }
 }
 
 static WARM: Mutex<Vec<Warm>> = Mutex::new(Vec::new());
@@ -426,7 +484,7 @@ const OPEN_WAIT: Duration = Duration::from_millis(30);
 /// [`warm`], and where the device is not open yet, waiting up to [`OPEN_WAIT`] for it: whether
 /// it is open.
 pub(crate) fn opens(family: Family) -> bool {
-    if warm(family) {
+    if warm(family, true) {
         return true;
     }
     let deadline = Instant::now() + OPEN_WAIT;
@@ -449,25 +507,21 @@ pub(crate) fn opens(family: Family) -> bool {
 }
 
 /// Whether `family`'s device is open already, so that a decoder on it starts at once. It is
-/// opened in the background otherwise, and stays open [`KEEP_WARM`] past the last call.
-fn warm(family: Family) -> bool {
+/// opened in the background otherwise, for a decoder that would decode on it (`needed`) or
+/// at a sign of video ([`Warm::ask`]), and stays open [`KEEP_WARM`] past the last call that
+/// needed it or the last hardware decoder made on it.
+fn warm(family: Family, needed: bool) -> bool {
     let mut all = WARM.lock().unwrap_or_else(|e| e.into_inner());
-    let until = Instant::now() + KEEP_WARM;
+    let now = Instant::now();
     let at = match all.iter().position(|w| w.family == family) {
         Some(at) => at,
         None => {
-            all.push(Warm {
-                family,
-                held: None,
-                kept: false,
-                until,
-            });
+            all.push(Warm::new(family, now));
             all.len() - 1
         }
     };
     let w = &mut all[at];
-    w.until = until;
-    if !w.kept {
+    if w.ask(now, needed) {
         w.kept = std::thread::Builder::new()
             .name("codec-device-warm".into())
             .spawn(move || keep_warm(family))
@@ -501,7 +555,7 @@ fn keep_warm(family: Family) {
         };
         wait = w.until.saturating_duration_since(Instant::now());
         if wait.is_zero() {
-            w.kept = false;
+            w.end();
             let gone = w.held.take();
             drop(all);
             // Closed outside the lock, by its owner's rules (`encoders`).
@@ -511,10 +565,18 @@ fn keep_warm(family: Family) {
     }
 }
 
+/// A hardware decoder opened a context on `family`'s device ([`Warm::use_it`]).
+fn used(family: Family) {
+    let mut all = WARM.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(w) = all.iter_mut().find(|w| w.family == family) {
+        w.use_it();
+    }
+}
+
 /// Video is coming (a view draws a SurfaceTexture, an extractor has a video track, a video
 /// decoder is asked about or made, a MediaPlayer gets a surface): the devices of the decoders
-/// whose frames are shown as they are open ahead, in the background. Nothing where no such
-/// decoder is proven.
+/// whose frames are shown as they are open ahead, in the background ([`Warm::ask`]). Nothing
+/// where no such decoder is proven.
 pub(crate) fn warm_ahead() {
     /// One look per this long: the signals come in bursts.
     const EVERY: Duration = Duration::from_secs(2);
@@ -535,7 +597,7 @@ pub(crate) fn warm_ahead() {
                     .iter()
                     .any(|p| p.family == family && p.role.shows())
                 {
-                    warm(family);
+                    warm(family, false);
                 }
             }
         });
@@ -587,9 +649,11 @@ impl Open {
         if format < 0 {
             return None;
         }
+        let device = encoders::use_device(family)?;
+        used(family);
         Some(Open {
             av_codec,
-            device: encoders::use_device(family)?,
+            device,
             format,
         })
     }
@@ -743,6 +807,40 @@ mod tests {
         assert_eq!(rate(240), Some(60));
         assert_eq!(rate(959), Some(200));
         assert_eq!(rate(5000), Some(240));
+    }
+
+    #[test]
+    fn signs_of_video_keep_a_device_only_while_hardware_decoders_use_it() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut w = Warm::new(Family::Vaapi, t0);
+        // A sign opens it for KEEP_WARM; more signs don't make that longer.
+        assert!(w.ask(at(0), false));
+        w.kept = true;
+        assert!(!w.ask(at(10), false));
+        assert_eq!(w.until, at(0) + KEEP_WARM);
+        // After a hardware decoder opened on it they do, once per use.
+        w.use_it();
+        assert!(!w.ask(at(20), false));
+        assert_eq!(w.until, at(20) + KEEP_WARM);
+        assert!(!w.ask(at(25), false));
+        assert_eq!(w.until, at(20) + KEEP_WARM);
+        // A decoder that needs it always does.
+        assert!(!w.ask(at(26), true));
+        assert_eq!(w.until, at(26) + KEEP_WARM);
+        // A stay that was used ends; signs open it again.
+        w.end();
+        assert!(w.ask(at(60), false));
+        // A stay no decoder used ends: signs no longer open it, a decoder that needs it does,
+        // and a use makes signs count again.
+        w.kept = true;
+        w.end();
+        assert!(!w.ask(at(100), false));
+        assert!(w.ask(at(101), true));
+        w.kept = true;
+        w.use_it();
+        w.end();
+        assert!(w.ask(at(200), false));
     }
 
     #[test]
