@@ -269,8 +269,8 @@ struct Path {
     direct: bool,
     /// The window renderer that draws them, for a SurfaceTexture.
     renderer: Option<hwdec::Renderer>,
-    /// The GPU's device is not open yet, and opening it would hold the first pictures back:
-    /// software decodes until a key frame at which it is.
+    /// The GPU's device did not open within a moment ([`hwdec::opens`]), and waiting longer
+    /// would hold the first pictures back: software decodes until a key frame at which it is.
     software_first: bool,
 }
 
@@ -286,7 +286,7 @@ fn hardware_path(
         family,
         direct,
         renderer,
-        software_first: direct && !hwdec::warm(family),
+        software_first: direct && !hwdec::opens(family),
     };
     let Some(sub) = subsurface(surface) else {
         return hwdec::for_buffers(name)
