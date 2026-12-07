@@ -43,6 +43,9 @@ The full list of what Droiduin supports, by area. The [README](../README.md#what
 - **Like an Android 15 phone:** an app should look exactly as it does on a phone of the same size and density. Much of what apps show is AOSP's own code: text (TextView, Minikin's line breaking and hyphenation, text selection and its toolbar), toolbars, lists, scroll views, window decorations, dialogs, ripples and Android 12+ toasts. Text is measured with the fonts Android ships. A test harness compares apps with a stock Android emulator, and any difference is treated as a bug.
 - **Drawing:** views draw through render nodes, with Android's shadows and drawing order, on your GPU (Vulkan, or OpenGL as a fallback). Animations, vector graphics and custom fonts work.
 - **Games:** OpenGL ES and Vulkan games run through Droiduin's native-code loader.
+- **Display size** (Hub → **Windows** → **Display**): a factor on the screen's density. Larger values make everything in apps bigger.
+- **Render resolution** (same place; 1×, 1.5× or 2×): apps draw at a higher resolution than their window, and your compositor scales the picture down to the window on the GPU. The window and its layout keep their size. Text is sharper, and apps pick higher-density images and higher-quality video. It uses more GPU and memory. It needs a compositor with `wp_viewporter` (all common ones have it); without, apps draw at the window's resolution.
+- **Per app:** each app's page in the Hub (**Window**) has its own Display size and Render resolution, or **Use default** for the ones above. All of these apply the next time the app starts. `DROIDUIN_DENSITY_FACTOR` and `DROIDUIN_RENDER_SCALE` override them ([Debugging](debugging.md)).
 
 ## Media
 
