@@ -1,0 +1,154 @@
+Reason: Words in the branch group with op0 = x11 (unallocated before Armv9.6) are undefined instructions (SIGILL), not CBZ/TBZ: Meta's apps hook libc by writing 0xf4ccffcc over a function's first instruction and take the SIGILL
+
+--- a/frameworks/libs/binary_translation/cpu_emulation/decoder/include/berberis/decoder/arm64/decoder.h
++++ b/frameworks/libs/binary_translation/cpu_emulation/decoder/include/berberis/decoder/arm64/decoder.h
+@@ -2232,17 +2232,15 @@
+           DecodeCompareAndBranch();
+         }
+         break;
++      // region droiduin
++      // op0 = x11 is unallocated up to Armv9.5 (Armv9.6 FEAT_CMPBR puts CB<cc> there, with
++      // other operands): an undefined instruction, as on the CPUs apps run on, not CBZ/TBZ.
++      // Apps write such words as traps and expect SIGILL when they run.
+       case 0b011:
+       case 0b111:
+-        // // Test and branch: TBZ/TBNZ.
+-        // DecodeTestAndBranch();
+-        // Same dispatch as above — both x01 and x11 can reach here.
+-        if (GetBits<25, 1>()) {
+-          DecodeTestAndBranch();
+-        } else {
+-          DecodeCompareAndBranch();
+-        }
++        Undefined();
+         break;
++      // endregion
+       case 0b110: {
+         // This group contains: Unconditional branch (register), Exception generation, System.
+         uint32_t opc_top = GetBits<22, 4>();
+--- a/frameworks/libs/binary_translation/cpu_emulation/decoder/arm64_test/arm64_decoder_undefined_baseline.txt
++++ b/frameworks/libs/binary_translation/cpu_emulation/decoder/arm64_test/arm64_decoder_undefined_baseline.txt
+@@ -4,7 +4,8 @@
+ # Most are ISA extensions outside the implemented baseline (A64 base plus
+ # AdvSIMD/NEON and crypto) -- SVE/SVE2, SME/SME2, FP8, FEAT_FHM,
+ # FEAT_FAMINMAX, FEAT_THE, FEAT_LSFE (the LDFADD/LDBFMAX/... floating-point
+-# atomics) -- where Undefined is the correct decode. They reach
++# atomics), FEAT_CMPBR (the Armv9.6 CB<cc> compare-and-branch forms) --
++# where Undefined is the correct decode. They reach
+ # the corpus because it is harvested from current libraries, which contain
+ # runtime-dispatched code paths for CPUs that have those features.
+ #
+@@ -32,6 +33,26 @@
+ bftmopa
+ bmopa
+ bmops
++cbbeq
++cbbge
++cbbgt
++cbbhi
++cbbhs
++cbbne
++cbeq
++cbge
++cbgt
++cbheq
++cbhge
++cbhgt
++cbhhi
++cbhhs
++cbhi
++cbhne
++cbhs
++cblo
++cblt
++cbne
+ dcps1
+ dcps2
+ dcps3
+--- a/frameworks/libs/binary_translation/cpu_emulation/decoder/arm64_test/decoder_test.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/decoder/arm64_test/decoder_test.cc
+@@ -819,6 +819,35 @@
+   }
+ }
+ 
++// region droiduin
++// ============================================================================
++// Branches with op0 (bits[31:29]) == x01 are CBZ/CBNZ and TBZ/TBNZ; op0 == x11
++// is unallocated before Armv9.6 (FEAT_CMPBR's CB<cc>), so it must be Undefined
++// (SIGILL), as on the CPUs apps run on: apps write such words as traps.
++// ============================================================================
++TEST(Arm64DecoderTest, CompareAndBranchVsUnallocated) {
++  struct Row {
++    uint32_t enc;
++    const char* name;
++    const char* note;
++  };
++  const Row rows[] = {
++      {0xb400004c, "CompareAndBranch", "cbz x12, .+8"},
++      {0x35ffffe3, "CompareAndBranch", "cbnz w3, .-4"},
++      {0x36000040, "TestAndBranch", "tbz w0, #0, .+8"},
++      {0xb7400045, "TestAndBranch", "tbnz x5, #40, .+8"},
++      {0xf4ccffcc, "Undefined", "unallocated op0=111 (a hooking library's trap word)"},
++      {0x74093760, "Undefined", "cbgt (FEAT_CMPBR, op0=011)"},
++      {0x76000000, "Undefined", "unallocated op0=011, bit25=1"},
++  };
++  for (const auto& r : rows) {
++    Recorder rec = Decode(r.enc);
++    SCOPED_TRACE(r.note);
++    EXPECT_STREQ(rec.name, r.name);
++  }
++}
++// endregion
++
+ }  // namespace
+ 
+ }  // namespace berberis
+--- a/frameworks/libs/binary_translation/cpu_emulation/heavy_optimizer/arm64/arm64_tier_coverage.txt
++++ b/frameworks/libs/binary_translation/cpu_emulation/heavy_optimizer/arm64/arm64_tier_coverage.txt
+@@ -127,26 +127,26 @@
+ caspat 4 4 4
+ caspt 3 3 3
+ cast 10 10 10
+-cbbeq 4 4 4
+-cbbge 3 3 3
+-cbbgt 4 4 4
+-cbbhi 2 2 2
+-cbbhs 5 5 5
+-cbbne 7 7 7
+-cbeq 29 29 29
+-cbge 5 5 5
+-cbgt 34 34 34
+-cbheq 5 5 5
+-cbhge 3 3 3
+-cbhgt 5 5 5
+-cbhhi 5 5 5
+-cbhhs 3 3 3
+-cbhi 21 21 21
+-cbhne 6 6 6
+-cbhs 14 14 14
+-cblo 24 24 24
+-cblt 19 19 19
+-cbne 40 40 40
++cbbeq 4 0 0
++cbbge 3 0 0
++cbbgt 4 0 0
++cbbhi 2 0 0
++cbbhs 5 0 0
++cbbne 7 0 0
++cbeq 29 0 0
++cbge 5 0 0
++cbgt 34 0 0
++cbheq 5 0 0
++cbhge 3 0 0
++cbhgt 5 0 0
++cbhhi 5 0 0
++cbhhs 3 0 0
++cbhi 21 0 0
++cbhne 6 0 0
++cbhs 14 0 0
++cblo 24 0 0
++cblt 19 0 0
++cbne 40 0 0
+ cbnz 128 128 128
+ cbz 128 128 128
+ ccmn 128 128 128

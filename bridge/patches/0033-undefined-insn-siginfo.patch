@@ -1,0 +1,74 @@
+Reason: An undefined instruction sends the guest the SIGILL the kernel sends (ILL_ILLOPC, si_addr the instruction) and runs its handler at once, as berberis_HandleNoExec does, where a tgkill gave SI_TKILL with no address: trap hooks check both, and a pending SIGILL raised outside translated code was fatal
+
+--- a/frameworks/libs/binary_translation/cpu_emulation/interpreter/arm64/interpreter.h
++++ b/frameworks/libs/binary_translation/cpu_emulation/interpreter/arm64/interpreter.h
+@@ -3377,7 +3377,10 @@
+   }
+ 
+   void Undefined() {
+-    UndefinedInsn(GetInsnAddr());
++    // region droiduin - SIGILL as the kernel sends it (ILL_ILLOPC at the instruction), not a
++    // tgkill (SI_TKILL, no address): hooks that trap with an undefined word check both.
++    RaiseUndefinedInsn(state_);
++    // endregion
+     exception_raised_ = true;
+   }
+ 
+--- a/frameworks/libs/binary_translation/runtime/runtime_library/include/berberis/runtime_library/runtime_library.h
++++ b/frameworks/libs/binary_translation/runtime/runtime_library/include/berberis/runtime_library/runtime_library.h
+@@ -100,6 +100,13 @@
+ void SetHandleNoExecHook(HandleNoExecHook hook);
+ // endregion
+ 
++// region droiduin
++// Sends the guest the SIGILL the kernel sends for an undefined instruction at the thread's pc
++// (ILL_ILLOPC, si_addr the instruction; handlers that hook functions with a trap word check
++// both) and runs its handler now; the interpreter then resumes at the pc the handler leaves.
++void RaiseUndefinedInsn(ThreadState* state);
++// endregion
++
+ }  // namespace berberis
+ 
+ #endif  // BERBERIS_RUNTIME_LIBRARY_RUNTIME_LIBRARY_H_
+--- a/frameworks/libs/binary_translation/runtime/runtime_library/runtime_library.cc
++++ b/frameworks/libs/binary_translation/runtime/runtime_library/runtime_library.cc
+@@ -19,6 +19,10 @@
+ #include "berberis/base/checks.h"
+ #include "berberis/base/tracing.h"
+ // region droiduin
++#include <sys/syscall.h>
++#include <unistd.h>
++
++#include "berberis/base/gettid.h"
+ #include "berberis/guest_os_primitives/guest_signal.h"
+ // endregion
+ #include "berberis/guest_os_primitives/guest_thread_manager.h"
+@@ -71,6 +75,28 @@
+   // endregion
+ }
+ 
++// region droiduin
++void RaiseUndefinedInsn(ThreadState* state) {
++  CPUState& cpu = GetCPUState(*state);
++  auto* addr = ToHostAddr<const uint32_t>(GetInsnAddr(cpu));
++  TRACE_AND_ALOGE("Undefined arm64 instruction 0x%08" PRIx32 " at %p", *addr, addr);
++  siginfo_t info{};
++  info.si_signo = SIGILL;
++  info.si_code = ILL_ILLOPC;
++  info.si_addr = const_cast<uint32_t*>(addr);
++  GuestThread* thread = GetGuestThread(*state);
++  if (thread == nullptr) {
++    // A state with no guest thread (the interpreter's unit tests): the host's handler takes it.
++    syscall(SYS_rt_tgsigqueueinfo, GetpidSyscall(), GettidSyscall(), SIGILL, &info);
++    return;
++  }
++  // As berberis_HandleNoExec: the interpreter's guest state is precise here, so the guest's
++  // handler runs now (a pending SIGILL raised outside translated code would be fatal).
++  ScopedPendingSignalsDisabler disable_pending_signals(thread);
++  RaiseGuestFault(thread, &info);
++}
++// endregion
++
+ // Invalidate regions overlapping with the range. Could be pretty slow.
+ void InvalidateGuestRange(GuestAddr start, GuestAddr end) {
+   TranslationCache* cache = TranslationCache::GetInstance();
