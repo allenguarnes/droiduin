@@ -15,7 +15,8 @@
 #    (tests/hub/bus.conf) and DROIDUIN_AUDIO=null: the page's red box (expect-pixel), a click
 #    on its link reaching shouldOverrideUrlLoading with a gesture, evaluateJavascript("6*7")
 #    returning 42, its print adapter writing a 1-page A4 PDF, typing into its <input> (the page
-#    sets its title to what was typed), clipboard text from cage's Wayland selection pasted
+#    sets its title to what was typed, and loads a hidden https iframe, which must not reach
+#    shouldOverrideUrlLoading), clipboard text from cage's Wayland selection pasted
 #    into it with Ctrl+V, Ctrl+A Ctrl+C putting its text on that selection, and the right-click
 #    context menu's Paste replacing the selection, its
 #    <select> popup opened and an option picked by clicks, and the JavaScript bridge
@@ -26,7 +27,8 @@
 #    (127.0.0.1, server.log) loads with an extra header, the cookie and DOM storage turned
 #    on. A checks run with two WebViews: bridge isolation, the page's cursor, a WebSocket,
 #    and the features built on DevTools methods (see there). A second run pretends user
-#    namespaces are missing: the server's page and a WebSocket to it are refused.
+#    namespaces are missing: the server's page and a WebSocket to it are refused, while the
+#    app's loadDataWithBaseURL page at file:////android_asset/ (a slash too many) loads.
 #    The first page is local (a data: URL); the link's navigation is cancelled. Its profile
 #    starts with a dead helper's Chromium singleton files (lock, socket, cookie), which must
 #    not keep the page from loading.
@@ -582,6 +584,10 @@ inject=$!
 watch_renderers $inject "$root/renderers"
 wait $inject || fail "wl-inject failed" "$log"
 check "$log" "page finished" '^D/WebTest: finished data progress=100$'
+# Typing loaded a hidden https iframe with a user gesture: not a navigation the app hears of.
+if grep -q '^D/WebTest: override https://example.invalid/frame' "$log"; then
+    fail "a subframe's https load reached shouldOverrideUrlLoading" "$log"
+fi
 check "$log" "stale singleton removed" '^webview: removed a stale SingletonLock from the profile$'
 if grep -q -e 'profile appears to be in use' -e zenity "$log"; then
     fail "Chromium refused the profile over stale singleton files" "$log"
