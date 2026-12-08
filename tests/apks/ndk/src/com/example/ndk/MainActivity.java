@@ -199,6 +199,9 @@ public class MainActivity extends Activity {
      */
     static native String unwind();
 
+    /** Runs of libonloaddep.so's JNI_OnLoad (libonloadroot.so has no JNI_OnLoad of its own). */
+    static native int onLoads();
+
     int pending = 2;
 
     /**
@@ -384,6 +387,14 @@ public class MainActivity extends Activity {
         Log.d(TAG, "go tls " + goTls());
         System.loadLibrary("unwindtest");
         Log.d(TAG, "unwind " + unwind());
+        System.loadLibrary("onloadroot");
+        int first = onLoads();
+        System.loadLibrary("onloadroot");
+        int again = onLoads();
+        System.loadLibrary("onloaddep");
+        int dep = onLoads();
+        System.loadLibrary("onloaddep");
+        Log.d(TAG, "dependency JNI_OnLoad " + first + " " + again + " " + dep + " " + onLoads());
         try {
             System.loadLibrary("doesnotexist");
         } catch (UnsatisfiedLinkError e) {

@@ -23,7 +23,8 @@
 #     the server sees none of them (no DNS tunnel out of an app without network access);
 #     given back while it runs, names resolve again.
 # An app a VPN app covers using the VPN's DNS servers through the resolver is
-# tests/framework/vpn.sh's. Nothing leaves the machine. Runs headless with no display, a
+# tests/framework/vpn.sh's. The probe's APK lists a provider for the JDK's resolver interface
+# whose class it lacks (as Signal's does): lookups ignore it. Nothing leaves the machine. Runs headless with no display, a
 # private bus with no service directories and a runtime dir of its own. Skips without
 # openssl.
 set -eu

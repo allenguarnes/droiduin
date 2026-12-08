@@ -15,5 +15,10 @@ rm -rf "$out" && mkdir -p "$out/classes"
     -o "$out/dns.apk"
 javac --release 8 -Xlint:-options -cp "$jar" -d "$out/classes" $(find src -name '*.java')
 "$bt/d8" --lib "$jar" --min-api 24 --output "$out" $(find "$out/classes" -name '*.class')
-(cd "$out" && zip -q dns.apk classes.dex)
+# A provider entry for the JDK's resolver interface whose class is gone, as Signal ships one
+# (dnsjava's, shrunk away): lookups must not read it.
+mkdir -p "$out/res/META-INF/services"
+echo org.xbill.DNS.spi.DnsjavaInetAddressResolverProvider \
+    > "$out/res/META-INF/services/java.net.spi.InetAddressResolverProvider"
+(cd "$out" && zip -q dns.apk classes.dex && cd res && zip -q ../dns.apk META-INF/services/*)
 echo "built $PWD/$out/dns.apk"
