@@ -22,7 +22,8 @@ import java.util.concurrent.TimeUnit;
  * broadcast to its manifest receiver does not start it. Then it waits for the user to launch
  * the app again ({@link #userLaunched}), binds anew (a start on request, which makes the
  * process good again), pings it, sends the broadcast again, which now reaches the receiver,
- * and asks the service to crash once this process is gone; it unbinds and finishes the
+ * and asks the service to crash once this process is gone (then has it collect garbage, after
+ * which that must still hold); it unbinds and finishes the
  * activity. Each step is logged as {@code D/Ndk: crashy <step>}.
  */
 final class Crashy implements ServiceConnection {
@@ -135,6 +136,7 @@ final class Crashy implements ServiceConnection {
             Parcel data = Parcel.obtain();
             data.writeStrongBinder(new Binder());
             log("crash when gone " + call(b, CrashyService.CRASH_WHEN_GONE, data, 0));
+            call(b, CrashyService.GC, Parcel.obtain(), 0);
             mActivity.unbindService(this);
         } catch (Exception e) {
             log("failed: " + e);
