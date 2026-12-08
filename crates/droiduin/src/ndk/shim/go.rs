@@ -18,7 +18,9 @@
 //! libraries may hold more than 32 keys: with a GPU renderer, Feeder's got key 66 and aborted
 //! (`inittls: could not find pthread key`). So [`reserve_key`] takes a key while the numbers
 //! are still low (when the natives are bound, before app code runs), and the first key a Go
-//! runtime creates without a destructor (`inittls`'s) is that one.
+//! runtime creates without a destructor (`inittls`'s) is that one, flagged as every app key is
+//! ([`super::thread`]: `inittls` finds the slot by the value it stores, whatever the key's
+//! number).
 //!
 //! None of this applies on AArch64: there `TLS_SLOT_APP` (`tpidr_el0 + 0x10`) lies in the
 //! slots [`crate::ndk::tls`] keeps free as bionic does, so Go uses it as on Android.
@@ -81,7 +83,8 @@ pub(crate) fn reserve_key() {
 }
 
 /// `pthread_key_create`: the reserved key for the first call without a destructor (bionic's
-/// and glibc's keys are both 32-bit and both start with no value on every thread).
+/// and glibc's keys are both 32-bit and both start with no value on every thread), else the
+/// shim's.
 ///
 /// # Safety
 /// `key` is a valid out pointer.
@@ -93,12 +96,12 @@ unsafe extern "C" fn go_key_create(
         let reserved = RESERVED.swap(NO_KEY, Ordering::AcqRel);
         if reserved != NO_KEY {
             // SAFETY: per the contract.
-            unsafe { *key = reserved };
+            unsafe { *key = reserved | super::thread::KEY_VALID_FLAG };
             return 0;
         }
     }
     // SAFETY: per the contract.
-    unsafe { libc::pthread_key_create(key, destructor) }
+    unsafe { super::thread::key_create(key, destructor) }
 }
 
 /// `dlsym`, without `android_get_device_api_level`.
