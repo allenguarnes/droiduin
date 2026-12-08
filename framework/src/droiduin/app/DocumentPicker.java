@@ -65,9 +65,9 @@ final class DocumentPicker {
      * actions are the system's, so an app whose own picker declares them (Google Drive's
      * {@code GetContentActivity}) still gets DocumentsUI, which never lists the calling app.
      * An {@code ACTION_PICK} of pictures or videos goes to the desktop's chooser too, rather
-     * than to an installed gallery (Google Photos), whose picker needs its own sign-in, unless
-     * the user chose an app to pick ({@link #start} hands it on): either way the app is told,
-     * and starts, the system's picker, never its own activities.
+     * than to an installed gallery (Google Photos): the desktop holds the user's files. The
+     * user may choose an app to pick instead ({@link #start} hands it on). Either way the app
+     * is told, and starts, the system's picker, never its own activities.
      */
     static boolean overridesApp(Intent intent) {
         return handles(intent) && intent.getPackage() == null;
