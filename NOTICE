@@ -165,6 +165,8 @@ line naming the source path and tag (android-15.0.0_r36):
   framework/src/android/app/{Dialog,AlertDialog}.java  frameworks/base core/java/android/app/
   framework/src/android/widget/{ViewAnimator,ViewSwitcher,ViewFlipper}.java  frameworks/base core/java/android/widget/
   framework/src/android/content/Intent.java (parseIntent)  frameworks/base core/java/android/content/Intent.java
+  framework/src/android/content/pm/ApplicationInfo.java (dump)  frameworks/base core/java/android/content/pm/ApplicationInfo.java
+  framework/src/android/content/pm/PackageItemInfo.java (dumpFront, dumpBack)  frameworks/base core/java/android/content/pm/PackageItemInfo.java
   framework/src/android/widget/{Filter,CursorAdapter,CursorFilter,ResourceCursorAdapter,SimpleCursorAdapter,SimpleAdapter,AbsSpinner,Spinner,AutoCompleteTextView}.java  frameworks/base core/java/android/widget/
   framework/src/android/view/animation/{Animation,AnimationSet,AlphaAnimation,TranslateAnimation,ScaleAnimation,RotateAnimation,Transformation,LayoutAnimationController,GridLayoutAnimationController}.java  frameworks/base core/java/android/view/animation/
   framework/src/android/widget/Scroller.java  frameworks/base core/java/android/widget/Scroller.java
