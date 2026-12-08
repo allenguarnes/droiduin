@@ -36,7 +36,9 @@ const NATIVE_LOADER: &str = "droiduin/runtime/NativeLoader";
 const JNI_ON_LOAD: &str = "droiduin/runtime/JniOnLoad";
 const NATIVE_ACTIVITY: &str = "android/app/NativeActivity";
 
-/// Libraries whose `JNI_OnLoad` has run (their addresses).
+/// Libraries [`load`] was asked for (their addresses): a `JNI_OnLoad` runs on the first, as
+/// ART's `LoadNativeLibrary` runs it for a path no `loadLibrary` loaded before, one already
+/// mapped as another's dependency included.
 static ON_LOADED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 /// Binds the natives; skipped on a class path without the framework (launcher smoke test).
@@ -189,7 +191,8 @@ pub(super) fn art_jni(env: &JNIEnv) -> bool {
 }
 
 /// `NativeLoader.nLoad`: loads `path`, binds the `Java_` functions of every library it
-/// mapped, and returns the root's `JNI_OnLoad` if it has not run yet (else 0).
+/// mapped, and returns the `JNI_OnLoad` `dlsym(root, ...)` finds (the root's, else the first
+/// in its dependency tree, breadth-first) on the root's first load (else 0).
 extern "system" fn load<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
@@ -234,12 +237,9 @@ extern "system" fn load<'l>(
         return 0;
     }
     done.push(root);
-    let on_load = loaded
-        .root
-        .exports()
-        .find(|(name, _)| *name == b"JNI_OnLoad")
-        .map_or(0, |(_, a)| a);
-    on_load as jlong
+    // ART looks it up with `dlsym` on the library's handle, which searches its dependency
+    // tree too: RingRTC's libringrtc.so has none of its own, its libringrtc_rffi.so does.
+    ndk::lookup_from(loaded.root, b"JNI_OnLoad").unwrap_or(0) as jlong
 }
 
 /// [`load`] for an arm64 library, through the bridge: the same result, the `JNI_OnLoad` being

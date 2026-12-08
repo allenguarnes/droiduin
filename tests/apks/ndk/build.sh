@@ -56,6 +56,9 @@ $cc -nostdlib++ -O1 -fexceptions -fno-emulated-tls -o "$out/apk/lib/x86_64/libnd
 $cc -O1 -o "$out/apk/lib/x86_64/libgotls.so" jni/gotls.c -L"$out/stubs" -lc
 # Imports libc's unwinder (_Unwind_*): nothing links one in, as in Rust's libraries.
 $cc -O1 -o "$out/apk/lib/x86_64/libunwindtest.so" jni/unwind.c -L"$out/stubs" -lc
+# JNI_OnLoad in a dependency only (RingRTC's libringrtc.so and libringrtc_rffi.so).
+$cc -O1 -DONLOAD_DEP -Wl,-soname,libonloaddep.so -o "$out/apk/lib/x86_64/libonloaddep.so" jni/onload.c
+$cc -O1 -o "$out/apk/lib/x86_64/libonloadroot.so" jni/onload.c "$out/apk/lib/x86_64/libonloaddep.so"
 $cc -O1 -o "$out/apk/lib/x86_64/libnativeactivity.so" jni/native_app.c jni/gles_app.c \
     -L"$out/stubs" -lc -llog -landroid -lEGL -lGLESv2
 vkinc=${VULKAN_INCLUDE:-/usr/include}
