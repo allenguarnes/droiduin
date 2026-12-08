@@ -15,7 +15,11 @@
 # while a MutableCallSite is retargeted) never reaching the app's own SIGILL handler,
 # AAssetManager_open, ByteBuffer.allocateDirect's buffer (direct and array-backed as on ART:
 # written natively through GetDirectBufferAddress from another thread, via a slice and a
-# float view, read through array(), its address unchanged across collections), strings in ART's UTF-8
+# float view, read through array(), its address unchanged across collections; as native code
+# sees them, ART's answers for every view of it, NewDirectByteBuffer's and a heap buffer: the
+# address of a slice's start, a capacity in the view's elements, and isDirect() through
+# CallBooleanMethod/V/A true, as Conscrypt checks before reading the address; probed by a
+# RegisterNatives native on two threads; the per-record cost printed), strings in ART's UTF-8
 # (a supplementary character as one 4-byte sequence out of GetStringUTFChars, GetStringUTFLength
 # and GetStringUTFRegion and into NewStringUTF), AndroidBitmap pixels written natively and read in Java, a Java
 # HardwareBuffer written natively through AHardwareBuffer_lock and read back through
@@ -90,7 +94,7 @@
 # (--renderer gles2), after logging the Vulkan features the device reports (level 0 or 1, the
 # API version as Android encodes it, compute), with an implicit Vulkan layer of the host's
 # (a manifest whose library doesn't exist) that the loader must leave out; skipped without a
-# render node, Vulkan headers, a GPU cage or a Vulkan device that presents. Prints the load, AndroidBitmap and 1080p AHardwareBuffer lock timings.
+# render node, Vulkan headers, a GPU cage or a Vulkan device that presents. Prints the load, AndroidBitmap, 1080p AHardwareBuffer lock and direct buffer timings.
 # The libraries are checked in Android's layout (lib/x86_64/ of the app dir, the data dir's lib
 # linked to it), and an install's from before it (straight in lib/) moves there at its next run.
 set -eu
@@ -135,6 +139,7 @@ D/Ndk: media async name 0 c2.droiduin.g711.alaw.decoder set 0 configure 0 start 
 D/Ndk: fonts match Roboto-Regular.ttf weight 700 italic 0 run 3 readable 1 system 1
 D/Ndk: image decoder bad -9 create 0 4x2 image/png format 1 stride 16 decode 0 112233ff 445566ff short -5 scale 0 crop 0 decode 0 445566ff animated 0
 D/Ndk: direct buffer aligned 1 capacity 64 56 16 slice +8 floats +0 heap null -1 | aligned 1 capacity 64 56 16 slice +8 floats +0 heap null -1 unmoved | direct true true true true heap false array true length 64 offset true bytes 1234 slice 9 9 8 float 2.5 get 3
+D/Ndk: direct views 1 +0 1 ttt | 64 +0 64 ttt | 4096 +0 4096 ttt | 16709 +0 16709 ttt | 1048576 +0 1048576 ttt | views +0 16709 ttt, +100 900 ttt, +0 16709 ttt, +0 16709 ttt, +100 900 ttt, +110 890 ttt, +8 496 ttt, +8 496 ttt, +8 248 ttt, +8 124 ttt, +8 248 ttt, +8 124 ttt, +100 225 ttt, null -1 fff | other thread same | made there +0 16709 ttt, +5 16704 ttt | native +0 64 ttt, +4 60 ttt, +0 64 ttt, +4 15 ttt
 D/Ndk: strings chars 61f09f9880c3a9c080eda0bd7a length 13 region f09f9880c3a9 past the end thrown new U+1F600
 D/Ndk: bionic cleanup 13 net 0 bad -1 errno 9 image -10002 surface null delay 0
 D/Ndk: Critical initialized
@@ -164,7 +169,7 @@ log=$(DROIDUIN_ROOT=$root target/debug/droiduin run --framework target/framework
     exit 1
 }
 # Timings vary; the surface lines come from two callbacks in either order.
-got=$(echo "$log" | grep '^[DI]/Ndk' | grep -v 'lock+unlock\|hardware buffer 1920x1080\|sles 30 buffers in\|sles record 20 buffers in\|aaudio timing\|Ndk: window\|Ndk: gl' || true)
+got=$(echo "$log" | grep '^[DI]/Ndk' | grep -v 'lock+unlock\|direct timing\|hardware buffer 1920x1080\|sles 30 buffers in\|sles record 20 buffers in\|aaudio timing\|Ndk: window\|Ndk: gl' || true)
 if [ "$got" != "$want" ] || ! echo "$log" | grep -qxF "$window" || ! echo "$log" | grep -qxF "$gl"
 then
     echo "FAIL: unexpected output:" >&2
@@ -555,7 +560,7 @@ else
     fi
 fi
 
-echo "$log" | sed -n 's/^I\/droiduin: native /  /p; s/^I\/NdkNative: \(bitmap.*\|hardware buffer.*\)/  \1/p'
+echo "$log" | sed -n 's/^I\/droiduin: native /  /p; s/^I\/NdkNative: \(bitmap.*\|hardware buffer.*\)/  \1/p; s/^D\/Ndk: \(direct timing.*\)/  \1/p'
 echo "ok: ndk (headless + live cage: ANativeWindow, EGL/GLES, OpenSL ES, TLS, libc translations)"
 echo "ok: ndk NativeActivity (cage: lifecycle, ALooper, AInputQueue, AChoreographer, EGL)"
 echo "$gpugl_result"

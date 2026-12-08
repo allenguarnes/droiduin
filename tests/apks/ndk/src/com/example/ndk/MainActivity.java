@@ -142,6 +142,67 @@ public class MainActivity extends Activity {
                 + " float " + floats.get(1) + " get " + buffer.get(2);
     }
 
+    /**
+     * For each of {@code buffers}: its GetDirectBufferAddress relative to {@code base}'s (or
+     * null), GetDirectBufferCapacity, and isDirect() called through CallBooleanMethod with
+     * Buffer's method id, CallBooleanMethodV and CallBooleanMethodA with its class's (t/f).
+     * Bound by JNI_OnLoad's RegisterNatives (see ndktest.cpp).
+     */
+    static native String directProbe(java.nio.Buffer base, java.nio.Buffer[] buffers);
+
+    /** NewDirectByteBuffer over 64 bytes of native memory. */
+    static native java.nio.ByteBuffer newDirect();
+
+    /** ns per isDirect() through JNI + GetDirectBufferAddress (as Conscrypt reads a buffer). */
+    static native String directTiming(java.nio.ByteBuffer pinned, java.nio.ByteBuffer jdk);
+
+    /**
+     * What native code sees of direct buffers, as on ART (effectiveDirectAddress): every view
+     * of allocateDirect's buffer (slices at their start, duplicates, read-only views, typed
+     * views at the position they were made at) and of NewDirectByteBuffer's has an address and
+     * a capacity in its own elements and is direct; a heap buffer has neither. Sizes include
+     * Conscrypt's 16709-byte record buffer; probed on this thread and another, for a buffer
+     * made on another.
+     */
+    static String directViews() throws InterruptedException {
+        StringBuilder out = new StringBuilder();
+        for (int size : new int[] {1, 64, 4096, 16709, 1 << 20}) {
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.allocateDirect(size);
+            out.append(size).append(' ').append(directProbe(b, new java.nio.Buffer[] {b}))
+                    .append(" | ");
+        }
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocateDirect(16709);
+        b.position(100).limit(1000);
+        java.nio.ByteBuffer slice = b.slice();
+        java.nio.ByteBuffer dup = b.duplicate();
+        java.nio.ByteBuffer ro = b.asReadOnlyBuffer();
+        java.nio.ByteBuffer roSlice = ro.slice();
+        slice.position(10);
+        java.nio.ByteBuffer inner = slice.slice();
+        slice.position(0);
+        b.position(8);
+        java.nio.Buffer[] views = {b, slice, dup, ro, roSlice, inner, b.asCharBuffer(),
+            b.asShortBuffer(), b.asIntBuffer(), b.asLongBuffer(), b.asFloatBuffer(),
+            b.asDoubleBuffer(), ro.asIntBuffer(), java.nio.ByteBuffer.wrap(new byte[16])};
+        b.clear();
+        String here = directProbe(b, views);
+        String[] there = new String[2];
+        Thread t = new Thread(() -> {
+            there[0] = directProbe(b, views);
+            java.nio.ByteBuffer made = java.nio.ByteBuffer.allocateDirect(16709);
+            made.position(5);
+            there[1] = directProbe(made, new java.nio.Buffer[] {made, made.slice()});
+        });
+        t.start();
+        t.join();
+        java.nio.ByteBuffer nd = newDirect();
+        nd.position(4);
+        String nat = directProbe(nd, new java.nio.Buffer[] {nd, nd.slice(), nd.asReadOnlyBuffer(),
+            nd.asIntBuffer()});
+        return out + "views " + here + " | other thread " + (here.equals(there[0]) ? "same" : there[0])
+                + " | made there " + there[1] + " | native " + nat;
+    }
+
     /** AFontMatcher_match and ASystemFontIterator. */
     static native String fonts();
 
@@ -365,6 +426,13 @@ public class MainActivity extends Activity {
         image.put(png.toByteArray());
         Log.d(TAG, "image decoder " + imageDecoder(image, png.size()));
         Log.d(TAG, "direct buffer " + directBuffers());
+        try {
+            Log.d(TAG, "direct views " + directViews());
+        } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+        }
+        Log.d(TAG, "direct timing " + directTiming(java.nio.ByteBuffer.allocateDirect(16709),
+                newDirect()));
         Log.d(TAG, "strings " + strings("a\uD83D\uDE00\u00e9\u0000\uD83Dz")
                 .replace("\uD83D\uDE00", "U+1F600"));
         Log.d(TAG, "bionic " + bionicExtras());
