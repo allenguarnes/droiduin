@@ -12,7 +12,8 @@
 # process (abort, _exit, exit with a failure status) named in the log with its library; signal handlers next to the JVM's (a guest SIGSEGV
 # handler that recovers from the library's own fault with siglongjmp stays installed while the
 # JVM takes its null-check faults, from Java and from guest callbacks with every signal blocked,
-# collects and reaches safepoints; SIGUSR1 and SIGPIPE handlers; the old actions the guest
+# collects and reaches safepoints; a trap hook: a call into memory that is not executable, sent
+# on by the guest's SIGSEGV handler; SIGUSR1 and SIGPIPE handlers; the old actions the guest
 # sees; a guest SIGSEGV handler calling Java, whose null checks fault into the JVM); the
 # system libraries through their proxies to the NDK shim (the guest liblog's messages in our
 # log, an AAssetManager read, an ALooper fd callback into guest code, a GLES clear read back on
@@ -118,7 +119,7 @@ want='D/Arm64: add 42 describe aarch64 code greets java (4)
 D/Arm64: checksum 115397260940329 scale 8.0
 D/Arm64: callback 42 registered 1099511627779 thread 42 dep 7
 D/Arm64: loop 5000050000
-D/Arm64: signals installed 1 recovered 1 jvm 1000 blocked 1000 gc 64 recovered 1 restored 1
+D/Arm64: signals installed 1 recovered 1 jvm 1000 blocked 1000 gc 64 recovered 1 trap 43 restored 1
 D/Arm64: usr1 2 pipe 1 handler java 3
 D/Arm64: log true asset hello from assets 18 looper 42 egl 1 pixel 336699ff
 D/Arm64: exceptions boom 42 any

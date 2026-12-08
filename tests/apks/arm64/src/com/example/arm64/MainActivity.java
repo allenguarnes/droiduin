@@ -51,6 +51,8 @@ public class MainActivity extends Activity {
 
     static native int segvRestore();
 
+    static native int segvTrap();
+
     static native int probeBlocked(int n);
 
     static native int usr1();
@@ -138,7 +140,7 @@ public class MainActivity extends Activity {
             System.gc();
         }
         signals += " jvm " + npes + " blocked " + probeBlocked(100000) + " gc " + garbage.length
-                + " recovered " + segvRecover() + " restored " + segvRestore();
+                + " recovered " + segvRecover() + " trap " + segvTrap() + " restored " + segvRestore();
         Log.d(TAG, signals);
         int warm = 0;
         for (int i = 0; i < 200000; i++) {
