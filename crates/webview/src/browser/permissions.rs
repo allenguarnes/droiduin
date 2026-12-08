@@ -66,7 +66,7 @@ fn ask(
         view,
         format_args!("permission request for resources {resources:#x}: asking the app"),
     );
-    let id = helper().expect_reply(Box::new(move |reply| {
+    let id = helper().expect_reply(Box::new(move |reply, _| {
         let granted = match reply {
             Request::PermissionReply { id, granted } => {
                 take(|p| p.id == id);

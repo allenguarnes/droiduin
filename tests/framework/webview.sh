@@ -86,6 +86,7 @@
 #    loads (the profile is not left "in use").
 #    The drag run (MainActivity -> scroll) drags the page with the primary button: a finger,
 #    forwarded as touches, so it scrolls and flings as on a phone.
+#    The intercept run (MainActivity -> Intercept) checks shouldInterceptRequest (see there).
 #    The scripts run (MainActivity -> Scripts) turns JavaScript on after evaluateJavascript has
 #    brought up the browser (the page's script runs), then off for a reload (it does not, and
 #    the page's <noscript> shows).
@@ -220,6 +221,16 @@ B = (b"<html><body style=height:100vh onclick=\"console.log('go')\">b<script>b.l
      b" function() { console.log('visibility ' + document.visibilityState) });"
      b"new WebSocket('ws://' + location.host + '/ws');</script></body></html>")
 cached = 0
+
+# The intercept run's page (MainActivity -> Intercept): its script is the app's, then one
+# fetch of /plain and 100 timed ones, one after another.
+ICEPT = (b"<html><body><script src=/icept.js></script><script>"
+         b"function log(s) { console.log('page ' + s) }"
+         b"fetch('/plain').then(function(r) { return r.text() }).then(function(t) {"
+         b" log('plain ' + t); var n = 0, t0 = performance.now();"
+         b" (function next() { if (n++ == 100) { log('bench ' + ((performance.now() - t0) / 100).toFixed(2)); return }"
+         b" fetch('/plain?' + n).then(function(r) { return r.text() }).then(next) })() })"
+         b"</script></body></html>")
 
 # The sweep run's pages (MainActivity.Sweep).
 FIND = (b"<html><body style=margin:0><a href=tel:5551234 style=display:block;height:40px>call</a>"
@@ -424,6 +435,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, b"<script>console.log('identity frame chrome ' + typeof window.chrome)</script>")
         if self.path.startswith("/fail?"):
             return self.reply(500, b"failed")
+        if self.path == "/icept":
+            return self.reply(200, ICEPT)
+        if self.path.startswith("/plain"):
+            return self.reply(200, b"plain", kind="text/plain")
         if self.path == "/agreed":
             return self.reply(200, b"<html><body>agreed</body></html>")
         if self.path == "/cors":
@@ -1177,6 +1192,54 @@ check "$log" "JavaScript turned on after the browser exists" '^D/WebTest: script
 check "$log" "JavaScript turned off, then a reload" '^D/WebTest: scripts reload title=noscript$'
 check "$log" "evaluateJavascript after turning it off" '^D/WebTest: scripts late null$'
 echo "ok: webview JavaScript setting on a live WebView"
+
+# shouldInterceptRequest (MainActivity -> Intercept): a page at appassets.androidplatform.net
+# served wholly by the app as WebViewAssetLoader does (its script, an image, a fetch with the
+# app's status and header, a response without data, a streamed 3 MiB body), on background
+# threads, with the request's referrer; then a server page whose script the app serves
+# through the deprecated overload while what it returns null for loads from the server; then
+# a WebView whose client does not override it, which is never asked (no diagnostic line for
+# its fetches, and its script comes from the server). Prints the fetch round trip with the
+# app asked (and returning null) and without.
+log=$root/intercept.log
+: > "$root/server.log"
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: intercept done$" 90000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    "-J-Dwebtest.server=$server" -J-Dwebtest.mode=intercept "$apk" ||
+    fail "wl-inject failed (intercept)" "$log"
+assets='https://appassets.androidplatform.net/assets'
+check "$log" "the page asked, off the main thread" \
+    '^D/WebTest: intercept asked index.html main=true method=GET background=true referer=null$'
+check "$log" "its script, with the referrer" \
+    "^D/WebTest: intercept asked app.js main=false method=GET background=true referer=$assets/index.html$"
+check "$log" "the app's script ran" '^D/WebTest: intercept page script ran$'
+check "$log" "the app's image" '^D/WebTest: intercept page image 2x3$'
+check "$log" "the app's status, reason and header" \
+    '^D/WebTest: intercept page fetch 201 Created x-test=yes type=application/json.* body={"ok":true}$'
+check "$log" "a response without data" '^D/WebTest: intercept page missing 404$'
+check "$log" "a streamed body" '^D/WebTest: intercept page big 3145728$'
+check "$log" "the deprecated overload, off the main thread" '^D/WebTest: intercept deprecated background=true$'
+check "$log" "a subresource the app serves" '^D/WebTest: intercept page sub intercepted$'
+check "$log" "null loads from the network" '^D/WebTest: intercept page plain plain$'
+check "$log" "a client without the override" '^D/WebTest: intercept b page plain plain$'
+asked=$(grep -c 'shouldInterceptRequest http://127.0.0.1:[0-9]*/plain: null$' "$log" || true)
+[ "$asked" = 101 ] || fail "intercept: want 101 /plain requests offered (A's only), got $asked" "$log"
+[ "$(grep -c '^GET /icept.js ' "$root/server.log")" = 1 ] ||
+    fail "intercept: /icept.js must reach the server once (B's), not for A" "$log"
+[ "$(grep -c '^GET /plain' "$root/server.log")" = 202 ] ||
+    fail "intercept: every /plain fetch of both views reaches the server" "$log"
+if grep -q -e 'Exception' -e 'FATAL' "$log"; then
+    fail "intercept: an exception was logged" "$log"
+fi
+asked_ms=$(sed -n 's/^D.WebTest: intercept page bench //p' "$log")
+plain_ms=$(sed -n 's/^D.WebTest: intercept b page bench //p' "$log")
+echo "ok: webview shouldInterceptRequest (fetch round trip: $asked_ms ms asked and null, $plain_ms ms not asked)"
 
 # Touchpad scrolling (MainActivity.scroll): a two-finger swipe of 300 px scrolls the page, and
 # Chromium's own touchpad fling carries it on after the fingers lift. The second run stalls the

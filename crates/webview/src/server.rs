@@ -33,7 +33,8 @@ use crate::{
 /// How long a page's navigation waits for the app's `shouldOverrideUrlLoading`.
 const OVERRIDE_TIMEOUT: Duration = Duration::from_secs(10);
 
-type Reply = Box<dyn FnOnce(Request) + Send>;
+/// What to do with the app's answer, and the descriptor that came with it, if any.
+type Reply = Box<dyn FnOnce(Request, Option<OwnedFd>) + Send>;
 
 pub struct Helper {
     socket: UnixStream,
@@ -116,7 +117,7 @@ impl Helper {
     /// and waits for the answer; proceeds if none comes in time.
     pub fn ask_override(&self, mut event: Event) -> bool {
         let (tx, rx) = mpsc::channel();
-        let id = self.expect_reply(Box::new(move |reply| {
+        let id = self.expect_reply(Box::new(move |reply, _| {
             if let Request::OverrideReply { cancel, .. } = reply {
                 _ = tx.send(cancel);
             }
@@ -187,10 +188,14 @@ fn read_loop(mut rx: Receiver, owner: profile::Owner) {
             | Request::DialogReply { id, .. }
             | Request::SslReply { id, .. }
             | Request::AuthReply { id, .. }
-            | Request::PermissionReply { id, .. } => {
+            | Request::PermissionReply { id, .. }
+            | Request::InterceptReply { id, .. } => {
+                let fd = matches!(request, Request::InterceptReply { body: true, .. })
+                    .then(|| rx.take_fd())
+                    .flatten();
                 let reply = helper.replies.lock().unwrap().remove(&id);
                 if let Some(reply) = reply {
-                    reply(request);
+                    reply(request, fd);
                 }
             }
             Request::Releases {} => match rx.take_fd() {
