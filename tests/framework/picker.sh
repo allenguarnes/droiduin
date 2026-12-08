@@ -8,7 +8,11 @@
 # - an implicit ACTION_PICK of image/* opens the desktop's chooser with that filter, also
 #   when no installed app handles it, and video/* by its MediaStore collection as data; the
 #   caller gets RESULT_OK and reads the picked file;
-# - with picker-b installed, the implicit pick still opens the desktop's chooser;
+# - with picker-b installed, the implicit pick still opens the desktop's chooser (the
+#   default);
+# - with picker-b chosen to pick (droiduin.picker_app, the Hub's setting), the implicit pick
+#   goes to picker-b's picker and the caller reads its picture; with an app chosen that is not
+#   installed, to the desktop's chooser;
 # - picker-b's picker started by name, in another app: the caller gets its result and reads
 #   the picture through the result's URI grant (picker-b's process has exited by then, and
 #   its provider is started for the read).
@@ -100,6 +104,25 @@ check "image, a gallery installed" "result code=-1 scheme=content type=image/png
     "$(pick gallery --extra 'type=image/*')"
 check "image, a gallery installed: the chooser" "$((calls + 1))" \
     "$(grep -c '^OpenFile' "$t/portal.log")"
+
+# The user chose picker-b to pick for apps, then an app that is not installed.
+settings=$DROIDUIN_ROOT/data/system/settings.toml
+printf '[droiduin]\npicker_app = "com.example.picker.b"\n' > "$settings"
+calls=$(grep -c '^OpenFile' "$t/portal.log")
+check "image, the gallery chosen" \
+    "result code=-1 scheme=content type=image/png read=16 bytes .PNG picked by B" \
+    "$(pick chosen --extra 'type=image/*')"
+check "image, the gallery chosen: its picker" \
+    "I/DocumentPicker: com.example.picker.b picks for android.intent.action.PICK" \
+    "$(grep -o 'I/DocumentPicker: .* picks for .*' "$t/run-chosen.log")"
+check "image, the gallery chosen: no chooser" "$calls" "$(grep -c '^OpenFile' "$t/portal.log")"
+printf '[droiduin]\npicker_app = "com.example.absent"\n' > "$settings"
+echo "$h/Pictures/cat.png" > "$answers"
+check "image, the chosen app absent" "result code=-1 scheme=content type=image/png read=10 bytes .PNG a cat" \
+    "$(pick absent --extra 'type=image/*')"
+check "image, the chosen app absent: the chooser" "$((calls + 1))" \
+    "$(grep -c '^OpenFile' "$t/portal.log")"
+rm "$settings"
 
 check "the gallery's picker by name" \
     "result code=-1 scheme=content type=image/png read=16 bytes .PNG picked by B" \

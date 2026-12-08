@@ -38,7 +38,7 @@ Open **Droiduin Hub** from your app menu, or double-click an `.apk`, `.apkm`, `.
 | **Privacy** | What new permission requests get, the location apps allowed privately see (typed as coordinates, or pasted as a Google Maps, OpenStreetMap or `geo:` link), each permission and the apps that use it (the Location card says when your computer has no location service), the folders apps may share, the sandbox's status, and the default device identity. |
 | **Passwords & passkeys** | The autofill service and Credential Manager providers ([Password managers](features.md#password-managers)). |
 | **Networking** | Connection, VPN app, network access, block rules, DNS, proxies and the activity log ([Networking](features.md#networking)). |
-| **Links** | Which app opens links that several apps accept. |
+| **Links** | Which app opens links that several apps accept, and whether your desktop's file chooser or an installed app picks pictures, videos and files for apps ([Desktop integration](features.md#desktop-integration)). |
 | **Appearance** | Android settings such as dark mode and font size. The Hub follows your dark mode and accent color, and tints its window with the accent unless you turn that off here. |
 | **Windows** | Default window sizes and size modes, the title bar, the Back shortcuts, and **Display size** and **Render resolution** ([Windows](features.md#windows-and-title-bar), [Graphics](features.md#graphics-and-looks)). |
 | **Speech** | Text-to-speech engine, voice, rate and pitch ([Text-to-speech](features.md#text-to-speech)). |

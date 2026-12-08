@@ -1,7 +1,7 @@
 //! The hub's visual system, shared by every page: the scrolling [`Page`] with its title (and
 //! [`reveal`], which scrolls one to a part of it), a
 //! [`section`] (heading and a short description) or a [`CollapsedSection`], a [`Card`] of setting [`Row`]s, the
-//! [`segmented`] choice, the [`menu_button`] choice, the [`slider`] with its value, the
+//! [`segmented`] choice, the [`menu_button`] choice, the [`use_button`] of one option, the [`slider`] with its value, the
 //! [`AppIcon`], the [`full_logs_row`]
 //! (on two pages), and the icons the hub draws ([`Assets`]). Pages build from these instead of styling their
 //! own, so spacing, type sizes and colors (all from the theme) match across pages and themes.
@@ -415,6 +415,27 @@ pub fn empty(icon: impl Into<Icon>, message: impl Into<SharedString>, cx: &App) 
                 .text_color(cx.theme().muted_foreground),
         )
         .child(muted(message, cx).text_center())
+}
+
+/// The control of one option of a choice among rows (which app does something): "In use"
+/// (selected) for the chosen one, else "Use", which runs `choose`.
+pub fn use_button(
+    id: impl Into<SharedString>,
+    chosen: bool,
+    choose: impl Fn(&mut Window, &mut App) + 'static,
+) -> Button {
+    let button = Button::new(id.into()).small();
+    if chosen {
+        return button
+            .label("In use")
+            .icon(gpui_component::IconName::Check)
+            .primary()
+            .selected(true);
+    }
+    button
+        .label("Use")
+        .outline()
+        .on_click(move |_, window, cx| choose(window, cx))
 }
 
 /// Content padded like a row, for a card's part that is not a setting (a group of radio

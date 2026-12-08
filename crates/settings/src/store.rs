@@ -126,6 +126,7 @@ const AUTOFILL_SERVICE: (Namespace, &str) = (Namespace::Secure, "autofill_servic
 const CREDENTIAL_SERVICE: (Namespace, &str) = (Namespace::Secure, "credential_service");
 const CREDENTIAL_SERVICE_PRIMARY: (Namespace, &str) =
     (Namespace::Secure, "credential_service_primary");
+const PICKER_APP: (Namespace, &str) = (Namespace::Droiduin, "picker_app");
 const TTS_ENGINE: (Namespace, &str) = (Namespace::Droiduin, "tts_engine");
 const TTS_RATE: (Namespace, &str) = (Namespace::Droiduin, "tts_rate");
 const TTS_PITCH: (Namespace, &str) = (Namespace::Droiduin, "tts_pitch");
@@ -441,6 +442,20 @@ impl Store {
         self.set_or_remove(CREDENTIAL_SERVICE_PRIMARY, provider.map(flatten));
     }
 
+    /// `droiduin.picker_app`: the package of the installed app that picks pictures, videos
+    /// and files for the other apps (their implicit `ACTION_PICK` and `ACTION_GET_CONTENT`
+    /// that its activities take); `None` for the desktop's file chooser (the default). Only
+    /// the hub writes it.
+    pub fn picker_app(&self) -> Option<&str> {
+        self.get(PICKER_APP.0, PICKER_APP.1)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+    }
+
+    pub fn set_picker_app(&mut self, package: Option<&str>) {
+        self.set_or_remove(PICKER_APP, package.map(str::to_owned));
+    }
+
     /// `droiduin.tts_engine`: the id of the user's text-to-speech engine (`speechd`, ...);
     /// `None` for the first one available.
     pub fn tts_engine(&self) -> Option<&str> {
@@ -745,6 +760,19 @@ mod tests {
         // Something else in the key: no provider.
         store.set(Namespace::Secure, "credential_service", "garbage::/x");
         assert!(store.credential_providers().is_empty());
+    }
+
+    #[test]
+    fn picker_app_is_a_package_or_the_desktop() {
+        let mut store = Store::default();
+        assert_eq!(store.picker_app(), None);
+        store.set_picker_app(Some("com.g"));
+        assert_eq!(store.get(Namespace::Droiduin, "picker_app"), Some("com.g"));
+        assert_eq!(store.picker_app(), Some("com.g"));
+        store.set_picker_app(None);
+        assert_eq!(store.get(Namespace::Droiduin, "picker_app"), None);
+        store.set(Namespace::Droiduin, "picker_app", " ");
+        assert_eq!(store.picker_app(), None);
     }
 
     #[test]
