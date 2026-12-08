@@ -10,6 +10,7 @@ import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * This process's application thread: the binder through which droiduin-system's activity
@@ -108,6 +109,10 @@ public final class AppThread extends Binder {
     private static boolean sHadTask;
     /** The broker counts this process as idle (see the class doc); written on the main thread. */
     private static volatile boolean sIdleReported;
+    /** Work posted to binder threads and not done: incoming calls, death notices. */
+    private static final AtomicInteger sBinderWork = new AtomicInteger();
+    /** An idle check found binder work and runs again once that is done. */
+    private static volatile boolean sIdleDeferred;
 
     /** The process quit its main looper because nothing runs (main thread). */
     private static boolean sEndedIdle;
@@ -309,11 +314,43 @@ public final class AppThread extends Binder {
     /** Main thread: tells the broker the process is busy again once it is (class doc). */
     private static void busyCheck() {
         if (sIdleReported && !nothingRuns()) {
-            sIdleReported = false;
-            Parcel p = Parcel.obtain();
-            p.writeInt(AmClient.DETACH_BUSY);
-            AmClient.post(AmClient.DETACH, p);
+            reportBusy();
         }
+    }
+
+    private static void reportBusy() {
+        sIdleReported = false;
+        Parcel p = Parcel.obtain();
+        p.writeInt(AmClient.DETACH_BUSY);
+        AmClient.post(AmClient.DETACH, p);
+    }
+
+    /** BinderTransport posted work to a binder thread (any thread). */
+    public static void binderWorkPosted() {
+        sBinderWork.incrementAndGet();
+    }
+
+    /** A binder thread finished work {@link #binderWorkPosted} counted (any thread). */
+    public static void binderWorkDone() {
+        if (sBinderWork.decrementAndGet() == 0 && sIdleDeferred) {
+            sIdleDeferred = false;
+            idle();
+        }
+    }
+
+    /**
+     * Main thread: whether binder threads still run work (a call, or a death notice that came
+     * before the broker's answer to a detach), which an exit for idleness would cut short;
+     * the idle check then runs again once they are done.
+     */
+    private static boolean binderWorking() {
+        // Set before the count is read: work done meanwhile sees it (binderWorkDone).
+        sIdleDeferred = true;
+        if (sBinderWork.get() != 0) {
+            return true;
+        }
+        sIdleDeferred = false;
+        return false;
     }
 
     /**
@@ -340,7 +377,7 @@ public final class AppThread extends Binder {
             idle();
             return;
         }
-        if (!nothingRuns()) {
+        if (!nothingRuns() || binderWorking()) {
             return;
         }
         if (orphaned) {
@@ -383,10 +420,10 @@ public final class AppThread extends Binder {
             }
             return;
         }
-        if (!nothingRuns()) {
-            // Something started since: the broker keeps sending work.
-            sIdleReported = true;
-            busyCheck();
+        if (!nothingRuns() || binderWorking()) {
+            // Something started since, or binder threads still run work that came before the
+            // answer: the broker keeps sending work.
+            reportBusy();
             return;
         }
         Log.i(TAG, "Nothing runs: exiting");
