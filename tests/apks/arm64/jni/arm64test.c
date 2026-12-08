@@ -174,6 +174,40 @@ JNIEXPORT jint JNICALL Java_com_example_arm64_MainActivity_segvTrap(JNIEnv* env,
   return r;
 }
 
+// The same hook with an illegal-instruction trap, as Meta's apps hook libc's sigaction: the
+// hooked function starts with a word no CPU apps run on defines (0xf4ccffcc: op0 = 0b111 in the
+// branch group, unallocated before Armv9.6), and its SIGILL handler sends the call on to the hook.
+static volatile uintptr_t g_ill;
+
+static void on_ill(int sig, siginfo_t* info, void* uc) {
+  mcontext_t* m = &((ucontext_t*)uc)->uc_mcontext;
+  if (info->si_code == ILL_ILLOPC && (uintptr_t)info->si_addr == g_ill && m->pc == g_ill)
+    m->pc = (uintptr_t)hooked;
+}
+
+// Calls 42 through an illegal-instruction trap: what the hook returns, 43 (42 when the word ran
+// as an instruction, -3 when its SIGILL did not name it).
+JNIEXPORT jint JNICALL Java_com_example_arm64_MainActivity_illTrap(JNIEnv* env, jclass c) {
+  uint32_t* code = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (code == MAP_FAILED) return -1;
+  code[0] = 0xf4ccffcc;
+  code[1] = 0xd65f03c0;  // ret
+  if (mprotect(code, 4096, PROT_READ | PROT_EXEC) != 0) return -1;
+  __builtin___clear_cache((char*)code, (char*)(code + 2));
+  struct sigaction sa, old;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_sigaction = on_ill;
+  sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+  sigemptyset(&sa.sa_mask);
+  if (sigaction(SIGILL, &sa, &old) != 0) return -2;
+  g_ill = (uintptr_t)code;
+  int (*volatile fn)(int) = (int (*)(int))g_ill;
+  int r = fn(42);
+  sigaction(SIGILL, &old, NULL);
+  munmap(code, 4096);
+  return r;
+}
+
 // Puts SIGSEGV back to the default action: 1 when the action it replaces is on_segv.
 JNIEXPORT jint JNICALL Java_com_example_arm64_MainActivity_segvRestore(JNIEnv* env, jclass c) {
   struct sigaction sa, old;
