@@ -725,10 +725,7 @@ unsafe extern "C" fn on_before_browse(
             ),
         );
     }
-    // As on Android: not for the app's own loads, history navigation or POSTs, and for
-    // subframes only on a user gesture.
-    let app_initiated = transition & (TT_DIRECT_LOAD_FLAG | TT_FORWARD_BACK_FLAG) != 0;
-    if app_initiated || method != "GET" || (!main_frame && gesture == 0) {
+    if !offered_to_app(&url, &method, main_frame, redirect != 0, transition) {
         return 0;
     }
     let shown = Url(&url).to_string();
@@ -748,6 +745,27 @@ unsafe extern "C" fn on_before_browse(
         );
     }
     i32::from(cancel)
+}
+
+/// Whether a navigation reaches the app's `shouldOverrideUrlLoading`, by Android's rules
+/// (`AwContentBrowserClient::ShouldOverrideUrlLoading` and, for navigations the renderer
+/// handles, `AwContentRendererClient::HandleNavigation`, `android_webview/` @ Chromium
+/// 158.0.8127.18): only GETs; the app's own loads and history navigations only when they
+/// redirect; subframes only for schemes other than http, https and about (a frame's page
+/// loading, a third-party script's iframe, never asks the app, gesture or not).
+fn offered_to_app(
+    url: &str,
+    method: &str,
+    main_frame: bool,
+    redirect: bool,
+    transition: cef_transition_type_t,
+) -> bool {
+    let app_initiated = transition & (TT_DIRECT_LOAD_FLAG | TT_FORWARD_BACK_FLAG) != 0;
+    let scheme = url.split_once(':').map_or("", |(s, _)| s);
+    let web = ["http", "https", "about"]
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s));
+    method == "GET" && (!app_initiated || redirect) && (main_frame || !web)
 }
 
 unsafe extern "C" fn on_render_process_terminated(
@@ -913,6 +931,48 @@ fn without_fragment(url: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigations_offered_to_app_as_on_android() {
+        let link = TT_LINK;
+        // A main-frame link or script navigation, with or without a gesture.
+        assert!(offered_to_app("https://a.test/", "GET", true, false, link));
+        // An http(s) or about subframe never, a custom-scheme one does.
+        assert!(!offered_to_app(
+            "https://k.test/fp",
+            "GET",
+            false,
+            false,
+            link
+        ));
+        assert!(!offered_to_app("HTTP://k.test/", "GET", false, false, link));
+        assert!(!offered_to_app("about:blank", "GET", false, false, link));
+        assert!(offered_to_app("intent://x", "GET", false, false, link));
+        // POSTs never; the app's own load and history only when they redirect.
+        assert!(!offered_to_app(
+            "https://a.test/",
+            "POST",
+            true,
+            false,
+            link
+        ));
+        let direct = TT_EXPLICIT | TT_DIRECT_LOAD_FLAG;
+        assert!(!offered_to_app(
+            "https://a.test/",
+            "GET",
+            true,
+            false,
+            direct
+        ));
+        assert!(offered_to_app("https://b.test/", "GET", true, true, direct));
+        assert!(!offered_to_app(
+            "https://a.test/",
+            "GET",
+            true,
+            false,
+            TT_FORWARD_BACK_FLAG
+        ));
+    }
 
     #[test]
     fn cursors_map_to_pointer_icons() {
