@@ -22,6 +22,9 @@
 # Back navigation: Esc and the mouse's back button leave an app's page for the list; an open
 # menu takes the first Esc (closing), and the search field too (emptying).
 #
+# An app's page copies its name and its package name: their copy buttons, after Back in the
+# keyboard focus order, put each on the clipboard.
+#
 # The Privacy page jumps to a section from the sidebar. The accent color colors the hub in
 # both modes, its tint follows a new accent live, until "Use accent color" is turned off. A
 # slider shows its value while dragged and writes the setting on release.
@@ -235,6 +238,25 @@ hub: app list
 hub: back (escape)"
 got=$(grep '^hub: \(back\|app list\|app page\|apps: listed\)' "$root/back.log")
 [ "$got" = "$want" ] || { printf 'FAIL: back navigation:\n%s\n' "$got" >&2; exit 1; }
+# Copying from Notes' page: Tab focuses Back, then Copy name, then Copy package name.
+cat > "$root/copy.steps" << EOF
+wait-log "^hub: first frame" 20000
+wait 500
+key Tab
+key Tab
+key Return
+expect-clipboard Notes 2000
+key Tab
+key Return
+expect-clipboard org.example.notes 2000
+EOF
+# shellcheck disable=SC2086 # hub_env is a list of assignments
+target/debug/wl-inject --size 1100x700 --log "$root/copy.log" --script "$root/copy.steps" -- \
+    env $hub_env target/debug/droiduin-hub --page app:org.example.notes || {
+    echo "FAIL: wl-inject failed (copy); hub log:" >&2
+    grep '^hub:\|panicked\|wl-inject' "$root/copy.log" >&2 || true
+    exit 1
+}
 # The Privacy page's sections under it in the sidebar: Device identity, at (95,304) below Monitor, scrolls
 # the page to its end and shows as the section in view.
 cat > "$root/toc.steps" << EOF
