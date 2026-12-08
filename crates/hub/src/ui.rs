@@ -73,7 +73,9 @@ const CONTENT_WIDTH: Pixels = px(760.);
 pub struct Page {
     id: ElementId,
     title: SharedString,
+    after_title: Option<AnyElement>,
     description: Option<SharedString>,
+    details: Option<AnyElement>,
     icon: Option<AnyElement>,
     tag: Option<AnyElement>,
     action: Option<AnyElement>,
@@ -88,7 +90,9 @@ impl Page {
         Page {
             id: id.into(),
             title: title.into(),
+            after_title: None,
             description: None,
+            details: None,
             icon: None,
             tag: None,
             action: None,
@@ -106,6 +110,19 @@ impl Page {
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Page {
         self.description = Some(description.into());
+        self
+    }
+
+    /// A line under the title in place of a description, for one with controls in it (an
+    /// app's package name with its copy button).
+    pub fn details(mut self, details: impl IntoElement) -> Page {
+        self.details = Some(details.into_any_element());
+        self
+    }
+
+    /// A small control right after the title (its copy button), before the tag.
+    pub fn after_title(mut self, control: impl IntoElement) -> Page {
+        self.after_title = Some(control.into_any_element());
         self
     }
 
@@ -166,9 +183,11 @@ impl RenderOnce for Page {
                                             .font_semibold()
                                             .child(self.title),
                                     )
+                                    .children(self.after_title)
                                     .children(self.tag),
                             )
-                            .when_some(self.description, |d, text| d.child(muted(text, cx))),
+                            .when_some(self.description, |d, text| d.child(muted(text, cx)))
+                            .children(self.details),
                     ),
             )
             .children(self.action);
