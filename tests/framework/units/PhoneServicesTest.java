@@ -1,4 +1,5 @@
 import android.app.GameManager;
+import android.app.GameState;
 import android.companion.virtual.VirtualDeviceManager;
 import android.content.ComponentName;
 import android.content.ContextWrapper;
@@ -169,6 +170,18 @@ public class PhoneServicesTest {
                 "not a game");
         check(GameManager.create(app(35, ApplicationInfo.CATEGORY_GAME)).getGameMode()
                 == GameManager.GAME_MODE_STANDARD, "a game");
+        // Unity sets one through JNI at start; a throw there left its JNI calls failing, so
+        // il2cpp got no files dir and showed "Not enough storage space".
+        GameState state = new GameState(true, GameState.MODE_CONTENT);
+        GameManager.create(app).setGameState(state);
+        p = Parcel.obtain();
+        new GameState(false, GameState.MODE_GAMEPLAY_INTERRUPTIBLE, 3, 2).writeToParcel(p, 0);
+        p.setDataPosition(0);
+        GameState parceled = GameState.CREATOR.createFromParcel(p);
+        check(state.isLoading() && state.getLabel() == -1 && state.getQuality() == -1
+                && !parceled.isLoading()
+                && parceled.getMode() == GameState.MODE_GAMEPLAY_INTERRUPTIBLE
+                && parceled.getLabel() == 3 && parceled.getQuality() == 2, "game state");
 
         check(FingerprintManager.forTarget(26) == null, "no fingerprint from O");
         FingerprintManager legacy = FingerprintManager.forTarget(25);
