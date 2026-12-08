@@ -88,7 +88,7 @@ fn ask_dialog(
         view,
         format_args!("{name} dialog from {}: asking the app", Url(&url)),
     );
-    let id = helper().expect_reply(Box::new(move |reply| {
+    let id = helper().expect_reply(Box::new(move |reply, _| {
         let (ok, text) = match reply {
             Request::DialogReply { ok, text, .. } => (ok, text),
             _ => (false, String::new()),
@@ -137,7 +137,7 @@ pub(super) unsafe extern "C" fn on_certificate_error(
     let Some(callback) = callback else {
         return 0;
     };
-    let id = helper().expect_reply(Box::new(move |reply| {
+    let id = helper().expect_reply(Box::new(move |reply, _| {
         let proceed = matches!(reply, Request::SslReply { proceed: true, .. });
         on_ui(callback, move |cb| {
             if proceed {
@@ -175,7 +175,7 @@ pub(super) unsafe extern "C" fn get_auth_credentials(
     let Some(callback) = callback else {
         return 0;
     };
-    let id = helper().expect_reply(Box::new(move |reply| {
+    let id = helper().expect_reply(Box::new(move |reply, _| {
         let credentials = match reply {
             Request::AuthReply {
                 username: Some(user),

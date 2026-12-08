@@ -7,8 +7,9 @@ import java.util.Map;
 public class WebResourceResponse {
     private String mMimeType;
     private String mEncoding;
-    private int mStatusCode = 200;
-    private String mReasonPhrase = "OK";
+    /** Unset (0 and null) unless given, as in AOSP: the WebView then picks 200 or 404. */
+    private int mStatusCode;
+    private String mReasonPhrase;
     private Map<String, String> mResponseHeaders;
     private InputStream mInputStream;
 

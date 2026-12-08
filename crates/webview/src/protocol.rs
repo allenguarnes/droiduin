@@ -257,6 +257,9 @@ pub mod settings {
     /// `setAllowFileAccess`: `file:` URLs other than the APK's assets and resources load
     /// (Android's default for apps targeting Android 10 or lower only).
     pub const ALLOW_FILE_ACCESS: u32 = 256;
+    /// The app's `WebViewClient` overrides `shouldInterceptRequest`: requests are offered to
+    /// it ([`super::Event::InterceptRequest`]). Without, they never wait for the app.
+    pub const INTERCEPT: u32 = 512;
 }
 
 impl Wire for Settings {
@@ -560,6 +563,12 @@ messages! {
         /// One of [`touch`] for the finger `id` at `x`, `y` (px): a finger's press, motion
         /// and release reach the page as touches, as Android's WebView forwards a finger.
         36 Touch { view: u32, kind: u8, id: u32, x: f32, y: f32, meta: u32 },
+        /// The answer to [`Event::InterceptRequest`]. Without a `response` (the app returned
+        /// null) the request loads normally; `failed`: the app's callback threw, and the
+        /// request fails. A response has `status` and `reason`, the type (`mime`, `charset`)
+        /// and `headers` (`Name: value` lines); with `body`, the read end of a pipe the app
+        /// writes the body into rides along (the request ends when the app closes it).
+        37 InterceptReply { id: u32, response: bool, failed: bool, status: u32, reason: String, mime: String, charset: String, headers: String, body: bool },
     }
 }
 
@@ -637,6 +646,11 @@ messages! {
         28 PermissionCanceled { view: u32, id: u32 },
         /// The view's pages now capture (or stopped capturing) the camera and the microphone.
         29 MediaAccess { view: u32, video: bool, audio: bool },
+        /// With [`settings::INTERCEPT`], a request of the view's pages, before it loads: the
+        /// app's `shouldInterceptRequest` (on a background thread), answered by
+        /// [`Request::InterceptReply`]. The request waits until then. `headers`: the request's
+        /// headers, `Name: value` lines.
+        30 InterceptRequest { view: u32, id: u32, url: String, method: String, headers: String, main_frame: bool },
     }
 }
 
@@ -926,8 +940,8 @@ mod tests {
         e.encode(&mut buf);
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
-        assert_eq!(Request::KINDS.len(), 36);
-        assert_eq!(Event::KINDS.len(), 29);
+        assert_eq!(Request::KINDS.len(), 37);
+        assert_eq!(Event::KINDS.len(), 30);
     }
 
     #[test]
