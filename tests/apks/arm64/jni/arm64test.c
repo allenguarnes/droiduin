@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -142,6 +143,35 @@ JNIEXPORT jint JNICALL Java_com_example_arm64_MainActivity_segvRecover(JNIEnv* e
   }
   munmap((void*)page, 4096);
   return g_faults - before;
+}
+
+// A trap hook, as Meta's apps hook libc: a call through a pointer to memory that is readable but
+// not executable faults, and the hook's SIGSEGV handler sends it on to the hook by setting the pc.
+static volatile uintptr_t g_trap;
+
+static int hooked(int x) { return x + 1; }
+
+static void on_trap(int sig, siginfo_t* info, void* uc) {
+  mcontext_t* m = &((ucontext_t*)uc)->uc_mcontext;
+  if ((uintptr_t)info->si_addr == g_trap && m->pc == g_trap) m->pc = (uintptr_t)hooked;
+}
+
+// Calls 42 through a trap (on_trap in place of on_segv meanwhile): what the hook returns, 43.
+JNIEXPORT jint JNICALL Java_com_example_arm64_MainActivity_segvTrap(JNIEnv* env, jclass c) {
+  void* page = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (page == MAP_FAILED) return -1;
+  struct sigaction sa, old;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_sigaction = on_trap;
+  sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+  sigemptyset(&sa.sa_mask);
+  if (sigaction(SIGSEGV, &sa, &old) != 0) return -2;
+  g_trap = (uintptr_t)page + 16;
+  int (*volatile fn)(int) = (int (*)(int))g_trap;
+  int r = fn(42);
+  sigaction(SIGSEGV, &old, NULL);
+  munmap(page, 4096);
+  return r;
 }
 
 // Puts SIGSEGV back to the default action: 1 when the action it replaces is on_segv.

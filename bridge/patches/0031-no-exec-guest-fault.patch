@@ -1,0 +1,109 @@
+Reason: glibc host: the SIGSEGV the runtime sends a guest thread that jumps to code that is not executable (berberis_HandleNoExec) goes to the guest through the host's signal chain: IsGuestFault answers true while RaiseGuestFault sends it, as it is raised from outside translated code
+
+--- a/frameworks/libs/binary_translation/guest_os_primitives/include/berberis/guest_os_primitives/guest_thread.h
++++ b/frameworks/libs/binary_translation/guest_os_primitives/include/berberis/guest_os_primitives/guest_thread.h
+@@ -106,6 +106,12 @@
+   // Use to unshare signal handlers for CLONE_VM without CLONE_SIGHAND.
+   void CloneSignalActionsTableFrom(GuestSignalActionsTable* from_table);
+ 
++  // region droiduin
++  // Whether the thread is sending itself a fault for the guest (RaiseGuestFault).
++  [[nodiscard]] bool raising_guest_fault() const { return raising_guest_fault_; }
++  void set_raising_guest_fault(bool raising) { raising_guest_fault_ = raising; }
++  // endregion
++
+  private:
+   GuestThread() = default;
+   static GuestThread* Create();
+@@ -148,6 +154,10 @@
+ 
+   void* sig_alt_stack_ = nullptr;
+   size_t sig_alt_stack_size_ = 0;
++
++  // region droiduin
++  bool raising_guest_fault_ = false;
++  // endregion
+ };
+ 
+ using GuestThreadExitListenerFn = void (*)(pid_t);
+--- a/frameworks/libs/binary_translation/guest_os_primitives/include/berberis/guest_os_primitives/guest_signal.h
++++ b/frameworks/libs/binary_translation/guest_os_primitives/include/berberis/guest_os_primitives/guest_signal.h
+@@ -102,6 +102,14 @@
+ #endif
+ // endregion
+ 
++// region droiduin
++// Sends the current thread the fault `info` describes (si_code > 0, as the kernel's) for the
++// guest: the runtime's own faults, such as a jump to code that is not executable. A host that
++// chains Berberis' handlers behind its own sees it sent from the runtime, outside translated
++// code, so IsGuestFault answers true for it while it is delivered.
++void RaiseGuestFault(GuestThread* thread, siginfo_t* info);
++// endregion
++
+ }  // namespace berberis
+ 
+ #endif  // BERBERIS_GUEST_OS_PRIMITIVES_GUEST_SIGNAL_H_
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling.cc
+@@ -15,6 +15,10 @@
+  */
+ 
+ #include <ucontext.h>
++// region droiduin
++#include <sys/syscall.h>
++#include <unistd.h>
++// endregion
+ 
+ #include <atomic>
+ #include <bit>
+@@ -692,8 +696,21 @@
+   if (thread == nullptr) {
+     return false;
+   }
++  // The fault RaiseGuestFault sends, asked about once: the guest's handler may leave it with
++  // siglongjmp, and the thread's next fault may be the host's own.
++  if (thread->raising_guest_fault()) {
++    thread->set_raising_guest_fault(false);
++    return true;
++  }
+   ThreadState* state = thread->state();
+   return GetResidence(*state) == kInsideGeneratedCode || FindRecoveryCode(pc, state) != 0;
+ }
+ #endif
++
++void RaiseGuestFault(GuestThread* thread, siginfo_t* info) {
++  // Sent to this thread, so delivered before the syscall returns.
++  thread->set_raising_guest_fault(true);
++  syscall(SYS_rt_tgsigqueueinfo, GetpidSyscall(), GettidSyscall(), info->si_signo, info);
++  thread->set_raising_guest_fault(false);
++}
+ // endregion
+ 
+ // region digitalis
+--- a/frameworks/libs/binary_translation/runtime/runtime_library/runtime_library.cc
++++ b/frameworks/libs/binary_translation/runtime/runtime_library/runtime_library.cc
+@@ -16,10 +16,11 @@
+ 
+ #include "berberis/runtime_library/runtime_library.h"
+ 
+-#include <sys/syscall.h>
+-
+ #include "berberis/base/checks.h"
+ #include "berberis/base/tracing.h"
++// region droiduin
++#include "berberis/guest_os_primitives/guest_signal.h"
++// endregion
+ #include "berberis/guest_os_primitives/guest_thread_manager.h"
+ #include "berberis/guest_os_primitives/scoped_pending_signals.h"
+ #include "berberis/guest_state/guest_addr.h"
+@@ -65,7 +66,9 @@
+   info.si_signo = SIGSEGV;
+   info.si_code = SEGV_ACCERR;
+   info.si_addr = ToHostAddr<void>(GetInsnAddr(cpu));
+-  syscall(SYS_rt_tgsigqueueinfo, GetpidSyscall(), GettidSyscall(), SIGSEGV, &info);
++  // region droiduin - the host's signal chain must hand it to the guest (IsGuestFault)
++  RaiseGuestFault(GetGuestThread(*state), &info);
++  // endregion
+ }
+ 
+ // Invalidate regions overlapping with the range. Could be pretty slow.
