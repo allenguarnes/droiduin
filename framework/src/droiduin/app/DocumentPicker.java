@@ -31,6 +31,14 @@ import java.util.ArrayList;
  * <p>The chooser stands in for DocumentsUI, a full-screen activity over the caller
  * ({@link ActivityTask#startOutside}): the caller pauses and stops while it is up, then gets
  * {@code onRestart}/{@code onStart}, its result and {@code onResume}.
+ *
+ * <p>The user may choose an installed app to pick instead (in Droiduin Hub; the settings
+ * store's {@code droiduin.picker_app}): an {@code ACTION_PICK} of pictures or videos or an
+ * {@code ACTION_GET_CONTENT} that one of its activities takes then goes to that app, through
+ * droiduin-system ({@link RemoteActivities}, which resolves it among that app's filters and
+ * grants the result's URIs to the caller). What its activities don't take, a chosen app no
+ * longer installed, and the other picker actions (the system's alone on Android) stay with
+ * the desktop's chooser. The calling app's own picker is never chosen for it.
  */
 final class DocumentPicker {
     private static final String TAG = "DocumentPicker";
@@ -57,7 +65,9 @@ final class DocumentPicker {
      * actions are the system's, so an app whose own picker declares them (Google Drive's
      * {@code GetContentActivity}) still gets DocumentsUI, which never lists the calling app.
      * An {@code ACTION_PICK} of pictures or videos goes to the desktop's chooser too, rather
-     * than to an installed gallery (Google Photos), whose picker needs its own sign-in.
+     * than to an installed gallery (Google Photos), whose picker needs its own sign-in, unless
+     * the user chose an app to pick ({@link #start} hands it on): either way the app is told,
+     * and starts, the system's picker, never its own activities.
      */
     static boolean overridesApp(Intent intent) {
         return handles(intent) && intent.getPackage() == null;
@@ -93,8 +103,53 @@ final class DocumentPicker {
         return null;
     }
 
-    /** Shows the chooser for {@code intent}; {@code caller} gets the result. */
+    /**
+     * The package the user chose to pick for the other apps (in the Hub) when {@code intent}
+     * is one it may take: an implicit {@code ACTION_PICK} of pictures or videos or
+     * {@code ACTION_GET_CONTENT}, from another app than the chosen one. Null otherwise, and
+     * when the desktop's chooser picks (the default).
+     */
+    private static String chosenApp(Intent intent) {
+        if (intent.getComponent() != null || intent.getPackage() != null
+                || !Intent.ACTION_GET_CONTENT.equals(intent.getAction())
+                        && pickedMedia(intent) == null) {
+            return null;
+        }
+        String app = droiduin.settings.SystemSettings.get(
+                droiduin.settings.SystemSettings.DROIDUIN, "picker_app");
+        app = app != null ? app.trim() : "";
+        android.app.Application own = Services.application();
+        return app.isEmpty() || own != null && app.equals(own.getPackageName()) ? null : app;
+    }
+
+    /**
+     * Starts {@code intent} in {@code app}, the chosen picker, for the caller's result:
+     * whether one of its activities took it.
+     */
+    private static boolean startIn(String app, Intent intent, Activity caller,
+            int requestCode) {
+        try {
+            if (RemoteActivities.start(caller, new Intent(intent).setPackage(app),
+                    requestCode)) {
+                Log.i(TAG, app + " picks for " + intent.getAction());
+                return true;
+            }
+        } catch (SecurityException e) {
+            Log.w(TAG, app + " may not be started for " + intent.getAction() + ": " + e);
+        }
+        Log.i(TAG, app + " takes no " + intent + "; the desktop's chooser picks");
+        return false;
+    }
+
+    /**
+     * Shows the chooser for {@code intent}, or starts the app the user chose to pick;
+     * {@code caller} gets the result.
+     */
     static void start(Intent intent, Activity caller, int requestCode) {
+        String app = chosenApp(intent);
+        if (app != null && startIn(app, intent, caller, requestCode)) {
+            return;
+        }
         String action = intent.getAction();
         String kind = switch (action) {
             case Intent.ACTION_CREATE_DOCUMENT -> "save";

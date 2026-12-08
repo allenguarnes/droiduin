@@ -35,7 +35,7 @@ Most scripts are in `tests/framework/` and run in the gate; the opt-in ones are 
 | Script | Checks | Notes |
 |---|---|---|
 | `documents.sh` | the document picker | |
-| `picker.sh` | picture and video picks (`ACTION_PICK`): the desktop's file chooser, and another app's picker by name with its result's URI grant | `tests/apks/picker-a` (asks), `tests/apks/picker-b` (a gallery) |
+| `picker.sh` | picture and video picks (`ACTION_PICK`): the desktop's file chooser, the app chosen to pick (and the chooser when it is not installed), and another app's picker by name with its result's URI grant | `tests/apks/picker-a` (asks), `tests/apks/picker-b` (a gallery) |
 | `media.sh` | the media store | |
 | `packages.sh` | package archives, split APKs and bundles, PackageInstaller sessions, APK install intents and self-updates, package visibility, uninstall confirmation | |
 | `microg.sh` | microG's reserved package names and Google-signature rule | a stand-in GmsCore (`tests/apks/gms`) |

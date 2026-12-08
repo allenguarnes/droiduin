@@ -57,6 +57,7 @@ mod open_by_default;
 mod packages;
 mod passwords;
 mod paths;
+mod pickers;
 mod pinned_shortcuts;
 mod play_services;
 mod preferences;
@@ -640,7 +641,7 @@ fn main() {
                         .new(|cx| PrivacyPage::new(prefix.clone(), prefs.clone(), window, cx)),
                     passwords: cx.new(|_| PasswordsPage::new(prefix.clone())),
                     networking: networking.clone(),
-                    links: cx.new(|_| LinksPage::new(prefix.clone())),
+                    links: cx.new(|cx| LinksPage::new(prefix.clone(), prefs.clone(), cx)),
                     appearance: cx.new(|cx| AppearancePage::new(prefs.clone(), window, cx)),
                     windows: cx
                         .new(|cx| WindowsPage::new(prefix.clone(), prefs.clone(), window, cx)),
