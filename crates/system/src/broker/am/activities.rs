@@ -16,7 +16,8 @@
 //! activity whenever one starts in it. For a result,
 //! the caller passes a result receiver; the target's framework sends the activity's result
 //! ([`ACTIVITY_RESULT`](super::ACTIVITY_RESULT)) and the broker hands it to the receiver
-//! ([`SEND_RESULT`](super::SEND_RESULT)). If the target's process dies first, the caller gets
+//! ([`SEND_RESULT`](super::SEND_RESULT)), with the URI grants of the result's intent for the
+//! caller (a picked file the picker's provider serves). If the target's process dies first, the caller gets
 //! `RESULT_CANCELED`, as on Android. The caller names its window (an xdg-foreign handle,
 //! none when it has none or starts a task of its own): the activity's process gets it with
 //! the start, and a window it opens for it is the caller's child, as Android shows the
@@ -248,11 +249,24 @@ impl Broker {
         if !ours {
             return Some(Vec::new());
         }
-        let payload = match has_data {
-            true => Some(self.am_payload(caller.conn, frame, r.pos(), &[], fds)?),
-            false => None,
+        let (payload, intent) = match has_data {
+            true => {
+                let at = r.pos();
+                let intent = read_intent(r);
+                (
+                    Some(self.am_payload(caller.conn, frame, at, &[], fds)?),
+                    intent,
+                )
+            }
+            false => (None, None),
         };
         let x = self.am.results.remove(id)?;
+        // AOSP's `sendActivityResult`: the result's URI grants go to the app getting it.
+        if let Some(intent) = intent
+            && let Some(to) = self.conns.get(x.caller).map(|c| c.package.clone())
+        {
+            self.am_grant_intent(caller, &to, &intent);
+        }
         let mut head = Writer::new();
         head.int(x.request_code)
             .int(code)
