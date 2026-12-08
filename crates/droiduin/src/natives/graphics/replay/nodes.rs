@@ -345,7 +345,11 @@ impl Replayer {
                 result = Err(Bad);
                 break;
             }
+            let at = rd.pos;
             result = self.op(&mut rd, frame, list, canvas, save, initial);
+            if result.is_err() {
+                self.note_fault(node.id, node.prologue, at, true);
+            }
         }
         self.z_section = false;
         self.in_prologue = false;

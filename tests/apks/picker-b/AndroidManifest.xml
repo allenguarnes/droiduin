@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.picker.b">
+    <application android:label="Picker B">
+        <activity android:name=".PickActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.PICK" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
+        <provider android:name=".Files" android:authorities="com.example.picker.b.files"
+            android:exported="false" android:grantUriPermissions="true" />
+    </application>
+</manifest>
