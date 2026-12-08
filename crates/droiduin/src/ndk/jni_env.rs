@@ -30,7 +30,8 @@
 //!   App callers (as `FindClass` tells them) get ART's answer; the JVM's own keep HotSpot's.
 //!
 //! - `GetDirectBufferAddress`/`GetDirectBufferCapacity` answer for `allocateDirect`'s buffers,
-//!   which are direct and array-backed on ART ([`super::pinned_buffers`]).
+//!   which are direct and array-backed on ART, and `isDirect()` called through
+//!   `CallBooleanMethod` (`...V`, `...A`) is true for them ([`super::pinned_buffers`]).
 //! - `GetStringUTFChars`, `GetStringUTFLength`, `GetStringUTFRegion` and `NewStringUTF` use
 //!   4-byte UTF-8 for supplementary characters, as ART's do against the JNI specification
 //!   ([`super::jni_strings`]).
@@ -60,7 +61,8 @@
 //! the HotSpot name fails too, the original `NoSuchFieldError` is thrown again.
 //!
 //! `GetFieldID`, `FindClass`, `RegisterNatives`, `GetVersion`, the two direct buffer
-//! functions and the four UTF-8 string functions are patched: every mapped member is an instance field. The
+//! functions with `GetMethodID` and the three `CallBooleanMethod` forms, and the four UTF-8
+//! string functions are patched: every mapped member is an instance field. The
 //! `FindClass` path costs three JVMTI queries for the caller's loader and a `Class.forName`
 //! call (a few microseconds; apps cache the classes they find). Members left unmapped on
 //! purpose:
