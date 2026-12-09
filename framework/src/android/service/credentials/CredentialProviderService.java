@@ -2,7 +2,8 @@ package android.service.credentials;
 
 /**
  * A credential provider (a password manager's passwords and passkeys). Bound by Droiduin (as
- * by system_server on Android) only while the user has it enabled, for the apps that ask
+ * by system_server on Android) only while the user has it enabled, or when it is a system
+ * package's system provider (microG's Sign in with Google), for the apps that ask
  * Credential Manager: its binder is Droiduin's provider host
  * ({@code droiduin.credentials.ProviderHost}), which runs the requests in this process and
  * calls {@link #onBeginGetCredential}, {@link #onBeginCreateCredential} and
@@ -28,14 +29,10 @@ public abstract class CredentialProviderService extends android.app.Service {
     public abstract void onBeginCreateCredential(android.service.credentials.BeginCreateCredentialRequest p0, android.os.CancellationSignal p1, android.os.OutcomeReceiver<android.service.credentials.BeginCreateCredentialResponse, android.credentials.CreateCredentialException> p2);
     public abstract void onBeginGetCredential(android.service.credentials.BeginGetCredentialRequest p0, android.os.CancellationSignal p1, android.os.OutcomeReceiver<android.service.credentials.BeginGetCredentialResponse, android.credentials.GetCredentialException> p2);
     public final android.os.IBinder onBind(android.content.Intent p0) {
-        if (!SERVICE_INTERFACE.equals(p0.getAction())) {
-            android.util.Log.w("CredProviderService", "Failed to bind with intent: " + p0);
-            return null;
-        }
         if (mHost == null) {
             mHost = new droiduin.credentials.ProviderHost(this);
         }
-        return mHost;
+        return mHost.bind(p0);
     }
     @Override
     public boolean onUnbind(android.content.Intent intent) {

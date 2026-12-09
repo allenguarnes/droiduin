@@ -46,8 +46,11 @@ import java.util.function.Consumer;
  * stand-in for system_server's {@code CredentialManagerService} provider sessions
  * ({@code ProviderGetSession}, {@code ProviderCreateSession}, {@code ProviderClearSession}),
  * running in the provider's own process. droiduin-system lets an app bind the provider only
- * while the user has it enabled (Settings.Secure {@code credential_service}) and stamps every
- * call with the app's uid; this host checks both again, and never serves its own app.
+ * while the user has it enabled (Settings.Secure {@code credential_service}), or as a system
+ * provider ({@link Wire#SYSTEM_SERVICE_INTERFACE}) when its package is a system one, and
+ * stamps every call with the app's uid; this host checks both again, and never serves its own
+ * app. A system provider gets the options that require one, whatever their allowed providers,
+ * as AOSP's {@code ProviderGetSession.filterOptions}.
  *
  * <p>The calling app's identity is the system's, never the app's word: its package is the one
  * of its uid, its {@link SigningInfo} the certificates Droiduin verified when it installed the
@@ -78,13 +81,33 @@ public final class ProviderHost extends Binder {
     /** By caller uid, pid and request id. */
     private final HashMap<String, Session> mSessions = new HashMap<>();
     private List<String> mCapabilities;
+    /**
+     * Bound as a system provider: droiduin-system allows that binding only for a system
+     * package's. Until the last binding goes.
+     */
+    private volatile boolean mSystem;
 
     public ProviderHost(CredentialProviderService service) {
         mService = service;
     }
 
+    /** The service's {@code onBind} (main thread): this host, or null for another action. */
+    public IBinder bind(Intent intent) {
+        String action = intent.getAction();
+        if (Wire.SYSTEM_SERVICE_INTERFACE.equals(action)) {
+            mSystem = true;
+            return this;
+        }
+        if (Wire.SERVICE_INTERFACE.equals(action)) {
+            return this;
+        }
+        Log.w("CredProviderService", "Failed to bind with intent: " + intent);
+        return null;
+    }
+
     /** The last binding went (main thread): the requests end. */
     public void unbound() {
+        mSystem = false;
         for (Session s : new ArrayList<>(mSessions.values())) {
             s.end();
         }
@@ -95,9 +118,9 @@ public final class ProviderHost extends Binder {
         return droiduin.app.Services.component(mService);
     }
 
-    /** Whether the user has this provider enabled. */
+    /** Whether the user has this provider enabled, or it is bound as a system provider. */
     private boolean enabled() {
-        return CredentialProviders.enabled().contains(component());
+        return mSystem || CredentialProviders.enabled().contains(component());
     }
 
     @Override
@@ -283,8 +306,9 @@ public final class ProviderHost extends Binder {
             }
             BeginGetCredentialRequest.Builder b = new BeginGetCredentialRequest.Builder();
             for (CredentialOption o : request.getCredentialOptions()) {
-                if (!capabilities().contains(o.getType()) || o.isSystemProviderRequired()
-                        || (!o.getAllowedProviders().isEmpty()
+                if (!capabilities().contains(o.getType())
+                        || (o.isSystemProviderRequired() && !mSystem)
+                        || (!mSystem && !o.getAllowedProviders().isEmpty()
                                 && !o.getAllowedProviders().contains(component()))) {
                     continue;
                 }

@@ -23,7 +23,8 @@ import java.util.function.Consumer;
  * An app's credential request, the app's side of AOSP's {@code CredentialManager} talking to
  * system_server's {@code GetRequestSession}, {@code CreateRequestSession} and
  * {@code ClearRequestSession}: here the app binds each enabled provider
- * ({@link CredentialProviders#enabled}, which droiduin-system checks again) and sends it the
+ * ({@link CredentialProviders#enabled}, which droiduin-system checks again) and each system
+ * provider ({@link CredentialProviders#system}, a system package's only) and sends it the
  * request; each provider's {@link ProviderHost} answers with how many entries it has, and the
  * entries themselves stay with the provider. Droiduin's selector, outside the app, shows them;
  * the app tells the provider whose entry the user picked, and gets the provider's final
@@ -148,18 +149,13 @@ public final class ClientRequest {
     }
 
     private void bindAll() {
-        String own = mContext.getPackageName();
-        for (ComponentName c : CredentialProviders.enabled()) {
-            if (c.getPackageName().equals(own)) {
-                // The app's own provider is never sent its own requests (the host refuses).
-                continue;
-            }
-            Provider p = new Provider(c);
-            if (p.bind()) {
-                mProviders.add(p);
-            } else {
-                Log.w(TAG, "Credential provider " + c.flattenToShortString()
-                        + " could not be bound");
+        List<ComponentName> enabled = CredentialProviders.enabled();
+        for (ComponentName c : enabled) {
+            bind(c, Wire.SERVICE_INTERFACE);
+        }
+        for (ComponentName c : CredentialProviders.system(mContext)) {
+            if (!enabled.contains(c)) {
+                bind(c, Wire.SYSTEM_SERVICE_INTERFACE);
             }
         }
         if (mProviders.isEmpty()) {
@@ -172,6 +168,21 @@ public final class ClientRequest {
             return;
         }
         mShowWhenReady = !mPrepare;
+    }
+
+    /** Binds provider {@code c} with {@code action} for this request. */
+    private void bind(ComponentName c, String action) {
+        if (c.getPackageName().equals(mContext.getPackageName())) {
+            // The app's own provider is never sent its own requests (the host refuses).
+            return;
+        }
+        Provider p = new Provider(c, action);
+        if (p.bind()) {
+            mProviders.add(p);
+        } else {
+            Log.w(TAG, "Credential provider " + c.flattenToShortString()
+                    + " could not be bound");
+        }
     }
 
     private void preparedTimedOut() {
@@ -349,6 +360,8 @@ public final class ClientRequest {
     /** One provider's binding for this request. */
     private final class Provider implements ServiceConnection {
         final ComponentName component;
+        /** {@link Wire#SERVICE_INTERFACE}, or {@link Wire#SYSTEM_SERVICE_INTERFACE}. */
+        final String action;
         final Callback callback = new Callback(this);
         final Runnable timeout = () -> timedOut(this);
         IBinder host;
@@ -362,8 +375,9 @@ public final class ClientRequest {
         String failedType;
         String failedMessage;
 
-        Provider(ComponentName component) {
+        Provider(ComponentName component, String action) {
             this.component = component;
+            this.action = action;
         }
 
         int total() {
@@ -375,7 +389,7 @@ public final class ClientRequest {
         }
 
         boolean bind() {
-            Intent intent = new Intent(Wire.SERVICE_INTERFACE).setComponent(component);
+            Intent intent = new Intent(action).setComponent(component);
             try {
                 bound = mContext.bindService(intent, this, Context.BIND_AUTO_CREATE);
             } catch (SecurityException e) {

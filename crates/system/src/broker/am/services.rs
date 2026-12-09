@@ -3,9 +3,9 @@
 //! (always allowed, as Android lets a uid reach its own components). The broker resolves the intent (explicit, or the visible
 //! packages' filters: the first, as Android's `resolveService`), checks `exported`
 //! (`Package::reachable_by`) and `android:permission` (except for the autofill
-//! service the user chose and the credential providers the user enabled, which every app may
-//! bind: [`Broker::am_user_chosen`]), and asks the target's
-//! application thread to start, stop, bind or unbind; the service's lifecycle runs there,
+//! service the user chose, the credential providers the user enabled and the system packages'
+//! system credential providers, which every app may bind: [`Broker::am_user_chosen`]), and
+//! asks the target's application thread to start, stop, bind or unbind; the service's lifecycle runs there,
 //! in its framework's `Services` (one `onBind` per intent, `onUnbind` when its last binding
 //! goes, `onDestroy` once neither started nor bound). A binding the service answered
 //! ([`PUBLISH_SERVICE`](super::PUBLISH_SERVICE)) is passed to the client's
@@ -30,8 +30,9 @@ use system::{
 };
 
 use super::{
-    Caller, Outgoing, Payload, RESULT_DENIED, RESULT_NOT_FOUND, RESULT_OK, SCHEDULE_BIND_SERVICE,
-    SCHEDULE_START_SERVICE, SCHEDULE_STOP_SERVICE, SCHEDULE_UNBIND_SERVICE, isolated_key,
+    Caller, Outgoing, Package, Payload, RESULT_DENIED, RESULT_NOT_FOUND, RESULT_OK,
+    SCHEDULE_BIND_SERVICE, SCHEDULE_START_SERVICE, SCHEDULE_STOP_SERVICE, SCHEDULE_UNBIND_SERVICE,
+    isolated_key,
     parcel::{Reader, Writer},
     proc_key, read_id, read_intent, write_id,
 };
@@ -107,7 +108,7 @@ impl Broker {
             return Err(RESULT_NOT_FOUND);
         };
         let own = p.uid == caller.uid;
-        let chosen = !own && self.am_user_chosen(intent, &p.name, c);
+        let chosen = !own && self.am_user_chosen(intent, p, c);
         if !chosen && !packages.sees(&caller.package, &p.name) {
             return Err(RESULT_NOT_FOUND);
         }
@@ -129,13 +130,21 @@ impl Broker {
     /// Whether `intent` binds a service only the system binds on Android, one the user chose:
     /// the autofill service (`secure.autofill_service`, `BIND_AUTOFILL_SERVICE`) or an enabled
     /// credential provider (`secure.credential_service` and `credential_service_primary`,
-    /// `BIND_CREDENTIAL_PROVIDER_SERVICE`). Here any app binds it, whatever it sees, and the
-    /// service's binder is the framework's host (`droiduin.autofill.AutofillHost`,
+    /// `BIND_CREDENTIAL_PROVIDER_SERVICE`); or a system credential provider of a system
+    /// package (AOSP's `CredentialProviderInfoFactory.getAvailableSystemServices`, which the
+    /// user doesn't choose: microG's Sign in with Google). Here any app binds it, whatever it
+    /// sees, and the service's binder is the framework's host (`droiduin.autofill.AutofillHost`,
     /// `droiduin.credentials.ProviderHost`), never the service's own code.
-    fn am_user_chosen(&self, intent: &Intent, package: &str, c: &index::Component) -> bool {
+    fn am_user_chosen(&self, intent: &Intent, p: &Package, c: &index::Component) -> bool {
         let action = intent.action.as_deref();
         let autofill = c.permission.as_deref() == Some(index::BIND_AUTOFILL_SERVICE)
             && action == Some(index::AUTOFILL_SERVICE_ACTION);
+        if action == Some(index::SYSTEM_CREDENTIAL_PROVIDER_ACTION) {
+            return p.system()
+                && p.index
+                    .system_credential_providers()
+                    .any(|s| s.name == c.name);
+        }
         let credentials = c.permission.as_deref() == Some(index::BIND_CREDENTIAL_PROVIDER_SERVICE)
             && action == Some(index::CREDENTIAL_PROVIDER_ACTION);
         if !autofill && !credentials {
@@ -148,7 +157,7 @@ impl Broker {
             return false;
         };
         // Fully qualified on both sides (the store's setters, the install-time index).
-        let component = (package, c.name.as_str());
+        let component = (p.name.as_str(), c.name.as_str());
         if autofill {
             store.autofill_service() == Some(component)
         } else {

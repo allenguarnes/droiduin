@@ -4,7 +4,7 @@ package droiduin.credentials;
  * The calls between an app's {@link ClientRequest} and a credential provider's
  * {@link ProviderHost}: AOSP's {@code ICredentialManager} (app to system_server) and
  * {@code ICredentialProviderService} (system_server to provider) folded into one, here between
- * the app and each enabled provider's process through droiduin-system, which stamps every call
+ * the app and each enabled or system provider's process through droiduin-system, which stamps every call
  * with the caller's uid. All calls are one-way.
  *
  * <p>App to host: {@link #BEGIN_GET} (the request's callback binder, its id, the
@@ -27,6 +27,14 @@ final class Wire {
 
     static final String SERVICE_INTERFACE =
             "android.service.credentials.CredentialProviderService";
+    /**
+     * AOSP's {@code CredentialProviderService.SYSTEM_SERVICE_INTERFACE} (a system API): a system
+     * package's provider, which apps bind without the user enabling it. system_server binds
+     * those with {@link #SERVICE_INTERFACE} too; here the action tells droiduin-system to allow
+     * the binding only for a system package's provider.
+     */
+    static final String SYSTEM_SERVICE_INTERFACE =
+            "android.service.credentials.system.CredentialProviderService";
 
     // app -> host
     static final int BEGIN_GET = 1;
