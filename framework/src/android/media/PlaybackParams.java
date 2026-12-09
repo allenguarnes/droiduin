@@ -166,6 +166,14 @@ public final class PlaybackParams implements Parcelable {
         return this;
     }
 
+    boolean hasPitch() {
+        return (mSet & SET_PITCH) != 0;
+    }
+
+    boolean hasSpeed() {
+        return (mSet & SET_SPEED) != 0;
+    }
+
     /**
      * Retrieves the pitch factor.
      * @return pitch
