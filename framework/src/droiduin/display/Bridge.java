@@ -191,11 +191,12 @@ final class Bridge {
     }
 
     /**
-     * Makes toplevel {@code id} a modal child of the toplevel another process exported as
-     * {@code handle} (xdg-foreign), or of none (null). Whether the compositor ties them.
+     * Makes toplevel {@code id} a child ({@code modal}: a modal one) of the toplevel another
+     * process exported as {@code handle} (xdg-foreign), or of none (null). Whether the
+     * compositor ties them.
      */
-    static boolean setForeignParent(int id, String handle) {
-        return nSetForeignParent(id, handle, true);
+    static boolean setForeignParent(int id, String handle, boolean modal) {
+        return nSetForeignParent(id, handle, modal);
     }
 
     /** This process's task window's xdg-foreign handle; null before it is exported. */
@@ -252,6 +253,14 @@ final class Bridge {
     static int createOverlay(SubWindow window, String title, String packageName, int width,
             int height, boolean input) {
         return register(nCreateOverlay(title, packageName, width, height, input), window);
+    }
+
+    /**
+     * The density a new window opens at before the compositor names its scale (the outputs'
+     * scale and the render scale); 0 when not connected.
+     */
+    static float initialDensity() {
+        return nInitialDensity();
     }
 
     /** Resizes overlay {@code id} to {@code width} x {@code height} px of content. */
@@ -823,6 +832,8 @@ final class Bridge {
 
     private static native int nCreateOverlay(String title, String packageName, int width,
             int height, boolean input);
+
+    private static native float nInitialDensity();
 
     private static native boolean nResizeOverlay(int id, int width, int height);
 

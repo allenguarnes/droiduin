@@ -33,10 +33,12 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.WindowManagerGlobal;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import droiduin.display.SubWindow;
 import droiduin.view.PrivateRes;
 
 import java.util.ArrayList;
@@ -48,7 +50,7 @@ import java.util.ArrayList;
  * "Continue"), laid out as framework-res's {@code autofill_save} sheet (whose own layout
  * classes live in system_server, so the same views are built here). As the picker
  * ({@link FillWindow}) it is a window of the service's process the app can't reach, placed
- * by the compositor, and takes no click for {@link FillWindow#ARM_DELAY_MS} after it shows.
+ * by the compositor (a modal child of the app's window where it can tie them), and takes no click for {@link FillWindow#ARM_DELAY_MS} after it shows.
  */
 final class SaveWindow {
     private static final String TAG = "SaveUi";
@@ -62,27 +64,38 @@ final class SaveWindow {
         void onCancel();
     }
 
-    private final ViewGroup mRoot;
+    /** The window's view: the sheet ({@link #build}), and Escape answering no. */
+    private final FrameLayout mRoot;
     private final Callback mCallback;
+    private final Context mContext;
+    private final SaveInfo mInfo;
+    private final Drawable mServiceIcon;
+    private final CharSequence mTitleText;
     private final CharSequence mTitle;
+    /** The app's window's xdg-foreign handle, which the prompt is a modal child of; or null. */
+    private final String mParent;
     private boolean mShown;
     private long mShownAt;
     private boolean mAnswered;
 
     SaveWindow(Context serviceContext, CharSequence serviceLabel, Drawable serviceIcon,
-            SaveInfo info, Callback callback) {
+            SaveInfo info, String parent, Callback callback) {
         mCallback = callback;
+        mInfo = info;
+        mServiceIcon = serviceIcon;
+        mParent = parent;
+        // As the picker: laid out at the display's density, not the process's default.
+        SubWindow.prepareOverlayDisplay(serviceContext.getResources());
         boolean night = (serviceContext.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         int theme = PrivateRes.id(serviceContext.getResources(), "style",
                 night ? "Theme.DeviceDefault.Autofill.Save"
                         : "Theme.DeviceDefault.Light.Autofill.Save");
-        Context context = new ContextThemeWrapper(serviceContext, theme != 0 ? theme
+        mContext = new ContextThemeWrapper(serviceContext, theme != 0 ? theme
                 : android.R.style.Theme_DeviceDefault_Light_Dialog);
-        Resources res = context.getResources();
-        int margin = dimen(res, "autofill_save_outer_margin", 24);
-
-        mRoot = new LinearLayout(context) {
+        mTitleText = titleText(mContext.getResources(), info.getType(), serviceLabel.toString());
+        mTitle = mTitleText.toString();
+        mRoot = new FrameLayout(mContext) {
             @Override
             public boolean dispatchKeyEvent(KeyEvent event) {
                 int code = event.getKeyCode();
@@ -94,8 +107,26 @@ final class SaveWindow {
                 }
                 return super.dispatchKeyEvent(event);
             }
+
+            @Override
+            protected void onConfigurationChanged(Configuration config) {
+                // A density other than the one guessed (a fractional scale): built again.
+                post(SaveWindow.this::rebuild);
+            }
         };
-        LinearLayout root = (LinearLayout) mRoot;
+        build();
+    }
+
+    /** Builds the sheet at the current density. */
+    private void build() {
+        Context context = mContext;
+        SaveInfo info = mInfo;
+        Resources res = context.getResources();
+        int margin = dimen(res, "autofill_save_outer_margin", 24);
+        mRoot.removeAllViews();
+        LinearLayout root = new LinearLayout(context);
+        mRoot.addView(root, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
         root.setOrientation(LinearLayout.VERTICAL);
         int sheet = PrivateRes.id(res, "drawable", "autofill_bottomsheet_background");
         if (sheet != 0) {
@@ -123,10 +154,10 @@ final class SaveWindow {
         bodyLp.setMarginEnd(margin);
         content.addView(body, bodyLp);
 
-        if (serviceIcon != null) {
+        if (mServiceIcon != null) {
             ImageView icon = new ImageView(context);
             icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            icon.setImageDrawable(serviceIcon);
+            icon.setImageDrawable(mServiceIcon);
             LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     dimen(res, "autofill_save_icon_max_height", 56));
@@ -141,8 +172,7 @@ final class SaveWindow {
         }
         title.setGravity(Gravity.CENTER);
         title.setPadding(0, 0, 0, dp(res, 24));
-        title.setText(titleText(res, info.getType(), serviceLabel.toString()));
-        mTitle = title.getText().toString();
+        title.setText(mTitleText);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         titleLp.topMargin = dp(res, 16);
@@ -281,9 +311,30 @@ final class SaveWindow {
         }
         mShown = true;
         mShownAt = SystemClock.uptimeMillis();
+        WindowManager.LayoutParams lp = params();
+        WindowManagerGlobal.getInstance().addView(mRoot, lp, null);
+        if (mParent != null) {
+            // Modal, as Droiduin's other prompts over an app's window.
+            WindowManagerGlobal.getInstance().setForeignParent(mRoot, mParent, true);
+        }
+        Log.i(TAG, "Showing the save prompt in " + lp.width + "x" + lp.height + " px: " + mTitle);
+    }
+
+    /** The sheet at the display's new density, resized to fit. */
+    private void rebuild() {
+        if (!mShown) {
+            return;
+        }
+        build();
+        WindowManager.LayoutParams lp = params();
+        WindowManagerGlobal.getInstance().updateViewLayout(mRoot, lp);
+        Log.i(TAG, "Showing the save prompt in " + lp.width + "x" + lp.height + " px: " + mTitle);
+    }
+
+    /** The window's attributes: an overlay window opens at its measured size. */
+    private WindowManager.LayoutParams params() {
         Resources res = mRoot.getResources();
         int width = Math.min(dimen(res, "autofill_dialog_max_width", 640), dp(res, 400));
-        // An overlay window opens at its measured size.
         mRoot.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(res.getDisplayMetrics().heightPixels,
                         View.MeasureSpec.AT_MOST));
@@ -294,8 +345,7 @@ final class SaveWindow {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, 0,
                 PixelFormat.TRANSLUCENT);
         lp.setTitle(mTitle);
-        WindowManagerGlobal.getInstance().addView(mRoot, lp, null);
-        Log.i(TAG, "Showing the save prompt in " + width + "x" + lp.height + " px: " + mTitle);
+        return lp;
     }
 
     void hide() {

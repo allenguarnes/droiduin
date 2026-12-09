@@ -42,7 +42,7 @@ use jni::{
     JNIEnv, JavaVM, NativeMethod,
     objects::{GlobalRef, JClass, JIntArray, JObject, JStaticMethodID, JString, JValue},
     signature::{Primitive, ReturnType},
-    sys::{jboolean, jint, jintArray, jlong, jobjectArray, jsize, jstring, jvalue},
+    sys::{jboolean, jfloat, jint, jintArray, jlong, jobjectArray, jsize, jstring, jvalue},
 };
 use skia_safe::Picture;
 use smithay_client_toolkit::seat::keyboard::Modifiers;
@@ -570,6 +570,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 create_overlay as *mut c_void,
             ),
             native("nResizeOverlay", "(III)Z", resize_overlay as *mut c_void),
+            native("nInitialDensity", "()F", initial_density as *mut c_void),
             native(
                 "nSetOverlayInput",
                 "(IZ)V",
@@ -1282,6 +1283,12 @@ extern "system" fn set_text_input(
             c.display.set_text_input(editor);
         }
     });
+}
+
+/// `nInitialDensity()`: the density a new window opens at ([`Display::initial_density`]);
+/// 0 without a display.
+extern "system" fn initial_density(_: JNIEnv, _: JClass) -> jfloat {
+    with_display(|d| Ok(d.initial_density())).unwrap_or(0.0)
 }
 
 /// Runs `f` on the calling (main) thread's display; `None` (logged) when there is none or

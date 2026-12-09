@@ -973,6 +973,12 @@ impl Display {
         self.state.win(window).map(|w| w.size)
     }
 
+    /// The density a new window opens at, before the compositor names its scale: what a
+    /// window-less process (a service's overlay) lays out at.
+    pub fn initial_density(&self) -> f32 {
+        WindowSize::new(1, 1, self.state.scale_guess(), self.state.scaling()).density
+    }
+
     /// A recording canvas for the window's next frame at its current pixel size. `None` until
     /// the first configure.
     pub fn begin_frame(&mut self, window: WindowId) -> io::Result<Option<&Canvas>> {

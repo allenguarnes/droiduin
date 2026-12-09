@@ -151,6 +151,9 @@ public final class SubWindow extends Surface {
     /** An overlay's size from the compositor's last configure, px; 0 until the first. */
     private int mConfiguredWidth;
     private int mConfiguredHeight;
+    /** Another process's toplevel an overlay is a child of (xdg-foreign handle), or null. */
+    private String mForeignParent;
+    private boolean mForeignModal;
 
     /**
      * A surface for {@code root}, on top of {@code parent}; {@code onClose} runs when the
@@ -284,6 +287,20 @@ public final class SubWindow extends Surface {
         mDrawnUnconfigured = false;
     }
 
+    /**
+     * Makes an overlay a child ({@code modal}: a modal one) of the toplevel another process
+     * exported as {@code handle} ({@code Window.exportedHandle}), or of none (null): the
+     * compositor places it over that window. Set before the overlay opens, it ties it before
+     * its first frame. Nothing on compositors that can't tie windows of different processes.
+     */
+    public void setForeignParent(String handle, boolean modal) {
+        mForeignParent = handle;
+        mForeignModal = modal;
+        if (mKind == OVERLAY && mId >= 0) {
+            Bridge.setForeignParent(mId, handle, modal);
+        }
+    }
+
     /** Whether this is an overlay window, a desktop window of its own. */
     public boolean isOverlay() {
         return mKind == OVERLAY;
@@ -327,6 +344,50 @@ public final class SubWindow extends Surface {
             }
         }
         return false;
+    }
+
+    /**
+     * Connects for overlay windows of a process without an Activity window (a service's) and
+     * gives {@code res} the density they will open at, so views inflated and measured before
+     * an overlay opens are at the display's density; the process's metrics are otherwise the
+     * 160 dpi default (see {@link #syncDensity}).
+     */
+    public static void prepareOverlayDisplay(android.content.res.Resources res) {
+        if (Bridge.connectForOverlay()) {
+            syncDensity(res, Bridge.initialDensity());
+        }
+    }
+
+    /**
+     * Gives {@code res} display density {@code density} (snapped to a standard
+     * {@code densityDpi} as {@code Window.onConfigure} does) while no Activity window owns the
+     * app's metrics; the display keeps its size in dp. Whether the density changed.
+     */
+    private static boolean syncDensity(android.content.res.Resources res, float density) {
+        if (Window.hasMain() || density <= 0) {
+            return false;
+        }
+        final int dpi = Math.round(android.util.DisplayMetrics.DENSITY_DEFAULT * density);
+        final android.util.DisplayMetrics old = res.getDisplayMetrics();
+        if (dpi == old.densityDpi) {
+            return false;
+        }
+        final float scale = dpi * android.util.DisplayMetrics.DENSITY_DEFAULT_SCALE / old.density;
+        Window.setMetrics(res, Math.max(1, Math.round(old.widthPixels * scale)),
+                Math.max(1, Math.round(old.heightPixels * scale)), dpi);
+        return true;
+    }
+
+    /**
+     * An overlay's display density is {@code density}: when that changes the app's metrics
+     * (no Activity window owns them), the views hear of the new configuration, as Android's
+     * windows do of a density change.
+     */
+    private void overlayDensity(float density) {
+        final android.view.View view = mRoot.getView();
+        if (syncDensity(view.getResources(), density)) {
+            view.dispatchConfigurationChanged(view.getResources().getConfiguration());
+        }
     }
 
     /** An overlay closed or was hidden: if it was the last, the app may end. */
@@ -542,10 +603,15 @@ public final class SubWindow extends Surface {
             if (!Bridge.connectForOverlay()) {
                 return; // drawn headless only
             }
+            overlayDensity(Bridge.initialDensity());
             final android.content.Context context = mRoot.getView().getContext();
             mInputOn = touchable();
             mId = Bridge.createOverlay(this, overlayTitle(), context.getPackageName(), mWidth,
                     mHeight, mInputOn);
+            // Before its first buffer, so the compositor maps it over the foreign parent.
+            if (mId >= 0 && mForeignParent != null) {
+                Bridge.setForeignParent(mId, mForeignParent, mForeignModal);
+            }
             opened();
             return;
         }
@@ -654,6 +720,8 @@ public final class SubWindow extends Surface {
     void onConfigure(int width, int height, float density) {
         mConfigured = true;
         if (mKind == OVERLAY) {
+            // The scale the compositor gave may not be the one guessed when it opened.
+            overlayDensity(density);
             overlayConfigured(width, height);
         }
         mRoot.setWindowSize(Math.max(1, width - mInsets.left - mInsets.right),

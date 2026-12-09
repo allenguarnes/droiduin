@@ -6,7 +6,6 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.PackageManager;
-import android.graphics.Rect;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.IBinder;
@@ -67,7 +66,10 @@ final class HostSession {
     private CancellationSignal mPendingCancel;
     private Runnable mPendingTimeout;
     private AutofillId mCurrent;
-    private Rect mCurrentBounds;
+    /** The current field's width, dp: the least the picker takes. */
+    private float mCurrentWidthDp;
+    /** The app's window's xdg-foreign handle, the parent of the picker and save prompt. */
+    private String mParent;
     private FillWindow mPicker;
     private AutofillId mPickerFor;
     private SaveWindow mSave;
@@ -84,7 +86,7 @@ final class HostSession {
     // ---- requests ----
 
     /** A fill request for {@code focused} with the app's {@code structure}. */
-    void request(AutofillId focused, Rect bounds, int flags, AssistStructure structure) {
+    void request(AutofillId focused, Wire.Anchor anchor, int flags, AssistStructure structure) {
         if (mDestroyed) {
             return;
         }
@@ -99,7 +101,7 @@ final class HostSession {
                     activity != null ? activity.getClassName() : mPackage));
         }
         mCurrent = focused;
-        mCurrentBounds = bounds;
+        anchor(anchor);
         cancelPending();
         final int requestId = mNextRequestId++;
         mContexts.add(new FillContext(requestId, structure, focused));
@@ -189,12 +191,12 @@ final class HostSession {
 
     // ---- the app's field ----
 
-    void entered(AutofillId field, Rect bounds) {
+    void entered(AutofillId field, Wire.Anchor anchor) {
         if (mDestroyed) {
             return;
         }
         mCurrent = field;
-        mCurrentBounds = bounds;
+        anchor(anchor);
         if (responseFor(field) != null) {
             show(field);
         } else {
@@ -202,6 +204,14 @@ final class HostSession {
             if (mPendingRequest == 0 && shouldStartNewPartition(field)) {
                 call(Wire.NEEDS_REQUEST, p -> field.writeToParcel(p, 0));
             }
+        }
+    }
+
+    /** The current field's anchor; the app's window handle stays until a new one comes. */
+    private void anchor(Wire.Anchor anchor) {
+        mCurrentWidthDp = anchor.widthDp();
+        if (anchor.parent() != null) {
+            mParent = anchor.parent();
         }
     }
 
@@ -283,9 +293,8 @@ final class HostSession {
         }
         hidePicker();
         CharSequence label = serviceLabel();
-        int width = mCurrentBounds != null ? mCurrentBounds.width() : 0;
         FillWindow picker = new FillWindow(mHost.service, response, field, null,
-                windowTitle(label), width, new FillWindow.Callback() {
+                windowTitle(label), mCurrentWidthDp, mParent, new FillWindow.Callback() {
                     @Override
                     public void onDatasetPicked(Dataset dataset) {
                         picked(response, dataset);
@@ -458,7 +467,8 @@ final class HostSession {
         // The app may be gone (its activity finished): the session stays until the user answers.
         mHost.hold();
         mHeld = true;
-        mSave = new SaveWindow(mHost.service, label, icon, info, new SaveWindow.Callback() {
+        mSave = new SaveWindow(mHost.service, label, icon, info, mParent,
+                new SaveWindow.Callback() {
             @Override
             public void onSave() {
                 save(current);

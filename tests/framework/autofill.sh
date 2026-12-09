@@ -24,7 +24,9 @@
 #   dataset's values unchanged asks nothing;
 # - VirtualActivity, the form as Jetpack Compose reports it (ChatGPT's login): the fields are
 #   virtual children of one view, entered with notifyViewEntered(view, virtualId, rect); the
-#   request finds them, the picker shows, alice fills both through autofill(SparseArray).
+#   request finds them, the picker shows, alice fills both through autofill(SparseArray);
+# - render scale 2: a service process started in the background lays its picker out at the
+#   display's density (twice the px), and alice still fills the form.
 # The service is set up as Bitwarden's: its manifest name (which the setting holds) is an old
 # class name its AppComponentFactory instantiates as another class.
 set -eu
@@ -290,6 +292,36 @@ D/Login: autofill event username hidden
 D/Login: username=alice
 D/Login: password=alice-pass
 D/Login: sign in" "$(grep -e '^D/Login: ' "$t/virtual.log")"
+
+# 6. Render scale 2 (both apps; the form's dp, so its clicks, stay): a fresh service process,
+# started in the background without any window of its own, lays the picker out at the
+# display's density, twice phase 3's px, not at its process's 160 dpi default.
+$d stop com.example.autofill.provider > /dev/null 2>&1 || true
+sed -i 's/^\[droiduin\]$/[droiduin]\nrender_scale = "2"/' "$DROIDUIN_ROOT/data/system/settings.toml"
+cat > "$t/steps-scaled" << STEPS
+wait-log "^I/Window: First frame on screen" 60000
+click $username
+wait-log "^D/Login: autofill event username shown" 60000
+wait 800
+screenshot $t/scaled-picker.png
+click $row1
+wait-log "^D/Login: password=alice-pass" 20000
+wait 1000
+move 460 600
+wait 200
+click $sign_in
+wait-log "^I/AutofillSession: Not saving" 20000
+STEPS
+STAY_FOR="^I/AutofillSession: Not saving" cage scaled "$t/steps-scaled" com.example.autofill.login
+size() { sed -n 's/^I\/FillUi: Showing 2 datasets in \([0-9]*x[0-9]*\) px.*/\1/p' "$1" | head -n 1; }
+s1=$(size "$t/fill.log")
+w1=${s1%x*}
+h1=${s1#*x}
+check "scaled: picker twice the px of density 1 ($s1)" "$((w1 * 2))x$((h1 * 2))" \
+    "$(size "$t/scaled.log")"
+check "scaled: the form" "D/Login: username=alice
+D/Login: password=alice-pass" \
+    "$(grep -e '^D/Login: username=' -e '^D/Login: password=' "$t/scaled.log")"
 
 if [ "$fail" -ne 0 ]; then
     echo "autofill: FAILED" >&2
