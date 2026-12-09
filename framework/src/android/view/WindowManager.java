@@ -55,8 +55,11 @@ public interface WindowManager extends android.view.ViewManager {
     }
     public default void addProposedRotationListener(java.util.concurrent.Executor p0, java.util.function.IntConsumer p1) {
     }
+    /** Screen recording state is not reported on Wayland: always {@link #SCREEN_RECORDING_STATE_NOT_VISIBLE}. */
     public default int addScreenRecordingCallback(java.util.concurrent.Executor p0, java.util.function.Consumer<java.lang.Integer> p1) {
-        throw new droiduin.NotImplemented("android.view.WindowManager#addScreenRecordingCallback(java.util.concurrent.Executor,java.util.function.Consumer)");
+        java.util.Objects.requireNonNull(p0);
+        java.util.Objects.requireNonNull(p1);
+        return SCREEN_RECORDING_STATE_NOT_VISIBLE;
     }
     /** The window's size (its display's metrics), with no insets. */
     public default android.view.WindowMetrics getCurrentWindowMetrics() {

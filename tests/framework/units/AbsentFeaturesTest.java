@@ -379,5 +379,15 @@ public class AbsentFeaturesTest {
                 "other tile: " + got[0]);
         check(thrown(() -> bar.canLaunchCaptureContentActivityForNote(null))
                 .equals("NullPointerException"), "note needs an activity");
+        android.view.WindowManager wm = (android.view.WindowManager)
+                java.lang.reflect.Proxy.newProxyInstance(
+                        android.view.WindowManager.class.getClassLoader(),
+                        new Class<?>[] { android.view.WindowManager.class },
+                        (p, m, a) -> m.isDefault()
+                                ? java.lang.reflect.InvocationHandler.invokeDefault(p, m, a)
+                                : null);
+        check(wm.addScreenRecordingCallback(Runnable::run, state -> { })
+                == android.view.WindowManager.SCREEN_RECORDING_STATE_NOT_VISIBLE,
+                "screen recording callback");
     }
 }
