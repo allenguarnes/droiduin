@@ -1,5 +1,6 @@
 package droiduin.autofill;
 
+import android.content.Context;
 import android.graphics.Rect;
 import android.os.Parcel;
 import android.view.autofill.AutofillId;
@@ -16,9 +17,10 @@ import java.util.List;
  * which each side checks.
  *
  * <p>App to host ({@link AutofillHost}): {@link #START} (the client's binder, the session id,
- * the focused id and its bounds, the request flags, the structure), {@link #VIEW_ENTERED}
- * (replied {@link #NEEDS_REQUEST} when no response covers the id: the client then sends a
- * {@link #FILL_REQUEST} with a new structure, AOSP's new partition), {@link #VIEW_EXITED},
+ * the focused id and its {@link Anchor}, the request flags, the structure),
+ * {@link #VIEW_ENTERED} (replied {@link #NEEDS_REQUEST} when no response covers the id: the
+ * client then sends a {@link #FILL_REQUEST} with a new structure, AOSP's new partition),
+ * {@link #VIEW_EXITED},
  * {@link #VALUE_CHANGED} (only the field whose dataset picker shows, for its filter),
  * {@link #FINISH} (commit or cancel; a commit carries the current values of the ids the host
  * tracks for saving).
@@ -83,18 +85,22 @@ final class Wire {
         return values;
     }
 
-    static void writeRect(Parcel p, Rect r) {
-        p.writeBoolean(r != null);
-        if (r != null) {
-            p.writeInt(r.left);
-            p.writeInt(r.top);
-            p.writeInt(r.right);
-            p.writeInt(r.bottom);
-        }
+    /**
+     * Where the app's field is, for the host's windows: the field's width in dp (0: unknown),
+     * the least the dataset picker takes, and the app's window's xdg-foreign handle, which
+     * the picker and save prompt are children of (null: none).
+     */
+    record Anchor(float widthDp, String parent) {}
+
+    /** The anchor of a field at {@code bounds} (px, may be null) in {@code context}'s app. */
+    static void writeAnchor(Parcel p, Context context, Rect bounds) {
+        float density = context.getResources().getDisplayMetrics().density;
+        p.writeFloat(bounds != null && density > 0 ? bounds.width() / density : 0);
+        p.writeString(droiduin.display.Window.exportedHandle());
     }
 
-    static Rect readRect(Parcel p) {
-        return p.readBoolean() ? new Rect(p.readInt(), p.readInt(), p.readInt(), p.readInt())
-                : null;
+    static Anchor readAnchor(Parcel p) {
+        float widthDp = p.readFloat();
+        return new Anchor(widthDp > 0 ? widthDp : 0, p.readString());
     }
 }

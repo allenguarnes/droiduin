@@ -108,7 +108,7 @@ public final class ClientSession {
             p.writeInt(s.id);
             p.writeInt(flags);
             focused.writeToParcel(p, 0);
-            Wire.writeRect(p, bounds);
+            Wire.writeAnchor(p, context, bounds);
             structure.sanitizeForParceling(true);
             structure.writeToParcel(p, 0);
         });
@@ -121,7 +121,7 @@ public final class ClientSession {
             p.writeInt(id);
             p.writeInt(flags);
             focused.writeToParcel(p, 0);
-            Wire.writeRect(p, bounds);
+            Wire.writeAnchor(p, mBinding.context, bounds);
             structure.sanitizeForParceling(true);
             structure.writeToParcel(p, 0);
         });
@@ -131,7 +131,7 @@ public final class ClientSession {
         call(Wire.VIEW_ENTERED, p -> {
             p.writeInt(id);
             field.writeToParcel(p, 0);
-            Wire.writeRect(p, bounds);
+            Wire.writeAnchor(p, mBinding.context, bounds);
         });
     }
 

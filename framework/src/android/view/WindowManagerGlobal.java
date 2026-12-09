@@ -281,6 +281,22 @@ public final class WindowManagerGlobal {
         updateDim();
     }
 
+    /**
+     * Makes overlay window {@code view} a child of another process's toplevel, exported as
+     * {@code handle} ({@link SubWindow#setForeignParent}): system UI a service shows for an
+     * app (autofill), placed over that app's window. Call right after {@link #addView}.
+     */
+    public void setForeignParent(View view, String handle, boolean modal) {
+        final int i = indexOf(view);
+        if (i < 0) {
+            throw new IllegalArgumentException("View=" + view + " not attached to window manager");
+        }
+        final Record r = mWindows.get(i);
+        if (r.surface != null) {
+            r.surface.setForeignParent(handle, modal);
+        }
+    }
+
     /** Removes a window, and every window on top of it first. */
     public void removeView(View view, boolean immediate) {
         final int i = indexOf(view);

@@ -43,6 +43,7 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.RemoteViews;
 
+import droiduin.display.SubWindow;
 import droiduin.view.PrivateRes;
 
 import java.util.ArrayList;
@@ -62,9 +63,11 @@ import java.util.regex.Pattern;
  *
  * <p>Android shows it as a system window anchored under the field. It is system UI the app
  * must not reach, so here it is a window of the autofill service's process, never the app's
- * (the app can neither read nor click it), an overlay toplevel ({@code SubWindow.OVERLAY}):
- * Wayland lets a client place only its own windows, so the compositor places this one, not
- * under the field. As Droiduin's own dialogs, it takes no click for {@link #ARM_DELAY_MS}
+ * (the app can neither read nor click it), an overlay toplevel ({@code SubWindow.OVERLAY}),
+ * a non-modal child of the app's window (xdg-foreign) where the compositor can tie windows of
+ * different processes: Wayland lets a client place only its own windows, so the compositor
+ * places this one over the app's window, not under the field. It is laid out at the
+ * display's density, and made again when the compositor's scale turns out another. As Droiduin's own dialogs, it takes no click for {@link #ARM_DELAY_MS}
  * after it shows, so a click meant for the app can't pick a dataset.
  */
 final class FillWindow {
@@ -85,17 +88,24 @@ final class FillWindow {
     private final Context mContext;
     private final Callback mCallback;
     private final CharSequence mTitle;
+    private final FillResponse mResponse;
+    private final AutofillId mFocusedId;
+    /** The field's width, dp: the least the picker takes. */
+    private final float mAnchorWidthDp;
+    /** The app's window's xdg-foreign handle, which the picker is a child of; or null. */
+    private final String mParent;
     /** The window's view: the picker, and Escape and touches outside dismissing it. */
     private final FrameLayout mRoot;
-    private final ViewGroup mDecor;
+    private final int mVisibleDatasetsMaxCount;
+    /** The picker's views ({@link #build}): made again at a new density. */
+    private ViewGroup mDecor;
     /** The datasets, in place of the layout's ListView: each item one row, in a scroll view. */
-    private final LinearLayout mList;
-    private final List<ViewItem> mItems;
+    private LinearLayout mList;
+    private List<ViewItem> mItems;
     /** The items the filter shows. */
     private final ArrayList<ViewItem> mShownItems = new ArrayList<>();
-    private final View mHeader;
-    private final View mFooter;
-    private final int mVisibleDatasetsMaxCount;
+    private View mHeader;
+    private View mFooter;
     private String mFilterText;
     private int mContentWidth;
     private int mContentHeight;
@@ -104,12 +114,22 @@ final class FillWindow {
 
     /**
      * The picker of {@code response} for field {@code focusedId}; {@code title} names the
-     * window ("Autofill with <service>"). {@code anchorWidth}: the field's width, the least
-     * the picker takes (it is not anchored to it).
+     * window ("Autofill with <service>"). {@code anchorWidthDp}: the field's width, the least
+     * the picker takes (it is not anchored to it). {@code parent}: the app's window's
+     * xdg-foreign handle, or null.
      */
     FillWindow(Context serviceContext, FillResponse response, AutofillId focusedId,
-            String filterText, CharSequence title, int anchorWidth, Callback callback) {
+            String filterText, CharSequence title, float anchorWidthDp, String parent,
+            Callback callback) {
         mCallback = callback;
+        mResponse = response;
+        mFocusedId = focusedId;
+        mAnchorWidthDp = anchorWidthDp;
+        mParent = parent;
+        mTitle = title;
+        // A service shows the picker without a window of its own: inflate at the display's
+        // density, not the process's default.
+        SubWindow.prepareOverlayDisplay(serviceContext.getResources());
         boolean night = (serviceContext.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
         int theme = PrivateRes.id(serviceContext.getResources(), "style",
@@ -119,6 +139,43 @@ final class FillWindow {
         Resources res = mContext.getResources();
         int maxCount = PrivateRes.id(res, "integer", "autofill_max_visible_datasets");
         mVisibleDatasetsMaxCount = maxCount != 0 ? res.getInteger(maxCount) : 3;
+        mFilterText = filterText != null ? filterText.toLowerCase() : null;
+        mRoot = new FrameLayout(mContext) {
+            @Override
+            public boolean dispatchKeyEvent(KeyEvent event) {
+                int code = event.getKeyCode();
+                if (code == KeyEvent.KEYCODE_ESCAPE || code == KeyEvent.KEYCODE_BACK) {
+                    if (event.getAction() == KeyEvent.ACTION_UP) {
+                        mCallback.onDismissed();
+                    }
+                    return true;
+                }
+                return super.dispatchKeyEvent(event);
+            }
+
+            @Override
+            public boolean onTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                    mCallback.onDismissed();
+                    return true;
+                }
+                return super.onTouchEvent(event);
+            }
+
+            @Override
+            protected void onConfigurationChanged(Configuration config) {
+                // The display's density was not the one guessed (a fractional scale): the
+                // presentations, inflated at the old one, are made again at the new one.
+                post(FillWindow.this::rebuild);
+            }
+        };
+        build();
+    }
+
+    /** Inflates the picker and applies the service's presentations at the current density. */
+    private void build() {
+        Resources res = mContext.getResources();
+        mRoot.removeAllViews();
         LayoutInflater inflater = LayoutInflater.from(mContext);
         mDecor = (ViewGroup) inflater.inflate(PrivateRes.id(res, "layout",
                 "autofill_dataset_picker_header_footer"), null);
@@ -134,6 +191,7 @@ final class FillWindow {
         listParent.removeViewAt(at);
         listParent.addView(scroll, at, listLp);
         ArrayList<ViewItem> items = new ArrayList<>();
+        FillResponse response = mResponse;
         if (response.getAuthentication() != null) {
             mHeader = null;
             mFooter = null;
@@ -157,13 +215,13 @@ final class FillWindow {
                 container.setVisibility(View.VISIBLE);
             }
             for (Dataset dataset : response.getDatasets()) {
-                int index = dataset.getFieldIds().indexOf(focusedId);
+                int index = dataset.getFieldIds().indexOf(mFocusedId);
                 if (index < 0) {
                     continue;
                 }
                 RemoteViews presentation = dataset.getFieldPresentation(index);
                 if (presentation == null) {
-                    Log.w(TAG, "not displaying UI on field " + focusedId + " because "
+                    Log.w(TAG, "not displaying UI on field " + mFocusedId + " because "
                             + "service didn't provide a presentation for it on " + dataset);
                     continue;
                 }
@@ -208,33 +266,22 @@ final class FillWindow {
             mList.addView(row, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
-        mFilterText = filterText != null ? filterText.toLowerCase() : null;
         filter();
-        mContentWidth = anchorWidth;
-        mTitle = title;
-        mRoot = new FrameLayout(mContext) {
-            @Override
-            public boolean dispatchKeyEvent(KeyEvent event) {
-                int code = event.getKeyCode();
-                if (code == KeyEvent.KEYCODE_ESCAPE || code == KeyEvent.KEYCODE_BACK) {
-                    if (event.getAction() == KeyEvent.ACTION_UP) {
-                        mCallback.onDismissed();
-                    }
-                    return true;
-                }
-                return super.dispatchKeyEvent(event);
-            }
-
-            @Override
-            public boolean onTouchEvent(MotionEvent event) {
-                if (event.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
-                    mCallback.onDismissed();
-                    return true;
-                }
-                return super.onTouchEvent(event);
-            }
-        };
+        mContentWidth = Math.round(mAnchorWidthDp * res.getDisplayMetrics().density);
         mRoot.addView(mDecor);
+    }
+
+    /** The picker at the display's new density, resized to fit. */
+    private void rebuild() {
+        if (!mShown) {
+            return;
+        }
+        build();
+        updateContentSize();
+        WindowManagerGlobal.getInstance().updateViewLayout(mRoot, params());
+        Log.i(TAG, "Showing " + mShownItems.size() + " datasets in " + mContentWidth + "x"
+                + mContentHeight + " px at density "
+                + mContext.getResources().getDisplayMetrics().density);
     }
 
     /** The service's presentation applied in its process, or null if it fails. */
@@ -273,8 +320,13 @@ final class FillWindow {
         mShown = true;
         mShownAt = SystemClock.uptimeMillis();
         WindowManagerGlobal.getInstance().addView(mRoot, params(), null);
+        if (mParent != null) {
+            // Not modal: the user keeps typing in the app's field to filter the datasets.
+            WindowManagerGlobal.getInstance().setForeignParent(mRoot, mParent, false);
+        }
         Log.i(TAG, "Showing " + mShownItems.size() + " datasets in " + mContentWidth + "x"
-                + mContentHeight + " px");
+                + mContentHeight + " px at density "
+                + mContext.getResources().getDisplayMetrics().density);
     }
 
     void hide() {
