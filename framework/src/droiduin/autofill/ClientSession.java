@@ -209,7 +209,8 @@ public final class ClientSession {
         boolean bind() {
             Intent intent = new Intent(Wire.SERVICE_INTERFACE).setComponent(service);
             try {
-                bound = context.bindService(intent, this, Context.BIND_AUTO_CREATE);
+                bound = context.bindService(intent, this,
+                        Context.BIND_AUTO_CREATE | Context.BIND_ALLOW_ACTIVITY_STARTS);
             } catch (SecurityException e) {
                 Log.w(TAG, "Binding " + service.flattenToShortString() + " refused: " + e);
                 bound = false;

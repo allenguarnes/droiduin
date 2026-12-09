@@ -391,7 +391,8 @@ public final class ClientRequest {
         boolean bind() {
             Intent intent = new Intent(action).setComponent(component);
             try {
-                bound = mContext.bindService(intent, this, Context.BIND_AUTO_CREATE);
+                bound = mContext.bindService(intent, this,
+                        Context.BIND_AUTO_CREATE | Context.BIND_ALLOW_ACTIVITY_STARTS);
             } catch (SecurityException e) {
                 Log.w(TAG, "Binding " + component.flattenToShortString() + " refused: " + e);
                 bound = false;

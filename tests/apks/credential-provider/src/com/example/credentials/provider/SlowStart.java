@@ -15,7 +15,9 @@ public class SlowStart extends Application {
     @Override
     public void onCreate() {
         super.onCreate();
-        SystemClock.sleep(START_MS);
-        Log.d(KeysService.TAG, "started slowly");
+        if (getPackageName().equals(getProcessName())) {
+            SystemClock.sleep(START_MS);
+            Log.d(KeysService.TAG, "started slowly");
+        }
     }
 }

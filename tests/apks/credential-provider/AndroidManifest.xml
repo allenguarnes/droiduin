@@ -20,6 +20,8 @@
             </intent-filter>
         </activity>
         <activity android:name=".EntryActivity" android:exported="false" />
+        <activity android:name=".UiEntryActivity" android:exported="false"
+            android:process=":ui" />
         <activity android:name=".TrampolineActivity" android:exported="false"
             android:launchMode="singleTop"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />

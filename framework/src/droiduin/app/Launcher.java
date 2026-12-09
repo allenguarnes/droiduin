@@ -1134,11 +1134,11 @@ public final class Launcher {
             return false;
         }
         final android.content.pm.ActivityInfo info = found.get(0).activityInfo;
-        if (Processes.indexOf(info.processName) != Processes.index()) {
-            Log.w(TAG, "Not starting " + info.name + " for a result here: another process's");
-            return false;
-        }
         intent.setComponent(new ComponentName(sState.packageName, info.name));
+        if (Processes.indexOf(info.processName) != Processes.index()) {
+            return RemoteActivities.startForCallback(intent, result, sState.loader,
+                    new Handler(sState.mainLooper));
+        }
         new Handler(sState.mainLooper).post(() -> {
             if (ActivityTask.isRunning()) {
                 ActivityTask.startForCallback(intent, info, result);

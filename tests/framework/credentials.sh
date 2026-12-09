@@ -227,12 +227,12 @@ D/Keys: entry password for $caller option android.credentials.TYPE_PASSWORD_CRED
 D/Keys: begin get from $caller options $options
 D/Keys: entry passkey for $caller option androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL json {\"challenge\":\"ask2\",\"rpId\":\"example.com\"}
 D/Keys: begin get from $caller options $options
-D/Keys: entry locked for $caller option android.credentials.TYPE_PASSWORD_CREDENTIAL json null
+[com.example.credentials.provider:ui] D/Keys: entry locked for $caller option android.credentials.TYPE_PASSWORD_CREDENTIAL json null
 D/Keys: begin get from $caller options $options
 D/Keys: unlock for $caller
 D/Keys: entry password for $caller option android.credentials.TYPE_PASSWORD_CREDENTIAL json null
 D/Keys: begin get from $caller options $options" \
-    "$(grep '^D/Keys: ' "$t/get.log")"
+    "$(grep -E '^(\[com\.example\.credentials\.provider:ui\] )?D/Keys: ' "$t/get.log")"
 # Under the selector, as under AOSP's bottom-sheet activity: paused (not stopped) once per
 # request, the unlock and its second showing included, resumed when the request ends.
 check "get: the app's lifecycle" "start resume pause resume pause resume pause resume \

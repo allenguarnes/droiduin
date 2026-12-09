@@ -39,9 +39,52 @@ final class RemoteActivities {
         return status == AmClient.RESULT_OK;
     }
 
+    /**
+     * Starts this app's activity {@code intent} in another of its processes for a result going
+     * to {@code result} on {@code main}. Whether the broker accepted the start.
+     */
+    static boolean startForCallback(Intent intent,
+            java.util.function.BiConsumer<Integer, Intent> result, ClassLoader loader,
+            android.os.Handler main) {
+        Binder to = new CallbackResultTo(result, loader, main);
+        int status = AmClient.startActivity(intent, to, 0,
+                droiduin.display.Window.exportedHandle());
+        return status == AmClient.RESULT_OK;
+    }
+
     /** A binder through which the broker delivers an activity's result to {@code caller}. */
     static Binder resultReceiver(Activity caller) {
         return new ResultTo(caller);
+    }
+
+    /** Where the broker sends a callback-started activity's result. */
+    private static final class CallbackResultTo extends Binder {
+        final java.util.function.BiConsumer<Integer, Intent> mResult;
+        final ClassLoader mLoader;
+        final android.os.Handler mMain;
+
+        CallbackResultTo(java.util.function.BiConsumer<Integer, Intent> result,
+                ClassLoader loader, android.os.Handler main) {
+            mResult = result;
+            mLoader = loader;
+            mMain = main;
+        }
+
+        @Override
+        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+            if (!AmClient.fromSystem() || code != AmClient.SEND_RESULT) {
+                return false;
+            }
+            data.readInt(); // requestCode
+            int resultCode = data.readInt();
+            Intent result = data.readInt() != 0 ? AmClient.readIntent(data, mLoader) : null;
+            if (android.util.Log.DIAGNOSTICS) {
+                android.util.Log.i("RemoteActivities", "Callback result " + resultCode
+                        + " from another process");
+            }
+            mMain.post(() -> mResult.accept(resultCode, result));
+            return true;
+        }
     }
 
     /** Where the broker sends an activity's result. */
