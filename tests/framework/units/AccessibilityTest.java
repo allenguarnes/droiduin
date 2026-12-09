@@ -11,7 +11,7 @@ public class AccessibilityTest {
         }
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         AccessibilityNodeInfo n = new AccessibilityNodeInfo();
         n.setText("hi");
         n.setCheckable(true);
@@ -52,6 +52,34 @@ public class AccessibilityTest {
         AccessibilityManager.AccessibilityStateChangeListener l = enabled -> { };
         check(am.addAccessibilityStateChangeListener(l)
                 && am.removeAccessibilityStateChangeListener(l), "listeners kept");
+
+        // A root view whose mParent is a non-View ViewParent (ViewRoot) must return null from
+        // getParentForAccessibility(), matching AOSP (apps cast non-null results to View).
+        android.view.View root = new android.view.View(null);
+        android.view.ViewParent nonViewParent = (android.view.ViewParent)
+                java.lang.reflect.Proxy.newProxyInstance(
+                        android.view.ViewParent.class.getClassLoader(),
+                        new Class<?>[] { android.view.ViewParent.class },
+                        (proxy, method, a) -> null);
+        java.lang.reflect.Field parentField = android.view.View.class.getDeclaredField("mParent");
+        parentField.setAccessible(true);
+        parentField.set(root, nonViewParent);
+        check(root.getParent() == nonViewParent, "attached to non-View ViewParent");
+        check(root.getParentForAccessibility() == null, "root parent for accessibility must be null");
+
+        // ShortcutInfo.Builder.setPerson delegates to setPersons (validates non-null).
+        android.content.Context ctx = new android.content.ContextWrapper(null) {
+            @Override
+            public String getPackageName() {
+                return "com.example.test";
+            }
+        };
+        android.app.Person person = new android.app.Person.Builder().setName("Ada").build();
+        android.content.pm.ShortcutInfo si = new android.content.pm.ShortcutInfo.Builder(ctx, "id")
+                .setShortLabel("Ada")
+                .setPerson(person)
+                .build();
+        check("id".equals(si.getId()), "shortcut id");
         System.out.println("ok: AccessibilityTest");
     }
 }
