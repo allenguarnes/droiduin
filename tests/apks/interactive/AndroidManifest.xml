@@ -6,7 +6,8 @@
     <queries>
         <package android:name="com.example.hello" />
     </queries>
-    <application android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" android:label="@string/app_name">
+    <application android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" android:label="@string/app_name"
+        android:name=".App">
         <!-- Resizeable (target SDK 35): Android ignores its maxAspectRatio. -->
         <activity android:name=".MainActivity" android:exported="true"
             android:enableOnBackInvokedCallback="true" android:maxAspectRatio="1.5">

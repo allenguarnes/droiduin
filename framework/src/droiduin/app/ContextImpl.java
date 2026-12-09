@@ -1024,7 +1024,11 @@ public final class ContextImpl extends Context {
         switch (name) {
             case LAYOUT_INFLATER_SERVICE:
                 return new droiduin.view.PhoneLayoutInflater(mOuterContext);
-            case WINDOW_SERVICE: return new android.view.WindowManagerImpl(this);
+            case WINDOW_SERVICE:
+                // A process without an Activity window (a service's) inflates its overlay
+                // views after asking for the window manager: at the density they open at.
+                droiduin.display.SubWindow.prepareOverlayDisplay(getResources());
+                return new android.view.WindowManagerImpl(this);
             case ACCESSIBILITY_SERVICE:
                 return android.view.accessibility.AccessibilityManager.getInstance();
             case CLIPBOARD_SERVICE: return new android.content.ClipboardManager(this);
