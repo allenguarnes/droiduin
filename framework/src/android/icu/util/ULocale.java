@@ -4,8 +4,8 @@ package android.icu.util;
  * ICU locale over {@link java.util.Locale}: ICU ids ({@code de_DE@collation=phonebook}) and
  * BCP 47 tags, subtags, Unicode keywords (legacy keyword names mapped to their BCP 47 keys),
  * display names from the JDK, and {@link #addLikelySubtags} from a table of common languages
- * (script and region; other languages are returned unchanged). Ill-formed builder input
- * throws {@link java.util.IllformedLocaleException}.
+ * (script and region; other languages are returned unchanged), {@link #acceptLanguage} over
+ * likely subtags. Ill-formed builder input throws {@link java.util.IllformedLocaleException}.
  */
 public final class ULocale implements java.lang.Comparable<android.icu.util.ULocale>, java.io.Serializable {
     public static final android.icu.util.ULocale CANADA = new ULocale(java.util.Locale.CANADA);
@@ -42,16 +42,22 @@ public final class ULocale implements java.lang.Comparable<android.icu.util.ULoc
         this(fromId(join(p0, p1, p2)));
     }
     public static android.icu.util.ULocale acceptLanguage(String p0, android.icu.util.ULocale[] p1, boolean[] p2) {
-        throw new droiduin.NotImplemented("android.icu.util.ULocale#acceptLanguage(java.lang.String,android.icu.util.ULocale[],boolean[])");
+        java.util.List<ULocale> desired;
+        try {
+            desired = p0 == null ? null : parseAcceptLanguage(p0);
+        } catch (IllegalArgumentException e) {
+            desired = null;
+        }
+        return bestMatch(desired, p1, p2);
     }
     public static android.icu.util.ULocale acceptLanguage(android.icu.util.ULocale[] p0, android.icu.util.ULocale[] p1, boolean[] p2) {
-        throw new droiduin.NotImplemented("android.icu.util.ULocale#acceptLanguage(android.icu.util.ULocale[],android.icu.util.ULocale[],boolean[])");
+        return bestMatch(p0 == null ? null : java.util.Arrays.asList(p0), p1, p2);
     }
     public static android.icu.util.ULocale acceptLanguage(String p0, boolean[] p1) {
-        throw new droiduin.NotImplemented("android.icu.util.ULocale#acceptLanguage(java.lang.String,boolean[])");
+        return acceptLanguage(p0, getAvailableLocales(), p1);
     }
     public static android.icu.util.ULocale acceptLanguage(android.icu.util.ULocale[] p0, boolean[] p1) {
-        throw new droiduin.NotImplemented("android.icu.util.ULocale#acceptLanguage(android.icu.util.ULocale[],boolean[])");
+        return acceptLanguage(p0, getAvailableLocales(), p1);
     }
     public static android.icu.util.ULocale addLikelySubtags(android.icu.util.ULocale p0) {
         java.util.Locale l = p0.mLocale;
@@ -422,6 +428,101 @@ public final class ULocale implements java.lang.Comparable<android.icu.util.ULoc
 
     private ULocale(java.util.Locale locale) {
         mLocale = locale;
+    }
+
+    private static final java.util.regex.Pattern ACCEPT_ITEM =
+            java.util.regex.Pattern.compile("\\s*(\\S*)\\s*;\\s*q\\s*=\\s*(\\S*)");
+
+    /**
+     * An HTTP Accept-Language list as ICU's LocalePriorityList reads it: by descending q,
+     * ties in list order, q=0 dropped, a repeated locale keeping its last position. Throws
+     * IllegalArgumentException on a q outside 0..1 or not a number.
+     */
+    private static java.util.List<ULocale> parseAcceptLanguage(String list) {
+        java.util.Map<ULocale, Double> weights = new java.util.LinkedHashMap<>();
+        java.util.regex.Matcher m = ACCEPT_ITEM.matcher("");
+        for (String item : list.trim().split("\\s*,\\s*")) {
+            String tag = item;
+            double weight = 1.0;
+            if (m.reset(item).matches()) {
+                tag = m.group(1);
+                weight = Double.parseDouble(m.group(2));
+                if (!(0.0 <= weight && weight <= 1.0)) {
+                    throw new IllegalArgumentException("Illegal weight, must be 0..1: " + weight);
+                }
+            } else if (item.isEmpty()) {
+                continue;
+            }
+            ULocale locale;
+            try {
+                locale = new ULocale(tag);
+            } catch (java.util.IllformedLocaleException e) {
+                continue; // "*" and other tags no locale can match
+            }
+            weights.remove(locale);
+            if (weight > 0.0) {
+                weights.put(locale, weight);
+            }
+        }
+        java.util.List<java.util.Map.Entry<ULocale, Double>> sorted =
+                new java.util.ArrayList<>(weights.entrySet());
+        sorted.sort(java.util.Map.Entry.comparingByValue(java.util.Comparator.reverseOrder()));
+        java.util.List<ULocale> out = new java.util.ArrayList<>(sorted.size());
+        for (java.util.Map.Entry<ULocale, Double> e : sorted) {
+            out.add(e.getKey());
+        }
+        return out;
+    }
+
+    /**
+     * ICU's acceptLanguage over a simplified LocaleMatcher: the first desired locale with a
+     * match wins; per desired locale an equal supported locale beats one with the same
+     * likely language, script and region, which beats one with the same likely language and
+     * script. {@code fallback[0]} is false only for an equal match (ICU leaves it true when
+     * nothing matches). Null lists match nothing.
+     * shortcut: no CLDR language distances (no match across languages, e.g. nb for no, and
+     * no closest-region pick); port LocaleMatcher if apps need them.
+     */
+    private static ULocale bestMatch(java.util.List<ULocale> desired, ULocale[] supported,
+            boolean[] fallback) {
+        if (fallback != null && fallback.length > 0) {
+            fallback[0] = true;
+        }
+        if (desired == null || supported == null) {
+            return null;
+        }
+        java.util.Locale[] likely = new java.util.Locale[supported.length];
+        for (int i = 0; i < supported.length; i++) {
+            likely[i] = supported[i] == null ? null : addLikelySubtags(supported[i]).mLocale;
+        }
+        for (ULocale want : desired) {
+            if (want == null) {
+                continue;
+            }
+            java.util.Locale wantLikely = addLikelySubtags(want).mLocale;
+            int best = -1;
+            int bestScore = 0;
+            for (int i = 0; i < supported.length && bestScore < 3; i++) {
+                if (likely[i] == null) {
+                    continue;
+                }
+                int score = want.equals(supported[i]) ? 3
+                        : !wantLikely.getLanguage().equals(likely[i].getLanguage())
+                                || !wantLikely.getScript().equals(likely[i].getScript()) ? 0
+                        : wantLikely.getCountry().equals(likely[i].getCountry()) ? 2 : 1;
+                if (score > bestScore) {
+                    best = i;
+                    bestScore = score;
+                }
+            }
+            if (best >= 0) {
+                if (bestScore == 3 && fallback != null && fallback.length > 0) {
+                    fallback[0] = false;
+                }
+                return supported[best];
+            }
+        }
+        return null;
     }
 
     /** ICU keyword names and their BCP 47 Unicode extension keys. */
