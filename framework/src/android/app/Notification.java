@@ -7,7 +7,11 @@ package android.app;
  * the extras, under {@link #EXTRA_TEMPLATE}; RemoteViews are kept but never drawn.
  */
 public class Notification implements android.os.Parcelable {
-    public static final android.media.AudioAttributes AUDIO_ATTRIBUTES_DEFAULT = null;
+    public static final android.media.AudioAttributes AUDIO_ATTRIBUTES_DEFAULT =
+            new android.media.AudioAttributes.Builder()
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                    .build();
     public static final int BADGE_ICON_LARGE = 2;
     public static final int BADGE_ICON_NONE = 0;
     public static final int BADGE_ICON_SMALL = 1;
@@ -118,7 +122,7 @@ public class Notification implements android.os.Parcelable {
     public static final int VISIBILITY_PUBLIC = 1;
     public static final int VISIBILITY_SECRET = -1;
     public android.app.Notification.Action[] actions;
-    @Deprecated public android.media.AudioAttributes audioAttributes;
+    @Deprecated public android.media.AudioAttributes audioAttributes = AUDIO_ATTRIBUTES_DEFAULT;
     @Deprecated public int audioStreamType;
     @Deprecated public android.widget.RemoteViews bigContentView;
     public String category;

@@ -28,7 +28,7 @@ public final class NotificationChannel implements android.os.Parcelable {
     private long[] mVibrationPattern;
     private android.os.VibrationEffect mVibrationEffect;
     private android.net.Uri mSound = android.provider.Settings.System.DEFAULT_NOTIFICATION_URI;
-    private android.media.AudioAttributes mAudioAttributes;
+    private android.media.AudioAttributes mAudioAttributes = Notification.AUDIO_ATTRIBUTES_DEFAULT;
     private int mLockscreenVisibility = -1000;
     private boolean mBubbles;
     private boolean mBlockable;
