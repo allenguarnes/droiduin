@@ -315,8 +315,7 @@ impl Group {
     }
 
     /// The answers the user can give, in the order a dialog or the hub shows them. Groups
-    /// without a real desktop source or a store of Droiduin's own offer no [`Grant::Allow`];
-    /// notifications have no stand-in.
+    /// without a real desktop source or a store of Droiduin's own offer no [`Grant::Allow`].
     pub fn choices(self) -> &'static [Grant] {
         match self {
             Group::Location
@@ -325,8 +324,8 @@ impl Group {
             | Group::Camera
             | Group::Calendar
             | Group::Contacts
-            | Group::CallLog => &[Grant::Allow, Grant::Private, Grant::Deny],
-            Group::Notifications => &[Grant::Allow, Grant::Deny],
+            | Group::CallLog
+            | Group::Notifications => &[Grant::Allow, Grant::Private, Grant::Deny],
             _ => &[Grant::Private, Grant::Deny],
         }
     }
@@ -1880,6 +1879,10 @@ mod tests {
         let ask = NewRequests::Ask;
         assert_eq!(Group::Camera.unasked_grant(ask, 23), None);
         assert_eq!(Group::Camera.unasked_grant(ask, 22), Some(Grant::Private));
+        assert_eq!(
+            Group::Notifications.choices(),
+            &[Grant::Allow, Grant::Private, Grant::Deny]
+        );
         assert_eq!(
             Group::Notifications.unasked_grant(ask, 32),
             Some(Grant::Allow)

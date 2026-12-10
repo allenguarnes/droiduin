@@ -281,7 +281,10 @@ fn grant_meaning(group: Group) -> &'static str {
         Group::BodySensors | Group::PhysicalActivity => {
             "Allowed privately, apps get no sensor readings."
         }
-        Group::Notifications => "Allowed, the app's notifications show on your desktop.",
+        Group::Notifications => {
+            "Allowed, the app's notifications show on your desktop. Allowed privately, the app \
+             believes notifications are on, but none are shown."
+        }
         Group::Storage => "Allowed privately, apps get storage of their own, not your files.",
     }
 }

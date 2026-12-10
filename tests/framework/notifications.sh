@@ -210,4 +210,29 @@ warnings=$(grep -c '^W/droiduin: notification not shown' "$root/progress.log" ||
 [ "$warnings" = 1 ] || fail "$warnings warnings for the refused notification, want 1"
 grep -q '^D/NotificationManager: Notification 5: [0-9]* updates coalesced$' "$root/progress.log" \
     || fail "coalesced updates not in the detailed log"
+
+# Allow privately: app sees notifications enabled and active, desktop server receives none.
+start=$(wc -l < "$root/server.log")
+mkdir -p "$root/prefix/data/system"
+cat > "$root/prefix/data/system/permissions.toml" <<'EOF'
+[default]
+version = "3"
+
+[app."com.example.notifications"]
+notifications = "private"
+EOF
+DROIDUIN_ROOT=$root/prefix timeout 120 target/debug/droiduin run --framework target/framework \
+    -J-Ddroiduin.headless=1 -J-Dnotifications.offline=1 "$apk" > "$root/private.log" 2>&1 \
+    || fail "private run exited nonzero"
+grep -q '^D/Notifications: service same=true enabled=true$' "$root/private.log" \
+    || fail "private run did not report notifications enabled"
+grep -q '^D/Notifications: active ' "$root/private.log" \
+    || fail "private run did not record active notifications"
+grep -q '^I/NotificationManager: Notification .* suppressed: notifications are private$' \
+    "$root/private.log" \
+    || fail "private run did not log suppression"
+private_server=$(tail -n +$((start + 1)) "$root/server.log")
+[ -z "$private_server" ] \
+    || fail "private run sent notifications to desktop server: $private_server"
+
 echo "ok: notifications ($(echo "$got_server" | wc -l) server calls, $(echo "$got_app" | wc -l) app lines; $sends Notify calls for 100 progress updates in $burst ms)"
