@@ -207,11 +207,11 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "apigen"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "apk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ring",
 ]
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "cefgen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bindgen 0.73.2",
 ]
@@ -1320,7 +1320,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dbus-lite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
 ]
@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "dex2class"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "digest"
@@ -1475,7 +1475,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "droiduin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apk",
  "ash",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "glgen"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "glifo"
@@ -2226,7 +2226,7 @@ dependencies = [
 
 [[package]]
 name = "gpu-driver"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "gpui-base"
@@ -3146,7 +3146,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
 name = "hub"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-channel",
  "blocking",
@@ -5376,7 +5376,7 @@ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
 
 [[package]]
 name = "prefix"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libc",
  "ruzstd",
@@ -6432,7 +6432,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dbus-lite",
  "prefix",
@@ -6713,7 +6713,7 @@ dependencies = [
 
 [[package]]
 name = "speech"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hound",
  "ort",
@@ -6935,7 +6935,7 @@ dependencies = [
 
 [[package]]
 name = "system"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "apk",
  "dbus-lite",
@@ -8013,7 +8013,7 @@ dependencies = [
 
 [[package]]
 name = "webview"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libloading 0.9.1",
  "rustix",
@@ -8941,7 +8941,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wl-inject"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "png 0.18.1",
  "regex",

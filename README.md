@@ -55,19 +55,19 @@ Droiduin needs Linux on **x86_64** (64-bit Intel or AMD) with a **Wayland** desk
 - **Ubuntu 24.04 or newer, Debian 13 or newer:**
 
   ```sh
-  sudo apt install ./droiduin_0.1.0_amd64.deb
+  sudo apt install ./droiduin_0.2.0_amd64.deb
   ```
 
 - **Arch Linux:**
 
   ```sh
-  sudo pacman -U droiduin-0.1.0-1-x86_64.pkg.tar.zst
+  sudo pacman -U droiduin-0.2.0-1-x86_64.pkg.tar.zst
   ```
 
 - **Other distributions** (glibc 2.39 or newer): the tarball installs into `/usr/local`. First install your distribution's PipeWire, Wayland, xkbcommon, fontconfig, FreeType, zlib and EGL/OpenGL ES (Mesa or your GPU driver); the `README` inside the tarball lists them.
 
   ```sh
-  sudo tar -xf droiduin-0.1.0-x86_64-linux.tar.zst -C /usr/local --strip-components 2
+  sudo tar -xf droiduin-0.2.0-x86_64-linux.tar.zst -C /usr/local --strip-components 2
   ```
 
   The tarball can't install the AppArmor profile the `.deb` brings. Where AppArmor restricts user namespaces (Ubuntu 24.04 and newer), the app sandbox needs it (without it, only apps you give Full access start), so use the `.deb` there.

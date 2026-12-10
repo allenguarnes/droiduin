@@ -23,15 +23,15 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", default-fe
 # The local time a Full logs switch turns itself off at (localtime_r).
 libc = { version = "0.2", default-features = false }
 rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "net", "std"] }
-prefix = { version = "0.1.0", path = "../prefix" }
-gpu-driver = { version = "0.1.0", path = "../gpu-driver" }
+prefix = { version = "0.2.0", path = "../prefix" }
+gpu-driver = { version = "0.2.0", path = "../gpu-driver" }
 gpui-kit-assets = { version = "0.10.0", default-features = false }
-settings = { version = "0.1.0", path = "../settings" }
+settings = { version = "0.2.0", path = "../settings" }
 # App Links: the apps' domain states (`domains`), for their Open by default section.
-system = { version = "0.1.0", path = "../system" }
+system = { version = "0.2.0", path = "../system" }
 # The Speech page: the helper's protocol and engines (Kokoro's component), and the preview's
 # audio output.
-speech = { version = "0.1.0", path = "../speech" }
+speech = { version = "0.2.0", path = "../speech" }
 pipewire = { version = "0.10.1", default-features = false, features = ["v0_3_50"] }
 # The CEF component: index, download, checksum, .tar.bz2 extraction.
 crabz2 = { version = "0.7.0", default-features = false, features = ["std"] }

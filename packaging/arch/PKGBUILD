@@ -2,7 +2,7 @@
 # Linux (the release's own droiduin-<v>-<r>-x86_64.pkg.tar.zst is the same files). Not
 # published yet. Update pkgver and the checksum from the release's SHA256SUMS.
 pkgname=droiduin-bin
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Run Android apps on Linux as native Wayland apps"
 arch=(x86_64)

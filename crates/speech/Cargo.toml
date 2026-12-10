@@ -28,9 +28,9 @@ engines = ["dep:ort", "dep:sha2", "dep:zip"]
 [dependencies]
 # Kokoro: ONNX Runtime loaded at run time from the downloaded component (no linking).
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "load-dynamic", "api-22"] }
-prefix = { version = "0.1.0", path = "../prefix" }
+prefix = { version = "0.2.0", path = "../prefix" }
 rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "net", "process", "std"] }
-settings = { version = "0.1.0", path = "../settings" }
+settings = { version = "0.2.0", path = "../settings" }
 sha2 = { version = "0.10.9", optional = true, default-features = false, features = ["std"] }
 zip = { version = "9", optional = true, default-features = false, features = ["deflate"] }
 
