@@ -167,9 +167,9 @@ fn connect(audio: &Rc<Audio>) -> Result<Connection, pw::Error> {
             eprintln!("W/droiduin: audio: no PipeWire connection from the sandbox host: {e}");
             pw::Error::CreationFailed
         })?;
-        audio.context.connect_fd_rc(fd, None)?
+        audio.context.connect_fd_rc(fd, client_props())?
     } else {
-        audio.context.connect_rc(None)?
+        audio.context.connect_rc(client_props())?
     };
     let weak = Rc::downgrade(audio);
     let listener = core
@@ -403,26 +403,50 @@ fn role(stream_type: usize) -> &'static str {
     }
 }
 
-/// Names a stream after the app, so volume controls (plasma-pa, pavucontrol, GNOME's sound
-/// settings) list it by its label and icon and not by our process name. The icon name is the
-/// app's desktop entry id.
-fn name_app(props: &mut pw::properties::PropertiesBox) {
+/// The app's label and desktop entry id (also its windows' Wayland `app_id`); None outside
+/// an app.
+fn app() -> Option<&'static (String, String)> {
     static APP: std::sync::OnceLock<Option<(String, String)>> = std::sync::OnceLock::new();
-    let app = APP.get_or_init(|| {
+    APP.get_or_init(|| {
         let package = crate::live_settings::package()?;
         let prefix = prefix::Prefix::from_env().ok()?;
         Some((
             crate::consent::label(&prefix, package),
             crate::desktop::app_id(package),
         ))
-    });
+    })
+    .as_ref()
+}
+
+/// Sets the `application.*` names of the app (`label`, desktop entry id `id`).
+fn insert_app(props: &mut pw::properties::PropertiesBox, (label, id): &(String, String)) {
+    props.insert(*pw::keys::APP_NAME, label.as_str());
+    props.insert(*pw::keys::APP_ID, id.as_str());
+    props.insert(*pw::keys::APP_ICON_NAME, id.as_str());
+}
+
+/// The connection's client properties: named after the app as its streams are. Desktops match
+/// a stream to a window through the stream's client, not the stream: Plasma's task manager
+/// (its dock's per-window mute) takes the client's `application.process.id`, then its
+/// `application.name` against the window's desktop entry `Name` (the label). The PID is never
+/// a window's here (libpipewire fills in the app's PID in the sandbox's own PID namespace,
+/// and the connection is the sandbox host's), so the name is what matches; without it the
+/// client is named after our process ("droiduin").
+fn client_props() -> Option<pw::properties::PropertiesBox> {
+    let mut props = pw::properties::PropertiesBox::new();
+    insert_app(&mut props, app()?);
+    Some(props)
+}
+
+/// Names a stream after the app, so volume controls (plasma-pa, pavucontrol, GNOME's sound
+/// settings) list it by its label and icon and not by our process name. The icon name is the
+/// app's desktop entry id.
+fn name_app(props: &mut pw::properties::PropertiesBox) {
     // The node keeps one fixed name: tools and session-manager rules match on it.
     props.insert(*pw::keys::NODE_NAME, "droiduin");
-    if let Some((label, id)) = app {
-        props.insert(*pw::keys::APP_NAME, label.as_str());
-        props.insert(*pw::keys::NODE_DESCRIPTION, label.as_str());
-        props.insert(*pw::keys::APP_ID, id.as_str());
-        props.insert(*pw::keys::APP_ICON_NAME, id.as_str());
+    if let Some(app) = app() {
+        insert_app(props, app);
+        props.insert(*pw::keys::NODE_DESCRIPTION, app.0.as_str());
     }
 }
 
@@ -650,5 +674,28 @@ fn process(stream: &pw::stream::Stream, shared: &mut Arc<Stream>, fb: usize, rat
     if idle {
         // Play out what is queued, then `drained` deactivates the stream on the main loop.
         let _ = stream.flush(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_the_client_and_streams_after_the_app() {
+        let app = ("Podcasts".to_owned(), "droiduin-org.example.pod".to_owned());
+        let mut props = pw::properties::PropertiesBox::new();
+        insert_app(&mut props, &app);
+        // What desktops match a stream's client against: the desktop entry's Name, its id
+        // (the windows' app_id) and icon.
+        assert_eq!(props.get(*pw::keys::APP_NAME), Some("Podcasts"));
+        assert_eq!(
+            props.get(*pw::keys::APP_ID),
+            Some("droiduin-org.example.pod")
+        );
+        assert_eq!(
+            props.get(*pw::keys::APP_ICON_NAME),
+            Some("droiduin-org.example.pod")
+        );
     }
 }
