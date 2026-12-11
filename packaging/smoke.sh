@@ -47,7 +47,12 @@ for c in $cases; do
         *) cache_at=/var/cache/apt/archives ;;
     esac
     echo "== $c ($image)"
-    if "$engine" run --rm --network host --privileged --security-opt unmask=ALL -e PKG="$pkg" \
+    sec_opt=
+    case $(basename "$engine") in
+        podman) sec_opt="--security-opt unmask=ALL" ;;
+    esac
+    # shellcheck disable=SC2086
+    if "$engine" run --rm --network host --privileged $sec_opt -e PKG="$pkg" \
         -v "$out:/pkgs:ro" -v "$work/apk:/apks:ro" -v "$PWD/packaging:/smoke:ro" \
         -v "$work/$c:/results" -v "$work/cache/$dist:$cache_at" "$image" sh /smoke/smoke-container.sh "$c" \
         > "$work/$c/container.log" 2>&1; then
