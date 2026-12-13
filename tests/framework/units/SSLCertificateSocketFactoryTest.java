@@ -70,6 +70,51 @@ public class SSLCertificateSocketFactoryTest {
         secure.setTrustManagers(new TrustManager[0]);
         secure.setKeyManagers(new KeyManager[0]);
         check(secure.getDefaultCipherSuites().length > 0, "suites after new managers");
+        sessionCache();
         System.out.println("ok SSLCertificateSocketFactoryTest");
+    }
+
+    /** SSLSessionCache prepares its directory as Conscrypt does, and the factory accepts it. */
+    static void sessionCache() throws Exception {
+        java.nio.file.Path base = java.nio.file.Files.createTempDirectory(
+                java.nio.file.Path.of("target"), "sslcache");
+        try {
+            java.io.File dir = base.resolve("a/b").toFile();
+            android.net.SSLSessionCache cache = new android.net.SSLSessionCache(dir);
+            check(dir.isDirectory(), "cache directory created");
+            check(SSLCertificateSocketFactory.getDefault(0, cache) != null, "factory with cache");
+            new android.net.SSLSessionCache(dir);  // an existing directory is fine
+            java.io.File file = base.resolve("file").toFile();
+            check(file.createNewFile(), "file");
+            try {
+                new android.net.SSLSessionCache(file);
+                check(false, "a plain file is not a cache directory");
+            } catch (java.io.IOException expected) {
+            }
+            // The Context form uses the app's "sslcache" dir and only logs failures.
+            java.io.File[] asked = new java.io.File[1];
+            android.content.Context ctx = new android.content.ContextWrapper(null) {
+                @Override
+                public java.io.File getDir(String name, int mode) {
+                    asked[0] = base.resolve("app_" + name).toFile();
+                    return asked[0];
+                }
+            };
+            new android.net.SSLSessionCache(ctx);
+            check(asked[0] != null && asked[0].getName().equals("app_sslcache")
+                    && asked[0].isDirectory(), "context sslcache dir");
+            android.content.Context bad = new android.content.ContextWrapper(null) {
+                @Override
+                public java.io.File getDir(String name, int mode) {
+                    return file;
+                }
+            };
+            new android.net.SSLSessionCache(bad);  // logged, not thrown
+        } finally {
+            try (java.util.stream.Stream<java.nio.file.Path> s =
+                    java.nio.file.Files.walk(base)) {
+                s.sorted(java.util.Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+            }
+        }
     }
 }
