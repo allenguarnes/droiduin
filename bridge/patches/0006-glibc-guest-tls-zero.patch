@@ -2,7 +2,7 @@ Reason: glibc host seeded the guest thread pointer with gettid(); bionic's linke
 
 --- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread.cc
 +++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread.cc
-@@ -381,9 +381,9 @@
+@@ -545,9 +545,9 @@
    GetTls()[TLS_SLOT_NATIVE_BRIDGE_GUEST_STATE] = GetThreadStateStorage(*state_);
    SetTlsAddr(*state_, ToGuestAddr(tls));
  #else

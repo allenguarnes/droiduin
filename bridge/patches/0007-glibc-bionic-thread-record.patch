@@ -12,7 +12,7 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
          "guest_signal_handling.cc",
 --- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread.cc
 +++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread.cc
-@@ -36,6 +36,8 @@
+@@ -53,6 +53,8 @@
  
  #if defined(__BIONIC__)
  #include "get_tls.h"
@@ -21,7 +21,7 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
  #endif
  
  extern "C" void berberis_UnmapAndExit(void* ptr, size_t size, int status);
-@@ -184,10 +186,10 @@
+@@ -328,10 +330,10 @@
    if (thread->mmap_size_) {
      MunmapOrDie(thread->stack_, thread->mmap_size_);
    }
@@ -33,7 +33,7 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
    if (thread->scs_region_ != nullptr) {
      MunmapOrDie(thread->scs_region_, SCS_GUARD_REGION_SIZE);
    }
-@@ -339,7 +341,6 @@
+@@ -497,7 +499,6 @@
  
    CHECK_EQ(nullptr, static_tls_);
  
@@ -41,7 +41,7 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
    if (g_static_tls_config.size > 0) {
      static_tls_ = Mmap(AlignUpPageSize(g_static_tls_config.size));
      if (static_tls_ == MAP_FAILED) {
-@@ -348,7 +349,6 @@
+@@ -506,7 +507,6 @@
        return false;
      }
    }
@@ -49,7 +49,7 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
  
    return true;
  }
-@@ -381,9 +381,28 @@
+@@ -545,9 +545,28 @@
    GetTls()[TLS_SLOT_NATIVE_BRIDGE_GUEST_STATE] = GetThreadStateStorage(*state_);
    SetTlsAddr(*state_, ToGuestAddr(tls));
  #else
@@ -93,12 +93,17 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
  #include "berberis/guest_os_primitives/guest_thread.h"
  #include "berberis/guest_os_primitives/guest_thread_manager.h"  // GetCurrentGuestThread
  #include "berberis/guest_os_primitives/scoped_pending_signals.h"
-@@ -167,8 +170,14 @@
+@@ -167,6 +170,7 @@
  void GetHostPthreadCallback(HostCode callee, ThreadState* state) {
    UNUSED(callee);
  
 +#if defined(__BIONIC__)
    auto&& [ret] = GuestReturnReference<decltype(pthread_self)>(state);
+   // region digitalis
+   // With glibc-host-thread-id-handoff, pthread_self() is glibc's struct pthread, not a bionic
+@@ -180,6 +184,11 @@
+   }
+   // endregion
    ret = pthread_self();
 +#else
 +  // The guest wants the host bionic's pthread_internal_t; hand it our stand-in.
@@ -108,22 +113,9 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
  }
  
  bool InitializeVdso(const LoadedElfFile& vdso_elf_file, std::string* error_msg) {
---- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create.h
-+++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create.h
-@@ -31,6 +31,10 @@
-   GuestAddr func;
-   GuestAddr arg;
-   sem_t sem;
-+#if !defined(__BIONIC__)
-+  // Out: the new thread's guest pthread_t (a bionic-layout record, see bionic_host_thread.h).
-+  void* guest_pthread;
-+#endif
- };
- 
- // Function that runs via pthread_create.
 --- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create.cc
 +++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create.cc
-@@ -46,10 +46,20 @@
+@@ -60,6 +60,7 @@
    {
      ScopedSignalBlocker signal_blocker;
      info.mask = *signal_blocker.old_mask();
@@ -131,6 +123,9 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
      res = pthread_create(thread_id, attr, RunGuestThread, &info);
      if (res == 0) {
        CHECK_EQ(0, sem_wait(&info.sem));  // Wait with blocked signals to avoid EINTR.
+@@ -70,6 +71,15 @@
+       }
+       // endregion
      }
 +#else
 +    // The guest's pthread_t is not the host's: return the new thread's bionic-layout record.
@@ -146,7 +141,7 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
    if (res != 0) {
 --- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create_arch.cc
 +++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_pthread_create_arch.cc
-@@ -21,6 +21,9 @@
+@@ -24,6 +24,9 @@
  #include "berberis/base/host_signal.h"  // RTSigprocmaskSyscallOrDie
  #include "berberis/guest_abi/guest_call.h"
  
@@ -156,7 +151,7 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
  #include "guest_thread_manager_impl.h"  // InsertCurrentThread
  #include "guest_thread_pthread_create.h"
  
-@@ -32,6 +35,9 @@
+@@ -35,6 +38,9 @@
    // The thread is created by pthread_create, use pthread_key dtor for destruction.
    // Might handle destruction in pthread_join/pthread_exit instead, but seems more complex.
    InsertCurrentThread(info->thread, true);
@@ -164,11 +159,11 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
 +  info->guest_pthread = &AdoptCurrentBionicHostThreadForGuest()->thread;
 +#endif
    info->thread->InitStaticTls();
- 
-   // Caller will destroy info after we notify it, so save thread function locally.
+   // region digitalis
+   if (IsConfigFlagSet(kGlibcHostThreadIdHandoff)) {
 --- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_manager.cc
 +++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_manager.cc
-@@ -20,6 +20,9 @@
+@@ -23,6 +23,9 @@
  
  #include "berberis/base/checks.h"
  #include "berberis/base/tracing.h"
@@ -178,7 +173,7 @@ Reason: glibc host: give each thread a bionic-layout thread record (bionic_host_
  #include "berberis/guest_os_primitives/guest_thread.h"
  #include "berberis/guest_os_primitives/guest_thread_manager.h"
  #include "berberis/instrument/guest_thread.h"
-@@ -80,6 +83,8 @@
+@@ -96,6 +99,8 @@
    // By calling `gettid()` here we force bionic to set the cached
    // value to the correct one.
    CHECK_NE(gettid(), -1);

@@ -17,14 +17,15 @@ JOBS=${JOBS:-12}
 mkdir -p "$W"
 
 # ---- pins
-DIGITALIS_BT=5d66dd11e23f7822c13ef7f8f50b64d01bdcaf5d   # DigitalisX64/platform_frameworks_libs_binary_translation android17
+DIGITALIS_BT=8d41ecf7d6f07191da6430ad86317fcb5b61d4be   # DigitalisX64/platform_frameworks_libs_binary_translation android17
 NBS=3d6ed1bcc2f0be54f92cf40458253647e8891176            # AOSP native_bridge_support android17-release
 LIBBASE=6d19b5c690fa4220c10e42c2326150bbd4d4b7bb        # AOSP system/libbase main
 LOGGING=bcac7c30d88a3773a7c0bc9f5617a23a886331fd        # AOSP system/logging main
 AOSP_TAG=android-17.0.0_r1                               # single headers fetched from googlesource
 FMT=12.0.0; GTEST=1.17.0
-# Guest side: Digitalis' CI prebuilts for the same DIGITALIS_BT commit (Apache-2.0). Only the
-# guest libraries Digitalis builds itself are used; see the guest system step below.
+# Guest side: Digitalis' CI prebuilts (Apache-2.0), built at 5d66dd11: Digitalis has published
+# none for a later commit, and 5d66dd11..DIGITALIS_BT changes no source of a guest library. Only
+# the guest libraries Digitalis builds itself are used; see the guest system step below.
 PREBUILTS=android17-2026-11-23-5d66dd11
 PREBUILTS_SHA256=682125b347789f65559669d3cfccb6ce84b59900c9923b89d3c092a19b8e7725
 # Digitalis' sources come from Digitalis first, then from the fork Droiduin keeps: the same

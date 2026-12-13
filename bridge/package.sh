@@ -9,8 +9,8 @@
 #             their forwarding library libdroiduin_ndk_forward.so), and Droiduin's entry library
 #             libdroiduin_arm64_bridge.so, without debug info
 #   system/   the guest's arm64 bionic system, shown at /system in a bridged app's sandbox
-#             (bin/arm64, lib64/arm64, etc/ld.config.arm64.txt): Digitalis' prebuilts for the
-#             pinned commit, less the 7 libraries its CI takes from an Android image
+#             (bin/arm64, lib64/arm64, etc/ld.config.arm64.txt): Digitalis' pinned prebuilts,
+#             less the 7 libraries its CI takes from an Android image
 #   LICENSE, NOTICE, MANIFEST.txt, SOURCES.json    licenses and where every part comes from
 #   SHA256SUMS    every other file's SHA-256 (sha256sum's format), which the Hub checks when
 #                 it installs the archive (Components: Install from file) and on "Check files"
@@ -20,7 +20,7 @@ set -eu
 B=$(cd "$(dirname "$0")" && pwd)
 W=${DROIDUIN_BRIDGE_DIR:-$(dirname "$B")/target/bridge}
 # Bump with every change to what the component contains (build.sh's pins, patches/, glibc_host/).
-VERSION=0.4.5+digitalis.5d66dd11
+VERSION=0.4.6+digitalis.8d41ecf7
 OUT=$W/out; GSYS=$W/guest_system
 [ -f "$OUT/lib/libdroiduin_arm64_bridge.so" ] && [ -f "$GSYS/.done" ] || { echo "package: run bridge/build.sh first" >&2; exit 1; }
 C=$W/component; D=$C/$VERSION

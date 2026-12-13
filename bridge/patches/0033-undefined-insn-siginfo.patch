@@ -2,7 +2,7 @@ Reason: An undefined instruction sends the guest the SIGILL the kernel sends (IL
 
 --- a/frameworks/libs/binary_translation/cpu_emulation/interpreter/arm64/interpreter.h
 +++ b/frameworks/libs/binary_translation/cpu_emulation/interpreter/arm64/interpreter.h
-@@ -3377,7 +3377,10 @@
+@@ -3375,7 +3375,10 @@
    }
  
    void Undefined() {
