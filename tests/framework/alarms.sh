@@ -99,9 +99,9 @@ D/Alarms: fired M fresh=true count=1
 D/Alarms: fired B fresh=true count=-1" "$(grep '^D/Alarms: fired' "$alog" 2> /dev/null)"
 
 $d boot-completed
-for _ in $(seq 120); do
+for _ in $(seq 600); do
     grep -q '^D/Alarms: boot' "$alog" 2> /dev/null && break
-    sleep 0.5
+    sleep 0.1
 done
 check "boot" "D/Alarms: boot android.intent.action.BOOT_COMPLETED fresh=true" \
     "$(grep '^D/Alarms: boot' "$alog" 2> /dev/null)"
@@ -138,24 +138,24 @@ check "force stops" 4 "$(grep -c 'com.example.alarms was force stopped' \
 run hold.log --component .MainActivity --extra set=hold
 check "set hold" "D/Alarms: set hold" "$(grep '^D/Alarms: ' "$t/hold.log")"
 set_zone Asia/Kathmandu
-for _ in $(seq 120); do
+for _ in $(seq 600); do
     grep -q '^D/Alarms: zone' "$alog" 2> /dev/null && break
-    sleep 0.5
+    sleep 0.1
 done
 check "zone stopped" "D/Alarms: zone Asia/Kathmandu fresh=true" "$(grep '^D/Alarms: zone' "$alog" 2> /dev/null)"
 # With the app running (the run may go to the process the broadcast started).
 timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
     com.example.alarms --component .MainActivity --extra watch=1 > "$t/watch.log" 2>&1 &
 wpid=$!
-for _ in $(seq 120); do
+for _ in $(seq 600); do
     grep -q '^D/Alarms: watching' "$t/watch.log" "$alog" 2> /dev/null && break
-    sleep 0.5
+    sleep 0.1
 done
 set_zone America/St_Johns
 wait "$wpid" || true
-for _ in $(seq 60); do
+for _ in $(seq 300); do
     grep -q '^D/Alarms: zone running' "$t/watch.log" "$alog" 2> /dev/null && break
-    sleep 0.5
+    sleep 0.1
 done
 check "zone running" "D/Alarms: zone running America/St_Johns default=America/St_Johns" \
     "$(grep -h '^D/Alarms: zone running' "$t/watch.log" "$alog" 2> /dev/null)"

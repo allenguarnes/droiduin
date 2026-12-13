@@ -299,12 +299,19 @@ fn run_step(s: &mut Session, step: &Step, log: Option<&Path>) -> Result<(), Stri
         Step::ClipboardSet(text) => s.clipboard_set(text)?,
         Step::ExpectClipboard(text, ms) => s.expect_clipboard(text, *ms)?,
         Step::ExpectIdleInhibit(on, ms) => s.expect_idle_inhibit(*on, *ms)?,
-        Step::ExpectPixel { x, y, rgb, tol } => {
-            let img = s.capture()?;
-            let got = img.pixel(*x, *y).ok_or("pixel outside the output")?;
-            if got.iter().zip(rgb).any(|(g, w)| g.abs_diff(*w) > *tol) {
-                let [r, g, b] = got;
-                return Err(format!("pixel is #{r:02x}{g:02x}{b:02x}"));
+        Step::ExpectPixel { x, y, rgb, tol, ms } => {
+            let deadline = Instant::now() + Duration::from_millis(*ms);
+            loop {
+                let img = s.capture()?;
+                let got = img.pixel(*x, *y).ok_or("pixel outside the output")?;
+                if !got.iter().zip(rgb).any(|(g, w)| g.abs_diff(*w) > *tol) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    let [r, g, b] = got;
+                    return Err(format!("pixel is #{r:02x}{g:02x}{b:02x}"));
+                }
+                s.sleep(Duration::from_millis(16))?;
             }
         }
     }

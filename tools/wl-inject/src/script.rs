@@ -78,11 +78,15 @@ pub enum Step {
     Resize(i32, i32),
     /// Output scale (wl_output.scale / fractional scale), as `--scale` sets at start.
     Scale(f64),
+    /// The output pixel is the color, within `tol` per channel. With `ms` > 0 it is captured
+    /// again until it is (or the ms pass): for a change the steps before started, in place of
+    /// a fixed `wait` before a single check.
     ExpectPixel {
         x: i32,
         y: i32,
         rgb: [u8; 3],
         tol: u8,
+        ms: u64,
     },
     /// Sets cage's selection (clipboard) to the text, as another client.
     ClipboardSet(String),
@@ -288,12 +292,13 @@ fn parse_step(w: &[String]) -> Result<Step, String> {
             };
             (
                 3,
-                4,
+                5,
                 Step::ExpectPixel {
                     x: n(0)?,
                     y: n(1)?,
                     rgb,
                     tol,
+                    ms: ms(4, Some(0))?,
                 },
             )
         }
@@ -386,12 +391,13 @@ mod tests {
             wait-exit
             screenshot out/a.png
             expect-pixel 640 360 #1a2B3c 4
+            expect-pixel 1 2 #ffffff 0 3000
             clipboard-set "from host"
             expect-clipboard copied 2000
             expect-idle-inhibit on 300
         "##;
         let lines = parse(src).unwrap();
-        assert_eq!(lines.len(), 23);
+        assert_eq!(lines.len(), 24);
         assert_eq!(lines[0].number, 3);
         assert!(matches!(lines[2].step, Step::Click(3, 4, Button::Right)));
         assert!(matches!(
@@ -432,12 +438,21 @@ mod tests {
             Step::ExpectPixel {
                 rgb: [0x1a, 0x2b, 0x3c],
                 tol: 4,
+                ms: 0,
                 ..
             }
         ));
-        assert!(matches!(&lines[20].step, Step::ClipboardSet(t) if t == "from host"));
-        assert!(matches!(&lines[21].step, Step::ExpectClipboard(t, 2000) if t == "copied"));
-        assert!(matches!(lines[22].step, Step::ExpectIdleInhibit(true, 300)));
+        assert!(matches!(
+            lines[20].step,
+            Step::ExpectPixel {
+                tol: 0,
+                ms: 3000,
+                ..
+            }
+        ));
+        assert!(matches!(&lines[21].step, Step::ClipboardSet(t) if t == "from host"));
+        assert!(matches!(&lines[22].step, Step::ExpectClipboard(t, 2000) if t == "copied"));
+        assert!(matches!(lines[23].step, Step::ExpectIdleInhibit(true, 300)));
     }
 
     #[test]
@@ -452,7 +467,7 @@ mod tests {
         ));
         assert!(matches!(
             one("expect-pixel 1 2 #ffffff"),
-            Step::ExpectPixel { tol: 0, .. }
+            Step::ExpectPixel { tol: 0, ms: 0, .. }
         ));
         assert!(matches!(one("type \"# not a comment\""), Step::Type(t) if t == "# not a comment"));
         assert!(matches!(
@@ -480,6 +495,8 @@ mod tests {
             "wait-log \"(\"",
             "expect-pixel 1 2 fff",
             "expect-pixel 1 2 #ffffff 300",
+            "expect-pixel 1 2 #ffffff 4 soon",
+            "expect-pixel 1 2 #ffffff 4 100 7",
             "clipboard-set",
             "expect-clipboard x y",
             "expect-idle-inhibit",
