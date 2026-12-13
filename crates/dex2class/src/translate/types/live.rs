@@ -23,6 +23,8 @@ const ALL: u8 = INT | FLOAT | LONG | DOUBLE | REF;
 /// One method, as inference saw it.
 pub(super) struct Method<'a> {
     pub dex: &'a Dex,
+    /// Types of the inferred frames, for array element categories.
+    pub table: &'a TypeTable,
     pub insns: &'a [(Addr, Insn)],
     pub tries: &'a [Try],
     /// Handler instruction indices per try: try `k` owns `handlers[spans[k]..spans[k + 1]]`.
@@ -124,7 +126,7 @@ pub(super) fn prune(
             or_into(&mut out, &live[s * regs..][..regs]);
         }
         if rejected.binary_search(&i).is_err() {
-            transfer(m, &insns[i].1, &mut out);
+            transfer(m, &insns[i].1, &slots[i * width..][..regs], &mut out);
         }
         for &h in &succ[exc[i]..normal[i + 1]] {
             or_into(&mut out, &live[h * regs..][..regs]);
@@ -162,8 +164,9 @@ fn or_into(out: &mut [u8], row: &[u8]) {
     }
 }
 
-/// Turns the live set after `insn` into the one before it (normal flow only).
-fn transfer(m: &Method, insn: &Insn, live: &mut [u8]) {
+/// Turns the live set after `insn` into the one before it (normal flow only). `pre` is the
+/// inferred frame before `insn`.
+fn transfer(m: &Method, insn: &Insn, pre: &[RegType], live: &mut [u8]) {
     use Insn::*;
     let dst = match insn {
         // A move reads what is read of its copy.
@@ -203,11 +206,11 @@ fn transfer(m: &Method, insn: &Insn, live: &mut [u8]) {
             *l |= cats;
         }
     };
-    uses(m, insn, &mut add);
+    uses(m, insn, pre, &mut add);
 }
 
 /// Calls `add` with every register `insn` reads and the categories it may read it in.
-fn uses(m: &Method, insn: &Insn, add: &mut impl FnMut(Reg, u8)) {
+fn uses(m: &Method, insn: &Insn, pre: &[RegType], add: &mut impl FnMut(Reg, u8)) {
     let d = m.dex;
     let field_cat = |f: u32| type_cat(d, d.fields[f as usize].ty);
     // Arguments of a call to `proto`, after a receiver if `recv`.
@@ -296,11 +299,21 @@ fn uses(m: &Method, insn: &Insn, add: &mut impl FnMut(Reg, u8)) {
             array,
             index,
         } => {
-            let c = match kind {
-                MemberKind::Int => INT | FLOAT,
-                MemberKind::Wide => WIDE,
-                MemberKind::Object => REF,
-                _ => INT,
+            // The element category of the inferred array type (codegen stores only that one:
+            // a `const-wide` into a `long[]` needs no dead double), every category of the
+            // kind when the array type is unknown or null.
+            let t = pre
+                .get(*array as usize)
+                .and_then(|v| v.ref_type)
+                .unwrap_or(RefType::Unknown);
+            let c = match m.table.elem_cat(d, t, *kind) {
+                Some(c) if c != 0 => c,
+                _ => match kind {
+                    MemberKind::Int => INT | FLOAT,
+                    MemberKind::Wide => WIDE,
+                    MemberKind::Object => REF,
+                    _ => INT,
+                },
             };
             add(*src, c);
             add(*array, REF);

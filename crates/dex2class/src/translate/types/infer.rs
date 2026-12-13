@@ -564,6 +564,7 @@ fn infer_valid(
         let rejected_at: Vec<usize> = failed.iter().map(|f| f.0).collect();
         let method_live = live::Method {
             dex,
+            table: &ctx.table,
             insns,
             tries: &code.tries,
             handlers: &handlers,
@@ -1003,6 +1004,84 @@ mod tests {
         assert_eq!(reg(&t, 2, 1), RegType::default());
         assert_eq!(reg(&t, 3, 0), RegType::default());
         assert_eq!(reg(&t, 3, 1), RegType::prim(INT));
+    }
+
+    #[test]
+    fn aput_reads_the_element_category() {
+        // v0-v1 a wide constant, v2 an int constant, v3 the index, v4 the array.
+        let put = |array_ty: &str, kind, src| {
+            let s = setup(&[array_ty], "V", 5);
+            run_live(
+                &s,
+                vec![
+                    ConstWide { dst: 0, value: 7 },
+                    Const { dst: 2, value: 7 },
+                    Const { dst: 3, value: 0 },
+                    ArrayPut {
+                        kind,
+                        src,
+                        array: 4,
+                        index: 3,
+                    },
+                    ReturnVoid,
+                ],
+            )
+            .unwrap()
+        };
+        let wide = MemberKind::Wide;
+        // A `const-wide` into a long[] or double[] is live in that category only.
+        assert_eq!(reg(&put("[J", wide, 0), 3, 0), RegType::prim(LONG));
+        assert_eq!(reg(&put("[D", wide, 0), 3, 0), RegType::prim(DOUBLE));
+        assert_eq!(
+            reg(&put("[I", MemberKind::Int, 2), 3, 2),
+            RegType::prim(INT)
+        );
+        assert_eq!(
+            reg(&put("[F", MemberKind::Int, 2), 3, 2),
+            RegType::prim(FLOAT)
+        );
+
+        // One constant stored into a long[] and a double[] is live as both.
+        let s = setup(&["[J", "[D"], "V", 5);
+        let put = |array| ArrayPut {
+            kind: wide,
+            src: 0,
+            array,
+            index: 2,
+        };
+        let t = run_live(
+            &s,
+            vec![
+                ConstWide { dst: 0, value: 7 },
+                Const { dst: 2, value: 0 },
+                put(3),
+                put(4),
+                ReturnVoid,
+            ],
+        )
+        .unwrap();
+        assert_eq!(reg(&t, 2, 0), RegType::prim(WIDE));
+        assert_eq!(reg(&t, 3, 0), RegType::prim(DOUBLE));
+
+        // On a null array (it throws), both categories of the kind stay live.
+        let s = setup(&[], "V", 4);
+        let t = run_live(
+            &s,
+            vec![
+                ConstWide { dst: 0, value: 7 },
+                Const { dst: 2, value: 0 },
+                Const { dst: 3, value: 0 },
+                ArrayPut {
+                    kind: wide,
+                    src: 0,
+                    array: 3,
+                    index: 2,
+                },
+                ReturnVoid,
+            ],
+        )
+        .unwrap();
+        assert_eq!(reg(&t, 3, 0), RegType::prim(WIDE));
     }
 
     #[test]

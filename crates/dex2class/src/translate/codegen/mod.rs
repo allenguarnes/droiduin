@@ -1088,7 +1088,9 @@ fn lit_arith(op: LitOp) -> ArithOp {
 #[cfg(test)]
 mod tests {
     use crate::dex::{ClassDef, Code, DexBuilder, Method, Try, access};
-    use crate::translate::{ClassInfo, ClassKind, Supers, run_on_jvm};
+    use crate::translate::{
+        App, ClassInfo, ClassKind, NoClassInfo, Supers, Translator, run_on_jvm,
+    };
 
     /// Classes whose name starts with `Missing` do not exist.
     struct SomeMissing;
@@ -1441,5 +1443,74 @@ mod tests {
             ),
             "ncdfe\nall\nclass java.lang.String\n"
         );
+    }
+
+    /// Long and double constant pool entries of class file `bytes`, and the pool's count.
+    fn wide_constants(bytes: &[u8]) -> (usize, usize, usize) {
+        let u16_at = |i: usize| u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+        let count = u16_at(8);
+        let (mut longs, mut doubles, mut slot, mut at) = (0, 0, 1, 10);
+        while slot < count {
+            let tag = bytes[at];
+            at += 1 + match tag {
+                1 => 2 + u16_at(at + 1),
+                5 | 6 => 8,
+                3 | 4 | 9..=12 | 17 | 18 => 4,
+                15 => 3,
+                7 | 8 | 16 | 19 | 20 => 2,
+                _ => panic!("constant pool tag {tag}"),
+            };
+            longs += (tag == 5) as usize;
+            doubles += (tag == 6) as usize;
+            slot += if matches!(tag, 5 | 6) { 2 } else { 1 };
+        }
+        (longs, doubles, count)
+    }
+
+    /// Class `LT;` with `methods` static methods `fK(array)`, each storing `per` distinct
+    /// wide constants into consecutive elements of its argument, as R8 leaves a large
+    /// table filled element by element (WhatsApp's `X.0Dn`). Returns [`wide_constants`]
+    /// of its translation.
+    fn wide_table(array: &str, methods: usize, per: usize) -> (usize, usize, usize) {
+        let mut b = DexBuilder::default();
+        let obj = b.t("Ljava/lang/Object;");
+        let mut direct_methods = Vec::new();
+        for k in 0..methods {
+            let id = b.method("LT;", &format!("f{k}"), &[array], "V");
+            let mut insns = Vec::with_capacity(per * 9 + 1);
+            for i in 0..per {
+                let n = (k * per + i) as u64;
+                let v = n.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1 << 62;
+                insns.push(0x0018); // const-wide v0, v
+                insns.extend((0..4).map(|w| (v >> (16 * w)) as u16));
+                insns.extend([0x0213, i as u16]); // const/16 v2, i
+                insns.extend([0x004c, 0x0203]); // aput-wide v0, v3, v2
+            }
+            insns.push(0x000e); // return-void
+            direct_methods.push(method(id, 4, 1, insns, vec![]));
+        }
+        b.0.classes = vec![ClassDef {
+            ty: b.t("LT;"),
+            access: access::PUBLIC,
+            superclass: Some(obj),
+            direct_methods,
+            ..ClassDef::default()
+        }];
+        let app = App::new(std::slice::from_ref(&b.0), &NoClassInfo);
+        let (_, bytes) = Translator::new(&app, 0).translate_class(0).unwrap();
+        wide_constants(&bytes)
+    }
+
+    #[test]
+    fn wide_stores_keep_only_the_element_constant() {
+        let (longs, doubles, _) = wide_table("[J", 1, 100);
+        assert_eq!((longs, doubles), (100, 0));
+        let (longs, doubles, _) = wide_table("[D", 1, 100);
+        assert_eq!((longs, doubles), (0, 100));
+        // 16384 elements took 65536 slots of constants, a long and a dead double each: past
+        // the pool's 65535.
+        let (longs, doubles, count) = wide_table("[J", 8, 2048);
+        assert_eq!((longs, doubles), (16384, 0));
+        assert!(count < 32768 + 100, "{count}");
     }
 }
