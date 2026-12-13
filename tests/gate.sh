@@ -12,8 +12,9 @@
 # (tests/build.sh) are skipped in a gate run, and the `binaries` step fails if a binary
 # changed while they ran. Then smoke,
 # translate and tests/framework/*.sh run N at a time (-j N or DROIDUIN_GATE_JOBS), longest
-# first by the previous run's times. The default N fits both CPU and memory:
-# min(nproc/4, (MemAvailable - reserve_mb) / job_mb, 8), at least 1. Each step
+# first by the previous run's times; timing-sensitive steps (camera, codec) run
+# alone after them, on an otherwise idle machine. The default N fits both CPU and memory:
+# min(nproc/2, (MemAvailable - reserve_mb) / job_mb, 8), at least 1. Each step
 # also waits to start until job_mb + reserve_mb is available, so other load on the machine
 # slows the gate down instead of pushing it into swap. Each step gets its own XDG_DATA_HOME
 # (target/gate/xdg/<step>) and XDG_RUNTIME_DIR (sandbox sockets live there), and test APKs
@@ -96,7 +97,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 if [ -z "$jobs" ]; then
-    jobs=$(($(nproc) / 4))
+    jobs=$(($(nproc) / 2))
     by_mem=$((($(mem_available_mb) - reserve_mb) / job_mb))
     [ "$jobs" -le "$by_mem" ] || jobs=$by_mem
     [ "$jobs" -le 8 ] || jobs=8
@@ -168,8 +169,27 @@ res_fresh() {
         [ -f "$apk" ] && [ -z "$(find "$src/AndroidManifest.xml" "$src/res" -newer "$apk")" ] || return 1
     done
 }
+# framework/build.sh rebuilds everything (26 s): skip it when every jar it makes is there and
+# none of its inputs is newer than framework.jar, the first jar it writes. The AOSP API files
+# (target/aosp) are fixed by the tag in build.sh; framework/gen is its own output.
+framework_fresh() {
+    jar=target/framework/framework.jar
+    for f in "$jar" target/framework/org.apache.http.legacy.jar \
+        target/framework/com.android.location.provider.jar \
+        target/framework/androidx.window.extensions.jar target/framework/androidx.window.sidecar.jar \
+        target/framework/priv-app/CalendarProvider.jar target/framework/priv-app/ContactsProvider.jar \
+        target/framework/aot-base.classlist; do
+        [ -f "$f" ] || return 1
+    done
+    [ -z "$(find framework/build.sh framework/aot-base.classlist framework/src framework/jdk-http \
+        framework/apache-http framework/location-provider framework/window-extensions \
+        framework/window-sidecar framework/android-common framework/calendar-provider/src \
+        framework/calendar-provider/compile-only framework/contacts-provider/src \
+        framework/contacts-provider/compile-only crates/apigen Cargo.lock \
+        -newer "$jar" 2> /dev/null | head -1)" ]
+}
 framework() {
-    sh framework/build.sh &&
+    { framework_fresh || sh framework/build.sh; } &&
         { res_fresh || sh framework/res/build.sh; } &&
         sh framework/fonts/build.sh # fetches only the fonts not there yet
 }
@@ -204,12 +224,23 @@ binaries() {
     }
 }
 
-# The end-to-end steps, longest first (new ones first: they may be long).
-scripts=$(for t in tests/framework/*.sh; do basename "$t" .sh; done)
+# The end-to-end steps, longest first (new ones first: they may be long). app-server.sh is a
+# helper the scripts source, not a test. The solo steps have real-time limits that the other
+# steps' load breaks (camera: a 20 fps preview + analysis floor; codec: the 15 s hardware
+# decoder probe, 19 s at -j8): they run one at a time after the pool.
+solo="camera codec"
+scripts=$(for t in tests/framework/*.sh; do
+    s=$(basename "$t" .sh)
+    case $s in app-server) ;; *) echo "$s" ;; esac
+done)
 for s in smoke translate $scripts; do
+    case " $solo " in *" $s "*) continue ;; esac
     t=$(echo "$times" | awk -v s="$s" '$2 == s { print $1 }')
     echo "${t:-9999} $s"
 done | sort -rn | cut -d' ' -f2 | xargs -P "$jobs" -n 1 sh tests/gate.sh --step
+for s in $solo; do
+    sh tests/gate.sh --step "$s"
+done
 step binaries binaries
 steps="clippy hub cargo-test prebuild licenses framework prebuild-release aarch64 smoke translate $scripts binaries"
 if [ -n "$corpus" ]; then
