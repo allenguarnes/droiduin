@@ -389,7 +389,13 @@ public class VideoActivity extends Activity {
         SystemClock.sleep(300); // the next frame places the surface
     }
 
-    /** Decodes {@code asset} into {@code mSurfaceB}, rendering every frame; returns the fps. */
+    /** Frames {@link #show} decodes: the first 2 s of the 30 fps clips. */
+    private static final int SHOW_FRAMES = 60;
+
+    /**
+     * Decodes {@code asset}'s first {@link #SHOW_FRAMES} frames into {@code mSurfaceB}, rendering
+     * every frame; returns the fps.
+     */
     private long show(String asset, String label) throws Exception {
         MediaExtractor ex = new MediaExtractor();
         try (AssetFileDescriptor afd = getAssets().openFd(asset)) {
@@ -413,12 +419,13 @@ public class VideoActivity extends Activity {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         boolean inEos = false;
         int frames = 0;
+        int fed = 0;
         long start = System.nanoTime();
         while (true) {
             if (!inEos) {
                 int i = c.dequeueInputBuffer(0);
                 if (i >= 0) {
-                    int n = ex.readSampleData(c.getInputBuffer(i), 0);
+                    int n = fed++ < SHOW_FRAMES ? ex.readSampleData(c.getInputBuffer(i), 0) : -1;
                     if (n < 0) {
                         c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                         inEos = true;

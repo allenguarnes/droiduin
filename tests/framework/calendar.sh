@@ -39,9 +39,10 @@
 # - Calendar Storage can't be uninstalled while calendar-b needs it; uninstalling the last
 #   app needing it keeps it, holding events, when nobody can be asked, and says how to remove
 #   it, which then removes it and its data.
-# The reminder flow runs in two prefixes, first with background caching on (the hub's
-# switch): Calendar Storage's process, idle since calendar-a wrote, stays cached as on a
-# phone, and the reminder comes exactly once; then off, where the checks after it run.
+# The reminder flow runs in two prefixes side by side (each waits for its reminder), one with
+# background caching on (the hub's switch): Calendar Storage's process, idle since calendar-a
+# wrote, stays cached as on a phone, and the reminder comes exactly once; the other off,
+# where the checks after it run.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
@@ -78,9 +79,9 @@ trap '[ -z "$bpid" ] || kill "$bpid" 2> /dev/null || true; [ -z "$own_rt" ] || r
 check() { # check <name> <want> <got>
     if [ "$2" != "$3" ]; then
         echo "FAIL: $1" >&2
-        printf '%s\n' "$2" > "$t/want.txt"
-        printf '%s\n' "$3" > "$t/got.txt"
-        diff -u "$t/want.txt" "$t/got.txt" >&2 || true
+        printf '%s\n' "$2" > "$t/want${flow:-}.txt"
+        printf '%s\n' "$3" > "$t/got${flow:-}.txt"
+        diff -u "$t/want${flow:-}.txt" "$t/got${flow:-}.txt" >&2 || true
         fail=1
     fi
 }
@@ -103,9 +104,9 @@ broker() {
 }
 # check_no_alarm <name>: the broker exits (10 s after the last app went, unless an alarm is set).
 check_no_alarm() {
-    for _ in $(seq 180); do
+    for _ in $(seq 900); do
         [ -n "$(broker)" ] || return 0
-        sleep 0.5
+        sleep 0.1
     done
     echo "FAIL: $1: droiduin-system still runs (an alarm is set)" >&2
     grep 'sets an alarm' "$DROIDUIN_ROOT/log/droiduin-system.log" >&2 || true
@@ -147,10 +148,10 @@ reminder_flow() {
     timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
         com.example.calendar.b > "$t/b-$caching.log" 2>&1 &
     bpid=$!
-    for _ in $(seq 120); do
+    for _ in $(seq 600); do
         grep -q '^D/CalB: ready' "$t/b-$caching.log" && break
         kill -0 "$bpid" 2> /dev/null || break
-        sleep 0.5
+        sleep 0.1
     done
     check "$caching: preinstalled" "com.android.providers.calendar	droiduin-preinstalled" "$(storages)"
     check "$caching: calendar-b ready" "D/CalB: storage enabled=true system=true privileged=true own=false provider=com.android.providers.calendar,android.permission.READ_CALENDAR calendars=0 write=SecurityException type=vnd.android.cursor.dir/event db=false
@@ -166,9 +167,9 @@ D/CalB: ready" "$(grep -e '^D/CalB: storage' -e '^D/CalB: ready' "$t/b-$caching.
 D/CalA: done" "$(grep '^D/CalA: ' "$t/a-$caching.log" | grep -v '^D/CalA: alarm')"
     alarm=$(sed -n 's/^D\/CalA: alarm //p' "$t/a-$caching.log")
 
-    for _ in $(seq 240); do
+    for _ in $(seq 1200); do
         kill -0 "$bpid" 2> /dev/null || break
-        sleep 0.5
+        sleep 0.1
     done
     if kill -0 "$bpid" 2> /dev/null; then
         echo "FAIL: $caching: calendar-b still runs" >&2
@@ -185,9 +186,9 @@ D/CalB: done" "$(grep -e '^D/CalB: observed' -e '^D/CalB: broadcast' -e '^D/CalB
 
     # calendar-a, gone since, was started in the background for the reminder.
     alog=$DROIDUIN_ROOT/log/com.example.calendar.a.log
-    for _ in $(seq 60); do
+    for _ in $(seq 300); do
         grep -q '^D/CalA: reminder' "$alog" 2> /dev/null && break
-        sleep 0.5
+        sleep 0.1
     done
     # A second reminder would follow within moments.
     [ "$caching" = off ] || sleep 2
@@ -204,8 +205,19 @@ $((alarm + 86400000))" "$(sed -n 's/^.* com.android.providers.calendar sets an a
         "$syslog" | awk '!seen[$0]++')"
 }
 
-reminder_flow on
+# Caching on in a subshell of its own (its own desktop entries and check files), off here.
+(
+    flow=-on
+    bpid=""
+    trap '[ -z "$bpid" ] || kill "$bpid" 2> /dev/null || true' EXIT
+    export XDG_DATA_HOME="$t/xdg-data-on"
+    reminder_flow on
+    exit $fail
+) > "$t/flow-on.out" 2>&1 &
+flow_on=$!
 reminder_flow off
+wait "$flow_on" || fail=1
+cat "$t/flow-on.out" >&2
 
 # Don't allow: reads are refused.
 printf '[app."com.example.calendar.b"]\ncalendar = "deny"\n' >> "$DROIDUIN_ROOT/data/system/permissions.toml"
@@ -219,9 +231,9 @@ allow com.example.calendar.b
 timeout 120 $d run --framework target/framework -J-Ddroiduin.headless=1 \
     com.example.calendar.a > "$t/a-delete.log" 2>&1 || true
 # (calendar-a may still run, woken by a reminder: its log is then the prefix's.)
-for _ in $(seq 60); do
+for _ in $(seq 300); do
     grep -q '^D/CalA: deleted' "$t/a-delete.log" "$alog"* 2> /dev/null && break
-    sleep 0.5
+    sleep 0.1
 done
 check "delete" "D/CalA: deleted reminders=1" "$(grep -h '^D/CalA: deleted' "$t/a-delete.log" "$alog"* 2> /dev/null)"
 check_no_alarm "reminder deleted"
@@ -231,9 +243,9 @@ check_no_alarm "reminder deleted"
 seen=$(wc -l < "$syslog")
 # (The broker it starts starts Calendar Storage with this framework.)
 DROIDUIN_FRAMEWORK=$PWD/target/framework $d boot-completed
-for _ in $(seq 120); do
+for _ in $(seq 600); do
     tail -n +$((seen + 1)) "$syslog" | grep -q 'com.android.providers.calendar sets an alarm' && break
-    sleep 0.5
+    sleep 0.1
 done
 check_no_alarm "no reminder at boot"
 check "boot" "elapsed" "$(tail -n +$((seen + 1)) "$syslog" |

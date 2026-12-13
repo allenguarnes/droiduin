@@ -155,10 +155,10 @@ start_b() {
     timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 \
         com.example.ipc.b > "$t/b-$1.log" 2>&1 &
     bpid=$!
-    for _ in $(seq 120); do
+    for _ in $(seq 600); do
         grep -q '^D/IpcB: ready' "$t/b-$1.log" && return
         kill -0 "$bpid" 2> /dev/null || break
-        sleep 0.5
+        sleep 0.1
     done
     echo "FAIL: ipc-b did not get ready ($1):" >&2
     cat "$t/b-$1.log" >&2
@@ -172,9 +172,9 @@ run_a() {
         cat "$t/a-$1.log" >&2
         exit 1
     }
-    for _ in $(seq 60); do
+    for _ in $(seq 300); do
         kill -0 "$bpid" 2> /dev/null || break
-        sleep 0.5
+        sleep 0.1
     done
     if kill -0 "$bpid" 2> /dev/null; then
         echo "FAIL: ipc-b still runs after die() ($1)" >&2
@@ -221,9 +221,9 @@ check "unsandboxed client" "$want" "$(grep -e '^D/IpcA: ' -e '^E/IpcA: ' "$t/a-h
 # The broker started by the first app exits once no app is connected (10 s idle).
 broker=$(sed -n 's/^D\/IpcA: broker //p' "$t/a-host.log")
 if [ -n "$broker" ]; then
-    for _ in $(seq 40); do
+    for _ in $(seq 200); do
         [ -d "/proc/$broker" ] || break
-        sleep 0.5
+        sleep 0.1
     done
     if [ -d "/proc/$broker" ]; then
         echo "FAIL: droiduin-system ($broker) still runs with no app connected" >&2
@@ -281,9 +281,9 @@ D/IpcA: woke"
 check components "$(printf '%s\n' "$want" | sort)" \
     "$(grep -e '^D/IpcA: ' -e '^E/IpcA: ' "$t/components.log" | sort)"
 clog="$DROIDUIN_ROOT/log/com.example.ipc.c.log"
-for _ in $(seq 120); do
+for _ in $(seq 600); do
     [ "$(cat "$clog"* 2> /dev/null | grep -c '^I/AppThread: Nothing runs: exiting')" -ge 2 ] && break
-    sleep 0.5
+    sleep 0.1
 done
 want="I/Launcher: Started in the background for another app or process
 D/IpcC: EchoService onCreate
@@ -314,9 +314,9 @@ check "ipc-c's own process" "[com.example.ipc.c:own] I/Launcher: Started in the 
 # The process ends after its last line (the VM exits, a recording run writes the AOT cache):
 # under load that takes a while.
 clock="$DROIDUIN_ROOT/data/data/com.example.ipc.c/.droiduin_launch.lock"
-for _ in $(seq 60); do
+for _ in $(seq 300); do
     flock -n "$clock" true && break
-    sleep 0.5
+    sleep 0.1
 done
 if ! flock -n "$clock" true; then
     echo "FAIL: ipc-c still runs after its idle exit" >&2
@@ -326,9 +326,9 @@ fi
 # stopped <package>: waits until no process of it runs (its launch lock is free).
 stopped() {
     lock="$DROIDUIN_ROOT/data/data/$1/.droiduin_launch.lock"
-    for _ in $(seq 120); do
+    for _ in $(seq 600); do
         flock -n "$lock" true && return 0
-        sleep 0.5
+        sleep 0.1
     done
     echo "FAIL: $1 still runs" >&2
     fail=1
@@ -339,9 +339,9 @@ stopped() {
 logged() {
     pkg=$1 count=$2
     shift 2
-    for _ in $(seq 120); do
+    for _ in $(seq 600); do
         [ "$(cat "$DROIDUIN_ROOT/log/$pkg.log"* 2> /dev/null | grep -c "$@")" -ge "$count" ] && break
-        sleep 0.5
+        sleep 0.1
     done
     cat "$DROIDUIN_ROOT/log/$pkg.log"* 2> /dev/null | grep "$@" | sort
 }
@@ -456,9 +456,9 @@ fi
 # its own, so it can't keep ipc-c from the next one, which new apps reach.
 stale=$(broker_of_prefix)
 rm "$XDG_RUNTIME_DIR"/droiduin/sys-*.sock
-for _ in $(seq 20); do
+for _ in $(seq 100); do
     [ -d "/proc/$stale" ] || break
-    sleep 0.5
+    sleep 0.1
 done
 if [ -d "/proc/$stale" ]; then
     echo "FAIL: droiduin-system ($stale) still runs with its socket removed" >&2
@@ -487,9 +487,9 @@ chmod 000 "$XDG_RUNTIME_DIR"
 kill $gone
 started=$(date +%s)
 lock="$DROIDUIN_ROOT/data/data/com.example.ipc.c/.droiduin_launch.lock"
-for _ in $(seq 60); do
+for _ in $(seq 300); do
     flock -n "$lock" true && break
-    sleep 0.5
+    sleep 0.1
 done
 took=$(($(date +%s) - started))
 chmod 700 "$XDG_RUNTIME_DIR"
@@ -509,9 +509,9 @@ printf '[droiduin]\nfull_logs_until = "%s"\n[global]\nactivity_manager_constants
 timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 com.example.ipc.a \
     --component com.example.ipc.a.BrokerActivity --extra step=player > "$t/step-player.log" 2>&1 &
 ppid=$!
-for _ in $(seq 120); do
+for _ in $(seq 600); do
     grep -q '^D/IpcA: player in the foreground' "$t/step-player.log" && break
-    sleep 0.5
+    sleep 0.1
 done
 sleep 8
 if ! kill -0 "$ppid" 2> /dev/null; then
@@ -527,9 +527,9 @@ printf '[droiduin]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) \
     > "$DROIDUIN_ROOT/data/system/settings.toml"
 # ipc-a runs (its player): the step goes to that process, whose log has its line.
 step linger-plain > /dev/null
-for _ in $(seq 120); do
+for _ in $(seq 600); do
     grep -q '^D/IpcA: linger plain true' "$t/step-player.log" && break
-    sleep 0.5
+    sleep 0.1
 done
 check "linger before setup" "D/IpcA: linger plain true" \
     "$(grep '^D/IpcA: linger' "$t/step-player.log")"
@@ -548,17 +548,17 @@ if ! flock -n "$DROIDUIN_ROOT/data/data/com.example.ipc.c/.droiduin_launch.lock"
     echo "FAIL: ipc-c still runs after setup" >&2
     fail=1
 fi
-for _ in $(seq 20); do
+for _ in $(seq 100); do
     [ -z "$old_broker" ] || [ ! -d "/proc/$old_broker" ] && break
-    sleep 0.5
+    sleep 0.1
 done
 if [ -z "$old_broker" ] || [ -d "/proc/$old_broker" ]; then
     echo "FAIL: setup did not stop droiduin-system ($old_broker)" >&2
     fail=1
 fi
-for _ in $(seq 60); do
+for _ in $(seq 300); do
     grep -q 'Connected to droiduin-system again' "$t/step-player.log" && break
-    sleep 0.5
+    sleep 0.1
 done
 if ! kill -0 "$ppid" 2> /dev/null || ! grep -q 'Connected to droiduin-system again' "$t/step-player.log"; then
     echo "FAIL: ipc-a (in use) did not keep running and connect to the new broker" >&2
@@ -605,15 +605,15 @@ timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 -J-Dipc.
     com.example.ipc.a --component com.example.ipc.a.BrokerActivity --extra step=hold \
     > "$t/step-hold.log" 2>&1 &
 hpid=$!
-for _ in $(seq 120); do
+for _ in $(seq 600); do
     grep -q '^D/IpcA: hold bound' "$t/step-hold.log" && break
-    sleep 0.5
+    sleep 0.1
 done
 check "hold" "D/IpcA: hold bound true" "$(grep '^D/IpcA: hold' "$t/step-hold.log")"
 # The cage's app runs ipc-b and follows ipc-c's log, for wait-log.
 target/debug/wl-inject --log "$t/late.log" --step "wait-log ^D/IpcB:.show.started 120000" \
-    --step "wait-log ^D/IpcC:.color.created 60000" --step "wait 3000" \
-    --step "screenshot $t/late.png" --step "expect-pixel 200 200 #c03060 8" \
+    --step "wait-log ^D/IpcC:.color.created 60000" \
+    --step "expect-pixel 200 200 #c03060 8 10000" --step "screenshot $t/late.png" \
     -- sh -c 'tail -n 0 -F "$DROIDUIN_ROOT/log/com.example.ipc.c.log" 2> /dev/null &
         tp=$!
         WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" XDG_RUNTIME_DIR="$1" \
@@ -638,7 +638,7 @@ stopped com.example.ipc.c
 # (other apps' components keep it; here the 3 s idle exit): its window is gone at once, not
 # when the process exits, and the caller gets the result.
 target/debug/wl-inject --log "$t/finish.log" --step "wait-log ^D/IpcC:.color.created 120000" \
-    --step "wait 1000" --step "expect-pixel 200 200 #c03060 8" \
+    --step "expect-pixel 200 200 #c03060 8 5000" \
     --step "wait-log ^D/IpcC:.color.destroyed 20000" --step "wait 150" \
     --step "screenshot $t/finish.png" --step "expect-pixel 200 200 #3060c0 8" \
     --step "wait-log ^D/IpcB:.color.result.7.0 5000" \
@@ -662,18 +662,18 @@ timeout 300 $d run --framework target/framework -J-Ddroiduin.headless=1 -J-Dipc.
     com.example.ipc.a --component com.example.ipc.a.BrokerActivity --extra step=hold \
     > "$t/step-orphan.log" 2>&1 &
 hpid=$!
-for _ in $(seq 120); do
+for _ in $(seq 600); do
     grep -q '^D/IpcA: hold bound' "$t/step-orphan.log" && break
-    sleep 0.5
+    sleep 0.1
 done
 check "orphan hold" "D/IpcA: hold bound true" "$(grep '^D/IpcA: hold' "$t/step-orphan.log")"
 gone=$(broker_of_prefix)
 chmod 000 "$XDG_RUNTIME_DIR"
 kill $gone
 clog=$DROIDUIN_ROOT/log/com.example.ipc.c.log
-for _ in $(seq 60); do
+for _ in $(seq 300); do
     grep -q 'Not connected to droiduin-system again' "$clog" && break
-    sleep 0.5
+    sleep 0.1
 done
 chmod 700 "$XDG_RUNTIME_DIR"
 stopped com.example.ipc.c || echo "FAIL: ipc-c, orphaned by its broker, did not exit idle" >&2
@@ -695,15 +695,15 @@ if [ -n "$broker" ]; then
     sleep 5
     echo "ipc: broker idle: $(grep VmRSS "/proc/$broker/status" | tr -s ' '), $(($(ticks) - before)) CPU ticks in 5 s"
     kill "$broker"
-    for _ in $(seq 60); do
+    for _ in $(seq 300); do
         grep -q 'Connected to droiduin-system again' "$t/b-restart.log" && break
-        sleep 0.5
+        sleep 0.1
     done
     check "restart" "D/IpcA: restart found true
 D/IpcA: restart add 5" "$(step restart)"
-    for _ in $(seq 60); do
+    for _ in $(seq 300); do
         kill -0 "$bpid" 2> /dev/null || break
-        sleep 0.5
+        sleep 0.1
     done
     check "receiver after restart" "D/IpcB: hello again" "$(grep '^D/IpcB: hello' "$t/b-restart.log")"
 else

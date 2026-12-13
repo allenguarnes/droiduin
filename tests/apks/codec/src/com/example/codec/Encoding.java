@@ -271,7 +271,7 @@ final class Encoding {
         EGL14.eglMakeCurrent(dpy, surface, surface, ctx);
         EGL14.eglSwapInterval(dpy, 0);
         Encoded e = new Encoded();
-        int n = 60;
+        int n = 30;
         long start = System.nanoTime();
         for (int i = 0; i < n; i++) {
             GLES20.glClearColor(i / (float) n, 0.5f, 1f - i / (float) n, 1f);
@@ -890,7 +890,7 @@ final class Encoding {
             java.util.Arrays.fill(frames[f], w * h, frames[f].length, (byte) 128);
         }
         Encoded e = new Encoded();
-        int n = 120;
+        int n = 60;
         long start = System.nanoTime();
         for (int i = 0; i < n; i++) {
             int idx;
