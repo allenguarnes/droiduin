@@ -15,8 +15,13 @@
 //! stack (`natives::display::log_main_stack`); a click on the window then brings up
 //! Droiduin's prompt (`hang`), which reads the stall through a [`Stall`].
 //!
+//! Until the app has started ([`Reader::startup_done`]: its `Application.onCreate` and first
+//! activity ran, behind the starting window), the threshold is [`STARTUP_ANR_AFTER`]: a heavy
+//! app's first cold start can keep the main thread from the display for longer than
+//! [`ANR_AFTER`] without hanging.
+//!
 //! The thread has no periodic tick: it sleeps in `poll` until the socket turns readable, and
-//! only while a stall is pending does it wake when the stall would reach [`ANR_AFTER`].
+//! only while a stall is pending does it wake when the stall would reach the threshold.
 
 use std::{
     io,
@@ -33,6 +38,8 @@ use wayland_client::{Connection, backend::WaylandError};
 
 /// How long the main thread may leave events undispatched before the stall is logged.
 pub(super) const ANR_AFTER: Duration = Duration::from_secs(5);
+/// The same while the app starts ([`Reader::startup_done`]).
+pub(super) const STARTUP_ANR_AFTER: Duration = Duration::from_secs(30);
 pub(super) struct Reader {
     shared: Arc<Shared>,
     /// Signalled to stop the thread.
@@ -49,6 +56,8 @@ struct Shared {
     /// `epoch` + 1; 0 when the main thread is caught up.
     pending_since: AtomicU64,
     epoch: Instant,
+    /// The app has not started yet ([`Reader::startup_done`]).
+    starting: AtomicBool,
     /// The read error that ended the thread, set before `failed`.
     error: Mutex<Option<WaylandError>>,
     failed: AtomicBool,
@@ -62,6 +71,7 @@ impl Reader {
             pending_since: AtomicU64::new(0),
             timer: eventfd()?,
             epoch: Instant::now(),
+            starting: AtomicBool::new(true),
             error: Mutex::new(None),
             failed: AtomicBool::new(false),
         });
@@ -82,6 +92,13 @@ impl Reader {
     /// A handle that tells other threads how long the main thread has been stalled.
     pub(super) fn stall(&self) -> Stall {
         Stall(self.shared.clone())
+    }
+
+    /// The app has started: from now on a stall counts from here and is logged after
+    /// [`ANR_AFTER`]. Main thread, right before its Looper runs.
+    pub(super) fn startup_done(&self) {
+        self.shared.startup_done();
+        signal(&self.shared.timer); // the reader times a pending stall anew
     }
 
     /// The main thread is about to dispatch everything read so far. Returns the error that
@@ -110,6 +127,19 @@ impl Stall {
     pub(super) fn busy_for(&self) -> Option<Duration> {
         let since = self.0.pending_since.load(Ordering::Acquire);
         (since != 0).then(|| Duration::from_millis(self.0.now_ms().saturating_sub(since)))
+    }
+
+    /// How long a stall lasts before the main thread counts as not responding.
+    pub(super) fn anr_after(&self) -> Duration {
+        self.0.anr_after()
+    }
+
+    /// Whether another thread may answer the compositor's `xdg_wm_base.ping` for the main
+    /// thread: only while the app starts and is not stalled past [`STARTUP_ANR_AFTER`].
+    /// Otherwise only the main thread answers, so that a compositor sees it hang.
+    pub(super) fn answers_pings(&self) -> bool {
+        self.0.starting.load(Ordering::Acquire)
+            && self.busy_for().is_none_or(|b| b < STARTUP_ANR_AFTER)
     }
 
     /// Another thread read the socket: events may wait for the main thread, as after one of
@@ -203,7 +233,27 @@ impl Shared {
         started
     }
 
-    /// The `poll` timeout until a pending stall not yet `reported` reaches [`ANR_AFTER`], in
+    fn anr_after(&self) -> Duration {
+        if self.starting.load(Ordering::Acquire) {
+            STARTUP_ANR_AFTER
+        } else {
+            ANR_AFTER
+        }
+    }
+
+    /// Ends startup; a pending stall restarts its clock, so the time the app took to start
+    /// never counts toward [`ANR_AFTER`].
+    fn startup_done(&self) {
+        self.starting.store(false, Ordering::Release);
+        let now = self.now_ms();
+        let _ = self
+            .pending_since
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |s| {
+                (s != 0).then_some(now)
+            });
+    }
+
+    /// The `poll` timeout until a pending stall not yet `reported` reaches the threshold, in
     /// ms; -1 (none) when the main thread is caught up or the stall was logged.
     fn until_stall(&self, reported: u64) -> i32 {
         let since = self.pending_since.load(Ordering::Acquire);
@@ -211,7 +261,7 @@ impl Shared {
             return -1;
         }
         let busy = self.now_ms().saturating_sub(since);
-        (ANR_AFTER.as_millis() as u64).saturating_sub(busy) as i32
+        (self.anr_after().as_millis() as u64).saturating_sub(busy) as i32
     }
 
     fn fail(&self, e: WaylandError) {
@@ -220,7 +270,7 @@ impl Shared {
         signal(&self.wake);
     }
 
-    /// Logs a stall that reached [`ANR_AFTER`] and was not reported yet; returns the stall
+    /// Logs a stall that reached the threshold and was not reported yet; returns the stall
     /// now reported.
     fn check_stall(&self, reported: u64) -> u64 {
         let since = self.pending_since.load(Ordering::Acquire);
@@ -228,7 +278,7 @@ impl Shared {
             return reported;
         }
         let busy = self.now_ms().saturating_sub(since);
-        if busy < ANR_AFTER.as_millis() as u64 {
+        if busy < self.anr_after().as_millis() as u64 {
             return reported;
         }
         eprintln!(
@@ -281,6 +331,7 @@ mod tests {
             timer: eventfd().unwrap(),
             pending_since: AtomicU64::new(0),
             epoch: Instant::now() - Duration::from_secs(60),
+            starting: AtomicBool::new(false),
             error: Mutex::new(None),
             failed: AtomicBool::new(false),
         }
@@ -306,5 +357,40 @@ mod tests {
         // Caught up, then a new stall.
         s.pending_since.store(0, Ordering::Relaxed);
         assert_eq!(s.check_stall(reported), reported);
+    }
+
+    #[test]
+    fn startup_has_a_longer_threshold_and_ends_with_a_fresh_clock() {
+        let s = shared();
+        s.starting.store(true, Ordering::Relaxed);
+        let stall = Stall(Arc::new(s));
+        let s = &*stall.0;
+        assert!(stall.answers_pings(), "caught up while starting");
+        assert!(s.woke());
+        let six_s_ago = s.now_ms() - 6000;
+        s.pending_since.store(six_s_ago, Ordering::Relaxed);
+        assert_eq!(s.check_stall(0), 0, "6 s into startup is no stall");
+        assert!(
+            s.until_stall(0) > 20_000,
+            "timed against the startup threshold"
+        );
+        assert!(stall.answers_pings());
+        // Past the startup threshold: logged, and pings go unanswered.
+        s.pending_since
+            .store(s.now_ms() - 31_000, Ordering::Relaxed);
+        assert!(!stall.answers_pings());
+        assert_ne!(s.check_stall(0), 0);
+        // Startup done while a stall is pending: the clock restarts at the normal threshold.
+        s.pending_since.store(six_s_ago, Ordering::Relaxed);
+        s.startup_done();
+        assert_eq!(stall.anr_after(), ANR_AFTER);
+        assert!(
+            !stall.answers_pings(),
+            "only the main thread answers once started"
+        );
+        assert_eq!(s.check_stall(0), 0, "startup time does not count");
+        assert!(stall.busy_for().unwrap() < Duration::from_secs(1));
+        s.pending_since.store(s.now_ms() - 5000, Ordering::Relaxed);
+        assert_ne!(s.check_stall(0), 0, "5 s after startup is a stall");
     }
 }

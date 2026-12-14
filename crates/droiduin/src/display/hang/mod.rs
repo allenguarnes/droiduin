@@ -420,7 +420,7 @@ fn run(conn: &Connection, mut queue: EventQueue<Watch>, mut watch: Watch, stop: 
             eprintln!("W/droiduin: not-responding prompt stopped: {e}");
             return;
         }
-        for surface in watch.toplevels.closes() {
+        for surface in watch.toplevels.closes(watch.shared.stall.answers_pings()) {
             watch.compositor_close(&surface);
         }
         let timeout = watch.tick();
@@ -661,7 +661,11 @@ impl Watch {
         let Some((window, on_close)) = window_at(&p, surface, (x, y)) else {
             return;
         };
-        let stalled = self.shared.stall.busy_for().is_some_and(|b| b >= ANR_AFTER);
+        let stalled = self
+            .shared
+            .stall
+            .busy_for()
+            .is_some_and(|b| b >= self.shared.stall.anr_after());
         if p.shown.is_some() {
             return;
         }

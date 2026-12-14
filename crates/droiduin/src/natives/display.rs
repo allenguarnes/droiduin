@@ -22,7 +22,7 @@
 //! `onAppInfo`, its Foldable preview's hinge posture as `onFold`, and a size chosen in its
 //! size menu as `onRestart` (the app restarts at it); `nSetCaptionColor` paints the bar in
 //! the app's status bar color (and re-reads the night mode), and `nBackKeys` says which shortcuts work as Back (the Hub's switches).
-//! `nTouchInput` says whether the app's primary mouse button is a finger (its Touch input switch).
+//! `nStartupDone` ends the startup grace (`Display::startup_done`). `nTouchInput` says whether the app's primary mouse button is a finger (its Touch input switch).
 //! `nSetPointerCapture` asks for pointer capture, granted or lost through
 //! `onPointerCapture`. `nKeyboardLayouts` reads the keyboard's layouts and the active one (any thread);
 //! `onKeyboardLayout` says they changed.
@@ -546,6 +546,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native("nActivate", "(I)V", activate as *mut c_void),
             native("nMinimize", "(I)V", minimize as *mut c_void),
+            native("nStartupDone", "()V", startup_done as *mut c_void),
             native(
                 "nActivateWith",
                 "(ILjava/lang/String;)V",
@@ -892,6 +893,13 @@ extern "system" fn activate(_: JNIEnv, _: JClass, id: jint) {
 
 extern "system" fn minimize(_: JNIEnv, _: JClass, id: jint) {
     with_display(|d| d.minimize(id as u32));
+}
+
+extern "system" fn startup_done(_: JNIEnv, _: JClass) {
+    with_display(|d| {
+        d.startup_done();
+        Ok(())
+    });
 }
 
 extern "system" fn activate_with(mut env: JNIEnv, _: JClass, id: jint, token: JString) {

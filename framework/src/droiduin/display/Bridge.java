@@ -27,11 +27,13 @@ import droiduin.view.ViewRoot;
  * mouse's back and forward buttons are keys only, as Android's cursor input mapper makes
  * them, never a pointer press.
  */
-final class Bridge {
+public final class Bridge {
     private static final String TAG = "Bridge";
     private static Surface[] sWindows = new Surface[0];
     /** The connection is up. */
     private static boolean sConnected;
+    /** The app has started ({@link #startupDone}). */
+    private static boolean sStarted;
 
     /** Key repeat from the seat ({@code wl_keyboard.repeat_info}); rate 0 = no repeat. */
     static int sRepeatRate = 25;
@@ -56,6 +58,9 @@ final class Bridge {
             sOffered = null;
         }
         sConnected = nConnect(Looper.myQueue(), socket);
+        if (sConnected && sStarted) {
+            nStartupDone();
+        }
         if (sConnected) {
             // A process that stays after its last window closed (it hosts components for
             // other apps) draws again: a new task's window, a service's overlay.
@@ -115,6 +120,18 @@ final class Bridge {
             return false;
         }
         return connect();
+    }
+
+    /**
+     * Main thread, right before its Looper runs: the app has started (its Application and
+     * first activity created). Until then the display gives a stalled main thread a longer
+     * grace before it counts as not responding, and answers the compositor's pings for it.
+     */
+    public static void startupDone() {
+        sStarted = true;
+        if (sConnected) {
+            nStartupDone();
+        }
     }
 
     /** Whether the connection is up. */
@@ -813,6 +830,8 @@ final class Bridge {
 
     private static native void nActivate(int id);
     private static native void nMinimize(int id);
+
+    private static native void nStartupDone();
 
     private static native void nActivateWith(int id, String token);
 

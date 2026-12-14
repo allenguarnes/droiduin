@@ -141,7 +141,7 @@ use smithay_client_toolkit::{
         WaylandSurface,
         xdg::{
             XdgShell,
-            window::{DecorationMode, Window, WindowConfigure, WindowHandler},
+            window::{DecorationMode, WindowConfigure},
         },
     },
     shm::{Shm, ShmHandler},
@@ -409,12 +409,13 @@ impl Display {
         let gpu_buffers = takes_gpu_buffers(&globals);
         let data_devices = DataDeviceManagerState::bind(&globals, &qh).ok();
         let wake = Arc::new(reader::eventfd()?);
+        let toplevels = Arc::new(toplevel::Toplevels::new(&conn, wake.clone()));
         let mut state = State {
             registry: RegistryState::new(&globals),
             seat: SeatState::new(&globals, &qh),
             output: OutputState::new(&globals, &qh),
             compositor: CompositorState::bind(&globals, &qh).map_err(io_err)?,
-            xdg: XdgShell::bind(&globals, &qh).map_err(io_err)?,
+            xdg: toplevels.bind_shell(&globals).map_err(io_err)?,
             shm: Shm::bind(&globals, &qh).map_err(io_err)?,
             fractional,
             viewporter,
@@ -453,7 +454,7 @@ impl Display {
             menu_closed: None,
             black: backdrop::black_pixel(&globals, &qh),
             hang: None,
-            toplevels: Arc::new(toplevel::Toplevels::new(&conn, wake.clone())),
+            toplevels,
             foreign: foreign::Globals::bind(&globals, &qh),
         };
         // Outputs' sizes and scales, known before the first window opens (`create_window`).
@@ -1027,6 +1028,13 @@ impl Display {
         lost.map_or(Ok(()), |e| Err(io_err(e)))
     }
 
+    /// The app has started (its `Application` and first activity created): from now on a
+    /// stall counts as not responding after `reader::ANR_AFTER`, not the startup grace, and
+    /// only the main thread answers the compositor's pings (`toplevel`).
+    pub fn startup_done(&self) {
+        self.reader.startup_done();
+    }
+
     /// Logs render-thread frame timings since the last call (stderr).
     pub fn log_render_stats(&self) {
         let s = self.renderer.take_stats();
@@ -1417,22 +1425,6 @@ impl CompositorHandler for State {
         if let Some(id) = self.window_of(surface) {
             self.touch_visibility(id);
         }
-    }
-}
-
-/// `XdgShell::bind` needs it (for the decoration manager's dispatch); toplevels are our own
-/// (`toplevel`), so no smithay-client-toolkit window reports here.
-impl WindowHandler for State {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {}
-
-    fn configure(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &Window,
-        _: WindowConfigure,
-        _: u32,
-    ) {
     }
 }
 

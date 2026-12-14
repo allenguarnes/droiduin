@@ -1010,6 +1010,7 @@ public final class Launcher {
         if (background) {
             startLaunches(packageName, null, mainLooper);
             Processes.startInbox(new Handler(mainLooper), loader);
+            droiduin.display.Bridge.startupDone();
             Looper.loop();
             return;
         }
@@ -1091,6 +1092,7 @@ public final class Launcher {
                     .append(launcher.mComponent.flattenToShortString()).append(" in ")
                     .append((System.nanoTime() - start) / 1_000_000).append(" ms").toString());
         }
+        droiduin.display.Bridge.startupDone();
         Looper.loop();
     }
 
