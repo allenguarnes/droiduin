@@ -4,12 +4,15 @@ package android.security.keystore;
  * The parameters of a key generated in the Android Keystore: its alias, purposes, sizes,
  * modes and the self-signed certificate of a key pair. A data class; arrays and dates are
  * copied in and out. Certificate fields left unset take Android's defaults (subject
- * {@code CN=fake}, serial 1, valid from 1970-01-01 to 2048-01-01).
+ * {@code CN=fake}, or {@code CN=Android Keystore Key} with an attestation challenge, serial 1,
+ * valid from 1970-01-01 to 2048-01-01).
  */
 public final class KeyGenParameterSpec implements java.security.spec.AlgorithmParameterSpec {
     private static final String[] EMPTY = new String[0];
     private static final javax.security.auth.x500.X500Principal DEFAULT_SUBJECT =
             new javax.security.auth.x500.X500Principal("CN=fake");
+    private static final javax.security.auth.x500.X500Principal DEFAULT_ATTESTATION_SUBJECT =
+            new javax.security.auth.x500.X500Principal("CN=Android Keystore Key");
     private static final java.math.BigInteger DEFAULT_SERIAL = java.math.BigInteger.ONE;
     private static final long DEFAULT_NOT_BEFORE = 0L; // 1970-01-01
     private static final long DEFAULT_NOT_AFTER = 2461449600000L; // 2048-01-01
@@ -31,7 +34,7 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
     private final java.util.Date mKeyValidityForOriginationEnd;
     private final java.util.Date mKeyValidityStart;
     private final int mMaxUsageCount;
-    private final String[] mMgf1Digests;
+    private final java.util.Set<String> mMgf1Digests;
     private final String[] mSignaturePaddings;
     private final int mUserAuthenticationType;
     private final int mUserAuthenticationValidityDurationSeconds;
@@ -51,20 +54,20 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
         mAlgorithmParameterSpec = b.mAlgorithmParameterSpec;
         mAttestKeyAlias = b.mAttestKeyAlias;
         mAttestationChallenge = b.mAttestationChallenge;
-        mBlockModes = b.mBlockModes;
+        mBlockModes = b.mBlockModes == null ? EMPTY : b.mBlockModes;
         mCertificateNotAfter = b.mCertificateNotAfter;
         mCertificateNotBefore = b.mCertificateNotBefore;
         mCertificateSerialNumber = b.mCertificateSerialNumber;
         mCertificateSubject = b.mCertificateSubject;
         mDigests = b.mDigests;
-        mEncryptionPaddings = b.mEncryptionPaddings;
+        mEncryptionPaddings = b.mEncryptionPaddings == null ? EMPTY : b.mEncryptionPaddings;
         mKeySize = b.mKeySize;
         mKeyValidityForConsumptionEnd = b.mKeyValidityForConsumptionEnd;
         mKeyValidityForOriginationEnd = b.mKeyValidityForOriginationEnd;
         mKeyValidityStart = b.mKeyValidityStart;
         mMaxUsageCount = b.mMaxUsageCount;
         mMgf1Digests = b.mMgf1Digests;
-        mSignaturePaddings = b.mSignaturePaddings;
+        mSignaturePaddings = b.mSignaturePaddings == null ? EMPTY : b.mSignaturePaddings;
         mUserAuthenticationType = b.mUserAuthenticationType;
         mUserAuthenticationValidityDurationSeconds = b.mUserAuthenticationValidityDurationSeconds;
         mDevicePropertiesAttestationIncluded = b.mDevicePropertiesAttestationIncluded;
@@ -76,6 +79,9 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
         mUserAuthenticationValidWhileOnBody = b.mUserAuthenticationValidWhileOnBody;
         mUserConfirmationRequired = b.mUserConfirmationRequired;
         mUserPresenceRequired = b.mUserPresenceRequired;
+        if (getCertificateNotAfter().before(getCertificateNotBefore())) {
+            throw new IllegalArgumentException("certificateNotAfter < certificateNotBefore");
+        }
     }
 
     public java.security.spec.AlgorithmParameterSpec getAlgorithmParameterSpec() {
@@ -88,7 +94,7 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
         return mAttestationChallenge == null ? null : mAttestationChallenge.clone();
     }
     public String[] getBlockModes() {
-        return mBlockModes == null ? null : mBlockModes.clone();
+        return mBlockModes.clone();
     }
     public java.util.Date getCertificateNotAfter() {
         return new java.util.Date(mCertificateNotAfter != null ? mCertificateNotAfter.getTime() : DEFAULT_NOT_AFTER);
@@ -100,7 +106,8 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
         return mCertificateSerialNumber != null ? mCertificateSerialNumber : DEFAULT_SERIAL;
     }
     public javax.security.auth.x500.X500Principal getCertificateSubject() {
-        return mCertificateSubject != null ? mCertificateSubject : DEFAULT_SUBJECT;
+        if (mCertificateSubject != null) return mCertificateSubject;
+        return mAttestationChallenge == null ? DEFAULT_SUBJECT : DEFAULT_ATTESTATION_SUBJECT;
     }
     /** The digests; throws when none were set ({@link #isDigestsSpecified}). */
     public String[] getDigests() {
@@ -108,7 +115,7 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
         return mDigests.clone();
     }
     public String[] getEncryptionPaddings() {
-        return mEncryptionPaddings == null ? null : mEncryptionPaddings.clone();
+        return mEncryptionPaddings.clone();
     }
     public int getKeySize() {
         return mKeySize;
@@ -130,14 +137,16 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
     }
     /** The MGF1 digests; throws when none were set ({@link #isMgf1DigestsSpecified}). */
     public java.util.Set<java.lang.String> getMgf1Digests() {
-        if (mMgf1Digests == null) throw new IllegalStateException("Mgf1 digests not specified");
-        return new java.util.LinkedHashSet<>(java.util.Arrays.asList(mMgf1Digests));
+        if (mMgf1Digests.isEmpty()) {
+            throw new IllegalStateException("Mask generation function (MGF) not specified");
+        }
+        return new java.util.HashSet<>(mMgf1Digests);
     }
     public int getPurposes() {
         return mPurposes;
     }
     public String[] getSignaturePaddings() {
-        return mSignaturePaddings == null ? null : mSignaturePaddings.clone();
+        return mSignaturePaddings.clone();
     }
     public int getUserAuthenticationType() {
         return mUserAuthenticationType;
@@ -155,7 +164,7 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
         return mInvalidatedByBiometricEnrollment;
     }
     public boolean isMgf1DigestsSpecified() {
-        return mMgf1Digests != null;
+        return !mMgf1Digests.isEmpty();
     }
     public boolean isRandomizedEncryptionRequired() {
         return mRandomizedEncryptionRequired;
@@ -197,7 +206,7 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
         private java.util.Date mKeyValidityForOriginationEnd = null;
         private java.util.Date mKeyValidityStart = null;
         private int mMaxUsageCount = KeyProperties.UNRESTRICTED_USAGE_COUNT;
-        private String[] mMgf1Digests = null;
+        private java.util.Set<String> mMgf1Digests = java.util.Set.of();
         private String[] mSignaturePaddings = EMPTY;
         private int mUserAuthenticationType = KeyProperties.AUTH_BIOMETRIC_STRONG;
         private int mUserAuthenticationValidityDurationSeconds = 0;
@@ -221,6 +230,7 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
             return new KeyGenParameterSpec(this);
         }
         public android.security.keystore.KeyGenParameterSpec.Builder setAlgorithmParameterSpec(java.security.spec.AlgorithmParameterSpec p0) {
+            if (p0 == null) throw new NullPointerException("spec == null");
             mAlgorithmParameterSpec = p0;
             return this;
         }
@@ -237,18 +247,22 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
             return this;
         }
         public android.security.keystore.KeyGenParameterSpec.Builder setCertificateNotAfter(java.util.Date p0) {
-            mCertificateNotAfter = p0 == null ? null : (java.util.Date) p0.clone();
+            if (p0 == null) throw new NullPointerException("date == null");
+            mCertificateNotAfter = (java.util.Date) p0.clone();
             return this;
         }
         public android.security.keystore.KeyGenParameterSpec.Builder setCertificateNotBefore(java.util.Date p0) {
-            mCertificateNotBefore = p0 == null ? null : (java.util.Date) p0.clone();
+            if (p0 == null) throw new NullPointerException("date == null");
+            mCertificateNotBefore = (java.util.Date) p0.clone();
             return this;
         }
         public android.security.keystore.KeyGenParameterSpec.Builder setCertificateSerialNumber(java.math.BigInteger p0) {
+            if (p0 == null) throw new NullPointerException("serialNumber == null");
             mCertificateSerialNumber = p0;
             return this;
         }
         public android.security.keystore.KeyGenParameterSpec.Builder setCertificateSubject(javax.security.auth.x500.X500Principal p0) {
+            if (p0 == null) throw new NullPointerException("subject == null");
             mCertificateSubject = p0;
             return this;
         }
@@ -273,6 +287,7 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
             return this;
         }
         public android.security.keystore.KeyGenParameterSpec.Builder setKeySize(int p0) {
+            if (p0 < 0) throw new IllegalArgumentException("keySize < 0");
             mKeySize = p0;
             return this;
         }
@@ -293,11 +308,14 @@ public final class KeyGenParameterSpec implements java.security.spec.AlgorithmPa
             return this;
         }
         public android.security.keystore.KeyGenParameterSpec.Builder setMaxUsageCount(int p0) {
+            if (p0 != KeyProperties.UNRESTRICTED_USAGE_COUNT && p0 <= 0) {
+                throw new IllegalArgumentException("maxUsageCount is not valid");
+            }
             mMaxUsageCount = p0;
             return this;
         }
         public android.security.keystore.KeyGenParameterSpec.Builder setMgf1Digests(java.lang.String... p0) {
-            mMgf1Digests = p0 == null ? null : p0.clone();
+            mMgf1Digests = java.util.Set.of(p0);
             return this;
         }
         public android.security.keystore.KeyGenParameterSpec.Builder setRandomizedEncryptionRequired(boolean p0) {

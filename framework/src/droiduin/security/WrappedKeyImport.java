@@ -41,9 +41,9 @@ import javax.security.auth.x500.X500Principal;
  * associated data). The unwrapped key is stored under the alias like any imported key: a
  * secret key as is, a private key with a self-signed certificate as KeyMint makes one.
  *
- * <p>Our keystore keeps no key authorizations, so neither the wrapping key's {@code WRAP_KEY}
- * purpose nor the imported key's authorization list is enforced (as with {@code KeyProtection}).
- * Failures carry KeyMint's error codes in AOSP's messages.
+ * <p>The wrapping key needs the {@code WRAP_KEY} purpose. Of the imported key's authorization
+ * list our keystore keeps only the purposes (as with {@code KeyProtection}). Failures carry
+ * KeyMint's error codes in AOSP's messages.
  *
  * <pre>
  * SecureKeyWrapper ::= SEQUENCE { version INTEGER (0), encryptedTransportKey OCTET STRING,
@@ -53,12 +53,14 @@ import javax.security.auth.x500.X500Principal;
  * </pre>
  */
 final class WrappedKeyImport {
-    // KeyMint error codes (hardware/interfaces/security/keymint KeyMintError).
+    // KeyMint error codes (hardware/interfaces/security/keymint ErrorCode.aidl).
+    private static final int INCOMPATIBLE_PURPOSE = -3;
+    private static final int UNSUPPORTED_ALGORITHM = -4;
+    private static final int UNSUPPORTED_KEY_SIZE = -6;
     private static final int INCOMPATIBLE_PADDING_MODE = -11;
     private static final int UNSUPPORTED_DIGEST = -12;
     private static final int INCOMPATIBLE_DIGEST = -13;
-    private static final int UNSUPPORTED_KEY_FORMAT = -6;
-    private static final int UNSUPPORTED_ALGORITHM = -4;
+    private static final int UNSUPPORTED_KEY_FORMAT = -17;
     private static final int VERIFICATION_FAILED = -30;
     private static final int INVALID_ARGUMENT = -38;
     private static final int UNKNOWN_ERROR = -1000;
@@ -73,6 +75,7 @@ final class WrappedKeyImport {
     private static final int ALGORITHM_AES = 32;
     private static final int ALGORITHM_3DES = 33;
     private static final int ALGORITHM_HMAC = 128;
+    private static final int TAG_PURPOSE = 1;
     private static final int TAG_ALGORITHM = 2;
     private static final int TAG_DIGEST = 5;
 
@@ -95,6 +98,9 @@ final class WrappedKeyImport {
         if (!(wrapping.key() instanceof PrivateKey wrappingKey)
                 || !"RSA".equals(wrappingKey.getAlgorithm())) {
             throw failure(INVALID_ARGUMENT, null);
+        }
+        if ((wrapping.purposes() & KeyProperties.PURPOSE_WRAP_KEY) == 0) {
+            throw failure(INCOMPATIBLE_PURPOSE, null);
         }
         if (parts.length < 3 || !KeyProperties.ENCRYPTION_PADDING_RSA_OAEP
                 .equalsIgnoreCase(parts[2])) {
@@ -158,8 +164,15 @@ final class WrappedKeyImport {
         }
     }
 
-    /** The algorithm (or -1) and first digest (or -1) of an {@code AuthorizationList}. */
-    private static int[] authorizations(byte[] der, Der list) throws BadDer {
+    /**
+     * What is read of an {@code AuthorizationList}: the algorithm (or -1), the first digest
+     * (or -1) and the purposes as {@code KeyProperties.PURPOSE_*} bits.
+     */
+    private record Authorizations(int algorithm, int digest, int purposes) {
+    }
+
+    private static Authorizations authorizations(byte[] der, Der list) throws BadDer {
+        int purposes = 0;
         int algorithm = -1;
         int digest = -1;
         for (int at = list.content; at < list.end; ) {
@@ -167,31 +180,47 @@ final class WrappedKeyImport {
             at = field.end;
             if ((field.tag & 0xe0) != 0xa0) continue; // [n] EXPLICIT
             Der value = Der.read(der, field.content, field.end);
-            if (field.number == TAG_ALGORITHM && value.tag == 0x02) {
+            if (field.number == TAG_PURPOSE && value.tag == 0x31) {
+                for (int p = value.content; p < value.end; ) {
+                    Der purpose = Der.read(der, p, value.end);
+                    p = purpose.end;
+                    long number = purpose.integer(der);
+                    if (number < 0 || number > 7) throw new BadDer();
+                    purposes |= 1 << number; // KeyProperties' bit of a KeyMint KeyPurpose
+                }
+            } else if (field.number == TAG_ALGORITHM && value.tag == 0x02) {
                 algorithm = (int) value.integer(der);
             } else if (field.number == TAG_DIGEST && value.tag == 0x31
                     && value.length() > 0 && digest == -1) {
                 digest = (int) Der.read(der, value.content, value.end).integer(der);
             }
         }
-        return new int[] {algorithm, digest};
+        return new Authorizations(algorithm, digest, purposes);
     }
 
-    private static void store(String alias, int format, int[] auths, byte[] material)
+    private static void store(String alias, int format, Authorizations auths, byte[] material)
             throws KeyStoreException {
-        int algorithm = auths[0];
+        int algorithm = auths.algorithm;
         long now = System.currentTimeMillis();
         try {
             switch (algorithm) {
                 case ALGORITHM_AES, ALGORITHM_3DES, ALGORITHM_HMAC -> {
+                    int size = material.length;
+                    boolean supported = switch (algorithm) {
+                        case ALGORITHM_AES -> size == 16 || size == 24 || size == 32;
+                        case ALGORITHM_3DES -> size == 24;
+                        default -> size >= 8 && size <= 256;
+                    };
+                    if (!supported) throw failure(UNSUPPORTED_KEY_SIZE, null);
                     if (format != FORMAT_RAW) throw failure(UNSUPPORTED_KEY_FORMAT, null);
                     String name = switch (algorithm) {
                         case ALGORITHM_AES -> "AES";
                         case ALGORITHM_3DES -> "DESede";
-                        default -> hmac(auths[1]);
+                        default -> hmac(auths.digest);
                     };
                     Keystore.get().put(alias, new Keystore.Entry(Keystore.SECRET, now,
-                            new SecretKeySpec(material, name), new Certificate[0]));
+                            new SecretKeySpec(material, name), new Certificate[0],
+                            auths.purposes));
                 }
                 case ALGORITHM_RSA, ALGORITHM_EC -> {
                     if (format != FORMAT_PKCS8) throw failure(UNSUPPORTED_KEY_FORMAT, null);
@@ -206,10 +235,12 @@ final class WrappedKeyImport {
                             new X500Principal("CN=Android Keystore Key"), BigInteger.ONE,
                             new Date(0), new Date(253402300799000L));
                     Keystore.get().put(alias, new Keystore.Entry(Keystore.PRIVATE, now, key,
-                            new Certificate[] {cert}));
+                            new Certificate[] {cert}, auths.purposes));
                 }
                 default -> throw failure(UNSUPPORTED_ALGORITHM, null);
             }
+        } catch (KeyStoreException e) {
+            throw e; // a failure() above
         } catch (GeneralSecurityException | ClassCastException e) {
             throw failure(INVALID_ARGUMENT, e);
         } finally {
