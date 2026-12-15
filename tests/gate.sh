@@ -12,7 +12,7 @@
 # (tests/build.sh) are skipped in a gate run, and the `binaries` step fails if a binary
 # changed while they ran. Then smoke,
 # translate and tests/framework/*.sh run N at a time (-j N or DROIDUIN_GATE_JOBS), longest
-# first by the previous run's times; timing-sensitive steps (camera, codec) run
+# first by the previous run's times; the timing-sensitive step (camera) runs
 # alone after them, on an otherwise idle machine. The default N fits both CPU and memory:
 # min(nproc/2, (MemAvailable - reserve_mb) / job_mb, 8), at least 1. Each step
 # also waits to start until job_mb + reserve_mb is available, so other load on the machine
@@ -129,6 +129,8 @@ unset DROIDUIN_KEYRING_BUS
 # Safety net: no test reaches the user's session bus (its systemd would get app scopes,
 # its portals and services requests); tests that need a bus start a private one.
 export DBUS_SESSION_BUS_ADDRESS="unix:path=$PWD/$log/no-session-bus"
+# The hardware decoder probe's 15 s are too few beside the other steps (19 s at -j8).
+export DROIDUIN_HWDEC_PROBE_SECS=45
 # Test APK builds are shared between scripts: tests/apks/once.sh builds each once per run.
 DROIDUIN_GATE_RUN="$$-$(date +%s)"
 export DROIDUIN_GATE_RUN
@@ -226,9 +228,9 @@ binaries() {
 
 # The end-to-end steps, longest first (new ones first: they may be long). app-server.sh is a
 # helper the scripts source, not a test. The solo steps have real-time limits that the other
-# steps' load breaks (camera: a 20 fps preview + analysis floor; codec: the 15 s hardware
-# decoder probe, 19 s at -j8): they run one at a time after the pool.
-solo="camera codec"
+# steps' load breaks (camera: a 20 fps preview + analysis floor): they run one at a time
+# after the pool.
+solo="camera"
 scripts=$(for t in tests/framework/*.sh; do
     s=$(basename "$t" .sh)
     case $s in app-server) ;; *) echo "$s" ;; esac

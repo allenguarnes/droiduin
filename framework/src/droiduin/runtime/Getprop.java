@@ -7,11 +7,15 @@ import java.util.List;
  * Android's {@code getprop NAME [DEFAULT]} as an app runs it ({@link ProcessLauncher}): a
  * process in the app's VM that prints the property's value (from
  * {@code android.os.SystemProperties}, what {@code __system_property_get} answers too), or
- * DEFAULT when it is unset or empty, and exits 0. The host has no {@code getprop}, so the
- * start failed where Android's prints a line (Instagram's {@code ro.build.version.oneui}
+ * DEFAULT when it is unset or empty, and exits 0 (Instagram's {@code ro.build.version.oneui}
  * probe, CPU Info, FairEmail's and K-9's debug info). Plain {@code getprop} lists every
  * property as Android's does, sorted by name, one {@code [name]: [value]} line each
  * ({@code android.os.SystemProperties.list}).
+ *
+ * <p>Shells and native code run the sandbox's {@code /system/bin/getprop} instead, a script
+ * with the same output made before the VM starts, so without the VM's own properties (time
+ * zone, locale). Here those are answered too, and apps run without the sandbox, where the
+ * host has no {@code getprop}, get an answer.
  *
  * <p>Pure JDK. Without the framework (the translator tests) every property is unset, and
  * plain {@code getprop} lists none.

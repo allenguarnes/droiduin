@@ -356,9 +356,21 @@ reports=$croot/data/data/com.example.ndk
 [ "$(head -n 1 "$reports/.droiduin_exit")" = "status 0" ] || cfail "the app's exit: $(cat "$reports/.droiduin_exit")"
 [ -f "$croot/log/com.example.ndk.crash.txt" ] && [ -z "$(find "$reports" -name '.droiduin_hs_err*')" ] ||
     cfail "the last crash report kept in the logs, none left in the data dir"
-if command -v coredumpctl > /dev/null &&
-    coredumpctl list --since "@$since" --no-legend --no-pager 2> /dev/null | grep -q droiduin; then
-    cfail "a core dump: $(coredumpctl list --since "@$since" --no-legend --no-pager)"
+# systemd-coredump's records since the install (its MESSAGE_ID), of this test's processes only:
+# other tests crash droiduin on purpose meanwhile. The app's processes wipe their environment
+# and are logged by their PIDs in the sandbox, so they are told by binary and process name; the
+# rest (launcher, sandbox host, droiduin-system) by the prefix in their environment.
+dumps() {
+    journalctl -q --no-pager -a -o cat --since "@$since" \
+        MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1 "$@" 2> /dev/null
+}
+if command -v journalctl > /dev/null; then
+    dumped=$(
+        dumps --output-fields=COREDUMP_CMDLINE COREDUMP_EXE="$PWD/target/debug/droiduin" |
+            grep -a '^com\.example\.ndk' || true
+        dumps --output-fields=COREDUMP_ENVIRON | grep -axF "DROIDUIN_ROOT=$croot" || true
+    )
+    [ -z "$dumped" ] || cfail "a core dump (see coredumpctl): $dumped"
 fi
 syslog=$croot/log/droiduin-system.log
 k=com.example.ndk/com.example.ndk:crashy
