@@ -24,13 +24,15 @@ import java.util.StringTokenizer;
  *
  * <p>Android's {@code logcat} has no host counterpart: it runs as {@link Logcat}, a process in
  * the app's VM that prints the app process's own log, as Android shows an app only its own
- * lines (crash reporters attach {@code logcat -d} to their reports). Nor has {@code getprop}:
- * it runs as {@link Getprop}, which prints the property from the app's own view of them. Nor
- * has {@code pm}: its read-only commands run as {@link Pm}, which answers from the app's own
- * {@code PackageManager}. A shell started to run one of them ({@code sh -c "getprop NAME"}, as
- * apps and SDKs do) runs it the same way when its script is one command of plain words: the
- * shell would look the tool up in {@code PATH} and not find it. Any other script (pipes,
- * redirections, variables, globs, several commands) goes to the real shell.
+ * lines (crash reporters attach {@code logcat -d} to their reports). Nor has {@code pm}: its
+ * read-only commands run as {@link Pm}, which answers from the app's own
+ * {@code PackageManager}. {@code getprop} runs as {@link Getprop}, which prints the property
+ * from the app's own view of them; the sandbox's {@code /system/bin/getprop}, for shells and
+ * native code, lacks the ones only the running VM knows (time zone, locale). A shell started
+ * to run one of them ({@code sh -c "getprop NAME"}, as apps and SDKs do) runs it the same way
+ * when its script is one command of plain words: the shell would not find {@code logcat} or
+ * {@code pm} in {@code PATH}, nor {@code getprop} outside the sandbox. Any other script
+ * (pipes, redirections, variables, globs, several commands) goes to the real shell.
  *
  * <p>Apps that unzip their programs' libraries at run time (Seal's Python and FFmpeg) name
  * those folders in {@code LD_LIBRARY_PATH}. For an exec-native command, an app's value (one
@@ -238,8 +240,8 @@ public final class ProcessLauncher {
     }
 
     /**
-     * {@code command} started as a process in the app's VM when it runs an Android tool the
-     * host lacks ({@link Logcat}, {@link Getprop}, {@link Pm}), directly or as a shell's
+     * {@code command} started as a process in the app's VM when it runs an Android tool
+     * answered there ({@link Logcat}, {@link Getprop}, {@link Pm}), directly or as a shell's
      * one-command script ({@link #script}), else null.
      */
     private static Process inVm(List<String> command) {
