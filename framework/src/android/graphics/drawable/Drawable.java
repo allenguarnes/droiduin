@@ -535,6 +535,8 @@ public abstract class Drawable {
                 return new ScaleDrawable();
             case "rotate":
                 return new RotateDrawable();
+            case "animated-rotate":
+                return new AnimatedRotateDrawable();
             case "level-list":
                 return new LevelListDrawable();
             case "ripple":
