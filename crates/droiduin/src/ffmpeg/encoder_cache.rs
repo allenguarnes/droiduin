@@ -13,7 +13,7 @@
 //! A missing, corrupt or stale file means a new probe, which rewrites it (atomically).
 //!
 //! The probe itself always runs in a helper process, `droiduin media-codecs`, which its parent
-//! kills after [`HELPER_LIMIT`] ([`probe_in_helper`]): a hardware runtime stuck in its driver
+//! kills after [`helper_limit`] ([`probe_in_helper`]): a hardware runtime stuck in its driver
 //! can keep process-wide locks (the dynamic loader's) for good, which would hang whichever
 //! process probed, even at exit. Outside the sandbox the app starts the helper itself; inside
 //! it the prefix's `data/system` is read-only, so the app asks the host process, which runs
@@ -110,9 +110,11 @@ impl Key {
 
 /// How long a helper may take before its parent kills it: the probes' own limits, plus room to
 /// start, load FFmpeg and write the cache.
-pub(crate) const HELPER_LIMIT: Duration = encoders::PROBE_LIMIT
-    .saturating_add(hwdec::probe::LIMIT)
-    .saturating_add(Duration::from_secs(10));
+pub(crate) fn helper_limit() -> Duration {
+    encoders::PROBE_LIMIT
+        .saturating_add(hwdec::probe::limit())
+        .saturating_add(Duration::from_secs(10))
+}
 
 /// What the probes found here (`None` without FFmpeg), worked out once per process, the first
 /// time an encoder list or a video decoder asks.
@@ -147,7 +149,7 @@ fn load(api: &'static Api) -> Probed {
         _ if crate::sandbox::host_socket().is_some() => (
             crate::sandbox::request_within(
                 &["media-codecs"],
-                HELPER_LIMIT + Duration::from_secs(5),
+                helper_limit() + Duration::from_secs(5),
             ),
             "the host process",
         ),
@@ -174,15 +176,16 @@ fn load(api: &'static Api) -> Probed {
 }
 
 /// Runs `droiduin media-codecs` for the prefix at `root` and waits for it, killing it after
-/// [`HELPER_LIMIT`]; `Ok` when it wrote the cache (or found it current).
+/// [`helper_limit`]; `Ok` when it wrote the cache (or found it current).
 pub(crate) fn probe_in_helper(root: &Path) -> io::Result<()> {
+    let limit = helper_limit();
     let mut child = Command::new(crate::self_exe()?)
         .arg("media-codecs")
         .env("DROIDUIN_ROOT", root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()?;
-    let deadline = Instant::now() + HELPER_LIMIT;
+    let deadline = Instant::now() + limit;
     loop {
         if let Some(status) = child.try_wait()? {
             return match status.success() {
@@ -197,7 +200,7 @@ pub(crate) fn probe_in_helper(root: &Path) -> io::Result<()> {
                 io::ErrorKind::TimedOut,
                 format!(
                     "media-codecs did not finish in {} s; killed",
-                    HELPER_LIMIT.as_secs()
+                    limit.as_secs()
                 ),
             ));
         }
@@ -214,8 +217,9 @@ pub(crate) fn run(args: &[String]) -> crate::Result<()> {
     // The parent kills this process at the limit; this covers a parent that died first. Only
     // a raw write and `_exit` after the sleep: a stuck probe thread can hold the loader's and
     // the allocator's locks.
-    std::thread::spawn(|| {
-        std::thread::sleep(HELPER_LIMIT);
+    let limit = helper_limit();
+    std::thread::spawn(move || {
+        std::thread::sleep(limit);
         let msg = b"W/droiduin: media codecs: the probe did not finish; giving up\n";
         // SAFETY: write(2) of a static buffer, then ends the process with nothing to clean up.
         unsafe {

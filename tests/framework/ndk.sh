@@ -368,6 +368,8 @@ if command -v journalctl > /dev/null; then
     dumped=$(
         dumps --output-fields=COREDUMP_CMDLINE COREDUMP_EXE="$PWD/target/debug/droiduin" |
             grep -a '^com\.example\.ndk' || true
+        dumps --output-fields=COREDUMP_CMDLINE COREDUMP_EXE=/system/bin/app_process64 |
+            grep -a '^com\.example\.ndk' || true
         dumps --output-fields=COREDUMP_ENVIRON | grep -axF "DROIDUIN_ROOT=$croot" || true
     )
     [ -z "$dumped" ] || cfail "a core dump (see coredumpctl): $dumped"

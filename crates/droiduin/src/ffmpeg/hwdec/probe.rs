@@ -49,9 +49,13 @@ use crate::display::{
 pub(in super::super) const LIMIT: Duration = Duration::from_secs(15);
 
 /// Seconds the probe may take instead of [`LIMIT`], for a machine under heavy load (the merge
-/// gate's parallel tests). The helper process is still killed at the codec cache's
-/// `HELPER_LIMIT`, which counts [`LIMIT`].
+/// gate's parallel tests).
 const LIMIT_ENV: &str = "DROIDUIN_HWDEC_PROBE_SECS";
+
+/// How long this probe may take now, by [`LIMIT_ENV`].
+pub(in super::super) fn limit() -> Duration {
+    probe_limit(std::env::var(LIMIT_ENV).ok().as_deref())
+}
 
 /// How long this probe may take, by [`LIMIT_ENV`]'s value: 5 to 120 s, [`LIMIT`] when it is
 /// unset or not a whole number.
@@ -634,7 +638,7 @@ pub(in super::super) fn run(api: &'static Api) -> (Vec<Proven>, Vec<String>) {
     if spawned.is_err() {
         return (Vec::new(), Vec::new());
     }
-    let limit = probe_limit(std::env::var(LIMIT_ENV).ok().as_deref());
+    let limit = limit();
     let deadline = Instant::now() + limit;
     let (mut found, mut notes) = (Vec::new(), Vec::new());
     let mut answered = 0;

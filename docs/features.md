@@ -46,6 +46,7 @@ The full list of what Droiduin supports, by area. The [README](../README.md#what
 - **Display size** (Hub → **Windows** → **Display**): a factor on the screen's density. Larger values make everything in apps bigger.
 - **Render resolution** (same place; 1×, 1.5× or 2×): apps draw at a higher resolution than their window, and your compositor scales the picture down to the window on the GPU. The window and its layout keep their size. Text is sharper, and apps pick higher-density images and higher-quality video. It uses more GPU and memory. It needs a compositor with `wp_viewporter` (all common ones have it); without, apps draw at the window's resolution.
 - **Per app:** each app's page in the Hub (**Window**) has its own Display size and Render resolution, or **Use default** for the ones above. All of these apply the next time the app starts. `DROIDUIN_DENSITY_FACTOR` and `DROIDUIN_RENDER_SCALE` override them ([Debugging](debugging.md)).
+- **Per-app theme:** each app's page in the Hub (**Appearance**) has its own **Theme** (Follow global, Light or Dark), applied at once.
 
 ## Media
 
