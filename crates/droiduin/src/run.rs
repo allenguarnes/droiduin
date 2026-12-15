@@ -284,8 +284,9 @@ pub fn run(args: &[String]) -> Result<()> {
         match crate::app_log::open(&path) {
             Ok(file) => {
                 eprintln!(
-                    "I/droiduin: {} log, started at {} (Unix time), {}",
+                    "I/droiduin: {} log (droiduin {}), started at {} (Unix time), {}",
                     manifest.package,
+                    crate::VERSION,
                     launched.as_secs(),
                     match verbose() {
                         true => "full",

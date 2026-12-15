@@ -575,7 +575,7 @@ mod tests {
     }
 
     const RUN: &str = "\
-I/droiduin: com.x log, started at 1 (Unix time)
+I/droiduin: com.x log (droiduin 0.2.2-88f72fbc), started at 1 (Unix time), full
 I/droiduin: JVM start 100 ms (AOT cache), translate 2 ms (cached)
 D/Gms: Auth=ya29.a0AfB_byC1234567890abcdef
 I/Launcher: Starting com.x/.Main
@@ -597,7 +597,7 @@ Caused by: java.io.IOException: reset
         assert_eq!(
             out,
             "\
-I/droiduin: com.x log, started at 1 (Unix time)
+I/droiduin: com.x log (droiduin 0.2.2-88f72fbc), started at 1 (Unix time), full
 I/droiduin: JVM start 100 ms (AOT cache), translate 2 ms (cached)
 W/Res: missing resource 0x7f010001
 I/Window: First frame on screen 300 ms after launch

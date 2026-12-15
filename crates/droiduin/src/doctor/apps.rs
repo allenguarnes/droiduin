@@ -123,10 +123,17 @@ fn own_entries(data_home: &Path, ctx: &Context) -> Vec<Entry> {
     out
 }
 
-/// What the main `Exec` of a desktop entry's text launches: the `DROIDUIN_ROOT` it sets (an
-/// `env` before the program), the program, and the package of its `run`; `None` when it
-/// runs no app.
-fn launch(text: &str) -> Option<(Option<String>, PathBuf, String)> {
+/// The main `Exec` of a desktop entry.
+pub(super) struct MainExec {
+    /// The `DROIDUIN_ROOT` it sets (an `env` before the program).
+    root: Option<String>,
+    pub(super) program: PathBuf,
+    /// What follows the program.
+    args: std::vec::IntoIter<String>,
+}
+
+/// The main `Exec` of a desktop entry's text.
+pub(super) fn main_exec(text: &str) -> Option<MainExec> {
     let mut main = false;
     let exec = text.lines().find_map(|line| {
         if line.starts_with('[') {
@@ -152,9 +159,24 @@ fn launch(text: &str) -> Option<(Option<String>, PathBuf, String)> {
             }
         }
     }
+    Some(MainExec {
+        root,
+        program: program.into(),
+        args,
+    })
+}
+
+/// What a desktop entry's text launches: its prefix and program ([`MainExec`]), and the
+/// package of its `run`; `None` when it runs no app.
+fn launch(text: &str) -> Option<(Option<String>, PathBuf, String)> {
+    let MainExec {
+        root,
+        program,
+        mut args,
+    } = main_exec(text)?;
     args.find(|a| a == "run")?;
     let package = args.find(|a| !a.starts_with("--"))?;
-    Some((root, program.into(), package))
+    Some((root, program, package))
 }
 
 /// Installed apps whose entries launch a binary that is gone or not the prefix's own

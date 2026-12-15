@@ -10,7 +10,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use super::{Check, Context, Group, Status, size};
+use super::{Check, Context, Group, Status, shadowing, size};
 use crate::{VERSION, apk_set, desktop, manifest, setup};
 
 /// How to restore what an installation lacks: reinstall the package it came in, or run the
@@ -325,7 +325,8 @@ fn path(ctx: &Context) -> Check {
 
 /// A release package and a source install side by side: `droiduin` on `PATH` runs one, the
 /// other only by its full path; both use the same prefix (apps, data), each with its own
-/// framework.
+/// framework. From the package, the source install's files that shadow it can be removed
+/// (`shadowing`).
 fn installations(ctx: &Context) -> Check {
     let new = |status, detail: String| {
         Check::new(
@@ -362,6 +363,11 @@ fn installations(ctx: &Context) -> Check {
         ),
         None => format!("no `droiduin` on PATH; this doctor is {}", this.display()),
     };
+    if let Some(system) = prefix::system_install()
+        && let Some(shadowed) = shadowing::check(ctx, system, &runs)
+    {
+        return shadowed;
+    }
     let package_text = |root: &PathBuf| {
         let kind = fs::read_to_string(root.join(prefix::PACKAGED)).unwrap_or_default();
         format!("{} ({})", root.display(), kind.trim())
@@ -417,7 +423,6 @@ fn hub(ctx: &Context) -> Check {
             "neither XDG_DATA_HOME nor HOME is set: no desktop entry".into(),
         );
     };
-    let entry = data_home.join("applications/droiduin-hub.desktop");
     if let Some(root) = prefix::system_install() {
         // The package's own entry, in the system's applications.
         let system = root.join("../../share/applications/droiduin-hub.desktop");
@@ -431,25 +436,13 @@ fn hub(ctx: &Context) -> Check {
             )
             .hint(reinstall());
         }
-        // Setup writes a per-user entry for a source install only.
-        if entry.is_file() {
-            return new(
-                Status::Info,
-                format!(
-                    "{} (from a source install) comes before the package's entry in the app menu",
-                    entry.display()
-                ),
-            )
-            .hint(format!(
-                "Delete {} to open the package's Hub from the menu",
-                entry.display()
-            ));
-        }
+        // A user's entry that comes before it is the Installations check's (`shadowing`).
         return new(
             Status::Ok,
             format!("{} with its desktop entry", hub.display()),
         );
     }
+    let entry = data_home.join("applications/droiduin-hub.desktop");
     let want = match desktop::launcher(&hub) {
         Ok(exec) => setup::hub_entry(&exec),
         Err(e) => return new(Status::Warn, e.to_string()),

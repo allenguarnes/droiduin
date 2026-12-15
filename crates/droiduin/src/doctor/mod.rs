@@ -10,6 +10,8 @@
 //!   keyring);
 //! - `installation.rs`: the prefix, its framework and binaries (required), and what setup
 //!   puts on the desktop and in systemd (install);
+//! - `shadowing.rs`: for a system installation, a source install in the prefix that shadows
+//!   it (part of `installation.rs`'s Installations check);
 //! - `components.rs`: the hub's components (CEF, the natural voices, microG, ARM
 //!   translation), installed or not, broken installs, system libraries the WebView needs
 //!   that aren't found, and ARM translation on without its component; doctor never installs
@@ -19,9 +21,10 @@
 //!
 //! `--fix` applies the fixes of the checks that have one, then runs every check again and
 //! reports that second run, each fixed check with what was done (`fixed`). Fixes touch only
-//! what Droiduin regenerates: desktop entries it wrote,
-//! stale caches, missing prefix directories, the broker's systemd units. Never app data or
-//! logs, never downloads, never processes, never desktop settings.
+//! what Droiduin regenerates: desktop entries it wrote, stale caches, missing prefix
+//! directories, the broker's systemd units; and, from a system installation, the programs and
+//! Hub entry of a source install that shadows it. Never app data or logs, never downloads,
+//! never processes, never desktop settings.
 //!
 //! Output: one line per check under group headings and a summary, or with `--json` a single
 //! JSON object (`version`, `checks`). The exit status is 1 when a check is an `error`.
@@ -30,6 +33,7 @@ mod apps;
 mod components;
 mod host;
 mod installation;
+mod shadowing;
 
 use std::{
     collections::HashMap,
