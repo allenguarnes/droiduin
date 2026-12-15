@@ -81,6 +81,22 @@ pub enum NightMode {
     Dark,
 }
 
+impl NightMode {
+    /// Its value in the files, `light` or `dark`.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            NightMode::Light => "light",
+            NightMode::Dark => "dark",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<NightMode> {
+        [NightMode::Light, NightMode::Dark]
+            .into_iter()
+            .find(|m| m.key() == key)
+    }
+}
+
 /// Clock format, `Settings.System.TIME_12_24`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeFormat {
@@ -186,18 +202,11 @@ impl Store {
     }
 
     pub fn night_mode(&self) -> Pref<NightMode> {
-        self.pref(NIGHT_MODE, |v| match v {
-            "light" => Some(NightMode::Light),
-            "dark" => Some(NightMode::Dark),
-            _ => None,
-        })
+        self.pref(NIGHT_MODE, NightMode::from_key)
     }
 
     pub fn set_night_mode(&mut self, v: Pref<NightMode>) {
-        self.set_pref(NIGHT_MODE, v, |m| match m {
-            NightMode::Light => "light".into(),
-            NightMode::Dark => "dark".into(),
-        });
+        self.set_pref(NIGHT_MODE, v, |m| m.key().into());
     }
 
     /// The accent seed as `0xRRGGBB`, stored as `#RRGGBB`.

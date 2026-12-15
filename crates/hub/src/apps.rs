@@ -1,6 +1,6 @@
 //! The Apps page: installed packages (icon, label, package, version) with a search box, a
 //! filter, an order and a list or grid view (`app_list`), and each app's own page: its permission answers, special access (Install other apps,
-//! Full access, see `sandbox`), its language (`language`), the web links it opens
+//! Full access, see `sandbox`), its language (`language`), its theme (`preferences`), the web links it opens
 //! (`open_by_default`), its links, kept files and folders, and its data, then a collapsed
 //! Advanced section (Touch input, its memory limit, `settings::heap`). Actions run the `droiduin` CLI
 //! (launch, uninstall, install, verify-links, clear-data); their progress shows in an output
@@ -1400,6 +1400,7 @@ impl AppsPage {
                 &self.languages,
                 cx,
             ))
+            .child(crate::preferences::app_appearance(&self.prefs, &p.name, cx))
             .child(self.window_size.clone())
         })
         // Add-ons too: an add-on's activities open links.

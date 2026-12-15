@@ -48,6 +48,7 @@
 //! device = "droiduin"
 //! locales = "de-DE,fr"
 //! locale_config = "en,de-DE,fr"
+//! night_mode = "light"
 //! window = "ratio:16:9"
 //! density_factor = "1.25"
 //! render_scale = "2"
@@ -101,7 +102,8 @@
 //! (Android 13's per-app language, `LocaleManager.setApplicationLocales`), BCP-47 tags in
 //! priority order ahead of the system's; `locale_config` is the list of languages the app
 //! said it supports with `LocaleManager.setOverrideLocaleConfig` (possibly empty), in place
-//! of its manifest's. `window` is the app's own [`SizeMode`] (none: `window_mode`'s);
+//! of its manifest's. `night_mode` is the app's own Theme, `light` or `dark` (none: the
+//! `droiduin.night_mode` setting's), read live. `window` is the app's own [`SizeMode`] (none: `window_mode`'s);
 //! `window_size`, `window_mode`, `window_remember`, `title_bar` and the `back_*` switches in
 //! `[default]` are the [`WindowDefaults`], and `[window_sizes]` and `[window_ratios]` the
 //! user's [`WindowPresets`] ([`crate::window`]). `density_factor` and `render_scale` are the
@@ -143,7 +145,8 @@ use crate::heap;
 use crate::proxy::ProxySettings;
 use crate::storage::{Folder, Mapping};
 use crate::store::{
-    is_bare_key, is_blank_or_comment, parse_entry, parse_string, push_quoted, write_atomic,
+    NightMode, is_bare_key, is_blank_or_comment, parse_entry, parse_string, push_quoted,
+    write_atomic,
 };
 use crate::window::{
     DEFAULT_SIZE, PresetKind, SizeMode, TitleBar, WindowDefaults, WindowPresets, parse_window_size,
@@ -497,6 +500,8 @@ pub struct AppPermissions {
     /// The languages it declared supported at run time (`setOverrideLocaleConfig`); `None`
     /// keeps its manifest's.
     pub locale_config: Option<Vec<String>>,
+    /// Its own Theme; `None` follows `droiduin.night_mode`.
+    pub night_mode: Option<NightMode>,
     /// How its window may be sized; `None` follows [`WindowDefaults::mode`].
     pub window: Option<SizeMode>,
     /// Its own Display size, a factor on the output's density; `None` follows
@@ -901,6 +906,8 @@ impl Permissions {
                         app.vpn = value == "true";
                     } else if key == "device" {
                         app.device = Identity::from_key(&value);
+                    } else if key == "night_mode" {
+                        app.night_mode = NightMode::from_key(&value);
                     } else if key == "window" {
                         app.window = SizeMode::from_key(&value);
                     } else if key == "density_factor" {
@@ -1071,6 +1078,7 @@ impl Permissions {
                 && app.device.is_none()
                 && app.locales.is_empty()
                 && app.locale_config.is_none()
+                && app.night_mode.is_none()
                 && app.window.is_none()
                 && app.density_factor.is_none()
                 && app.render_scale.is_none()
@@ -1116,6 +1124,9 @@ impl Permissions {
             }
             if let Some(tags) = &app.locale_config {
                 let _ = writeln!(out, "locale_config = \"{}\"", tags.join(","));
+            }
+            if let Some(mode) = app.night_mode {
+                let _ = writeln!(out, "night_mode = \"{}\"", mode.key());
             }
             if let Some(mode) = app.window {
                 let _ = writeln!(out, "window = \"{}\"", mode.key());
@@ -1285,7 +1296,7 @@ pub fn retain_apps(permissions: &Path, mut keep: impl FnMut(&str) -> bool) -> io
 /// Forgets what `package` was allowed and given (clear data, as Android resets an app's
 /// runtime permissions and URI grants): its answers, kept files and folders, the languages
 /// it declared at run time, and its access log. The user's choices for it in the hub
-/// (window, languages, device, sandbox, installing apps, memory limit) stay.
+/// (theme, window, languages, device, sandbox, installing apps, memory limit) stay.
 pub fn reset_app(permissions: &Path, package: &str) -> io::Result<()> {
     update(permissions, |p| {
         if let Some(app) = p.apps.get_mut(package) {
@@ -1572,6 +1583,7 @@ mod tests {
         p.set_full_logs_until("org.x", Some(1_800_000_000));
         p.apps.entry("org.x".into()).or_default().links_off = true;
         p.apps.entry("org.x".into()).or_default().touch_input = true;
+        p.apps.entry("org.x".into()).or_default().night_mode = Some(NightMode::Light);
         p.apps.entry("org.x".into()).or_default().density_factor = Some(1.25);
         p.apps.entry("org.x".into()).or_default().render_scale = Some(2.0);
         p.apps
@@ -1607,6 +1619,7 @@ mod tests {
         assert!(p.vpn("org.x") && !p.vpn("com.example.maps"));
         assert!(p.touch_input("org.x") && !p.touch_input("com.example.maps"));
         assert!(text.contains("\ntouch_input = \"true\"\n"), "{text}");
+        assert!(text.contains("\nnight_mode = \"light\"\n"), "{text}");
         assert!(
             text.contains("\ndensity_factor = \"1.25\"\nrender_scale = \"2\"\n"),
             "{text}"
