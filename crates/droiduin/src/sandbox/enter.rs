@@ -9,7 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{HOST_SOCKET_ENV, PROXIED, Setup, exposed, mounts, net, request_fd, syscalls};
+use super::{
+    HOST_SOCKET_ENV, PROXIED, Setup, app_process, exposed, mounts, net, request_fd, syscalls,
+};
 use crate::supervisor::{self, Isolation, Role};
 
 /// PID 1 of the namespace of app `package`: see the module docs; `internet`: the app holds the
@@ -89,6 +91,7 @@ fn finish_app(internet: bool, app: bool) -> io::Result<()> {
     if app {
         crate::proc_view::keep_mounts()?;
         mounts::leave_table()?;
+        name_program();
     }
     // SAFETY: setsid(2) and prctl(2) take no pointers.
     unsafe {
@@ -135,6 +138,7 @@ fn enter_isolated(
     mounts::lock()?;
     crate::proc_view::keep_mounts()?;
     mounts::leave_table()?;
+    name_program();
     // SAFETY: setsid(2) and prctl(2) take no pointers.
     unsafe {
         libc::setsid();
@@ -144,6 +148,18 @@ fn enter_isolated(
     close_host_fds();
     drop_capabilities()?;
     syscalls::install()
+}
+
+/// Names the process's program as Android does ([`app_process`]), once it has left its mount
+/// table (the file it opens is then the kept view's) and while it holds its capabilities.
+/// The app runs either way: without, the kernel still names the binary's host path.
+fn name_program() {
+    if let Err(e) = app_process::adopt() {
+        eprintln!(
+            "W/droiduin: the app's process is not named {}: {e}",
+            app_process::PATH
+        );
+    }
 }
 
 /// Mounts a fresh `/proc` in the view at `root`, with what names the machine covered, the

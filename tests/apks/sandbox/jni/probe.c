@@ -545,6 +545,19 @@ static const char *cpu_probe(void) {
     return out;
 }
 
+// The string AT_EXECFN (31) of the kernel's /proc/self/auxv points at: the program this
+// process runs, as the kernel was told.
+static const char *execfn_probe(void) {
+    static unsigned long v[128];
+    int fd = open("/proc/self/auxv", 0);
+    if (fd < 0) return err();
+    ssize_t n = read(fd, v, sizeof v);
+    close(fd);
+    for (int i = 0; i + 1 < n / (int)sizeof *v; i += 2)
+        if (v[i] == 31) return (const char *)v[i + 1];
+    return "none";
+}
+
 int getsockname(int fd, void *addr, unsigned *len);
 int getpeername(int fd, void *addr, unsigned *len);
 
@@ -626,6 +639,8 @@ jstring Java_com_example_sandbox_MainActivity_nativeEscape(JNIEnv *env, jclass c
         r = cpu_probe();
     } else if (!strcmp(w, "socknames")) {
         r = socknames_probe();
+    } else if (!strcmp(w, "execfn")) {
+        r = execfn_probe();
     }
     jstring s = NewStringUTF(env, r);
     Release(env, what, w);

@@ -335,10 +335,24 @@ session_env "$t/run-leaks.log"
 check "the app's data/system" "D/Leaks: system ls packages.list,permissions.toml,queryable
 D/Leaks: system package $pkg
 D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks.log")"
-# (The kernel's own map and exe link of the app's processes, read past the app's libc, still
-# name the droiduin binary. Their fd links never name the file this run's output goes to:
-# the app writes a pipe the waiting run copies to it.)
-leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log" | grep -vE '^D/Leaks: raw [^ ]*/(maps|exe) ')"
+# (The kernel's own files of the app's processes, read past the app's libc, are among them.
+# Their fd links never name the file this run's output goes to: the app writes a pipe the
+# waiting run copies to it.)
+leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log")"
+# The program of the app's process is Android's, to the kernel too: its exe link, its
+# threads', the map of its segments (no line names the droiduin binary) and the string
+# AT_EXECFN points at. A program the app starts (the probe's shell) has its own.
+for p in '[0-9]+' '[0-9]+/task/[0-9]+'; do
+    grep -qE "^D/Leaks: raw $p/exe /system/bin/app_process64\$" "$t/run-leaks.log" ||
+        { echo "FAIL: the app process's exe link is not /system/bin/app_process64:" >&2
+          grep -E '^D/Leaks: raw [^ ]*/exe ' "$t/run-leaks.log" >&2; fail=1; }
+done
+found=$(grep -E '^D/Leaks: raw [^ ]*/(exe|maps) .*droiduin( |$)' "$t/run-leaks.log" | head -3)
+[ -z "$found" ] || { echo "FAIL: the kernel names the droiduin binary:" >&2; echo "$found" >&2; fail=1; }
+[ "$(grep -cE '^D/Leaks: raw [0-9]+/maps .* r-xp .* /system/bin/app_process64$' "$t/run-leaks.log")" -ge 1 ] ||
+    { echo "FAIL: the app process's map does not name /system/bin/app_process64" >&2; fail=1; }
+grep -qxF 'D/Leaks: native execfn /system/bin/app_process64' "$t/run-leaks.log" ||
+    { echo "FAIL: AT_EXECFN: $(grep '^D/Leaks: native execfn' "$t/run-leaks.log")" >&2; fail=1; }
 grep -qE '^D/Leaks: raw [0-9]+/fd .*/data/(data|user/0)/com\.example\.sandbox/\.droiduin_launch\.lock ' "$t/run-leaks.log" ||
     { echo "FAIL: the app's instance lock is not open at its Android path" >&2; fail=1; }
 # Descriptors from host processes, held while the probe reads them (the leak check above
