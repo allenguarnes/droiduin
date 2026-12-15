@@ -29,7 +29,7 @@
 //!   apps can be passed through but not listed ([`View::unlisted`]), as on Android;
 //! - a read-only `/system` of the view's own: the prefix's `system/framework` (writable with
 //!   Full access), links to the host's shell and the plain tools apps start by path
-//!   ([`SYSTEM_BIN`]), and what [`View::elsewhere`] puts there (the bundled fonts and their
+//!   ([`SYSTEM_BIN`]), a `getprop` that answers the app's properties ([`getprop`]), and what [`View::elsewhere`] puts there (the bundled fonts and their
 //!   `fonts.xml` at `/system/fonts` and `/system/etc/fonts.xml`, the time zone database at
 //!   `/system/usr/share/zoneinfo/tzdata`);
 //! - [`View::elsewhere`]: host paths shown at other paths, such as the JDK at
@@ -102,6 +102,8 @@ pub(super) struct View {
     /// (`super::system_view`).
     pub system: Option<PathBuf>,
     pub storage: Storage,
+    /// The app's system properties, sorted by name, which `/system/bin/getprop` answers.
+    pub properties: Vec<(String, &'static str)>,
     /// Host paths bound read-only at another path in the view (missing ones are skipped),
     /// after the Android roots: the VM's JDK and framework at Android's paths, the desktop's
     /// settings under a neutral home, the app's `/etc/passwd`.
@@ -379,16 +381,18 @@ fn hide_su(root: &Path) -> io::Result<()> {
 /// toybox's plain file tools, which take the same common options on the host (file managers
 /// and cleanup code run `rm -rf`, `chmod 755`, `ls`...). Not `su`, `which` or `busybox`,
 /// which a phone without root lacks; not tools whose output names the host (`id`, `df`,
-/// `mount`); nor Android's own tools (`getprop`, `logcat` and `pm` run in the app's VM from
-/// Java, `droiduin.runtime.ProcessLauncher`; `am` and `cmd` have no counterpart).
+/// `mount`); nor Android's own tools (`getprop` is the view's own, [`getprop`]; `logcat` and
+/// `pm` run in the app's VM from Java, `droiduin.runtime.ProcessLauncher`; `am` and `cmd`
+/// have no counterpart).
 const SYSTEM_BIN: [&str; 12] = [
     "sh", "cat", "ps", "ls", "rm", "cp", "mv", "mkdir", "rmdir", "chmod", "ln", "touch",
 ];
 
 /// Makes `bin` (the view's `/system/bin`) with links to the host's [`SYSTEM_BIN`] programs,
 /// where it has them: the ones the app already reaches by name through `PATH`, which the
-/// view shows read-only, so the links widen nothing.
-fn system_bin(bin: &Path) -> io::Result<()> {
+/// view shows read-only, so the links widen nothing; and [`getprop`] of `properties`.
+fn system_bin(bin: &Path, properties: &[(String, &'static str)]) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
     fs::create_dir_all(bin)?;
     for name in SYSTEM_BIN {
         let Some(host) = ["/bin", "/usr/bin"]
@@ -400,7 +404,42 @@ fn system_bin(bin: &Path) -> io::Result<()> {
         };
         std::os::unix::fs::symlink(host, bin.join(name))?;
     }
-    Ok(())
+    let path = bin.join("getprop");
+    fs::write(&path, getprop(properties))?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+}
+
+/// Android's `getprop [NAME [DEFAULT]]` as a shell script that holds `properties` (sorted by
+/// name), for the shells and native code that run it: without arguments it lists them, one
+/// `[name]: [value]` line each, else it prints NAME's value, or DEFAULT (else an empty line)
+/// when that is unset or empty. Only shell builtins, and every name and value is
+/// [`quoted`]. (What Java starts as `getprop` runs in the app's VM, with the same output:
+/// `droiduin.runtime.Getprop`.) The time zone and locale are unset here: they are the running
+/// VM's, and the locale can change while the app runs (`crate::device`).
+fn getprop(properties: &[(String, &'static str)]) -> String {
+    let mut list = String::new();
+    let mut values = String::new();
+    for (name, value) in properties {
+        list += &format!(" \\\n{}", quoted(&format!("[{name}]: [{value}]")));
+        values += &format!("{}) value={} ;;\n", quoted(name), quoted(value));
+    }
+    format!(
+        "#!/system/bin/sh\n\
+         if [ $# -eq 0 ]; then\n\
+         printf '%s\\n'{list}\n\
+         exit\n\
+         fi\n\
+         value=\n\
+         case $1 in\n\
+         {values}\
+         esac\n\
+         printf '%s\\n' \"${{value:-$2}}\"\n"
+    )
+}
+
+/// `text` as one literal word of a shell script.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// Host top-level directories the sandboxed view builds itself.
@@ -556,7 +595,7 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
             bind_ro(src, &dst)?;
         }
     }
-    system_bin(&root.join("system/bin"))?;
+    system_bin(&root.join("system/bin"), &view.properties)?;
     // Read-only as Android's; the framework bound in keeps its own flags.
     remount_ro(&root.join("system"))?;
     let unlisted: Vec<PathBuf> = (view.unlisted.iter())
@@ -1006,4 +1045,71 @@ pub(super) fn leave_table() -> io::Result<()> {
         "fchdir".into()
     })?;
     check(unsafe { libc::chroot(c".".as_ptr()) }, || "chroot".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `sh` prints running the `getprop` script of `properties` with `args`.
+    fn run(properties: &[(String, &'static str)], args: &[&str]) -> String {
+        let out = std::process::Command::new("sh")
+            .args(["-c", &getprop(properties), "getprop"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn getprop_lists_and_reads() {
+        let props = [
+            ("ro.build.version.base_os".to_owned(), ""),
+            ("ro.product.model".to_owned(), "Pixel 9"),
+        ];
+        assert_eq!(
+            run(&props, &[]),
+            "[ro.build.version.base_os]: []\n[ro.product.model]: [Pixel 9]\n"
+        );
+        assert_eq!(run(&props, &["ro.product.model"]), "Pixel 9\n");
+        assert_eq!(run(&props, &["ro.product.model", "x"]), "Pixel 9\n");
+        // An empty value reads as an unset one.
+        for name in ["ro.build.version.base_os", "nope", "", "ro.product.*"] {
+            assert_eq!(run(&props, &[name]), "\n", "{name}");
+            assert_eq!(run(&props, &[name, "a  $b"]), "a  $b\n", "{name}");
+        }
+    }
+
+    /// Names and values reach the output as they are, never the shell.
+    #[test]
+    fn getprop_quotes() {
+        let values = [
+            "it's '$(echo no)' `echo no`",
+            "a  \"b\" \\n %s $HOME ${1} ;; esac",
+            "*) ]: [ \\",
+            "two\nlines; exit 1",
+            "'; exit 1; '",
+            "é 日本",
+        ];
+        for value in values {
+            let props = [("a'b) *".to_owned(), value)];
+            assert_eq!(run(&props, &["a'b) *"]), format!("{value}\n"));
+            assert_eq!(run(&props, &[]), format!("[a'b) *]: [{value}]\n"));
+        }
+    }
+
+    /// The script answers each property of a device, a phone profile's here, as the app's
+    /// own reads do.
+    #[test]
+    fn getprop_of_a_profile() {
+        let pixel = settings::Identity::from_key("pixel_9").unwrap();
+        let props = crate::device::Device::new(pixel, true).properties();
+        let lines: String = (props.iter())
+            .map(|(k, v)| format!("[{k}]: [{v}]\n"))
+            .collect();
+        assert_eq!(run(&props, &[]), lines);
+        assert_eq!(run(&props, &["ro.product.model"]), "Pixel 9\n");
+        assert_eq!(run(&props, &["ro.build.version.sdk"]), "35\n");
+    }
 }

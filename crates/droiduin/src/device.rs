@@ -7,7 +7,7 @@
 //! [`property`] answers system property reads from Java (`android.os.SystemProperties`,
 //! from which `Build` takes its fields) and from native code (`__system_property_get`):
 //! the profile's value, else Droiduin's own ([`BASE`]), else one derived from those
-//! ([`derived`]: the build date from the security patch), so a profile's values stay
+//! ([`Device::derived`]: the build date from the security patch), so a profile's values stay
 //! consistent. The time zone and locale properties native code reads are the app's VM's
 //! ([`from_vm`]): its default zone and locale, which the JVM and the framework resolve (the
 //! host's zone; the app's own language, else the user's). Partition variants
@@ -16,7 +16,8 @@
 //! verified boot green, bootloader locked, `ro.secure` 1.
 //!
 //! [`all`] lists them as `getprop` does on a phone, with the partition copies a phone has
-//! ([`MIRRORED`]).
+//! ([`MIRRORED`]); [`Device::properties`] lists an app's before its process has a device or
+//! a VM, for the sandbox's `/system/bin/getprop` (`crate::sandbox`).
 //!
 //! The ABI properties follow ARM translation ([`init`]'s `arm`): this device's ABI alone
 //! without it, and with it usable `x86_64,arm64-v8a` ([`WITH_ARM`]), x86_64 first, as an x86
@@ -50,10 +51,16 @@ pub(crate) const ISA: &str = "x86_64";
 #[cfg(target_arch = "aarch64")]
 pub(crate) const ISA: &str = prefix::native_code::ARM64_ISA;
 
-static PROFILE: OnceLock<Option<&'static Profile>> = OnceLock::new();
+/// The device an app sees: what its properties but the VM's ([`FROM_VM`]) come from.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Device {
+    profile: Option<&'static Profile>,
+    /// Whether ARM translation is usable (`crate::arm64_bridge::installed`).
+    arm: bool,
+}
 
-/// Whether ARM translation is usable ([`init`]).
-static ARM: OnceLock<bool> = OnceLock::new();
+/// This process's device ([`init`]).
+static DEVICE: OnceLock<Device> = OnceLock::new();
 
 /// `ro.product.cpu.abilist` and `abilist64` with ARM translation usable (the bridge exists for
 /// x86_64 hosts only).
@@ -103,7 +110,7 @@ const BASE: &[(&str, &str)] = &[
     ("ro.vendor.api_level", "35"),
 ];
 
-/// Properties [`derived`] from others.
+/// Properties [`Device::derived`] from others.
 const DERIVED: [&str; 1] = ["ro.build.date.utc"];
 
 /// Properties the app's VM answers ([`from_vm`]): Android's system time zone and locale, and
@@ -146,11 +153,15 @@ const PARTITIONS: &[&str] = &[
 /// Fixes the identity for this process, and whether ARM translation is usable (`arm`:
 /// `crate::arm64_bridge::installed`); later calls keep the first.
 pub(crate) fn init(identity: Identity, arm: bool) {
-    let _ = PROFILE.set(identity.profile());
-    let _ = ARM.set(arm);
+    let _ = DEVICE.set(Device::new(identity, arm));
     if let Some(p) = identity.profile() {
         eprintln!("I/droiduin: device identity: {} ({})", p.name, p.id);
     }
+}
+
+/// This process's device; Droiduin's own before [`init`].
+fn current() -> Device {
+    DEVICE.get().copied().unwrap_or_default()
 }
 
 /// Lets [`from_vm`] ask the app's VM; later calls keep the first.
@@ -163,29 +174,61 @@ pub(crate) fn property(name: &str) -> Option<&'static str> {
     if FROM_VM.contains(&name) {
         return from_vm(name);
     }
-    let name = plain(name).unwrap_or(name);
-    if matches!(name, "ro.product.cpu.abilist" | "ro.product.cpu.abilist64")
-        && ARM.get() == Some(&true)
-    {
-        return Some(WITH_ARM);
-    }
-    let profile = PROFILE.get().copied().flatten();
-    profile
-        .and_then(|p| p.property(name))
-        .or_else(|| BASE.iter().find(|(k, _)| *k == name).map(|&(_, v)| v))
-        .or_else(|| derived(name))
+    current().property(name)
 }
 
-/// A property derived from others: the build's date (`Build.TIME`) is its security patch
-/// date's midnight UTC (a phone's build predates its patch level by days).
-fn derived(name: &str) -> Option<&'static str> {
-    static DATE: OnceLock<String> = OnceLock::new();
-    match name {
-        "ro.build.date.utc" => Some(DATE.get_or_init(|| {
-            let patch = property("ro.build.version.security_patch").unwrap_or_default();
-            epoch_seconds(patch).unwrap_or(0).to_string()
-        })),
-        _ => None,
+impl Device {
+    /// The device of `identity`, with ARM translation usable or not.
+    pub(crate) fn new(identity: Identity, arm: bool) -> Device {
+        Device {
+            profile: identity.profile(),
+            arm,
+        }
+    }
+
+    /// The value of system property `name`, never one of [`FROM_VM`].
+    fn property(self, name: &str) -> Option<&'static str> {
+        let name = plain(name).unwrap_or(name);
+        if self.arm && matches!(name, "ro.product.cpu.abilist" | "ro.product.cpu.abilist64") {
+            return Some(WITH_ARM);
+        }
+        self.profile
+            .and_then(|p| p.property(name))
+            .or_else(|| BASE.iter().find(|(k, _)| *k == name).map(|&(_, v)| v))
+            .or_else(|| self.derived(name))
+    }
+
+    /// A property derived from others: the build's date (`Build.TIME`) is its security patch
+    /// date's midnight UTC (a phone's build predates its patch level by days).
+    fn derived(self, name: &str) -> Option<&'static str> {
+        match name {
+            "ro.build.date.utc" => {
+                let patch = self.property("ro.build.version.security_patch");
+                let date = epoch_seconds(patch.unwrap_or_default()).unwrap_or(0);
+                Some(intern(&date.to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Every property set but the VM's ([`FROM_VM`]), sorted by name: what is known of the
+    /// app's before its VM starts, which the sandbox's `/system/bin/getprop` answers.
+    pub(crate) fn properties(self) -> Vec<(String, &'static str)> {
+        let mut names: Vec<String> = keys().map(Into::into).collect();
+        names.extend(
+            self.profile
+                .into_iter()
+                .flat_map(|p| p.properties.iter().map(|(k, _)| k.clone())),
+        );
+        for p in PARTITIONS {
+            names.extend(MIRRORED[0].iter().map(|f| format!("ro.product.{p}.{f}")));
+            names.extend(MIRRORED[1].iter().map(|f| format!("ro.{p}.build.{f}")));
+        }
+        let all: BTreeMap<String, &'static str> = names
+            .into_iter()
+            .filter_map(|n| self.property(&n).map(|v| (n, v)))
+            .collect();
+        all.into_iter().collect()
     }
 }
 
@@ -266,7 +309,7 @@ fn string(env: &mut JNIEnv, s: JObject) -> jni::errors::Result<Option<String>> {
 }
 
 /// `value`, kept for the process's life: [`from_vm`]'s values change only with the app's
-/// language, so the set stays small.
+/// language and [`Device::derived`]'s with the device, so the set stays small.
 fn intern(value: &str) -> &'static str {
     static VALUES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let mut values = VALUES.lock().unwrap_or_else(|e| e.into_inner());
@@ -300,22 +343,14 @@ fn epoch_seconds(date: &str) -> Option<i64> {
 
 /// Every property set, sorted by name: what plain `getprop` lists.
 pub(crate) fn all() -> Vec<(String, &'static str)> {
-    let profile = PROFILE.get().copied().flatten();
-    let mut names: Vec<String> = keys().chain(FROM_VM).map(Into::into).collect();
-    names.extend(
-        profile
-            .into_iter()
-            .flat_map(|p| p.properties.iter().map(|(k, _)| k.clone())),
+    let mut all = current().properties();
+    all.extend(
+        FROM_VM
+            .iter()
+            .filter_map(|n| from_vm(n).map(|v| ((*n).to_owned(), v))),
     );
-    for p in PARTITIONS {
-        names.extend(MIRRORED[0].iter().map(|f| format!("ro.product.{p}.{f}")));
-        names.extend(MIRRORED[1].iter().map(|f| format!("ro.{p}.build.{f}")));
-    }
-    let all: BTreeMap<String, &'static str> = names
-        .into_iter()
-        .filter_map(|n| property(&n).map(|v| (n, v)))
-        .collect();
-    all.into_iter().collect()
+    all.sort_unstable();
+    all
 }
 
 /// `ro.product.vendor.model` → `ro.product.model`, `ro.vendor.build.id` → `ro.build.id`.
@@ -336,7 +371,7 @@ fn plain(name: &str) -> Option<&str> {
     })
 }
 
-/// The names [`BASE`] and [`derived`] answer.
+/// The names [`BASE`] and [`Device::derived`] answer.
 fn keys() -> impl Iterator<Item = &'static str> {
     BASE.iter().map(|(k, _)| *k).chain(DERIVED)
 }
@@ -405,6 +440,30 @@ mod tests {
         // Not bridged (no process here is): the host's ABI alone.
         assert_eq!(property("ro.product.cpu.abi"), Some(ABI));
         assert_eq!(property("ro.product.cpu.abilist"), Some(ABI));
+    }
+
+    /// A device's list is of its own profile and ABIs, whatever this process's device is,
+    /// and leaves the VM's properties out.
+    #[test]
+    fn properties_of_a_profile() {
+        let get = |d: Device, k: &str| {
+            let all = d.properties();
+            all.iter().find(|(n, _)| n == k).map(|&(_, v)| v)
+        };
+        let pixel = Device::new(Identity::from_key("pixel_9").unwrap(), true);
+        assert_eq!(get(pixel, "ro.product.model"), Some("Pixel 9"));
+        assert_eq!(get(pixel, "ro.product.vendor.model"), Some("Pixel 9"));
+        assert_eq!(get(pixel, "ro.build.version.sdk"), Some("35"));
+        assert_eq!(get(pixel, "ro.product.cpu.abilist"), Some(WITH_ARM));
+        let patch = get(pixel, "ro.build.version.security_patch").unwrap();
+        let date = epoch_seconds(patch).unwrap().to_string();
+        assert_eq!(get(pixel, "ro.build.date.utc"), Some(date.as_str()));
+        let own = Device::new(Identity::Droiduin, false);
+        assert_eq!(get(own, "ro.product.model"), Some("Droiduin"));
+        assert_eq!(get(own, "ro.build.date.utc"), Some("1793491200"));
+        for name in FROM_VM {
+            assert_eq!(get(own, name), None, "{name}");
+        }
     }
 
     /// The VM's properties go to the VM, never to a profile or a partition copy: without one
