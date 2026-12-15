@@ -704,6 +704,7 @@ public class MainActivity extends Activity {
             Log.d(tag, "hostfd " + request + " " + hostFd(request));
         }
         Log.d(tag, "native socknames " + nativeEscape("socknames", ""));
+        Log.d(tag, "native execfn " + nativeEscape("execfn", ""));
         // The kernel's own files, read by a child program (past the app's libc and the VM):
         // the supervisor's (PID 1), the child's, this process's and its threads'.
         try {

@@ -21,7 +21,8 @@
 //! - each app process (the main one is PID 2): pivots into the view (working dir `/`), seals
 //!   it, becomes dumpable again, forks its WebView launcher, leaves its mount table (the
 //!   view stays its root, but the kernel lists it no mounts, which would name the host's
-//!   paths: `mounts::leave_table`), leaves the terminal's session, sets no-new-privileges,
+//!   paths: `mounts::leave_table`), names its program Android's `/system/bin/app_process64`
+//!   to the kernel ([`app_process`]), leaves the terminal's session, sets no-new-privileges,
 //!   closes inherited directory descriptors and points those of the host's files (the
 //!   prefix's lock files) at `/dev/null`, drops its capabilities, installs the syscall
 //!   filter ([`syscalls`]), and returns to `run` to start its VM.
@@ -93,6 +94,7 @@
 //! syscall filter, the `run` process supervising its processes, and the framework mapping
 //! storage from properties (`droiduin.storage`, `droiduin.storage.<Folder>`).
 
+mod app_process;
 pub(crate) mod confine;
 mod enter;
 mod exposed;
@@ -766,6 +768,17 @@ impl Sandbox {
         binds.push((fonts, PathBuf::from(paths::FONTS)));
         let tz = self.prefix.join(tzdata::FILE);
         binds.extend(paths::TZDATA.map(|to| (tz.clone(), PathBuf::from(to))));
+        // This binary as Android's program of an app process, which a sandboxed one names
+        // as its own (`app_process`: not when the binary was replaced on disk since it
+        // started), and the WebView helper beside it, where such a process then looks for it.
+        if let Ok(exe) = env::current_exe() {
+            let helper = "droiduin-webview";
+            binds.push((
+                exe.with_file_name(helper),
+                Path::new("/system/bin").join(helper),
+            ));
+            binds.push((exe, PathBuf::from(app_process::PATH)));
+        }
         // The guest (arm64 bionic) system of an app the arm64 bridge runs, where the guest
         // linker looks.
         let app_dir = self.prefix.join("data/app").join(&self.package);
