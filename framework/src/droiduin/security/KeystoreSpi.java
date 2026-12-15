@@ -1,5 +1,8 @@
 package droiduin.security;
 
+import android.security.KeyStoreParameter;
+import android.security.keystore.KeyProperties;
+import android.security.keystore.KeyProtection;
 import android.security.keystore.WrappedKeyEntry;
 
 import java.io.InputStream;
@@ -57,22 +60,67 @@ final class KeystoreSpi extends KeyStoreSpi {
         if (password != null && password.length > 0) {
             throw new KeyStoreException("entries cannot be protected with passwords");
         }
-        if (key instanceof PrivateKey) {
-            if (chain == null || chain.length == 0) {
-                throw new KeyStoreException("a private key needs a certificate chain");
-            }
-            store().put(alias, new Keystore.Entry(Keystore.PRIVATE, System.currentTimeMillis(),
-                    key, chain.clone()));
-        } else if (key instanceof SecretKey) {
-            if (key.getEncoded() == null) {
-                throw new KeyStoreException("secret key " + key.getAlgorithm()
-                        + " exposes no material to import");
-            }
-            store().put(alias, new Keystore.Entry(Keystore.SECRET, System.currentTimeMillis(),
-                    key, new Certificate[0]));
+        if (key instanceof PrivateKey p) {
+            setPrivateKey(alias, p, chain, null);
+        } else if (key instanceof SecretKey s) {
+            setSecretKey(alias, s, null);
         } else {
-            throw new KeyStoreException("unsupported key type " + key);
+            throw new KeyStoreException("Only PrivateKey and SecretKey are supported");
         }
+    }
+
+    private static void setPrivateKey(String alias, PrivateKey key, Certificate[] chain,
+            KeyStore.ProtectionParameter param) throws KeyStoreException {
+        if (param != null && !(param instanceof KeyProtection)
+                && !(param instanceof KeyStoreParameter)) {
+            throw new KeyStoreException("Unsupported protection parameter class:"
+                    + param.getClass().getName() + ". Supported: "
+                    + KeyProtection.class.getName() + ", " + KeyStoreParameter.class.getName());
+        }
+        if (chain == null || chain.length == 0) {
+            throw new KeyStoreException("Must supply at least one Certificate with PrivateKey");
+        }
+        int purposes;
+        if (param instanceof KeyProtection protection) {
+            purposes = protection.getPurposes();
+        } else if (holds(alias, key)) {
+            // A new certificate chain for a key of the store: its authorizations stay.
+            purposes = store().entry(alias).purposes();
+        } else {
+            // AOSP's getLegacyKeyProtectionParameter.
+            purposes = KeyProperties.PURPOSE_SIGN | KeyProperties.PURPOSE_VERIFY;
+            if (KeyProperties.KEY_ALGORITHM_RSA.equalsIgnoreCase(key.getAlgorithm())) {
+                purposes |= KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT;
+            }
+        }
+        store().put(alias, new Keystore.Entry(Keystore.PRIVATE, System.currentTimeMillis(), key,
+                chain.clone(), purposes));
+    }
+
+    private static void setSecretKey(String alias, SecretKey key,
+            KeyStore.ProtectionParameter param) throws KeyStoreException {
+        if (param != null && !(param instanceof KeyProtection)) {
+            throw new KeyStoreException("Unsupported protection parameter class: "
+                    + param.getClass().getName() + ". Supported: "
+                    + KeyProtection.class.getName());
+        }
+        if (param == null) {
+            if (holds(alias, key)) return; // already stored here, as AOSP
+            throw new KeyStoreException(
+                    "Protection parameters must be specified when importing a symmetric key");
+        }
+        if (key.getEncoded() == null) {
+            throw new KeyStoreException(
+                    "Only secret keys that export their key material are supported");
+        }
+        store().put(alias, new Keystore.Entry(Keystore.SECRET, System.currentTimeMillis(), key,
+                new Certificate[0], ((KeyProtection) param).getPurposes()));
+    }
+
+    /** Whether {@code key} is the key stored under {@code alias}. */
+    private static boolean holds(String alias, Key key) {
+        Keystore.Entry e = store().entry(alias);
+        return e != null && key.equals(e.key());
     }
 
     @Override
@@ -90,7 +138,7 @@ final class KeystoreSpi extends KeyStoreSpi {
             throw new KeyStoreException("entry exists and is not a trusted certificate");
         }
         store().put(alias, new Keystore.Entry(Keystore.CERTIFICATE, System.currentTimeMillis(),
-                null, new Certificate[] {cert}));
+                null, new Certificate[] {cert}, 0));
     }
 
     @Override
@@ -154,9 +202,9 @@ final class KeystoreSpi extends KeyStoreSpi {
     }
 
     /**
-     * Imports an entry; the protection ({@code KeyProtection} on Android) is not enforced. A
-     * {@link WrappedKeyEntry} is unwrapped with a key already in the store
-     * ({@link WrappedKeyImport}).
+     * Imports an entry. Of its {@link KeyProtection} only the purposes are kept; the JDK's
+     * ciphers enforce none of it. A {@link WrappedKeyEntry} is unwrapped with a key already in
+     * the store ({@link WrappedKeyImport}).
      */
     @Override
     public void engineSetEntry(String alias, KeyStore.Entry entry,
@@ -169,9 +217,9 @@ final class KeystoreSpi extends KeyStoreSpi {
             engineDeleteEntry(alias);
             engineSetCertificateEntry(alias, t.getTrustedCertificate());
         } else if (entry instanceof KeyStore.PrivateKeyEntry p) {
-            engineSetKeyEntry(alias, p.getPrivateKey(), null, p.getCertificateChain());
+            setPrivateKey(alias, p.getPrivateKey(), p.getCertificateChain(), protParam);
         } else if (entry instanceof KeyStore.SecretKeyEntry s) {
-            engineSetKeyEntry(alias, s.getSecretKey(), null, null);
+            setSecretKey(alias, s.getSecretKey(), protParam);
         } else if (entry instanceof WrappedKeyEntry w) {
             WrappedKeyImport.importEntry(alias, w, protParam);
         } else {
