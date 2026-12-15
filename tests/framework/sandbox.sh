@@ -35,7 +35,9 @@
 #   run), the bundled fonts in /system/fonts and /system/etc/fonts.xml (it parses, and every font it names is there);
 #   plain getprop lists the properties sorted, as [name]: [value] lines, getprop NAME (by
 #   name or /system/bin path) prints what native code reads of it and getprop NAME DEFAULT
-#   the default for an unset one; Os.sysconf's CPU
+#   the default for an unset one; so does the program /system/bin/getprop (read-only), run
+#   by a shell, whose list is the same but for the VM's time zone and locale and whose values
+#   follow the app's device identity (Droiduin's, a phone profile's); Os.sysconf's CPU
 #   counts are those native code's sysconf gives, also while the thread's affinity mask
 #   (which the JDK's count follows) is one CPU; native code reads
 #   the VM's time zone and locale as persist.sys.timezone and persist.sys.locale, finds an
@@ -159,11 +161,12 @@ unset XDG_CONFIG_HOME
 fail=0
 # A SysV shared memory segment of the host's (readable by the user), which the app tries.
 shm=$(ipcmk -M 4096 2>/dev/null | sed -n 's/^Shared memory id: //p')
+device=droiduin # the app's device identity in run_app
 # run_app <storage answer> [permissions.toml app lines] -- runs the app, prints its lines but
 # the escape probes'
 run_app() {
     mkdir -p "$root/data/system"
-    printf '[app."%s"]\nstorage = "%s"\n%s\n' "$pkg" "$1" "${2:-}" \
+    printf '[app."%s"]\nstorage = "%s"\ndevice = "%s"\n%s\n' "$pkg" "$1" "$device" "${2:-}" \
         > "$root/data/system/permissions.toml"
     log=$(target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
         "$apk" --view "$t/home/doc.txt" --extra "secret=$t/home/secret.txt" \
@@ -248,7 +251,10 @@ D/Sandbox: getprop sorted [ro.boot.verifiedbootstate]: [green] [ro.secure]: [1]
 D/Sandbox: getprop name same default=fallback
 D/Sandbox: cpus same
 D/Sandbox: native time tz=same locale=same tmp=true,E30 tzdata=TZif/tzdata,TZif/tzdata"
-sandboxed() { # sandboxed <storage permission>
+getprop() { # getprop <model>: the program /system/bin/getprop's line
+    echo "D/Sandbox: getprop program list=same sdk=same model=$1,same default=fallback unset=[] write=E30"
+}
+sandboxed() { # sandboxed <storage permission> [model]
     echo "D/Sandbox: secret java=FileNotFoundException native=E2
 D/Sandbox: home java=null native=E2
 D/Sandbox: download write=ok,ok read=n,j
@@ -261,6 +267,7 @@ D/Sandbox: permission storage=$1
 D/Sandbox: raise camera=false
 D/Sandbox: su exec=missing sh=failed
 $system
+$(getprop "${2:-Droiduin}")
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.AccessDenied direct=E2"
 }
@@ -470,10 +477,13 @@ kill $server
 
 for answer in private deny; do
     rm -f "$t/Downloads/"* "$ext"
-    want=granted
+    want=granted model=Droiduin
     [ $answer = deny ] && want=denied
+    # The private run as a phone: its properties are the profile's.
+    [ $answer = private ] && device=pixel_9 model="Pixel 9"
     got=$(run_app $answer)
-    check "storage $answer" "$(sandboxed $want)" "$got"
+    device=droiduin
+    check "storage $answer" "$(sandboxed $want "$model")" "$got"
     check "escapes, $answer" "$sandboxed_escapes" "$(escapes "$t/run-$answer.log")"
     identity "$t/run-$answer.log"
     [ -z "$(ls "$t/Downloads")" ] ||
@@ -683,6 +693,7 @@ D/Sandbox: permission storage=granted
 D/Sandbox: raise camera=true
 D/Sandbox: su exec=missing sh=failed
 $system
+$(getprop Droiduin)
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUnknown direct=reply" \
     "$got"

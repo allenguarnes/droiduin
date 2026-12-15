@@ -665,6 +665,12 @@ impl Sandbox {
             packages,
             system: sandboxed.then(|| system_view::dir(&self.run_dir)),
             storage: self.storage(),
+            // As `run` gives each of the app's processes its device.
+            properties: crate::device::Device::new(
+                self.permissions.device(&self.package),
+                crate::arm64_bridge::installed().is_some(),
+            )
+            .properties(),
             elsewhere: self.elsewhere(setup, sandboxed, &home),
             unlisted: match sandboxed {
                 true => UNLISTED.map(PathBuf::from).into(),
