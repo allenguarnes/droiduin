@@ -264,6 +264,10 @@ unsafe extern "C" fn asset_fd(a: *mut c_void, start: *mut off_t, len: *mut off_t
             }
             done += n as usize;
         }
+        if ::libc::lseek(fd, 0, ::libc::SEEK_SET) != 0 {
+            ::libc::close(fd);
+            return -1;
+        }
         ::libc::fcntl(
             fd,
             ::libc::F_ADD_SEALS,
@@ -378,5 +382,35 @@ unsafe extern "C" fn dir_close(d: *mut c_void) {
     if !d.is_null() {
         // SAFETY: per the contract; it came from Box::into_raw.
         drop(unsafe { Box::from_raw(d as *mut AssetDir) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_fd_starts_at_offset_zero() {
+        let mut a = Asset {
+            data: b"superpack".to_vec(),
+            pos: 0,
+        };
+        let (mut start, mut len) = (-1, -1);
+        // SAFETY: `a` is live and `start`/`len` are writable.
+        let fd = unsafe { asset_fd((&mut a as *mut Asset).cast(), &mut start, &mut len) };
+        assert!(fd >= 0);
+        assert_eq!(start, 0);
+        assert_eq!(len, a.data.len() as off_t);
+        let mut buf = [0u8; 16];
+        // SAFETY: `fd` is open and `buf` is writable.
+        let (pos, n) = unsafe {
+            let pos = ::libc::lseek(fd, 0, ::libc::SEEK_CUR);
+            let n = ::libc::read(fd, buf.as_mut_ptr().cast(), buf.len());
+            ::libc::close(fd);
+            (pos, n)
+        };
+        assert_eq!(pos, 0);
+        assert_eq!(n, a.data.len() as isize);
+        assert_eq!(&buf[..a.data.len()], a.data.as_slice());
     }
 }
