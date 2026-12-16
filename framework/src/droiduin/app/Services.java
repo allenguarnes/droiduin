@@ -155,6 +155,22 @@ public final class Services {
 
     // ---- entry points: Context and Service ----
 
+    /**
+     * The app's {@code startService}/{@code startForegroundService}: as {@link #start}, but a
+     * start of its own service is refused while background starts are
+     * ({@link AppThread#serviceStartsRefused}): null, logged, no exception. AOSP returns null
+     * so for a foreground-service start and a pre-O app's; an O+ app's plain start throws
+     * there, but only while no foreground app holds its process, which is not refused here.
+     */
+    public static ComponentName startFromApp(Intent intent) {
+        if (resolve(intent) != null && AppThread.serviceStartsRefused()) {
+            Log.w(TAG, "Background start not allowed: service " + intent
+                    + ": background activity restricted");
+            return null;
+        }
+        return start(intent);
+    }
+
     /** {@code startService}/{@code startForegroundService}: the component, or null. */
     public static ComponentName start(Intent intent) {
         ServiceInfo info = resolve(intent);
