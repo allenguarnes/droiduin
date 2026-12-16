@@ -599,11 +599,41 @@ extern "C" fn getprogname() -> *const c_char {
     unsafe { program_invocation_short_name }
 }
 
-/// A `prop_info` handle: a property's NUL-terminated name and value, interned for the
-/// process's life so the handle stays valid as on bionic.
+/// bionic's `prop_info` (bionic/libc/system_properties/include/system_properties/prop_info.h):
+/// the API makes it opaque, but libraries that call only `__system_property_find` read the
+/// fields themselves. Interned for the process's life, so the handle stays valid as on bionic.
+#[repr(C)]
 struct PropInfo {
-    name: std::ffi::CString,
-    value: std::ffi::CString,
+    /// The value's length in the top byte; the lowest bit would mean "being written, wait".
+    serial: u32,
+    /// NUL-terminated, as the name.
+    value: [u8; 92],
+    name: [u8; 128],
+}
+
+impl PropInfo {
+    /// `None` when the name doesn't fit (longer than any property's) or the value doesn't.
+    fn new(name: &CStr, value: &str) -> Option<PropInfo> {
+        let mut pi = PropInfo {
+            serial: (value.len() as u32) << 24,
+            value: [0; 92],
+            name: [0; 128],
+        };
+        pi.value[..91]
+            .get_mut(..value.len())?
+            .copy_from_slice(value.as_bytes());
+        let name = name.to_bytes();
+        pi.name[..127].get_mut(..name.len())?.copy_from_slice(name);
+        Some(pi)
+    }
+
+    fn name(&self) -> &CStr {
+        CStr::from_bytes_until_nul(&self.name).unwrap_or_default()
+    }
+
+    fn value(&self) -> &CStr {
+        CStr::from_bytes_until_nul(&self.value).unwrap_or_default()
+    }
 }
 
 /// The interned handles, one per property name looked up.
@@ -614,24 +644,22 @@ static PROP_INFOS: std::sync::Mutex<Vec<&'static PropInfo>> = std::sync::Mutex::
 unsafe extern "C" fn system_property_find(name: *const c_char) -> *const PropInfo {
     // SAFETY: per the contract.
     let name = unsafe { CStr::from_ptr(name) };
-    match name.to_str().ok().and_then(crate::device::property) {
-        Some(value) => prop_info(name, value),
-        None => std::ptr::null(),
-    }
+    name.to_str()
+        .ok()
+        .and_then(crate::device::property)
+        .and_then(|value| prop_info(name, value))
+        .map_or(std::ptr::null(), |pi| pi)
 }
 
 /// The interned handle of property `name`, whose value is `value`.
-fn prop_info(name: &CStr, value: &str) -> &'static PropInfo {
+fn prop_info(name: &CStr, value: &str) -> Option<&'static PropInfo> {
     let mut infos = PROP_INFOS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(pi) = infos.iter().find(|p| p.name.as_c_str() == name) {
-        return pi;
+    if let Some(pi) = infos.iter().find(|p| p.name() == name) {
+        return Some(pi);
     }
-    let pi: &'static PropInfo = Box::leak(Box::new(PropInfo {
-        name: name.to_owned(),
-        value: std::ffi::CString::new(value).unwrap_or_default(),
-    }));
+    let pi: &'static PropInfo = Box::leak(Box::new(PropInfo::new(name, value)?));
     infos.push(pi);
-    pi
+    Some(pi)
 }
 
 /// `__system_property_foreach(callback, cookie)`: calls back with the handle of every
@@ -647,8 +675,10 @@ unsafe extern "C" fn system_property_foreach(
         let Ok(name) = std::ffi::CString::new(name) else {
             continue;
         };
-        // SAFETY: per the contract; the handle lives for the process.
-        unsafe { callback(prop_info(&name, value), cookie) };
+        if let Some(pi) = prop_info(&name, value) {
+            // SAFETY: per the contract; the handle lives for the process.
+            unsafe { callback(pi, cookie) };
+        }
     }
     0
 }
@@ -676,13 +706,13 @@ unsafe extern "C" fn system_property_read(
         n as c_int
     };
     if !name.is_null() {
-        copy(name, &pi.name, 32);
+        copy(name, pi.name(), 32);
     }
-    copy(value, &pi.value, 92)
+    copy(value, pi.value(), 92)
 }
 
 /// `__system_property_read_callback(pi, callback, cookie)`: calls back with the name, the
-/// value and serial 0 (values never change).
+/// value and the serial (values never change).
 ///
 /// # Safety
 /// `pi` came from [`system_property_find`]; `callback` is a function of that signature.
@@ -694,7 +724,7 @@ unsafe extern "C" fn system_property_read_callback(
     // SAFETY: per the contract.
     unsafe {
         let pi = &*pi;
-        callback(cookie, pi.name.as_ptr(), pi.value.as_ptr(), 0);
+        callback(cookie, pi.name().as_ptr(), pi.value().as_ptr(), pi.serial);
     }
 }
 
@@ -875,10 +905,27 @@ mod tests {
     }
 
     #[test]
+    fn property_handles_have_bionics_layout() {
+        let name = c"ro.build.version.release";
+        let mut value = [0 as c_char; 92];
+        // SAFETY: NUL-terminated names and a 92-byte buffer; the handle is bionic's 96-byte
+        // prop_info with the name behind it.
+        unsafe {
+            let len = system_property_get(name.as_ptr(), value.as_mut_ptr());
+            assert!(len > 0);
+            let pi = system_property_find(name.as_ptr());
+            assert_eq!(*pi.cast::<u32>(), (len as u32) << 24);
+            let at = |offset| CStr::from_ptr(pi.cast::<c_char>().add(offset));
+            assert_eq!(at(4), CStr::from_ptr(value.as_ptr()));
+            assert_eq!(at(96), name);
+        }
+    }
+
+    #[test]
     fn foreach_visits_every_property() {
         unsafe extern "C" fn count(pi: *const PropInfo, cookie: *mut c_void) {
             // SAFETY: the test passes a `Vec<CString>` cookie and live handles.
-            unsafe { (*cookie.cast::<Vec<std::ffi::CString>>()).push((*pi).name.clone()) };
+            unsafe { (*cookie.cast::<Vec<std::ffi::CString>>()).push((*pi).name().to_owned()) };
         }
         let mut seen: Vec<std::ffi::CString> = Vec::new();
         // SAFETY: `count` matches the callback signature and the cookie's type.

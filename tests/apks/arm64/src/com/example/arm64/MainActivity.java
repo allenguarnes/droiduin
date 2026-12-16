@@ -69,6 +69,8 @@ public class MainActivity extends Activity {
 
     static native String guestAbis();
 
+    static native int rawProperty();
+
     static native String asset(android.content.res.AssetManager assets);
 
     static native int looper();
@@ -162,7 +164,7 @@ public class MainActivity extends Activity {
         }
         Log.d(TAG, "abi " + android.os.Build.CPU_ABI + " arch " + System.getProperty("os.arch")
                 + " abis " + String.join(",", android.os.Build.SUPPORTED_ABIS) + " 64 "
-                + String.join(",", android.os.Build.SUPPORTED_64_BIT_ABIS) + " guest " + guestAbis()
+                + String.join(",", android.os.Build.SUPPORTED_64_BIT_ABIS) + " guest " + guestAbis() + " raw " + rawProperty()
                 + " primary " + primary + " libdir " + new java.io.File(info.nativeLibraryDir).getName()
                 + " " + new java.io.File(info.nativeLibraryDir, "libarm64test.so").isFile());
         Log.d("Arm64Perf", "100000 calls " + loopNanos / 1000 + " us");

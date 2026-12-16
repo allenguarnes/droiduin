@@ -124,7 +124,7 @@ D/Arm64: signals installed 1 recovered 1 jvm 1000 blocked 1000 gc 64 recovered 1
 D/Arm64: usr1 2 pipe 1 handler java 3
 D/Arm64: log true asset hello from assets 18 looper 42 egl 1 pixel 336699ff
 D/Arm64: exceptions boom 42 any
-D/Arm64: abi arm64-v8a arch aarch64 abis x86_64,arm64-v8a 64 x86_64,arm64-v8a guest x86_64 x86_64,arm64-v8a primary arm64-v8a libdir arm64 true'
+D/Arm64: abi arm64-v8a arch aarch64 abis x86_64,arm64-v8a 64 x86_64,arm64-v8a guest x86_64 x86_64,arm64-v8a raw 1 primary arm64-v8a libdir arm64 true'
 # Three launches: the VM lays its memory out differently in each (the shared base archive,
 # recording the app's AOT cache, running from it), and the bridge needs room below 2 GB.
 # The cached run uses all of its cache: its heap sits above the bridge's window at the

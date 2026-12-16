@@ -391,6 +391,22 @@ static void test_props() {
   setter.join();
   to = {0, 10000000};
   CHECK("__system_property_wait timeout", !__system_property_wait(pi, new_serial, &new_serial, &to));
+  // prop_info as bionic lays it out (u32 serial, char value[92], name), which some libraries
+  // read themselves: the value's length in the serial's top byte, its lowest bit clear.
+  auto raw_is = [](const char* name, const char* value) {
+    const char* p = (const char*)__system_property_find(name);
+    return p != nullptr && *(const uint32_t*)p >> 24 == strlen(value) && (*(const uint32_t*)p & 1) == 0 &&
+           strcmp(p + 4, value) == 0 && strcmp(p + 96, name) == 0;
+  };
+  CHECK("prop_info layout", raw_is("ro.build.version.sdk", "37"));
+  CHECK("prop_info layout after a set", raw_is("br1.test", "changed"));
+  CHECK("prop_info layout, long name", __system_property_set("br1.a.name.of.24.letters", "v") == 0 && raw_is("br1.a.name.of.24.letters", "v"));
+  std::string big(200, 'x');
+  CHECK("set a long read-only value", __system_property_set("ro.br1.long", big.c_str()) == 0);
+  const char* lp = (const char*)__system_property_find("ro.br1.long");
+  CHECK("prop_info layout, long value", (*(const uint32_t*)lp & 0x10001) == 0x10000 && big == lp + *(const uint32_t*)(lp + 60));
+  __system_property_read_callback((const prop_info*)lp, [](void* c, const char*, const char* val, uint32_t) { *(std::string*)c = val; }, &seen.value);
+  CHECK("long value through the callback", seen.value == big);
 }
 
 // ---- fork

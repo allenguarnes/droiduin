@@ -22,20 +22,28 @@
 // guest sees the values the app's other code does. Without one it starts with the entries of the
 // file named by $BERBERIS_SYSTEM_PROPERTIES ("name=value" lines, build.prop syntax) or, without
 // one, the single entry ro.build.version.sdk. Enumeration lists only what the store holds.
-// prop_info is opaque to guest code (it only passes the pointers back), so it is a host type here.
+// prop_info has bionic's layout and serial protocol: the API makes it opaque, but guest libraries
+// that call only __system_property_find read the value (and wait on the serial) themselves.
 // API: bionic/libc/include/sys/system_properties.h.
 
 #include "system_properties.h"
 
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
-#include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 
 #include "host_process.h"
@@ -48,16 +56,73 @@ constexpr size_t kPropValueMax = 92;
 constexpr size_t kPropNameMax = 32;
 constexpr char kGuestSdkVersion[] = "37";  // API level of the pinned guest libraries.
 
+// bionic's prop_info (bionic/libc/system_properties/include/system_properties/prop_info.h), with
+// the NUL-terminated name behind it. The serial's top byte is the length of `value`; its lowest
+// bit is set while the value is being written, and readers wait on the serial until it is clear.
+// A value too long for `value` (only "ro." ones) follows the name, at `long_offset` from the
+// start, and `value` holds bionic's message for readers that don't know long values.
 struct PropInfo {
-  std::string name;
-  std::string value;
-  uint32_t serial = 0;
+  static constexpr uint32_t kDirty = 1;
+  static constexpr uint32_t kLong = 1 << 16;
+
+  std::atomic<uint32_t> serial;
+  union {
+    char value[kPropValueMax];
+    struct {
+      char error[56];
+      uint32_t long_offset;
+    };
+  };
+
+  const char* name() const { return reinterpret_cast<const char*>(this + 1); }
+  const char* full_value() const {
+    return (serial & kLong) != 0 ? reinterpret_cast<const char*>(this) + long_offset : value;
+  }
 };
+static_assert(sizeof(PropInfo) == 96 && offsetof(PropInfo, value) == 4 &&
+              offsetof(PropInfo, long_offset) == 60);
+
+constexpr char kLongValueError[] = "Must use __system_property_read_callback() to read";
+
+// Never freed: the guest keeps the pointers.
+PropInfo* NewPropInfo(const std::string& name, const std::string& value) {
+  const bool is_long = value.size() >= kPropValueMax;
+  const size_t long_offset = sizeof(PropInfo) + name.size() + 1;
+  void* memory = calloc(1, long_offset + (is_long ? value.size() + 1 : 0));
+  if (memory == nullptr) {
+    abort();
+  }
+  auto* prop = new (memory) PropInfo;
+  char* bytes = static_cast<char*>(memory);
+  memcpy(bytes + sizeof(PropInfo), name.c_str(), name.size() + 1);
+  if (is_long) {
+    memcpy(prop->error, kLongValueError, sizeof(kLongValueError));
+    prop->long_offset = long_offset;
+    memcpy(bytes + long_offset, value.c_str(), value.size() + 1);
+    prop->serial = static_cast<uint32_t>(sizeof(kLongValueError) - 1) << 24 | PropInfo::kLong;
+  } else {
+    memcpy(prop->value, value.c_str(), value.size() + 1);
+    prop->serial = static_cast<uint32_t>(value.size()) << 24;
+  }
+  return prop;
+}
+
+// Call with the store locked; `length` is below kPropValueMax.
+void UpdateLocked(PropInfo* prop, const char* value, size_t length) {
+  const uint32_t serial = prop->serial | PropInfo::kDirty;
+  prop->serial = serial;
+  std::atomic_thread_fence(std::memory_order_release);
+  memcpy(prop->value, value, length);
+  prop->value[length] = '\0';
+  prop->serial = static_cast<uint32_t>(length) << 24 | ((serial + 1) & 0xffffff);
+  // Guest code that waits on the serial itself; __system_property_wait uses Store::changed.
+  syscall(SYS_futex, &prop->serial, FUTEX_WAKE, INT_MAX, nullptr, nullptr, 0);
+}
 
 struct Store {
   std::mutex lock;
   std::condition_variable changed;
-  std::map<std::string, std::unique_ptr<PropInfo>> props;
+  std::map<std::string, PropInfo*> props;
   uint32_t serial = 0;
 };
 
@@ -75,10 +140,7 @@ void LoadFile(Store* store, const char* path) {
     *eq = '\0';
     char* value = eq + 1;
     value[strcspn(value, "\r\n")] = '\0';
-    auto prop = std::make_unique<PropInfo>();
-    prop->name = line;
-    prop->value = value;
-    store->props[prop->name] = std::move(prop);
+    store->props.emplace(line, NewPropInfo(line, value));
   }
   fclose(file);
 }
@@ -105,10 +167,8 @@ Store* GetStore() {
     } else if (const char* path = getenv("BERBERIS_SYSTEM_PROPERTIES")) {
       LoadFile(s, path);
     } else {
-      auto prop = std::make_unique<PropInfo>();
-      prop->name = "ro.build.version.sdk";
-      prop->value = kGuestSdkVersion;
-      s->props[prop->name] = std::move(prop);
+      const char* name = "ro.build.version.sdk";
+      s->props.emplace(name, NewPropInfo(name, kGuestSdkVersion));
     }
     return s;
   }();
@@ -126,13 +186,9 @@ int SetLocked(Store* store, const std::string& name, const std::string& value) {
     if (IsReadOnly(name)) {
       return -1;
     }
-    it->second->value = value;
-    it->second->serial++;
+    UpdateLocked(it->second, value.c_str(), value.size());
   } else {
-    auto prop = std::make_unique<PropInfo>();
-    prop->name = name;
-    prop->value = value;
-    store->props[name] = std::move(prop);
+    store->props.emplace(name, NewPropInfo(name, value));
   }
   store->serial++;
   store->changed.notify_all();
@@ -160,7 +216,7 @@ const void* DoThunk___system_property_find(const char* name) {
   std::lock_guard<std::mutex> guard(store->lock);
   auto it = store->props.find(name);
   if (it != store->props.end()) {
-    return it->second.get();
+    return it->second;
   }
   const void* host_pi = Host().available() ? Host().find(name) : nullptr;
   if (host_pi == nullptr) {
@@ -168,10 +224,7 @@ const void* DoThunk___system_property_find(const char* name) {
   }
   char value[kPropValueMax] = "";
   Host().read(host_pi, nullptr, value);
-  auto prop = std::make_unique<PropInfo>();
-  prop->name = name;
-  prop->value = value;
-  return (store->props[name] = std::move(prop)).get();
+  return store->props.emplace(name, NewPropInfo(name, value)).first->second;
 }
 
 const void* DoThunk___system_property_find_nth(uint32_t n) {
@@ -179,7 +232,7 @@ const void* DoThunk___system_property_find_nth(uint32_t n) {
   std::lock_guard<std::mutex> guard(store->lock);
   for (const auto& [name, prop] : store->props) {
     if (n-- == 0) {
-      return prop.get();
+      return prop;
     }
   }
   return nullptr;
@@ -191,10 +244,10 @@ int DoThunk___system_property_read(const void* pi, char* name, char* value) {
   const auto* prop = static_cast<const PropInfo*>(pi);
   if (name != nullptr) {
     // The legacy API truncates names to PROP_NAME_MAX.
-    snprintf(name, kPropNameMax, "%s", prop->name.c_str());
+    snprintf(name, kPropNameMax, "%s", prop->name());
   }
   // ... and values to PROP_VALUE_MAX; longer ("ro.") values need the callback API.
-  return snprintf(value, kPropValueMax, "%s", prop->value.c_str()) >= static_cast<int>(kPropValueMax)
+  return snprintf(value, kPropValueMax, "%s", prop->full_value()) >= static_cast<int>(kPropValueMax)
              ? static_cast<int>(kPropValueMax - 1)
              : static_cast<int>(strlen(value));
 }
@@ -209,8 +262,8 @@ void DoThunk___system_property_read_callback(const void* pi,
   {
     std::lock_guard<std::mutex> guard(store->lock);
     const auto* prop = static_cast<const PropInfo*>(pi);
-    name = prop->name;
-    value = prop->value;
+    name = prop->name();
+    value = prop->full_value();
     serial = prop->serial;
   }
   // Guest code runs here: never under the lock.
@@ -267,8 +320,10 @@ int DoThunk___system_property_update(void* pi, const char* value, unsigned lengt
   Store* store = GetStore();
   std::lock_guard<std::mutex> guard(store->lock);
   auto* prop = static_cast<PropInfo*>(pi);
-  prop->value.assign(value, length);
-  prop->serial++;
+  if ((prop->serial & PropInfo::kLong) != 0) {
+    return -1;
+  }
+  UpdateLocked(prop, value, length);
   store->serial++;
   store->changed.notify_all();
   return 0;
@@ -303,7 +358,7 @@ bool DoThunk___system_property_wait(const void* pi,
   Store* store = GetStore();
   std::unique_lock<std::mutex> guard(store->lock);
   const auto* prop = static_cast<const PropInfo*>(pi);
-  auto current = [&] { return prop != nullptr ? prop->serial : store->serial; };
+  auto current = [&]() -> uint32_t { return prop != nullptr ? prop->serial.load() : store->serial; };
   auto changed = [&] { return current() != old_serial; };
   if (relative_timeout == nullptr) {
     store->changed.wait(guard, changed);

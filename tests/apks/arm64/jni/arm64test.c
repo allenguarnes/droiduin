@@ -19,6 +19,7 @@ static JavaVM* g_vm;
 // <android/log.h>, <sys/system_properties.h>, <android/asset_manager*.h>, <android/looper.h>
 int __android_log_print(int prio, const char* tag, const char* fmt, ...);
 int __system_property_get(const char* name, char* value);
+const void* __system_property_find(const char* name);
 typedef struct AAssetManager AAssetManager;
 typedef struct AAsset AAsset;
 AAssetManager* AAssetManager_fromJava(JNIEnv* env, jobject assets);
@@ -281,6 +282,17 @@ JNIEXPORT jstring JNICALL Java_com_example_arm64_MainActivity_guestAbis(JNIEnv* 
   __system_property_get("ro.product.cpu.abilist", list);
   snprintf(text, sizeof text, "%s %s", abi, list);
   return (*env)->NewStringUTF(env, text);
+}
+
+// 1 when prop_info reads as bionic lays it out (u32 serial, char value[92], name), as libraries
+// that call only __system_property_find read it: an odd serial would make them wait forever.
+JNIEXPORT jint JNICALL Java_com_example_arm64_MainActivity_rawProperty(JNIEnv* env, jclass c) {
+  const char* name = "ro.build.version.release";
+  char value[92];
+  unsigned length = (unsigned)__system_property_get(name, value);
+  const char* pi = __system_property_find(name);
+  return pi != NULL && length > 0 && *(const unsigned*)pi == length << 24 && strcmp(pi + 4, value) == 0 &&
+         strcmp(pi + 96, name) == 0;
 }
 
 // The text of an asset and its length, read with libandroid's AAssetManager.
