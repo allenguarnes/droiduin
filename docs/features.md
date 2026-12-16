@@ -174,11 +174,11 @@ The Hub's **Components** page installs [microG](https://microg.org)'s Services a
 
 - **Finding microG:** apps that look for Google Play services find it, even without declaring it in their manifest's `<queries>`. Droiduin shows them Google's signature for this microG only (as ROMs with signature spoofing do), never for another package or copy. Only the Hub can install packages under these names.
 - **What runs:** microG's settings and Self-Check (signature spoofing and both packages pass). Apps reach microG's services through Google's client protocol, with microG started in the background when needed, and read its Gservices settings. Apps can use Android's `com.android.location.provider` library (microG needs it), but location providers made with it don't feed other apps: apps get their location from your desktop.
-- **Google accounts:** while microG is installed, the Hub has a **Google Play services** page with your Google accounts, Remove and Add account (microG's own sign-in screen).
+- **Google accounts & sign-in:** while microG is installed, the Hub has a **Google Play services** page with your Google accounts, Remove and Add account (microG's own sign-in screen). Signing into Google accounts, Google Sign-In in apps (microG's consent dialog), and Play Games accounts work against Google's real servers.
 - **Google device check:** a switch on that page, off by default. On, microG runs Google's device-checking code (DroidGuard, SafetyNet) when an app asks, and registers your computer with Google as a device, getting an Android ID. Off turns all of that off. Apps such as YouTube ask for this check to keep playing. `droiduin microg device-check on|off` does the same.
-- **Tested only against a local stand-in for Google:** signing in, Play license checks (through microG's Companion) and the device check. Whether Google's servers accept them, and whether YouTube then keeps playing, is not confirmed yet.
+- **Play license checks & device check:** tested against a local stand-in for Google (Play license checks through microG's Companion).
 - **Location:** apps that ask microG for their location (Google's fused location) get it under the rule in [Permissions and privacy](#permissions-and-privacy): never more than their own answer gives. Tested with a stand-in for your desktop's location service. microG's own answer decides whether its "turn on device location" check passes: at Allow privately it passes (microG has the custom location); at Allow on a computer without a location service, microG shows its dialog, and its OK can only lead to the Hub's Privacy page, so set microG to **Allow privately** there.
-- **Not done yet:** Google Sign-In in other apps, push messages. Maps through microG are untested.
+- **Not done yet:** Firebase push notifications (while apps are closed) and Play Billing / in-app purchases. Maps through microG is untested.
 
 ## ARM translation (experimental)
 

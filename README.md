@@ -56,20 +56,20 @@ Droiduin needs Linux on **x86_64** (64-bit Intel or AMD) with a **Wayland** desk
 - **Ubuntu 24.04 or newer, Debian 13 or newer:**
 
   ```sh
-  sudo apt install ./droiduin_0.2.5_amd64.deb
+  sudo apt install ./droiduin_0.3.0_amd64.deb
   ```
 
 - **Arch Linux:**
 
   ```sh
-  sudo pacman -U droiduin-0.2.5-1-x86_64.pkg.tar.zst
+  sudo pacman -U droiduin-0.3.0-1-x86_64.pkg.tar.zst
   ```
 
 - **Steam Deck (SteamOS) and immutable distributions** (Bazzite, Fedora Silverblue, ...): unpack the release tarball into `~/.local` (no `sudo` required, survives OS updates), point the app-menu entry at `~/.local/bin/droiduin-hub` (desktop launchers on SteamOS don't include `~/.local/bin` on `PATH`), and add `~/.local/bin` to your shell `PATH`:
 
   ```sh
   mkdir -p ~/.local
-  tar -xf droiduin-0.2.5-x86_64-linux.tar.zst -C ~/.local --strip-components 2
+  tar -xf droiduin-0.3.0-x86_64-linux.tar.zst -C ~/.local --strip-components 2
   sed -i "s|^Exec=droiduin-hub|Exec=$HOME/.local/bin/droiduin-hub|" ~/.local/share/applications/droiduin-hub.desktop
   ```
 
@@ -78,7 +78,7 @@ Droiduin needs Linux on **x86_64** (64-bit Intel or AMD) with a **Wayland** desk
 - **Other distributions** (glibc 2.39 or newer): the tarball installs into `/usr/local`. First install your distribution's PipeWire, Wayland, xkbcommon, fontconfig, FreeType, zlib and EGL/OpenGL ES (Mesa or your GPU driver); the `README` inside the tarball lists them.
 
   ```sh
-  sudo tar -xf droiduin-0.2.5-x86_64-linux.tar.zst -C /usr/local --strip-components 2
+  sudo tar -xf droiduin-0.3.0-x86_64-linux.tar.zst -C /usr/local --strip-components 2
   ```
 
   The tarball can't install the AppArmor profile the `.deb` brings. Where AppArmor restricts user namespaces (Ubuntu 24.04 and newer), the app sandbox needs it (without it, only apps you give Full access start), so use the `.deb` there.
@@ -126,16 +126,17 @@ Then open the app from your app menu. Or open **Droiduin Hub** to install and ma
 Android 15 (API level 35) is the target, and apps built with classic views or Jetpack Compose both run. All 49 open-source F-Droid apps in our compatibility test start and draw their main screen, and larger apps such as Moon+ Reader Pro are checked end to end. In short:
 
 - **Looks:** apps should look exactly as on an Android 15 phone of the same size and density; much of what they show is AOSP's own code, and any difference is treated as a bug. GPU drawing, animations, vector graphics, custom fonts, OpenGL ES and Vulkan games.
-- **Windows:** resizable, with remembered sizes and per-app size modes, a title bar colored to match the app with a Back button, large-screen layouts in wide windows, and floating windows. A display size and a render resolution (apps draw at up to twice the window's resolution, scaled down for sharper text and better video), for all apps or per app.
+- **Windows:** resizable, with remembered sizes and per-app size modes, a title bar colored to match the app with a Back button, per-app Light/Dark theme overrides, large-screen layouts in wide windows, floating windows, and fullscreen **Steam Deck Game Mode** (`droiduin gamemode`). A display size and a render resolution (apps draw at up to twice the window's resolution, scaled down for sharper text and better video), for all apps or per app.
+- **Games & input:** native Android game controllers (Xbox, DualShock 4, DualSense and generic pads) with hotplug and rumble; touch-input mode for touch-only games; and a live in-window **key-mapping editor** to bind keyboard keys, mouse buttons and controller buttons/sticks to taps, up to three on-screen joysticks, mouse-look or controller-stick camera, swipes, pinch-to-zoom, and recorded macros.
 - **Media:** audio playback and recording, audio effects, video playback, and encoding and decoding through your system's FFmpeg, with hardware encoders and, where your GPU and compositor allow it, hardware video decoding.
-- **Desktop:** notifications, clipboard, input methods, game controllers, screen readers, location, dark mode and accent color, file and link handlers, app shortcuts, your desktop's file chooser and print dialog, the webcam, and text-to-speech.
+- **Desktop:** notifications, clipboard, input methods, screen readers, location, dark mode and accent color, file and link handlers, app shortcuts, your desktop's file chooser and print dialog, the webcam, and text-to-speech.
 - **Privacy:** Android's permissions, managed per app in the Hub, with **Allow privately** as the default answer, and a sandbox per app with limited access to your files, desktop and network.
 - **Networking:** per-app network access, IP block rules, Private DNS, custom DNS and domain blocklists, HTTP and SOCKS5 proxies, an optional activity log, and Android VPN apps covering your Droiduin apps.
 - **Installing:** APKs, split APKs and bundles (`.apkm`, `.apks`, `.xapk`) from the command line, the Hub or an app store running in Droiduin, such as Aurora Store, with signatures checked as Android checks them.
 - **Apps together:** services, content providers, broadcasts and activities between apps; add-ons; background starts and alarms; a shared calendar and address book.
 - **Password managers:** Android autofill and Credential Manager passwords and passkeys (checked with KeePassDX).
 - **Web content:** `WebView` through Chromium, sandboxed, with WebGL and WebGPU.
-- **Google Play services:** [microG](https://microg.org), installed from the Hub, with Google accounts and Play license checks.
+- **Google Play services:** [microG](https://microg.org), installed from the Hub, with Google accounts, Google Sign-In in apps, Play Games accounts, fused location, and Play license checks.
 
 The full list, with details, is in **[docs/features.md](docs/features.md)**. Confirmed working apps and games are listed in **[docs/compatibility.md](docs/compatibility.md)** (contributions welcome).
 
@@ -144,7 +145,7 @@ The full list, with details, is in **[docs/features.md](docs/features.md)**. Con
 Not supported, yet or by design:
 
 - **Apps whose native code exists only for ARM**, or whose x86_64 native code is incomplete (X, for one). Droiduin runs x86_64 native code and refuses such apps. [ARM translation](docs/features.md#arm-translation-experimental) runs many of them, but is experimental and off by default; the release packages' Hub downloads it, and a build from source builds it on your computer.
-- **Google services that need Google's servers:** Google Sign-In in apps and Firebase push messages. Google sign-in through microG and Play license checks are done, but untested against Google's real servers. Location through microG works; maps through microG are untested.
+- **Some Google services:** Firebase push notifications (while apps are closed) and Play Billing / in-app purchases aren't supported; Maps through microG is untested. (Google accounts, Google Sign-In in apps, Play Games accounts, fused location and Play license checks work through microG.)
 - **Play Integrity and SafetyNet** aren't expected to pass.
 - **DRM-protected video.**
 - **X11 sessions.** Droiduin needs a Wayland desktop.
@@ -159,6 +160,7 @@ The essentials:
 ```sh
 droiduin install SomeApp.apk         # also split APKs and .apkm, .apks, .xapk bundles
 droiduin run com.example.someapp     # or open it from your app menu
+droiduin gamemode com.example.someapp # Steam Deck Game Mode (omit package for Hub)
 droiduin list                        # installed apps
 droiduin stop com.example.someapp    # end a running app, even one that hangs
 droiduin uninstall com.example.someapp   # --keep-data keeps its data
