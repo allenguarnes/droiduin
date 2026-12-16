@@ -7,7 +7,55 @@ import java.util.ArrayList;
  * as set ({@link HostNetwork} reports no routes). No HTTP proxy, private DNS or NAT64.
  */
 public final class LinkProperties implements android.os.Parcelable {
-    public static final android.os.Parcelable.Creator<android.net.LinkProperties> CREATOR = null;
+    public static final android.os.Parcelable.Creator<android.net.LinkProperties> CREATOR =
+            new android.os.Parcelable.Creator<android.net.LinkProperties>() {
+                @Override
+                public LinkProperties createFromParcel(android.os.Parcel in) {
+                    LinkProperties lp = new LinkProperties();
+                    lp.setInterfaceName(in.readString());
+                    int addrCount = in.readInt();
+                    for (int i = 0; i < addrCount; i++) {
+                        lp.mAddresses.add(LinkAddress.CREATOR.createFromParcel(in));
+                    }
+                    int dnsCount = in.readInt();
+                    for (int i = 0; i < dnsCount; i++) {
+                        byte[] raw = in.createByteArray();
+                        if (raw != null) {
+                            try {
+                                lp.mDns.add(java.net.InetAddress.getByAddress(raw));
+                            } catch (java.net.UnknownHostException ignored) {
+                            }
+                        }
+                    }
+                    int routeCount = in.readInt();
+                    for (int i = 0; i < routeCount; i++) {
+                        RouteInfo r = in.readParcelable(RouteInfo.class.getClassLoader());
+                        if (r != null) {
+                            lp.mRoutes.add(r);
+                        }
+                    }
+                    lp.setDomains(in.readString());
+                    lp.setMtu(in.readInt());
+                    lp.setHttpProxy(in.readParcelable(ProxyInfo.class.getClassLoader()));
+                    lp.setNat64Prefix(in.readParcelable(IpPrefix.class.getClassLoader()));
+                    byte[] dhcp = in.createByteArray();
+                    if (dhcp != null) {
+                        try {
+                            java.net.InetAddress a = java.net.InetAddress.getByAddress(dhcp);
+                            if (a instanceof java.net.Inet4Address v4) {
+                                lp.setDhcpServerAddress(v4);
+                            }
+                        } catch (java.net.UnknownHostException ignored) {
+                        }
+                    }
+                    return lp;
+                }
+
+                @Override
+                public LinkProperties[] newArray(int size) {
+                    return new LinkProperties[size];
+                }
+            };
 
     private String mIface;
     private final ArrayList<LinkAddress> mAddresses = new ArrayList<>();
@@ -103,8 +151,25 @@ public final class LinkProperties implements android.os.Parcelable {
     public void setNat64Prefix(android.net.IpPrefix p0) {
         mNat64Prefix = p0;
     }
-    public void writeToParcel(android.os.Parcel p0, int p1) {
-        throw new droiduin.NotImplemented("android.net.LinkProperties#writeToParcel(android.os.Parcel,int)");
+    public void writeToParcel(android.os.Parcel dest, int flags) {
+        dest.writeString(mIface);
+        dest.writeInt(mAddresses.size());
+        for (LinkAddress a : mAddresses) {
+            a.writeToParcel(dest, flags);
+        }
+        dest.writeInt(mDns.size());
+        for (java.net.InetAddress d : mDns) {
+            dest.writeByteArray(d != null ? d.getAddress() : null);
+        }
+        dest.writeInt(mRoutes.size());
+        for (RouteInfo r : mRoutes) {
+            dest.writeParcelable(r, flags);
+        }
+        dest.writeString(mDomains);
+        dest.writeInt(mMtu);
+        dest.writeParcelable(mHttpProxy, flags);
+        dest.writeParcelable(mNat64Prefix, flags);
+        dest.writeByteArray(mDhcpServer != null ? mDhcpServer.getAddress() : null);
     }
 
     @Override
