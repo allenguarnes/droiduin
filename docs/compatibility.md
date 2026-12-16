@@ -19,9 +19,9 @@ Sorted alphabetically by name.
 
 | App | Package | Status | Requirements | Tested on | Notes |
 |---|---|---|---|---|---|
-| Aurora Store | `com.aurora.store` | Working | None | 0.2.3 | Grant **Install other apps** in Droiduin Hub to install APKs. Keep **Full access** off on 0.2.3 (fixed on `main`). |
+| Aurora Store | `com.aurora.store` | Working | None | 0.2.3 | Grant **Install other apps** in Droiduin Hub to install APKs. On 0.2.3, keep **Full access** off (fixed in 0.2.4). |
 | Bitwarden | `com.x8bit.bitwarden` | Working | None | 0.2.3 | Password vault and autofill. |
-| F-Droid | `org.fdroid.fdroid` | Working | None | 0.2.3 | Grant **Install other apps** in Droiduin Hub to install APKs. Keep **Full access** off on 0.2.3 (fixed on `main`). |
+| F-Droid | `org.fdroid.fdroid` | Working | None | 0.2.3 | Grant **Install other apps** in Droiduin Hub to install APKs. On 0.2.3, keep **Full access** off (fixed in 0.2.4). |
 | Facebook | `com.facebook.katana` | Working | None | 0.2.3 | Feed, browsing, and core features work with no issues found so far. |
 | Google Calculator | `com.google.android.calculator` | Working | None | 0.2.3 | Full functionality. |
 | Google Drive | `com.google.android.apps.docs` | Working | microG | 0.2.3 | Account sign-in and browsing files work. |
