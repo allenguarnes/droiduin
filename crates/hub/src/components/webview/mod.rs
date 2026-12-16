@@ -8,6 +8,8 @@
 //! start with `hub: components`.
 
 mod index;
+
+pub(super) use index::numbers;
 mod install;
 
 use std::path::PathBuf;
