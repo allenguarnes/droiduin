@@ -6,6 +6,7 @@ Reference pages:
 
 - [docs/testing.md](docs/testing.md): the gate, every end-to-end test, ARM translation and visual fidelity.
 - [docs/debugging.md](docs/debugging.md): logs, environment variables and debug properties.
+- [docs/compatibility.md](docs/compatibility.md): confirmed working apps and games, and how to add entries via PR.
 
 ## Development setup
 

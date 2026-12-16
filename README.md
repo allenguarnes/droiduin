@@ -11,6 +11,7 @@
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-works">What works</a> ·
+  <a href="docs/compatibility.md">App compatibility</a> ·
   <a href="#limitations">Limitations</a> ·
   <a href="#using-droiduin">Usage</a> ·
   <a href="#reporting-a-problem">Report a problem</a> ·
@@ -126,7 +127,7 @@ Android 15 (API level 35) is the target, and apps built with classic views or Je
 - **Web content:** `WebView` through Chromium, sandboxed, with WebGL and WebGPU.
 - **Google Play services:** [microG](https://microg.org), installed from the Hub, with Google accounts and Play license checks.
 
-The full list, with details, is in **[docs/features.md](docs/features.md)**.
+The full list, with details, is in **[docs/features.md](docs/features.md)**. Confirmed working apps and games are listed in **[docs/compatibility.md](docs/compatibility.md)** (contributions welcome).
 
 ## Limitations
 
