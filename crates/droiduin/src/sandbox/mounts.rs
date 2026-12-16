@@ -316,7 +316,20 @@ pub(super) fn try_unshare_user(extra: libc::c_int) -> io::Result<()> {
     match unsafe { libc::fork() } {
         -1 => return Err(Error::last_os_error()),
         0 => {
-            let code = match unshare_user(extra) {
+            let mut result = unshare_user(extra);
+            if result.is_ok() && (extra & libc::CLONE_NEWNS) != 0 {
+                // Inside an unsandboxed app (`confine_unsandboxed`), seccomp allows `unshare`
+                // but refuses `mount`; verify mounting works before the parent enters the new
+                // namespaces.
+                result = mount(
+                    None,
+                    Path::new("/"),
+                    None,
+                    libc::MS_REC | libc::MS_PRIVATE,
+                    None,
+                );
+            }
+            let code = match result {
                 Ok(()) => 0,
                 Err(e) => e.raw_os_error().unwrap_or(libc::EPERM),
             };

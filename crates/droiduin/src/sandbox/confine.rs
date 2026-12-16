@@ -178,3 +178,27 @@ fn confine(binds: Vec<(PathBuf, bool)>) -> io::Result<()> {
 fn fd_path(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Inside an unsandboxed app (`confine_unsandboxed`), seccomp allows `unshare` but blocks
+    /// `mount`. `try_unshare_user` with `CLONE_NEWNS` must report that failure so `confine`
+    /// falls back to running the helper unconfined instead of failing inside `confine()`.
+    #[test]
+    fn try_unshare_user_detects_blocked_mount_under_unsandboxed_seccomp() {
+        // SAFETY: fork(2); the child installs the unsandboxed seccomp filter, probes
+        // `try_unshare_user`, and exits immediately via `_exit`.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork failed");
+        if child == 0 {
+            let ok = super::super::syscalls::confine_unsandboxed().is_ok()
+                && mounts::try_unshare_user(libc::CLONE_NEWNS)
+                    .is_err_and(|e| e.kind() == io::ErrorKind::PermissionDenied);
+            // SAFETY: ends the fork without running test-harness exit handlers.
+            unsafe { libc::_exit(if ok { 0 } else { 1 }) }
+        }
+        assert_eq!(mounts::wait(child).unwrap(), 0);
+    }
+}

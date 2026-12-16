@@ -876,6 +876,7 @@ pub(crate) fn cli(args: &[&str]) -> Result<()> {
         .stderr(std::process::Stdio::piped())
         .spawn()?;
     let mut last = String::new();
+    let mut deferred = Vec::new();
     if let Some(err) = child.stderr.take() {
         for line in std::io::BufReader::new(err)
             .lines()
@@ -883,6 +884,8 @@ pub(crate) fn cli(args: &[&str]) -> Result<()> {
         {
             if line.starts_with("I/SystemDialog") || line.starts_with("W/SystemDialog") {
                 eprintln!("{line}");
+            } else if !line.trim().is_empty() {
+                deferred.push(line.clone());
             }
             if !line.trim().is_empty() {
                 last = line;
@@ -891,6 +894,9 @@ pub(crate) fn cli(args: &[&str]) -> Result<()> {
     }
     if child.wait()?.success() {
         return Ok(());
+    }
+    for line in deferred {
+        eprintln!("{line}");
     }
     Err(format!(
         "droiduin {}: {}",
