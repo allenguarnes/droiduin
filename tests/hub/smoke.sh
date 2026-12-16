@@ -453,13 +453,13 @@ wait-log "^hub: app page com.example.hello"
 wait 500
 scroll 600 400 0 12
 wait 500
-click 958 260
+click 958 431
 wait-log "^hub: com.example.hello window = ratio:9:16"
 wait 500
 screenshot $root/app-window-ratio.png
-click 377 273
+click 377 444
 wait 300
-click 350 390
+click 350 561
 wait-log "^hub: com.example.hello window = ratio:16:9"
 wait 300
 screenshot $root/app-window.png
@@ -768,12 +768,12 @@ grep -q '^com\.example\.intents	' "$root/prefix/data/system/packages.list" || {
 # Remove (366,318) removes it.
 if command -v zstd > /dev/null; then
     arm=$root/arm
-    mkdir -p "$arm/9.9/lib"
-    echo stand-in > "$arm/9.9/lib/libdroiduin_arm64_bridge.so"
-    (cd "$arm/9.9" && sha256sum lib/libdroiduin_arm64_bridge.so > SHA256SUMS)
-    tar -C "$arm" -cf - 9.9 | zstd -q -o "$arm/good.tar.zst"
-    echo changed > "$arm/9.9/lib/libdroiduin_arm64_bridge.so"
-    tar -C "$arm" -cf - 9.9 | zstd -q -o "$arm/bad.tar.zst"
+    mkdir -p "$arm/9.9.0/lib"
+    echo stand-in > "$arm/9.9.0/lib/libdroiduin_arm64_bridge.so"
+    (cd "$arm/9.9.0" && sha256sum lib/libdroiduin_arm64_bridge.so > SHA256SUMS)
+    tar -C "$arm" -cf - 9.9.0 | zstd -q -o "$arm/good.tar.zst"
+    echo changed > "$arm/9.9.0/lib/libdroiduin_arm64_bridge.so"
+    tar -C "$arm" -cf - 9.9.0 | zstd -q -o "$arm/bad.tar.zst"
     printf '#!/bin/sh\necho stand-in build output\nmkdir -p "$DROIDUIN_BRIDGE_DIR/component"\ncp %s "$DROIDUIN_BRIDGE_DIR/component/"\n' \
         "$arm/good.tar.zst" > "$arm/build.sh"
     printf '#!/bin/sh\necho $$ > %s\necho stand-in build running\nexec sleep 600\n' "$arm/hang.pid" > "$arm/hang.sh"
@@ -787,7 +787,7 @@ EOF
 wait-log "^hub: components: showing arm" 20000
 wait 1200
 click 601 230
-wait-log "^hub: components: ARM translation 9.9 installed"
+wait-log "^hub: components: ARM translation 9.9.0 installed"
 wait 800
 screenshot $root/components-arm.png
 click 856 230
@@ -799,7 +799,7 @@ EOF
 wait-log "^hub: components: showing arm" 20000
 wait 1200
 click 422 230
-wait-log "^hub: components: ARM translation 9.9 installed"
+wait-log "^hub: components: ARM translation 9.9.0 installed"
 wait 800
 click 950 230
 wait-log "^hub: components: ARM translation removed"
@@ -824,7 +824,7 @@ EOF
     hub_env="$saved_env DROIDUIN_ARM_BUILD_STANDIN=$arm/build.sh"
     run_hub arm-build --page components:arm
     [ ! -e "$root/prefix/components/arm64-bridge/current" ] &&
-        [ ! -d "$root/prefix/components/arm64-bridge/9.9" ] ||
+        [ ! -d "$root/prefix/components/arm64-bridge/9.9.0" ] ||
         { echo "FAIL: the ARM translation component was not removed" >&2; exit 1; }
     [ -z "$(ls "$root/prefix/cache/arm64-bridge-build")" ] ||
         { echo "FAIL: the build left its work files" >&2; exit 1; }
@@ -864,7 +864,7 @@ wait-log "^hub: components: showing arm" 20000
 wait 1200
 screenshot $root/components-arm-download.png
 click 768 278
-wait-log "^hub: components: ARM translation 9.9 installed" 20000
+wait-log "^hub: components: ARM translation 9.9.0 installed" 20000
 wait 800
 click 903 278
 wait-log "^hub: components: All files are intact"
