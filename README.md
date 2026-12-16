@@ -65,13 +65,20 @@ Droiduin needs Linux on **x86_64** (64-bit Intel or AMD) with a **Wayland** desk
   sudo pacman -U droiduin-0.2.5-1-x86_64.pkg.tar.zst
   ```
 
+- **Steam Deck (SteamOS) and immutable distributions** (Bazzite, Fedora Silverblue, ...): unpack the release tarball into `~/.local` (no `sudo` required, survives OS updates) and make sure `~/.local/bin` is on your `PATH`:
+
+  ```sh
+  mkdir -p ~/.local
+  tar -xf droiduin-0.2.5-x86_64-linux.tar.zst -C ~/.local --strip-components 2
+  ```
+
+  On Steam Deck, use Desktop Mode (KDE Plasma Wayland); Game Mode's gamescope session does not currently expose Wayland directly.
+
 - **Other distributions** (glibc 2.39 or newer): the tarball installs into `/usr/local`. First install your distribution's PipeWire, Wayland, xkbcommon, fontconfig, FreeType, zlib and EGL/OpenGL ES (Mesa or your GPU driver); the `README` inside the tarball lists them.
 
   ```sh
   sudo tar -xf droiduin-0.2.5-x86_64-linux.tar.zst -C /usr/local --strip-components 2
   ```
-
-  On immutable distributions where `/usr/local` is read-only (such as SteamOS / Steam Deck) or without `sudo`, unpack into `~/.local` instead (`mkdir -p ~/.local && tar -xf droiduin-0.2.5-x86_64-linux.tar.zst -C ~/.local --strip-components 2`) and make sure `~/.local/bin` is on your `PATH`.
 
   The tarball can't install the AppArmor profile the `.deb` brings. Where AppArmor restricts user namespaces (Ubuntu 24.04 and newer), the app sandbox needs it (without it, only apps you give Full access start), so use the `.deb` there.
 
