@@ -14,12 +14,17 @@ import android.util.Log;
  * Play services' DroidGuard may in its :unstable process. Its binder answers PING with 42;
  * CRASH writes through a null pointer in libndktest.so (ndk_fault: SIGSEGV, which the JVM
  * reports and dies of); CRASH_WHEN_GONE does that once the binder in its parcel (its caller's)
- * has died.
+ * has died. GC collects garbage, as the process may at any time: the binder CRASH_WHEN_GONE
+ * got must outlive it.
  */
 public class CrashyService extends Service {
     static final int CRASH = IBinder.FIRST_CALL_TRANSACTION;
     static final int PING = IBinder.FIRST_CALL_TRANSACTION + 1;
     static final int CRASH_WHEN_GONE = IBinder.FIRST_CALL_TRANSACTION + 2;
+    static final int GC = IBinder.FIRST_CALL_TRANSACTION + 3;
+
+    /** The binder CRASH_WHEN_GONE watches. */
+    private static IBinder sGone;
 
     private final Binder mBinder = new Binder() {
         @Override
@@ -33,7 +38,13 @@ public class CrashyService extends Service {
                     reply.writeInt(42);
                     return true;
                 case CRASH_WHEN_GONE:
-                    data.readStrongBinder().linkToDeath(() -> MainActivity.crash(false), 0);
+                    // Kept: as on Android, a death link goes with its proxy once nothing
+                    // references that.
+                    sGone = data.readStrongBinder();
+                    sGone.linkToDeath(() -> MainActivity.crash(false), 0);
+                    return true;
+                case GC:
+                    Runtime.getRuntime().gc();
                     return true;
                 default:
                     return super.onTransact(code, data, reply, flags);

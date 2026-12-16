@@ -200,8 +200,23 @@ public class BaseDexClassLoader extends ClassLoader {
         throw e;
     }
 
+    /**
+     * Whether resource {@code name} is served. Service entries for the JDK's
+     * {@code java.net.spi} interfaces are not: Android has no such package, and the JDK looks
+     * them up through the context class loader, an app's on its threads. Signal's APK lists a
+     * dnsjava {@code InetAddressResolverProvider} whose class R8 removed, so the JDK's first
+     * host name lookup, which picks the resolver, failed with
+     * {@code ServiceConfigurationError}.
+     */
+    private static boolean served(String name) {
+        return !name.startsWith("META-INF/services/java.net.spi.");
+    }
+
     @Override
     protected URL findResource(String name) {
+        if (!served(name)) {
+            return null;
+        }
         for (ZipResources r : mResources) {
             URL url = r.find(name);
             if (url != null) {
@@ -214,6 +229,9 @@ public class BaseDexClassLoader extends ClassLoader {
     @Override
     protected Enumeration<URL> findResources(String name) {
         ArrayList<URL> urls = new ArrayList<>();
+        if (!served(name)) {
+            return Collections.enumeration(urls);
+        }
         for (ZipResources r : mResources) {
             URL url = r.find(name);
             if (url != null) {

@@ -1,3 +1,19 @@
+/*
+ * Copyright (C) 2007 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package android.content.pm;
 
 /** The app as its manifest declares it: plain data (see droiduin.app.ContextImpl). */
@@ -170,13 +186,68 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
     public int describeContents() {
         return 0;
     }
-    public void dump(android.util.Printer p0, String p1) {
-        p0.println(p1 + "packageName=" + packageName + " processName=" + processName);
-        p0.println(p1 + "className=" + className + " taskAffinity=" + taskAffinity);
-        p0.println(p1 + "theme=0x" + Integer.toHexString(theme) + " flags=0x"
-                + Integer.toHexString(flags));
-        p0.println(p1 + "sourceDir=" + sourceDir + " dataDir=" + dataDir);
-        p0.println(p1 + "targetSdkVersion=" + targetSdkVersion + " enabled=" + enabled);
+    // Derived from AOSP frameworks/base/core/java/android/content/pm/ApplicationInfo.java @ android-15.0.0_r36
+    // (dump with DUMP_FLAG_ALL), less the lines for fields this class does not keep.
+    // TrustKit reads networkSecurityConfigRes from this output.
+    public void dump(android.util.Printer pw, String prefix) {
+        super.dumpFront(pw, prefix);
+        if (className != null) {
+            pw.println(prefix + "className=" + className);
+        }
+        if (permission != null) {
+            pw.println(prefix + "permission=" + permission);
+        }
+        pw.println(prefix + "processName=" + processName);
+        pw.println(prefix + "taskAffinity=" + taskAffinity);
+        pw.println(prefix + "uid=" + uid + " flags=0x" + Integer.toHexString(flags)
+                + " privateFlags=0x" + Integer.toHexString(privateFlags)
+                + " theme=0x" + Integer.toHexString(theme));
+        pw.println(prefix + "requiresSmallestWidthDp=" + requiresSmallestWidthDp
+                + " compatibleWidthLimitDp=" + compatibleWidthLimitDp
+                + " largestWidthLimitDp=" + largestWidthLimitDp);
+        pw.println(prefix + "sourceDir=" + sourceDir);
+        if (!java.util.Objects.equals(sourceDir, publicSourceDir)) {
+            pw.println(prefix + "publicSourceDir=" + publicSourceDir);
+        }
+        if (splitSourceDirs != null && splitSourceDirs.length > 0) {
+            pw.println(prefix + "splitSourceDirs=" + java.util.Arrays.toString(splitSourceDirs));
+        }
+        if (splitPublicSourceDirs != null && splitPublicSourceDirs.length > 0
+                && !java.util.Arrays.equals(splitSourceDirs, splitPublicSourceDirs)) {
+            pw.println(prefix + "splitPublicSourceDirs="
+                    + java.util.Arrays.toString(splitPublicSourceDirs));
+        }
+        pw.println(prefix + "dataDir=" + dataDir);
+        pw.println(prefix + "deviceProtectedDataDir=" + deviceProtectedDataDir);
+        if (sharedLibraryFiles != null) {
+            pw.println(prefix + "sharedLibraryFiles=" + java.util.Arrays.toString(sharedLibraryFiles));
+        }
+        pw.println(prefix + "enabled=" + enabled
+                + " minSdkVersion=" + minSdkVersion
+                + " targetSdkVersion=" + targetSdkVersion);
+        if (manageSpaceActivityName != null) {
+            pw.println(prefix + "manageSpaceActivityName=" + manageSpaceActivityName);
+        }
+        if (descriptionRes != 0) {
+            pw.println(prefix + "description=0x" + Integer.toHexString(descriptionRes));
+        }
+        if (uiOptions != 0) {
+            pw.println(prefix + "uiOptions=0x" + Integer.toHexString(uiOptions));
+        }
+        pw.println(prefix + "supportsRtl=" + ((flags & FLAG_SUPPORTS_RTL) != 0 ? "true" : "false"));
+        if (networkSecurityConfigRes != 0) {
+            pw.println(prefix + "networkSecurityConfigRes=0x"
+                    + Integer.toHexString(networkSecurityConfigRes));
+        }
+        if (category != CATEGORY_UNDEFINED) {
+            pw.println(prefix + "category=" + category);
+        }
+        pw.println(prefix + "allowsPlaybackCapture="
+                + (isAudioPlaybackCaptureAllowed() ? "true" : "false"));
+        if (localeConfigRes != 0) {
+            pw.println(prefix + "localeConfigRes=0x" + Integer.toHexString(localeConfigRes));
+        }
+        super.dumpBack(pw, prefix);
     }
     public static CharSequence getCategoryTitle(android.content.Context p0, int p1) {
         String name = switch (p1) {

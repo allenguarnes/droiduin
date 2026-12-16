@@ -86,7 +86,10 @@ pub(crate) fn select(
     let mut options: Vec<String> = Vec::new();
     let mut credentials = 0;
     for (i, (provider, token)) in providers.iter().enumerate() {
-        if provider == package || !enabled.iter().any(|(p, _)| p == provider) {
+        if provider == package
+            || (!enabled.iter().any(|(p, _)| p == provider)
+                && !is_system_provider(prefix, provider))
+        {
             eprintln!("W/droiduin: {provider} is not an enabled credential provider");
             continue;
         }
@@ -248,6 +251,29 @@ fn clean(s: &str) -> String {
     kept.trim().to_owned()
 }
 
+/// Whether `provider` is a system package (microG from the hub, or preinstalled) that
+/// declares a system credential provider (`system::index::SYSTEM_CREDENTIAL_PROVIDER_ACTION`),
+/// matching `system::broker::am::services`.
+fn is_system_provider(prefix: &Prefix, provider: &str) -> bool {
+    let Ok(list) = prefix::packages::read(&prefix.packages_list()) else {
+        return false;
+    };
+    let Some(pkg) = list.iter().find(|p| p.name == provider) else {
+        return false;
+    };
+    let system = !system::permissions::registration_rank(
+        &pkg.name,
+        pkg.installer.as_deref(),
+        pkg.uid.unwrap_or(u32::MAX),
+    )
+    .0;
+    system
+        && system::index::Index::read(&prefix.app_dir(provider))
+            .system_credential_providers()
+            .next()
+            .is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +329,45 @@ mod tests {
         );
         assert_eq!(parse_request(&["1", "com.v"]), None);
         assert_eq!(parse_request(&["9"]), None);
+    }
+
+    #[test]
+    fn accepts_only_system_packages_as_system_credential_providers() {
+        let dir = std::env::temp_dir().join(format!("droiduin-cs-sys-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let prefix = Prefix { root: dir.clone() };
+        fs::create_dir_all(prefix.packages_list().parent().unwrap()).unwrap();
+        let pkg = |name: &str, uid: u32, installer: Option<&str>| prefix::packages::Package {
+            name: name.to_owned(),
+            label: name.to_owned(),
+            version_name: String::new(),
+            version_code: 1,
+            apk: String::new(),
+            uid: Some(uid),
+            install_time_ms: 0,
+            installer: installer.map(str::to_owned),
+        };
+        prefix::packages::update(&prefix.packages_list(), |list| {
+            list.push(pkg(
+                "com.google.android.gms",
+                10001,
+                Some(prefix::microg::INSTALLER),
+            ));
+            list.push(pkg("com.third.party", 10002, None));
+        })
+        .unwrap();
+        let components = "droiduin-components 5\n\
+            service\tcom.p.SysCred\t3\tandroid.permission.BIND_CREDENTIAL_PROVIDER_SERVICE\tcom.p\n\
+            filter\t0\n\
+            action\tandroid.service.credentials.system.CredentialProviderService\n";
+        for name in ["com.google.android.gms", "com.third.party"] {
+            let app = prefix.app_dir(name);
+            fs::create_dir_all(&app).unwrap();
+            fs::write(app.join("components"), components).unwrap();
+        }
+        assert!(is_system_provider(&prefix, "com.google.android.gms"));
+        assert!(!is_system_provider(&prefix, "com.third.party"));
+        assert!(!is_system_provider(&prefix, "com.missing"));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

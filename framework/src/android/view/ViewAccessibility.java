@@ -126,7 +126,7 @@ final class ViewAccessibility {
             }
             parent = view.mParent;
         }
-        return parent;
+        return null;
     }
 
     /** AOSP {@code onInitializeAccessibilityNodeInfoInternal}, without accessibility focus. */

@@ -2,6 +2,7 @@ package droiduin.credentials;
 
 import android.app.Activity;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
@@ -52,6 +53,29 @@ public final class CredentialProviders {
         ArrayList<ComponentName> out = new ArrayList<>();
         add(out, SystemSettings.get(SystemSettings.SECURE, "credential_service_primary"));
         add(out, SystemSettings.get(SystemSettings.SECURE, "credential_service"));
+        return out;
+    }
+
+    /**
+     * The system credential providers {@code context}'s app sees, as AOSP's
+     * {@code CredentialProviderInfoFactory.getAvailableSystemServices}: services guarded by
+     * {@code BIND_CREDENTIAL_PROVIDER_SERVICE} that take
+     * {@link Wire#SYSTEM_SERVICE_INTERFACE} (microG's {@code GoogleIdService}, force-queryable).
+     * Not enabled by the user: droiduin-system binds only a system package's, so another app's
+     * fails to bind and is left out.
+     */
+    static List<ComponentName> system(Context context) {
+        ArrayList<ComponentName> out = new ArrayList<>();
+        for (ResolveInfo r : context.getPackageManager().queryIntentServices(
+                new Intent(Wire.SYSTEM_SERVICE_INTERFACE), 0)) {
+            ServiceInfo s = r.serviceInfo;
+            if (s != null && BIND_PERMISSION.equals(s.permission)) {
+                ComponentName c = new ComponentName(s.packageName, s.name);
+                if (!out.contains(c)) {
+                    out.add(c);
+                }
+            }
+        }
         return out;
     }
 

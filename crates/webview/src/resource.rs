@@ -3,6 +3,14 @@
 //! - responses the app serves instead of the network: the page `loadDataWithBaseURL` put at
 //!   its base URL, and `file:///android_asset/` and `file:///android_res/` URLs, which name
 //!   files in the APK (asked from the app with [`Event::AssetRequest`]);
+//! - when the app's `WebViewClient` overrides `shouldInterceptRequest` ([`settings::INTERCEPT`]),
+//!   every other request but `data:` and the like ([`interceptable`]), before anything else
+//!   (refusals included), is offered to it ([`Event::InterceptRequest`]) as Android's
+//!   `InterceptedRequest` does (`aw_proxying_url_loader_factory.cc` @ Chromium 158.0.8127.18):
+//!   the request waits (`RV_CONTINUE_ASYNC`, CEF's IO thread stays free) for the app's
+//!   response, whose body the app streams through a socket that CEF's resource handler reads
+//!   on its blocking-allowed thread; no response loads it as below. Requests that redirected
+//!   are not offered again, as on Android;
 //! - refused requests: other `file:` URLs unless the app allows file access
 //!   (`setAllowFileAccess`, off by default from targetSdk 30 as on Android); network requests
 //!   without the renderer sandbox (`sandbox`), and those `blockNetworkLoads`/
@@ -35,7 +43,15 @@
 //! fail, and the names of the cookies a navigation's (a frame's too) or an XHR's response or
 //! redirect sets. Off, requests the helper has nothing to do with get no handler.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::{
+    io::Read as _,
+    net::Shutdown,
+    os::unix::net::UnixStream,
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use webview::protocol::{Event, Request, settings};
 
@@ -142,15 +158,50 @@ fn refusal(url: &str, flags: u32, image: bool) -> Option<&'static str> {
     }
 }
 
+/// True for URLs the app's `shouldInterceptRequest` is asked about: not `data:` and other
+/// URLs that never load from anywhere, nor the APK's own (which Android offers only when they
+/// fail to load; ours never fall through).
+fn interceptable(url: &str) -> bool {
+    let scheme = url.split_once(':').map_or("", |(s, _)| s);
+    !is_asset(url)
+        && !["data", "blob", "about", "javascript", "chrome", "devtools"]
+            .iter()
+            .any(|n| scheme.eq_ignore_ascii_case(n))
+}
+
 enum Source {
     /// The body, or none (404).
     Ready(Option<Arc<Page>>),
     Asset(String),
+    /// Must not load, for this reason (reported once its handler is made).
+    Refused(&'static str),
+    /// The app's `shouldInterceptRequest` response.
+    Intercepted(Intercepted),
+    /// The app's `shouldInterceptRequest` threw: the request fails with `ERR_UNEXPECTED`, as on
+    /// Android (`InterceptedRequest::InterceptResponseReceived`).
+    Failed,
+}
+
+/// A response the app gave (see [`Request::InterceptReply`]).
+struct Intercepted {
+    status: i32,
+    reason: String,
+    mime: String,
+    charset: String,
+    headers: String,
+    /// The socket the app writes the body into; none for an empty body.
+    body: Option<UnixStream>,
 }
 
 /// What one request gets (see the module comment).
 struct Route {
-    source: Mutex<Option<Source>>,
+    /// Shared with the app's answer to `shouldInterceptRequest`.
+    source: Arc<Mutex<Option<Source>>>,
+    /// The app's `shouldInterceptRequest` is asked first.
+    intercept: bool,
+    /// It redirected: Android asks the app only before the first load.
+    redirected: AtomicBool,
+    main_navigation: bool,
     next: Option<NextLoad>,
     /// The app's package, for `X-Requested-With`; network requests only.
     requested_with: Option<&'static str>,
@@ -199,51 +250,44 @@ pub unsafe extern "C" fn get_resource_request_handler(
     }
     let mut next = None;
     let mut requested_with = None;
+    let mut intercept = false;
+    let flags = view.flags();
     let source = if let Some(page) = view.page(&url) {
         Some(Source::Ready(Some(page)))
     } else if is_asset(&url) {
         Some(Source::Asset(url))
-    } else if let Some(why) = refusal(&url, view.flags(), image) {
-        diagnostics::log(view.id, format_args!("refused {}: {why}", Url(&url)));
-        if main_navigation {
-            if !sandbox::remote_allowed() {
-                eprintln!(
-                    "webview: refusing remote content without a renderer sandbox: {}",
-                    Url(&url)
-                );
-            }
-            helper().send(&Event::LoadError {
-                view: view.id,
-                url: url.clone(),
-                code: ERR_BLOCKED_BY_CLIENT,
-                description: why.into(),
-                main_frame: true,
-            });
-        }
-        Some(Source::Ready(Some(Arc::new(Page::refused(&url, why)))))
     } else {
         next = main_navigation.then(|| view.take_next_load()).flatten();
-        requested_with = package()
-            .filter(|_| sends_requested_with(is_navigation != 0, kind, initiator.as_deref(), &url));
-        // Without diagnostics, nothing to do: CEF handles the request alone.
-        if next.is_none() && requested_with.is_none() && !diagnostics::enabled() {
-            return std::ptr::null_mut();
+        intercept = flags & settings::INTERCEPT != 0 && interceptable(&url);
+        if let Some(why) = refusal(&url, flags, image) {
+            Some(Source::Refused(why))
+        } else {
+            requested_with = package().filter(|_| {
+                sends_requested_with(is_navigation != 0, kind, initiator.as_deref(), &url)
+            });
+            // Without diagnostics, nothing to do: CEF handles the request alone.
+            if next.is_none() && requested_with.is_none() && !intercept && !diagnostics::enabled() {
+                return std::ptr::null_mut();
+            }
+            None
         }
-        None
     };
-    // The outcome callbacks only log.
+    // The outcome callbacks only log (and note redirects for the app's interception).
     let logged = diagnostics::enabled();
     Object::create(
         cef_resource_request_handler_t {
             on_before_resource_load: Some(on_before_resource_load),
             get_resource_handler: Some(get_resource_handler),
-            on_resource_redirect: logged.then_some(on_resource_redirect),
+            on_resource_redirect: (logged || intercept).then_some(on_resource_redirect),
             on_resource_response: logged.then_some(on_resource_response),
             on_resource_load_complete: logged.then_some(on_resource_load_complete),
             ..Default::default()
         },
         Route {
-            source: Mutex::new(source),
+            source: Arc::new(Mutex::new(source)),
+            intercept,
+            redirected: AtomicBool::new(false),
+            main_navigation,
             next,
             requested_with,
             view: view.id,
@@ -284,13 +328,97 @@ unsafe extern "C" fn on_before_resource_load(
         diagnostics::log(route.view, format_args!("xhr {method} {} sent", Url(&url)));
     }
     // SAFETY: callback arguments carry one reference each, ours to release.
-    unsafe {
+    let callback = unsafe {
         drop(Ref::own(browser));
         drop(Ref::own(frame));
-        drop(Ref::own(request));
-        drop(Ref::own(callback));
+        Ref::own(callback)
+    };
+    let ask = route.intercept && !route.redirected.load(Ordering::Relaxed);
+    if ask {
+        ask_app(route, request, callback);
     }
-    RV_CONTINUE
+    // SAFETY: as above.
+    drop(unsafe { Ref::own(request) });
+    if ask { RV_CONTINUE_ASYNC } else { RV_CONTINUE }
+}
+
+/// Offers `request` to the app's `shouldInterceptRequest`; `callback` continues it once the
+/// app answered, its response (if any) now the route's source.
+fn ask_app(route: &Route, request: *mut cef_request_t, callback: Option<Ref<cef_callback_t>>) {
+    let source = route.source.clone();
+    let url = userfree(call!(request, get_url));
+    let (view, logged) = (route.view, diagnostics::enabled().then(|| url.clone()));
+    let id = helper().expect_reply(Box::new(move |reply, body| {
+        if let Request::InterceptReply {
+            response,
+            failed,
+            status,
+            reason,
+            mime,
+            charset,
+            headers,
+            ..
+        } = reply
+        {
+            let answer = if failed {
+                Some(Source::Failed)
+            } else if response {
+                Some(Source::Intercepted(Intercepted {
+                    status: status as i32,
+                    reason,
+                    mime,
+                    charset,
+                    headers,
+                    body: body.map(UnixStream::from),
+                }))
+            } else {
+                None
+            };
+            if let Some(url) = logged {
+                let outcome = match &answer {
+                    Some(Source::Intercepted(r)) => format!("HTTP {}", r.status),
+                    Some(_) => "threw".into(),
+                    None => "null".into(),
+                };
+                diagnostics::log(
+                    view,
+                    format_args!("shouldInterceptRequest {}: {outcome}", Url(&url)),
+                );
+            }
+            if answer.is_some() {
+                *source.lock().unwrap() = answer;
+            }
+        }
+        if let Some(callback) = &callback {
+            call!(callback.get(), cont);
+        }
+    }));
+    // Android's request headers carry the referrer (`ContinueRestartAfterCustomHeaders`).
+    let mut headers = String::new();
+    let referrer = userfree(call!(request, get_referrer_url));
+    let mut has_referrer = false;
+    // SAFETY: a new map, ours to free in `header_map`.
+    let map = unsafe { lib().cef_string_multimap_alloc() };
+    call!(request, get_header_map, map);
+    for (name, value) in header_map(map) {
+        has_referrer |= name.eq_ignore_ascii_case("referer");
+        headers.push_str(&name);
+        headers.push_str(": ");
+        headers.push_str(&value);
+        headers.push('\n');
+    }
+    if !has_referrer && !referrer.is_empty() {
+        headers.push_str("Referer: ");
+        headers.push_str(&referrer);
+    }
+    helper().send(&Event::InterceptRequest {
+        view: route.view,
+        id,
+        url,
+        method: userfree(call!(request, get_method)),
+        headers,
+        main_frame: route.kind == RT_MAIN_FRAME,
+    });
 }
 
 unsafe extern "C" fn on_resource_redirect(
@@ -301,7 +429,11 @@ unsafe extern "C" fn on_resource_redirect(
     response: *mut cef_response_t,
     _: *mut cef_string_t,
 ) {
-    log_response(route(this), request, response, ", redirected");
+    let route = route(this);
+    route.redirected.store(true, Ordering::Relaxed);
+    if diagnostics::enabled() {
+        log_response(route, request, response, ", redirected");
+    }
     // SAFETY: callback arguments carry one reference each, ours to release.
     unsafe { release(browser, frame, request, response) };
 }
@@ -424,27 +556,32 @@ fn log_response(
 /// The names of the cookies `response`'s `Set-Cookie` headers set (any spelling of the header
 /// name: HTTP/2 sends it lowercase).
 fn set_cookie_names(response: *mut cef_response_t) -> Vec<String> {
-    // SAFETY: a new map, ours to free below.
+    // SAFETY: a new map, ours to free in `header_map`.
     let map = unsafe { lib().cef_string_multimap_alloc() };
     call!(response, get_header_map, map);
-    let mut names = Vec::new();
+    header_map(map)
+        .into_iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+        .map(|(_, value)| diagnostics::cookie_name(&value).to_owned())
+        .collect()
+}
+
+/// The entries of header map `map` (a new map, which this frees).
+fn header_map(map: cef_string_multimap_t) -> Vec<(String, String)> {
+    let mut entries = Vec::new();
     // SAFETY: `map` is valid until freed; `key`/`value` receive copies we clear.
     unsafe {
         for i in 0..lib().cef_string_multimap_size(map) {
-            let mut key = cef_string_t::default();
+            let (mut key, mut value) = (cef_string_t::default(), cef_string_t::default());
             lib().cef_string_multimap_key(map, i, &mut key);
-            let cookie = string(&key).eq_ignore_ascii_case("set-cookie");
+            lib().cef_string_multimap_value(map, i, &mut value);
+            entries.push((string(&key), string(&value)));
             clear_string(&mut key);
-            if cookie {
-                let mut value = cef_string_t::default();
-                lib().cef_string_multimap_value(map, i, &mut value);
-                names.push(diagnostics::cookie_name(&string(&value)).to_owned());
-                clear_string(&mut value);
-            }
+            clear_string(&mut value);
         }
         lib().cef_string_multimap_free(map);
     }
-    names
+    entries
 }
 
 /// Whether request `url` (a network URL) of type `kind` gets `X-Requested-With`, `initiator`
@@ -546,14 +683,24 @@ unsafe extern "C" fn get_resource_handler(
     frame: *mut cef_frame_t,
     request: *mut cef_request_t,
 ) -> *mut cef_resource_handler_t {
+    let route = route(this);
+    let source = route.source.lock().unwrap().take();
+    let source = match source {
+        Some(Source::Refused(why)) => Some(refuse(route, &userfree(call!(request, get_url)), why)),
+        source => source,
+    };
     // SAFETY: callback arguments carry one reference each, ours to release.
     unsafe {
         drop(Ref::own(browser));
         drop(Ref::own(frame));
         drop(Ref::own(request));
     }
-    let Some(source) = route(this).source.lock().unwrap().take() else {
+    let Some(mut source) = source else {
         return std::ptr::null_mut();
+    };
+    let stream = match &mut source {
+        Source::Intercepted(response) => response.body.take(),
+        _ => None,
     };
     Object::create(
         cef_resource_handler_t {
@@ -563,8 +710,32 @@ unsafe extern "C" fn get_resource_handler(
             cancel: Some(cancel),
             ..Default::default()
         },
-        Arc::new(Mutex::new(Body { source, offset: 0 })),
+        Handle {
+            body: Arc::new(Mutex::new(Body { source, offset: 0 })),
+            stream,
+        },
     )
+}
+
+/// Logs and reports a refused request (`url`, for `why`); the page it gets instead.
+fn refuse(route: &Route, url: &str, why: &str) -> Source {
+    diagnostics::log(route.view, format_args!("refused {}: {why}", Url(url)));
+    if route.main_navigation {
+        if !sandbox::remote_allowed() {
+            eprintln!(
+                "webview: refusing remote content without a renderer sandbox: {}",
+                Url(url)
+            );
+        }
+        helper().send(&Event::LoadError {
+            view: route.view,
+            url: url.to_owned(),
+            code: ERR_BLOCKED_BY_CLIENT,
+            description: why.into(),
+            main_frame: true,
+        });
+    }
+    Source::Ready(Some(Arc::new(Page::refused(url, why))))
 }
 
 struct Body {
@@ -572,9 +743,16 @@ struct Body {
     offset: usize,
 }
 
-type Handler = Object<cef_resource_handler_t, Arc<Mutex<Body>>>;
+/// A resource handler's state: its body, and for an intercepted response the socket its
+/// bytes come from (read without the lock, so `cancel` can end a read that waits on the app).
+struct Handle {
+    body: Arc<Mutex<Body>>,
+    stream: Option<UnixStream>,
+}
 
-fn body<'a>(this: *mut cef_resource_handler_t) -> &'a Arc<Mutex<Body>> {
+type Handler = Object<cef_resource_handler_t, Handle>;
+
+fn handle<'a>(this: *mut cef_resource_handler_t) -> &'a Handle {
     // SAFETY: resource handlers are `Handler`s, alive while CEF calls them.
     unsafe { Handler::state(this) }
 }
@@ -588,10 +766,10 @@ unsafe extern "C" fn open(
     // SAFETY: callback arguments carry one reference each, ours.
     let (request, callback) = unsafe { (Ref::own(request), Ref::own(callback)) };
     drop(request);
-    let body = body(this).clone();
+    let body = handle(this).body.clone();
     let url = match &body.lock().unwrap().source {
-        Source::Ready(_) => None,
         Source::Asset(url) => Some(url.clone()),
+        _ => None,
     };
     let Some(url) = url else {
         // SAFETY: CEF passes a flag to set.
@@ -601,7 +779,7 @@ unsafe extern "C" fn open(
     // Asynchronous: continue once the app answered.
     // SAFETY: as above.
     unsafe { *handle_request = 0 };
-    let id = helper().expect_reply(Box::new(move |reply| {
+    let id = helper().expect_reply(Box::new(move |reply, _| {
         let page = match reply {
             Request::AssetReply {
                 data: Some(data),
@@ -625,21 +803,55 @@ unsafe extern "C" fn get_response_headers(
     length: *mut i64,
     _: *mut cef_string_t,
 ) {
-    let body = body(this).lock().unwrap();
-    let page = match &body.source {
-        Source::Ready(Some(page)) => Some(page.clone()),
-        _ => None,
+    let handle = handle(this);
+    let body = handle.body.lock().unwrap();
+    let len = match &body.source {
+        Source::Intercepted(r) => {
+            let (reason, mime, charset) = (
+                CefStr::new(&r.reason),
+                CefStr::new(&r.mime),
+                CefStr::new(&r.charset),
+            );
+            call!(response, set_status, r.status);
+            call!(response, set_status_text, reason.as_ptr());
+            call!(response, set_mime_type, mime.as_ptr());
+            call!(response, set_charset, charset.as_ptr());
+            let headers = r.headers.lines().filter_map(|l| l.split_once(':'));
+            // As Android marks the responses `shouldInterceptRequest` gave.
+            for (name, value) in headers.chain([("Client-Via", "shouldInterceptRequest")]) {
+                let (name, value) = (CefStr::new(name.trim()), CefStr::new(value.trim()));
+                call!(
+                    response,
+                    set_header_by_name,
+                    name.as_ptr(),
+                    value.as_ptr(),
+                    1
+                );
+            }
+            // The app streams the body: its length is unknown.
+            if handle.stream.is_some() { -1 } else { 0 }
+        }
+        Source::Failed => {
+            call!(response, set_error, ERR_UNEXPECTED);
+            0
+        }
+        source => {
+            let page = match source {
+                Source::Ready(Some(page)) => Some(page),
+                _ => None,
+            };
+            let (status, mime, charset, len) = match page {
+                Some(p) => (p.status, &p.mime[..], &p.charset[..], p.data.len() as i64),
+                None => (404, "text/plain", "", 0),
+            };
+            let mime = CefStr::new(mime);
+            let charset = CefStr::new(charset);
+            call!(response, set_status, status);
+            call!(response, set_mime_type, mime.as_ptr());
+            call!(response, set_charset, charset.as_ptr());
+            len
+        }
     };
-    drop(body);
-    let (status, mime, charset, len) = match &page {
-        Some(p) => (p.status, &p.mime[..], &p.charset[..], p.data.len() as i64),
-        None => (404, "text/plain", "", 0),
-    };
-    let mime = CefStr::new(mime);
-    let charset = CefStr::new(charset);
-    call!(response, set_status, status);
-    call!(response, set_mime_type, mime.as_ptr());
-    call!(response, set_charset, charset.as_ptr());
     // SAFETY: CEF passes a length to fill.
     unsafe { *length = len };
 }
@@ -653,12 +865,30 @@ unsafe extern "C" fn read(
 ) -> i32 {
     // SAFETY: a callback argument; we answer synchronously and release it.
     drop(unsafe { Ref::own(callback) });
-    let mut body = body(this).lock().unwrap();
+    let handle = handle(this);
+    let capacity = capacity.max(0) as usize;
+    if let Some(mut stream) = handle.stream.as_ref() {
+        // SAFETY: CEF's buffer holds `capacity` bytes.
+        let out = unsafe { std::slice::from_raw_parts_mut(out.cast::<u8>(), capacity) };
+        // CEF calls this on a thread that may block (not its IO thread), so this waits for
+        // the app's bytes; `cancel` ends the wait.
+        let n = loop {
+            match stream.read(out) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Ok(n) => break n as i32,
+                Err(_) => break ERR_FAILED,
+            }
+        };
+        // SAFETY: CEF passes a count to fill.
+        unsafe { *bytes_read = n };
+        return i32::from(n > 0);
+    }
+    let mut body = handle.body.lock().unwrap();
     let offset = body.offset;
     let chunk = match &body.source {
         Source::Ready(Some(page)) => {
             let rest = &page.data[offset.min(page.data.len())..];
-            let n = rest.len().min(capacity.max(0) as usize);
+            let n = rest.len().min(capacity);
             // SAFETY: CEF's buffer holds `capacity` bytes.
             unsafe { std::ptr::copy_nonoverlapping(rest.as_ptr(), out.cast(), n) };
             n
@@ -671,7 +901,12 @@ unsafe extern "C" fn read(
     i32::from(chunk > 0)
 }
 
-unsafe extern "C" fn cancel(_: *mut cef_resource_handler_t) {}
+unsafe extern "C" fn cancel(this: *mut cef_resource_handler_t) {
+    // Ends a read waiting on the app, whose writes now fail.
+    if let Some(stream) = &handle(this).stream {
+        _ = stream.shutdown(Shutdown::Both);
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -3,6 +3,7 @@
 //! links with. An app's page shows its schemes ([`app_links`]); the Links page
 //! ([`LinksPage`]) shows the schemes more than one installed app claims. "Make default" sets
 //! the desktop's default on the user's click only (`prefix::mimeapps`); installing never does.
+//! The Links page also has who picks pictures and files for apps (`crate::pickers`).
 //!
 //! Whichever app's entry the desktop launches, a link reaches an app whose filters take its
 //! whole address (`droiduin run` hands it on), so a default only decides among apps that
@@ -11,8 +12,8 @@
 use std::fs;
 
 use gpui::{
-    App, Context, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window,
-    prelude::FluentBuilder as _,
+    App, Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Window, prelude::FluentBuilder as _,
 };
 use gpui_component::{
     IconName, Selectable as _, Sizable as _,
@@ -26,7 +27,8 @@ use prefix::{
 };
 
 use crate::{
-    paths,
+    paths, pickers,
+    prefs::Prefs,
     ui::{self, AppIcon, Card, Page, Row},
 };
 
@@ -128,11 +130,13 @@ pub fn app_links(package: &str, packages: &[Package], cx: &App) -> Option<impl I
 /// default and the apps to choose from.
 pub struct LinksPage {
     prefix: Prefix,
+    prefs: Entity<Prefs>,
 }
 
 impl LinksPage {
-    pub fn new(prefix: Prefix) -> LinksPage {
-        LinksPage { prefix }
+    pub fn new(prefix: Prefix, prefs: Entity<Prefs>, cx: &mut Context<Self>) -> LinksPage {
+        cx.observe(&prefs, |_, _, cx| cx.notify()).detach();
+        LinksPage { prefix, prefs }
     }
 }
 
@@ -184,19 +188,28 @@ impl Render for LinksPage {
             })
             .collect();
         let empty = cards.is_empty();
+        let index = |p: &str| system::index::Index::read(&self.prefix.app_dir(p));
+        let pickers = pickers::card(&self.prefs, &packages, index, cx);
         Page::new("links-page", "Links")
             .description(
                 "Kinds of links that more than one installed app can open. A link goes to the \
                  app that accepts its address (a sign-in link names its app); when several \
-                 do, the default opens it. Each app's own links are on its page in Apps.",
+                 do, the default opens it. Each app's own links are on its page in Apps. \
+                 Below them, who picks pictures and files for apps.",
             )
-            .child(v_flex().gap_4().children(cards).when(empty, |d| {
-                d.child(Card::new().child(ui::empty(
-                    IconName::ExternalLink,
-                    "No two apps open the same kind of link.",
-                    cx,
-                )))
-            }))
+            .child(
+                v_flex()
+                    .gap_4()
+                    .children(cards)
+                    .when(empty, |d| {
+                        d.child(Card::new().child(ui::empty(
+                            IconName::ExternalLink,
+                            "No two apps open the same kind of link.",
+                            cx,
+                        )))
+                    })
+                    .child(pickers),
+            )
     }
 }
 

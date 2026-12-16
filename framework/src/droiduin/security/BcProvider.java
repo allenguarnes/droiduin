@@ -32,7 +32,6 @@ import java.security.KeyFactory;
 import java.security.KeyStoreException;
 import java.security.KeyStoreSpi;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.Provider;
 import java.security.PublicKey;
@@ -48,7 +47,9 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.IvParameterSpec;
@@ -56,11 +57,13 @@ import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Android's {@code BC} security provider, as far as apps reach it without bundling their own
- * Bouncy Castle: the {@code BKS} key store, Android's {@code KeyStore.getDefaultType()}. Apps
- * keep trusted CAs in BKS files (often under {@code res/raw}) or make an empty one to add
- * certificates to. Android's BC also offers the {@code BouncyCastle} (UBER), {@code BCFKS} and
- * its own {@code PKCS12} stores, and ciphers, digests and key factories the JDK's providers
- * cover; those are left out.
+ * Bouncy Castle: the {@code BKS} key store, Android's {@code KeyStore.getDefaultType()} (apps
+ * keep trusted CAs in BKS files, often under {@code res/raw}, or make an empty one to add
+ * certificates to), and password-based encryption ({@link BcPbe}): the PKCS#12 and OpenSSL
+ * AES ciphers and key factories with their parameters, and the PBKDF2 key factories. Android's
+ * BC also offers the {@code BouncyCastle} (UBER), {@code BCFKS} and its own {@code PKCS12}
+ * stores, the older PBE ciphers (DES, RC2, RC4, Twofish, 3DES), and ciphers, digests and key
+ * factories the JDK's providers cover under the same names; those are left out.
  *
  * <p>The BKS format (versions 1 and 2, read; version 2, written): a big-endian version,
  * salt and iteration count, the entries, then an HMAC-SHA1 over the entries whose key is
@@ -74,12 +77,94 @@ public final class BcProvider extends Provider {
     @droiduin.Internal
     public BcProvider() {
         super("BC", "1.68", "BouncyCastle Security Provider v1.68");
-        putService(new Service(this, "KeyStore", "BKS", BksSpi.class.getName(), null, null) {
+        service("KeyStore", "BKS", List.of(), BksSpi::new);
+        pbeAes();
+        pbkdf2();
+    }
+
+    /** A service of this provider whose instances {@code make} makes. */
+    private void service(String type, String algorithm, List<String> aliases,
+            Supplier<Object> make) {
+        putService(new Service(this, type, algorithm, BcProvider.class.getName(), aliases,
+                null) {
             @Override
             public Object newInstance(Object constructorParameter) {
-                return new BksSpi();
+                return make.get();
             }
         });
+    }
+
+    /**
+     * Bouncy Castle's {@code AES.Mappings} for password-based encryption, with its names,
+     * aliases and OIDs: the PKCS#12 ciphers and key factories over SHA-1 and SHA-256, their
+     * {@code PKCS12PBE} parameters, and OpenSSL's MD5 ones.
+     */
+    private void pbeAes() {
+        List<String> parameterAliases = new ArrayList<>();
+        // BCObjectIdentifiers: bc_pbe_sha1_pkcs12 and bc_pbe_sha256_pkcs12, then aes{128,192,256}_cbc.
+        String[] oidPrefixes = {"1.3.6.1.4.1.22554.1.1.2.1.", "1.3.6.1.4.1.22554.1.2.1.2.1."};
+        String[] oidSuffixes = {"2", "22", "42"};
+        int[] sizes = {128, 192, 256};
+        for (int d = 0; d < 2; d++) {
+            boolean sha1 = d == 0;
+            String digest = sha1 ? "SHA-1" : "SHA-256";
+            for (int s = 0; s < sizes.length; s++) {
+                int bits = sizes[s];
+                String name = (sha1 ? "PBEWITHSHAAND" : "PBEWITHSHA256AND") + bits
+                        + "BITAES-CBC-BC";
+                String keyName = (sha1 ? "PBEWithSHA1And" : "PBEWithSHA256And") + bits
+                        + "BitAES-CBC-BC";
+                String oid = oidPrefixes[d] + oidSuffixes[s];
+                String cbc = bits + "BITAES-CBC-BC";
+                String bc = bits + "BITAES-BC";
+                List<String> cipherAliases;
+                List<String> factoryAliases;
+                List<String> paramsAliases;
+                if (sha1) {
+                    cipherAliases = List.of("PBEWITHSHA1AND" + cbc, "PBEWITHSHA-1AND" + cbc,
+                            "PBEWITHSHAAND" + bc, "PBEWITHSHA1AND" + bc, "PBEWITHSHA-1AND" + bc,
+                            oid, "OID." + oid);
+                    factoryAliases = List.of("PBEWITHSHA1AND" + cbc, "PBEWITHSHA-1AND" + cbc,
+                            oid, "OID." + oid);
+                    paramsAliases = List.of(name, "PBEWITHSHA1AND" + cbc,
+                            "PBEWITHSHA-1AND" + cbc, oid);
+                } else {
+                    cipherAliases = List.of("PBEWITHSHA-256AND" + cbc, "PBEWITHSHA256AND" + bc,
+                            "PBEWITHSHA-256AND" + bc, oid, "OID." + oid);
+                    factoryAliases = List.of("PBEWITHSHA-256AND" + cbc, "PBEWITHSHA-256AND" + bc,
+                            oid, "OID." + oid);
+                    paramsAliases = List.of(name, "PBEWITHSHA-256AND" + cbc, oid);
+                }
+                service("Cipher", name, cipherAliases,
+                        () -> new BcPbe.AesCipher(true, digest, bits));
+                service("SecretKeyFactory", name, factoryAliases,
+                        () -> new BcPbe.PbeKeyFactory(keyName, BcPbe.PKCS12, digest, bits));
+                parameterAliases.addAll(paramsAliases);
+            }
+        }
+        service("AlgorithmParameters", "PKCS12PBE", parameterAliases,
+                BcPbe.Pkcs12Parameters::new);
+        for (int bits : sizes) {
+            String name = "PBEWITHMD5AND" + bits + "BITAES-CBC-OPENSSL";
+            String keyName = "PBEWithMD5And" + bits + "BitAES-CBC-OpenSSL";
+            service("Cipher", name, List.of(), () -> new BcPbe.AesCipher(false, null, 0));
+            service("SecretKeyFactory", name, List.of(),
+                    () -> new BcPbe.PbeKeyFactory(keyName, BcPbe.OPENSSL, "MD5", bits));
+        }
+    }
+
+    /** Bouncy Castle's {@code PBEPBKDF2.Mappings}, less its PBES2 key factories. */
+    private void pbkdf2() {
+        for (String sha : new String[] {"SHA1", "SHA224", "SHA256", "SHA384", "SHA512"}) {
+            String name = "PBKDF2WithHmac" + sha;
+            service("SecretKeyFactory", name,
+                    sha.equals("SHA1") ? List.of("PBKDF2WithHmacSHA1AndUTF8") : List.of(),
+                    () -> new BcPbe.Pbkdf2KeyFactory(name, BcPbe.PKCS5S2_UTF8, "Hmac" + sha));
+        }
+        service("SecretKeyFactory", "PBKDF2WithHmacSHA1And8BIT",
+                List.of("PBKDF2with8BIT", "PBKDF2withASCII"),
+                () -> new BcPbe.Pbkdf2KeyFactory("PBKDF2WithHmacSHA1And8bit", BcPbe.PKCS5S2,
+                        "HmacSHA1"));
     }
 
     private static final class BksSpi extends KeyStoreSpi {
@@ -100,10 +185,9 @@ public final class BcProvider extends Provider {
         private static final int KEY_PUBLIC = 1;
         private static final int KEY_SECRET = 2;
 
-        // PKCS#12 key derivation IDs (RFC 7292 B.3).
-        private static final int KDF_KEY = 1;
-        private static final int KDF_IV = 2;
-        private static final int KDF_MAC = 3;
+        private static final int KDF_KEY = BcPbe.KDF_KEY;
+        private static final int KDF_IV = BcPbe.KDF_IV;
+        private static final int KDF_MAC = BcPbe.KDF_MAC;
 
         private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -331,62 +415,12 @@ public final class BcProvider extends Provider {
             return cipher;
         }
 
-        /** RFC 7292 appendix B.2 with SHA-1 (u = 20, v = 64). */
-        private static byte[] pkcs12Kdf(char[] password, byte[] salt, int iterations, int id, int n) {
-            final int u = 20;
-            final int v = 64;
-            // The password as a null-terminated BMPString; none at all is empty.
-            byte[] pass = new byte[password == null || password.length == 0 ? 0
-                    : (password.length + 1) * 2];
-            for (int i = 0; password != null && i < password.length; i++) {
-                pass[i * 2] = (byte) (password[i] >>> 8);
-                pass[i * 2 + 1] = (byte) password[i];
-            }
-            int sLen = v * ((salt.length + v - 1) / v);
-            int pLen = v * ((pass.length + v - 1) / v);
-            byte[] i = new byte[sLen + pLen];
-            for (int k = 0; k < sLen; k++) {
-                i[k] = salt[k % salt.length];
-            }
-            for (int k = 0; k < pLen; k++) {
-                i[sLen + k] = pass[k % pass.length];
-            }
+        /** RFC 7292 appendix B.2 with SHA-1. */
+        private static byte[] pkcs12Kdf(char[] password, byte[] salt, int iterations, int id,
+                int n) {
+            byte[] pass = BcPbe.passwordBytes(BcPbe.PKCS12, password);
+            byte[] out = BcPbe.pkcs12Kdf("SHA-1", pass, salt, iterations, id, n);
             java.util.Arrays.fill(pass, (byte) 0);
-            byte[] d = new byte[v];
-            java.util.Arrays.fill(d, (byte) id);
-            byte[] out = new byte[n];
-            byte[] b = new byte[v];
-            MessageDigest sha1;
-            try {
-                sha1 = MessageDigest.getInstance("SHA-1");
-            } catch (NoSuchAlgorithmException e) {
-                throw new IllegalStateException(e);
-            }
-            for (int block = 0, done = 0; done < n; block++) {
-                sha1.update(d);
-                sha1.update(i);
-                byte[] a = sha1.digest();
-                for (int r = 1; r < iterations; r++) {
-                    a = sha1.digest(a);
-                }
-                System.arraycopy(a, 0, out, done, Math.min(u, n - done));
-                done += u;
-                if (done >= n) {
-                    break;
-                }
-                for (int k = 0; k < v; k++) {
-                    b[k] = a[k % u];
-                }
-                // I_j = (I_j + B + 1) mod 2^(8v), for each v-byte block of I.
-                for (int j = 0; j < i.length; j += v) {
-                    int carry = 1;
-                    for (int k = v - 1; k >= 0; k--) {
-                        int sum = (i[j + k] & 0xff) + (b[k] & 0xff) + carry;
-                        i[j + k] = (byte) sum;
-                        carry = sum >>> 8;
-                    }
-                }
-            }
             return out;
         }
 

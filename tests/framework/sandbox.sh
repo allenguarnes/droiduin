@@ -35,7 +35,9 @@
 #   run), the bundled fonts in /system/fonts and /system/etc/fonts.xml (it parses, and every font it names is there);
 #   plain getprop lists the properties sorted, as [name]: [value] lines, getprop NAME (by
 #   name or /system/bin path) prints what native code reads of it and getprop NAME DEFAULT
-#   the default for an unset one; Os.sysconf's CPU
+#   the default for an unset one; so does the program /system/bin/getprop (read-only), run
+#   by a shell, whose list is the same but for the VM's time zone and locale and whose values
+#   follow the app's device identity (Droiduin's, a phone profile's); Os.sysconf's CPU
 #   counts are those native code's sysconf gives, also while the thread's affinity mask
 #   (which the JDK's count follows) is one CPU; native code reads
 #   the VM's time zone and locale as persist.sys.timezone and persist.sys.locale, finds an
@@ -159,11 +161,12 @@ unset XDG_CONFIG_HOME
 fail=0
 # A SysV shared memory segment of the host's (readable by the user), which the app tries.
 shm=$(ipcmk -M 4096 2>/dev/null | sed -n 's/^Shared memory id: //p')
+device=droiduin # the app's device identity in run_app
 # run_app <storage answer> [permissions.toml app lines] -- runs the app, prints its lines but
 # the escape probes'
 run_app() {
     mkdir -p "$root/data/system"
-    printf '[app."%s"]\nstorage = "%s"\n%s\n' "$pkg" "$1" "${2:-}" \
+    printf '[app."%s"]\nstorage = "%s"\ndevice = "%s"\n%s\n' "$pkg" "$1" "$device" "${2:-}" \
         > "$root/data/system/permissions.toml"
     log=$(target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
         "$apk" --view "$t/home/doc.txt" --extra "secret=$t/home/secret.txt" \
@@ -248,7 +251,10 @@ D/Sandbox: getprop sorted [ro.boot.verifiedbootstate]: [green] [ro.secure]: [1]
 D/Sandbox: getprop name same default=fallback
 D/Sandbox: cpus same
 D/Sandbox: native time tz=same locale=same tmp=true,E30 tzdata=TZif/tzdata,TZif/tzdata"
-sandboxed() { # sandboxed <storage permission>
+getprop() { # getprop <model>: the program /system/bin/getprop's line
+    echo "D/Sandbox: getprop program list=same sdk=same model=$1,same default=fallback unset=[] write=E30"
+}
+sandboxed() { # sandboxed <storage permission> [model]
     echo "D/Sandbox: secret java=FileNotFoundException native=E2
 D/Sandbox: home java=null native=E2
 D/Sandbox: download write=ok,ok read=n,j
@@ -261,6 +267,7 @@ D/Sandbox: permission storage=$1
 D/Sandbox: raise camera=false
 D/Sandbox: su exec=missing sh=failed
 $system
+$(getprop "${2:-Droiduin}")
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.AccessDenied direct=E2"
 }
@@ -328,10 +335,24 @@ session_env "$t/run-leaks.log"
 check "the app's data/system" "D/Leaks: system ls packages.list,permissions.toml,queryable
 D/Leaks: system package $pkg
 D/Leaks: system grants [app.\"$pkg\"]" "$(grep '^D/Leaks: system ' "$t/run-leaks.log")"
-# (The kernel's own map and exe link of the app's processes, read past the app's libc, still
-# name the droiduin binary. Their fd links never name the file this run's output goes to:
-# the app writes a pipe the waiting run copies to it.)
-leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log" | grep -vE '^D/Leaks: raw [^ ]*/(maps|exe) ')"
+# (The kernel's own files of the app's processes, read past the app's libc, are among them.
+# Their fd links never name the file this run's output goes to: the app writes a pipe the
+# waiting run copies to it.)
+leaks sandboxed "$(grep '^D/Leaks: ' "$t/run-leaks.log")"
+# The program of the app's process is Android's, to the kernel too: its exe link, its
+# threads', the map of its segments (no line names the droiduin binary) and the string
+# AT_EXECFN points at. A program the app starts (the probe's shell) has its own.
+for p in '[0-9]+' '[0-9]+/task/[0-9]+'; do
+    grep -qE "^D/Leaks: raw $p/exe /system/bin/app_process64\$" "$t/run-leaks.log" ||
+        { echo "FAIL: the app process's exe link is not /system/bin/app_process64:" >&2
+          grep -E '^D/Leaks: raw [^ ]*/exe ' "$t/run-leaks.log" >&2; fail=1; }
+done
+found=$(grep -E '^D/Leaks: raw [^ ]*/(exe|maps) .*droiduin( |$)' "$t/run-leaks.log" | head -3)
+[ -z "$found" ] || { echo "FAIL: the kernel names the droiduin binary:" >&2; echo "$found" >&2; fail=1; }
+[ "$(grep -cE '^D/Leaks: raw [0-9]+/maps .* r-xp .* /system/bin/app_process64$' "$t/run-leaks.log")" -ge 1 ] ||
+    { echo "FAIL: the app process's map does not name /system/bin/app_process64" >&2; fail=1; }
+grep -qxF 'D/Leaks: native execfn /system/bin/app_process64' "$t/run-leaks.log" ||
+    { echo "FAIL: AT_EXECFN: $(grep '^D/Leaks: native execfn' "$t/run-leaks.log")" >&2; fail=1; }
 grep -qE '^D/Leaks: raw [0-9]+/fd .*/data/(data|user/0)/com\.example\.sandbox/\.droiduin_launch\.lock ' "$t/run-leaks.log" ||
     { echo "FAIL: the app's instance lock is not open at its Android path" >&2; fail=1; }
 # Descriptors from host processes, held while the probe reads them (the leak check above
@@ -470,10 +491,13 @@ kill $server
 
 for answer in private deny; do
     rm -f "$t/Downloads/"* "$ext"
-    want=granted
+    want=granted model=Droiduin
     [ $answer = deny ] && want=denied
+    # The private run as a phone: its properties are the profile's.
+    [ $answer = private ] && device=pixel_9 model="Pixel 9"
     got=$(run_app $answer)
-    check "storage $answer" "$(sandboxed $want)" "$got"
+    device=droiduin
+    check "storage $answer" "$(sandboxed $want "$model")" "$got"
     check "escapes, $answer" "$sandboxed_escapes" "$(escapes "$t/run-$answer.log")"
     identity "$t/run-$answer.log"
     [ -z "$(ls "$t/Downloads")" ] ||
@@ -683,6 +707,7 @@ D/Sandbox: permission storage=granted
 D/Sandbox: raise camera=true
 D/Sandbox: su exec=missing sh=failed
 $system
+$(getprop Droiduin)
 D/Sandbox: opened file java=opened-doc native=opened-doc
 D/Sandbox: dbus allowed=reply refused=error:org.freedesktop.DBus.Error.ServiceUnknown direct=reply" \
     "$got"

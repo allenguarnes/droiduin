@@ -15,13 +15,15 @@ import android.view.WindowManager;
 
 /**
  * The service of {@code interactive.overlay} (tag {@code Overlay}): logs whether "display over
- * other apps" is granted (canDrawOverlays, the app op, the permission), then adds a 200x120 px
+ * other apps" is granted (canDrawOverlays, the app op, the permission), then adds a 200x120 dp
  * {@code TYPE_APPLICATION_OVERLAY} window, blue, from its own context (no Activity window),
- * and finishes {@link MainActivity} once it is drawn. A second later it logs that the window
- * is still attached. A drag on the window moves it the way apps move floating windows (new
- * {@code x}/{@code y} through {@code updateViewLayout}); a click removes it and stops the
- * service. Each size the window is laid out at after the first is logged with the size in its
- * attributes, which the window manager reports there.
+ * logging the density it inflates at, and finishes {@link MainActivity} once it is drawn (with
+ * {@code interactive.overlay=background}, {@link App} starts it in a process with no Activity
+ * window). A second later it logs that the window is still attached. A press nudges the window
+ * by 2 px, as a chat head bounces under the finger; a drag moves it the way apps move floating
+ * windows (new {@code x}/{@code y} through {@code updateViewLayout}); a click removes it and
+ * stops the service. Each size the window is laid out at after the first is logged with the
+ * size in its attributes, which the window manager reports there.
  */
 public class OverlayService extends Service {
     private static final String TAG = "Overlay";
@@ -49,7 +51,10 @@ public class OverlayService extends Service {
 
     private void addOverlay() {
         wm = getSystemService(WindowManager.class);
-        final WindowManager.LayoutParams params = new WindowManager.LayoutParams(200, 120,
+        final float density = getResources().getDisplayMetrics().density;
+        Log.d(TAG, "density=" + density);
+        final WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                Math.round(200 * density), Math.round(120 * density),
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.LEFT;
@@ -69,6 +74,8 @@ public class OverlayService extends Service {
                         downX = e.getRawX();
                         downY = e.getRawY();
                         dragged = false;
+                        params.y += 2;
+                        wm.updateViewLayout(view, params);
                         break;
                     case MotionEvent.ACTION_MOVE:
                         if (Math.abs(e.getRawX() - downX) + Math.abs(e.getRawY() - downY) > 8) {

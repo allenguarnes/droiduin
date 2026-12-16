@@ -716,6 +716,8 @@ final class BinderTransport {
 
     /** Runs {@code r} on a binder thread, starting one when none is idle. */
     private void post(Runnable r) {
+        // Counted until done: the process doesn't exit for idleness meanwhile.
+        droiduin.app.AppThread.binderWorkPosted();
         synchronized (mWork) {
             mWork.add(r);
             if (mIdle > 0 || mPoolThreads >= MAX_POOL) {
@@ -747,7 +749,11 @@ final class BinderTransport {
                 }
             }
             if (r != null) {
-                r.run();
+                try {
+                    r.run();
+                } finally {
+                    droiduin.app.AppThread.binderWorkDone();
+                }
                 r = null; // not kept while this thread waits for more work
             }
         }

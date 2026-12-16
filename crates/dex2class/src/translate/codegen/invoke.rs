@@ -69,6 +69,12 @@ impl Gen<'_, '_> {
             InvokeKind::Super if self.t.is_interface(m.class) => {
                 self.t.interface_super_owner(self.def, m.class)
             }
+            // R8 may name the current class in an `invoke-super`; ART still starts the lookup
+            // at the superclass, while `invokespecial` of the current class's own method
+            // would run that method (itself, forever, from an override calling `super`).
+            InvokeKind::Super if m.class == self.def.ty && self.def.superclass.is_some() => {
+                (self.def.superclass.unwrap_or(m.class), false)
+            }
             InvokeKind::Static => (m.class, self.t.is_interface(m.class)),
             // Private methods of an interface are its own; `<init>` never is.
             InvokeKind::Direct => (

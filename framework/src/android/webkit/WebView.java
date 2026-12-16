@@ -626,6 +626,11 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     }
     public void setWebViewClient(android.webkit.WebViewClient p0) {
         mClient = p0;
+        boolean intercepts = overridesShouldInterceptRequest(p0);
+        if (intercepts != mIntercepts) {
+            mIntercepts = intercepts;
+            onSettingsChanged();
+        }
     }
     public void setWebViewRenderProcessClient(java.util.concurrent.Executor p0, android.webkit.WebViewRenderProcessClient p1) {
         throw new droiduin.NotImplemented("android.webkit.WebView#setWebViewRenderProcessClient(java.util.concurrent.Executor,android.webkit.WebViewRenderProcessClient)");
@@ -683,7 +688,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private boolean mCreated;
     private boolean mDestroyed;
     private boolean mLoggedMissing;
-    private WebViewClient mClient;
+    private volatile WebViewClient mClient;
+    /** {@link #mClient} overrides {@code shouldInterceptRequest}: requests are offered to it. */
+    private boolean mIntercepts;
     private WebChromeClient mChromeClient;
     private DownloadListener mDownloadListener;
     private FindListener mFindListener;
@@ -835,7 +842,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         mCreated = true;
         mLoadStarted = System.nanoTime();
         WebViewHost.nCreate(mId, Math.max(1, getWidth()), Math.max(1, getHeight()), mDensity,
-                mSettings.hostFlags(), mSettings.hostFontSizes(), mSettings.hostFontFamilies(),
+                hostFlags(), mSettings.hostFontSizes(), mSettings.hostFontFamilies(),
                 mSettings.getUserAgentString());
         if (mPaused) {
             WebViewHost.nPause(mId, true);
@@ -874,9 +881,53 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         }
     }
 
+    private int hostFlags() {
+        return mSettings.hostFlags() | (mIntercepts ? WebViewHost.SET_INTERCEPT : 0);
+    }
+
+    /**
+     * Whether {@code client} overrides either {@code shouldInterceptRequest}, as Chromium's
+     * {@code ShouldInterceptRequestMediator} tells; without, the helper never waits for it.
+     */
+    private static boolean overridesShouldInterceptRequest(WebViewClient client) {
+        if (client == null) {
+            return false;
+        }
+        try {
+            Class<?> c = client.getClass();
+            return c.getMethod("shouldInterceptRequest", WebView.class, String.class)
+                            .getDeclaringClass() != WebViewClient.class
+                    || c.getMethod("shouldInterceptRequest", WebView.class,
+                            WebResourceRequest.class).getDeclaringClass() != WebViewClient.class;
+        } catch (NoSuchMethodException e) {
+            return true;
+        }
+    }
+
+    /**
+     * The client's {@code shouldInterceptRequest} (a background thread); {@code head} is the
+     * method, then a {@code Name: value} line per request header.
+     */
+    WebResourceResponse shouldIntercept(String url, boolean mainFrame, String head) {
+        WebViewClient client = mClient;
+        if (client == null) {
+            return null;
+        }
+        String[] lines = head.split("\n");
+        java.util.Map<String, String> headers = new java.util.HashMap<>();
+        for (int i = 1; i < lines.length; i++) {
+            int colon = lines[i].indexOf(':');
+            if (colon > 0) {
+                headers.put(lines[i].substring(0, colon), lines[i].substring(colon + 1).trim());
+            }
+        }
+        return client.shouldInterceptRequest(this,
+                new ResourceRequest(url, mainFrame, false, false, lines[0], headers));
+    }
+
     private void onSettingsChanged() {
         if (mCreated) {
-            WebViewHost.nConfigure(mId, mSettings.hostFlags(), mSettings.hostFontSizes(),
+            WebViewHost.nConfigure(mId, hostFlags(), mSettings.hostFontSizes(),
                     mSettings.hostFontFamilies(), mSettings.getUserAgentString());
         }
     }
@@ -1860,9 +1911,16 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
         private final boolean mGesture;
         private final boolean mRedirect;
         private final String mMethod;
+        private final java.util.Map<String, String> mHeaders;
 
         ResourceRequest(String url, boolean mainFrame, boolean gesture, boolean redirect,
                 String method) {
+            this(url, mainFrame, gesture, redirect, method, java.util.Collections.emptyMap());
+        }
+
+        ResourceRequest(String url, boolean mainFrame, boolean gesture, boolean redirect,
+                String method, java.util.Map<String, String> headers) {
+            mHeaders = headers;
             mUrl = Uri.parse(url != null ? url : "");
             mMainFrame = mainFrame;
             mGesture = gesture;
@@ -1877,7 +1935,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
 
         @Override
         public java.util.Map<String, String> getRequestHeaders() {
-            return java.util.Collections.emptyMap();
+            return mHeaders;
         }
 
         @Override

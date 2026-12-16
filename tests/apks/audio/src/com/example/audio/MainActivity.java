@@ -767,6 +767,9 @@ public class MainActivity extends Activity {
         } catch (IllegalStateException e) {
             offload = "ISE";
         }
+        t.setPlaybackParams(new android.media.PlaybackParams());
+        t.setPlaybackParams(new android.media.PlaybackParams().setSpeed(1f));
+        t.setPlaybackParams(new android.media.PlaybackParams().setPitch(1f));
         String fast;
         try {
             t.setPlaybackParams(new android.media.PlaybackParams().setSpeed(2f));

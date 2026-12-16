@@ -25,6 +25,10 @@
 //! goes to the supervisor (`supervisor::task_state`), which ends a restricted app's processes
 //! once none has a window.
 //!
+//! The app's own Theme (`night_mode` in the permissions file) wins over `droiduin.night_mode`
+//! in the snapshot's effective settings ([`Snapshot::resolve_for`]), so a change of it is a
+//! change of the night mode like any other.
+//!
 //! The app's own languages (`LocaleManager`) live in the permissions file too; a change of
 //! them, by the app or in the hub, reaches the framework like a settings change, as
 //! `SystemSettings.onChanged` with no keys, which applies it as a configuration change. So
@@ -48,9 +52,7 @@ use std::{
 };
 
 use jni::{JavaVM, objects::JValue, sys::jsize};
-use settings::{
-    Effective, Grant, Group, Namespace, Permissions, Renderer, Snapshot, Store, Watcher,
-};
+use settings::{Grant, Group, Namespace, Permissions, Renderer, Snapshot, Store, Watcher};
 
 const SYSTEM_SETTINGS: &str = "droiduin/settings/SystemSettings";
 const PERMISSIONS: &str = "droiduin/app/Permissions";
@@ -95,8 +97,10 @@ pub(crate) fn attach_vm(vm: JavaVM) {
     let _ = VM.set(vm);
 }
 
-fn set(snapshot: Snapshot) {
-    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(snapshot);
+fn set(mut snapshot: Snapshot) {
+    let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
+    snapshot.resolve_for(package());
+    *current = Some(snapshot);
 }
 
 /// Runs `f` on the current snapshot; `None` before [`start`] finished.
@@ -148,8 +152,8 @@ pub(crate) fn put(ns: Namespace, key: &str, value: Option<&str>) -> io::Result<(
     }
     let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = current.as_mut() {
-        s.effective = Effective::resolve(&store, &s.host);
         s.store = store;
+        s.resolve_for(package());
     }
     Ok(())
 }
@@ -163,8 +167,8 @@ pub(crate) fn refresh() -> io::Result<()> {
     let store = Store::load(path)?;
     let mut current = CURRENT.write().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = current.as_mut() {
-        s.effective = Effective::resolve(&store, &s.host);
         s.store = store;
+        s.resolve_for(package());
     }
     Ok(())
 }
@@ -187,9 +191,13 @@ fn permissions_path() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("settings are not loaded"))
 }
 
-/// Names the app whose permissions the framework asks about.
-pub(crate) fn set_package(package: String) {
-    let _ = PACKAGE.set(package);
+/// Names the app whose permissions the framework asks about, and whose Theme applies.
+pub(crate) fn set_package(name: String) {
+    if PACKAGE.set(name).is_ok()
+        && let Some(s) = CURRENT.write().unwrap_or_else(|e| e.into_inner()).as_mut()
+    {
+        s.resolve_for(package());
+    }
 }
 
 /// Records the groups the app's manifest declares, for the hub (installs made before
@@ -401,12 +409,12 @@ fn on_change(next: &Snapshot) {
         if let Some(path) = STORE_PATH.get()
             && let Ok(store) = Store::load(path)
         {
-            next.effective = Effective::resolve(&store, &next.host);
             next.store = store;
         }
         if let Ok(permissions) = permissions_path().and_then(|p| Permissions::load(&p)) {
             next.permissions = permissions;
         }
+        next.resolve_for(package());
         let next = &next;
         let out = match current.as_ref() {
             Some(prev) => (

@@ -27,11 +27,13 @@ import droiduin.view.ViewRoot;
  * mouse's back and forward buttons are keys only, as Android's cursor input mapper makes
  * them, never a pointer press.
  */
-final class Bridge {
+public final class Bridge {
     private static final String TAG = "Bridge";
     private static Surface[] sWindows = new Surface[0];
     /** The connection is up. */
     private static boolean sConnected;
+    /** The app has started ({@link #startupDone}). */
+    private static boolean sStarted;
 
     /** The surface with keyboard focus, or null: game controllers' input goes there. */
     private static Surface sFocused;
@@ -59,6 +61,9 @@ final class Bridge {
             sOffered = null;
         }
         sConnected = nConnect(Looper.myQueue(), socket);
+        if (sConnected && sStarted) {
+            nStartupDone();
+        }
         if (sConnected) {
             // A process that stays after its last window closed (it hosts components for
             // other apps) draws again: a new task's window, a service's overlay.
@@ -118,6 +123,18 @@ final class Bridge {
             return false;
         }
         return connect();
+    }
+
+    /**
+     * Main thread, right before its Looper runs: the app has started (its Application and
+     * first activity created). Until then the display gives a stalled main thread a longer
+     * grace before it counts as not responding, and answers the compositor's pings for it.
+     */
+    public static void startupDone() {
+        sStarted = true;
+        if (sConnected) {
+            nStartupDone();
+        }
     }
 
     /** Whether the connection is up. */
@@ -195,11 +212,12 @@ final class Bridge {
     }
 
     /**
-     * Makes toplevel {@code id} a modal child of the toplevel another process exported as
-     * {@code handle} (xdg-foreign), or of none (null). Whether the compositor ties them.
+     * Makes toplevel {@code id} a child ({@code modal}: a modal one) of the toplevel another
+     * process exported as {@code handle} (xdg-foreign), or of none (null). Whether the
+     * compositor ties them.
      */
-    static boolean setForeignParent(int id, String handle) {
-        return nSetForeignParent(id, handle, true);
+    static boolean setForeignParent(int id, String handle, boolean modal) {
+        return nSetForeignParent(id, handle, modal);
     }
 
     /** This process's task window's xdg-foreign handle; null before it is exported. */
@@ -256,6 +274,14 @@ final class Bridge {
     static int createOverlay(SubWindow window, String title, String packageName, int width,
             int height, boolean input) {
         return register(nCreateOverlay(title, packageName, width, height, input), window);
+    }
+
+    /**
+     * The density a new window opens at before the compositor names its scale (the outputs'
+     * scale and the render scale); 0 when not connected.
+     */
+    static float initialDensity() {
+        return nInitialDensity();
     }
 
     /** Resizes overlay {@code id} to {@code width} x {@code height} px of content. */
@@ -892,6 +918,8 @@ final class Bridge {
     private static native void nActivate(int id);
     private static native void nMinimize(int id);
 
+    private static native void nStartupDone();
+
     private static native void nActivateWith(int id, String token);
 
     private static native int[] nOutput(int id);
@@ -910,6 +938,8 @@ final class Bridge {
 
     private static native int nCreateOverlay(String title, String packageName, int width,
             int height, boolean input);
+
+    private static native float nInitialDensity();
 
     private static native boolean nResizeOverlay(int id, int width, int height);
 

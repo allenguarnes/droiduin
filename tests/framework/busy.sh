@@ -5,6 +5,8 @@
 # unblocked, the app gets the clicks in order, the motion coalesced (a few hover moves for
 # the 6000 sent), logs the stall once as "not responding" with the main thread's stack (in
 # the click handler's sleep), and still renders (the fourth click turns the window green).
+# Before that, Application.onCreate takes 6 s behind the starting window while the pointer
+# moves over it: startup has a longer grace, so that stall is not logged.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none
@@ -30,6 +32,10 @@ burst() {
     echo "click 640 386"
 }
 {
+    echo 'wait-log "^D/Busy: starting$" 30000'
+    echo 'move 200 200'
+    echo 'move 220 210'
+    echo 'wait-log "^D/Busy: started$" 10000'
     echo 'wait-log "^I/Window: First frame on screen" 30000'
     echo 'click 640 386'
     echo 'wait-log "^D/Busy: blocking$"'
@@ -47,7 +53,7 @@ burst() {
 
 target/debug/wl-inject --log "$log" --script "$root/steps" -- \
     env DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
-    -J-Ddroiduin.density=1 -J-Dinteractive.busy=1 \
+    -J-Ddroiduin.density=1 -J-Dinteractive.busy=1 -J-Dinteractive.slowstart=1 \
     tests/apks/interactive/build/interactive.apk 2> "$root/inject.log" &
 inject=$!
 # While the app is blocked, sample what cage has queued on the sockets of its display (its
@@ -84,7 +90,8 @@ got=$(grep '^D/Busy: click ' "$log" | sed 's/ hovers .*//; s/^D\/Busy: //' | tr 
 hovers=$(grep '^D/Busy: click [2-4] ' "$log" | sed 's/.* hovers //' | awk '{ n += $1 } END { print n + 0 }')
 [ "$hovers" -ge 1 ] && [ "$hovers" -le 30 ] || fail "$hovers hover moves for 6000 (want 1 to 30)"
 anr=$(grep -c '^W/droiduin: com.example.interactive not responding (main thread busy [5-9] s)$' "$log" || true)
+# One: the 6 s Application.onCreate would be a second.
 [ "$anr" = 1 ] || fail "$anr 'not responding' lines (want 1)"
 sed -n '/^W\/droiduin: main thread stack (TIMED_WAITING):$/,/MainActivity/p' "$log" |
     grep -q 'at android\.os\.SystemClock\.sleep' || fail "no main thread stack in the sleep"
-echo "ok: busy (10 s stall survived; 4 clicks in order; 6000 moves coalesced to $hovers; ANR logged once, with the main thread's stack; at most $queued bytes queued)"
+echo "ok: busy (6 s Application.onCreate not logged; 10 s stall survived; 4 clicks in order; 6000 moves coalesced to $hovers; ANR logged once, with the main thread's stack; at most $queued bytes queued)"

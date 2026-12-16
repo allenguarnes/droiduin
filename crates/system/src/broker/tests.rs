@@ -982,6 +982,78 @@ fn a_credential_provider_nobody_enabled_is_bound_by_none() {
     );
 }
 
+#[test]
+fn only_a_system_package_s_system_credential_provider_is_bound() {
+    // A system credential provider (microG's Sign in with Google) is bound without the user
+    // enabling it, but only a system package's: an app's own is refused as any service only
+    // the system may bind.
+    use system::{
+        index::{BIND_CREDENTIAL_PROVIDER_SERVICE, Index, Kind},
+        intent::Filter,
+    };
+    let action = system::index::SYSTEM_CREDENTIAL_PROVIDER_ACTION;
+    let provider = |package: &str| Index {
+        components: vec![system::index::Component {
+            permission: Some(BIND_CREDENTIAL_PROVIDER_SERVICE.into()),
+            process: package.into(),
+            filters: vec![Filter {
+                actions: vec![action.into()],
+                ..Filter::default()
+            }],
+            ..exported(Kind::Service, &format!("{package}.Id"))
+        }],
+        ..Index::default()
+    };
+    let gms = prefix::microg::PACKAGES[0];
+    let client = Index {
+        queries: vec!["com.p".into(), gms.into()],
+        ..Index::default()
+    };
+    let (root, mut b) = prefix_broker(
+        "syscred",
+        vec![
+            (gms, 10_001, provider(gms)),
+            ("com.p", 10_002, provider("com.p")),
+            ("com.c", 10_003, client),
+        ],
+        "",
+    );
+    let client = app(&mut b, 10_003, "com.c");
+    let bind = |b: &mut Broker, package: &str, cookie: u64| {
+        let data = Data::default()
+            .int(0)
+            .int(1)
+            .string(None)
+            .string(Some(action))
+            .string(None)
+            .string(None)
+            .string(None)
+            .string(Some(package))
+            .string(Some(&format!("{package}.Id")))
+            .int(0)
+            .int(0)
+            .int(-1);
+        let h = Header {
+            kind: protocol::TRANSACT,
+            code: am::BIND_SERVICE,
+            txn: 9,
+            ..Header::default()
+        };
+        pump(b, &client, h, &[binder(cookie)], &data.0);
+        let mut r = take(&client);
+        // A refused binding's connection binder, not kept, is released before the reply.
+        if r.0.kind == protocol::NODE_RELEASED {
+            r = take(&client);
+        }
+        assert_eq!((r.0.kind, r.0.status), (protocol::REPLIED, protocol::OK));
+        i32::from_le_bytes(r.2[..4].try_into().unwrap())
+    };
+    assert_eq!(bind(&mut b, "com.p", 2), system::am::RESULT_DENIED);
+    assert_eq!(bind(&mut b, gms, 3), system::am::RESULT_OK);
+    assert_eq!(b.am.starting(), [gms]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Binding com.p's exported service guarded by `permission` with `action`, which no store
 /// chose, is denied, and the service's process hears nothing.
 fn assert_system_bound_refused(permission: &str, action: &str) {
@@ -991,8 +1063,8 @@ fn assert_system_bound_refused(permission: &str, action: &str) {
     let data = Data::default()
         .int(0)
         .int(1)
-        .string(Some(action))
         .string(None)
+        .string(Some(action))
         .string(None)
         .string(None)
         .string(None)
@@ -1793,9 +1865,10 @@ fn a_force_stop_drops_the_packages_alarms_and_records() {
     assert!(b.idle());
 }
 
-/// A test prefix under target/bt named `name` with `apps` installed (name, uid, index) and
-/// `permissions` as its permissions.toml, and a broker for it that starts apps with `true`
-/// (a start leaves a deadline).
+/// A test prefix under target/bt named `name` with `apps` installed (name, uid, index; microG's
+/// names as the hub installs them, system packages) and `permissions` as its
+/// permissions.toml, and a broker for it that starts apps with `true` (a start leaves a
+/// deadline).
 fn prefix_broker(
     name: &str,
     apps: Vec<(&str, u32, system::index::Index)>,
@@ -1821,7 +1894,7 @@ fn prefix_broker(
             label: name.into(),
             apk: String::new(),
             install_time_ms: 1,
-            installer: None,
+            installer: prefix::microg::is_reserved(name).then(|| prefix::microg::INSTALLER.into()),
             uid: Some(uid),
         });
     }

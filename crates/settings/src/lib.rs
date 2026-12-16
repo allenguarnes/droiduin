@@ -11,7 +11,7 @@
 //!   ([`permissions_path`]): each app's answer per permission [`Group`], the default for new
 //!   requests and the stand-in location, the shared folder mappings ([`Folder`], [`Mapping`],
 //!   resolved against the XDG [`UserDirs`]), each app's sandbox switch and the files and
-//!   folders it keeps from the file chooser ([`DocumentGrant`]), its own languages
+//!   folders it keeps from the file chooser ([`DocumentGrant`]), its own Theme, its own languages
 //!   (Android 13's per-app language) and the ones it says it supports, its network access
 //!   the IP block rules ([`firewall`]) and the DNS and proxy settings ([`dns`], [`proxy`]);
 //!   written with [`update_permissions`].
@@ -45,6 +45,9 @@
 //! **Startup.** Resolve the prefix, then call [`watch`]`(&store_path(prefix), callback)`. It
 //! returns the current [`Snapshot`]; keep the [`Watcher`] alive for the process lifetime.
 //! A process that needs no live updates can call [`Snapshot::load`] instead.
+//!
+//! An app's process then calls [`Snapshot::resolve_for`] with its package, on this snapshot and
+//! on each later one, so `effective` has the app's own Theme ([`AppPermissions::night_mode`]).
 //!
 //! **`Configuration`** from [`Effective`]:
 //! - `uiMode = UI_MODE_TYPE_NORMAL | effective.ui_mode_night()`;

@@ -34,8 +34,10 @@
 #   the provider is never bound.
 # The provider is set up as Bitwarden's: its service's manifest name (which the settings
 # hold) is an old class name its AppComponentFactory instantiates as another class, and its
-# Application takes 4 s to start, longer than AOSP's 3 s per provider call: each cold start
-# must still answer.
+# Application takes 4 s to start, longer than AOSP's 3 s per provider call: a cold start must
+# still answer. That start is checked on the cold starts of a request (get) and a prepared
+# request (the first vault run), the two ways an app asks; the other runs start it at once
+# (its quick-start file), and each cold start must still answer.
 set -eu
 cd "$(dirname "$0")/../.."
 export DROIDUIN_HOST=none DROIDUIN_AUDIO=null DROIDUIN_KEYRING=file DROIDUIN_VERBOSE=1
@@ -123,6 +125,16 @@ cage() {
 }
 mkdir -p "$DROIDUIN_ROOT/log"
 touch "$plog"
+# quick on|off: the provider's next cold starts are quick, or take its 4 s.
+quick_start=$DROIDUIN_ROOT/data/data/com.example.credentials.provider/files/quick-start
+quick() {
+    if [ "$1" = on ]; then
+        mkdir -p "${quick_start%/*}" && touch "$quick_start"
+    else
+        rm -f "$quick_start"
+    fi
+}
+quick on
 client=com.example.credentials.client
 no_credential="D/Shop: error android.credentials.GetCredentialException.TYPE_NO_CREDENTIAL: No credentials available on this device."
 
@@ -145,9 +157,10 @@ wait-log "^D/Keys: enable result" 30000
 wait-exit 30000
 STEPS
 cage enable "$t/steps-enable" com.example.credentials.provider
+quick off
 # As under Settings' full-screen page: the app stops while the dialog is up, then restarts
 # and gets its result before onResume.
-check "provider enabled" "D/Keys: started slowly
+check "provider enabled" "D/Keys: started
 D/Keys: enabled false
 D/Keys: start
 D/Keys: resume
@@ -227,12 +240,12 @@ D/Keys: entry password for $caller option android.credentials.TYPE_PASSWORD_CRED
 D/Keys: begin get from $caller options $options
 D/Keys: entry passkey for $caller option androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL json {\"challenge\":\"ask2\",\"rpId\":\"example.com\"}
 D/Keys: begin get from $caller options $options
-D/Keys: entry locked for $caller option android.credentials.TYPE_PASSWORD_CREDENTIAL json null
+[com.example.credentials.provider:ui] D/Keys: entry locked for $caller option android.credentials.TYPE_PASSWORD_CREDENTIAL json null
 D/Keys: begin get from $caller options $options
 D/Keys: unlock for $caller
 D/Keys: entry password for $caller option android.credentials.TYPE_PASSWORD_CREDENTIAL json null
 D/Keys: begin get from $caller options $options" \
-    "$(grep '^D/Keys: ' "$t/get.log")"
+    "$(grep -E '^(\[com\.example\.credentials\.provider:ui\] )?D/Keys: ' "$t/get.log")"
 # Under the selector, as under AOSP's bottom-sheet activity: paused (not stopped) once per
 # request, the unlock and its second showing included, resumed when the request ends.
 check "get: the app's lifecycle" "start resume pause resume pause resume pause resume \
@@ -260,6 +273,7 @@ printf '%s\n' "$unlock" "$confirm" "$pick" 'key Return' \
     'wait-log "^D/Keys: vault screen passkey" 30000' 'wait 800' "$confirm" \
     'wait-log "^D/Shop: vault (got|error)" 30000' 'wait-exit 30000' > "$t/steps-vault"
 cage vault "$t/steps-vault" $client --component $client.VaultActivity
+quick on
 prepared="D/Shop: vault prepared: passkeys false passwords false unlock true remote false"
 check "vault: the app" "$prepared
 D/Shop: vault got {\"id\":\"vault-1\",\"type\":\"public-key\",\"response\":{}}" \
@@ -317,7 +331,7 @@ STEPS
 cage create "$t/steps-create" $client --component $client.CreateActivity
 check "create: the app" 'D/Shop: created {"id":"cred-1","type":"public-key"}' \
     "$(grep '^D/Shop: ' "$t/create.log")"
-check "create: the provider" "D/Keys: started slowly
+check "create: the provider" "D/Keys: started
 D/Keys: begin create androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL from $caller
 D/Keys: create androidx.credentials.TYPE_PUBLIC_KEY_CREDENTIAL for $caller json {\"challenge\":\"bmV3\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"name\":\"alice@example\"}}" \
     "$(grep '^D/Keys: ' "$t/create.log")"
@@ -331,7 +345,7 @@ wait-log "^D/Shop: clear" 60000
 wait-exit 30000
 STEPS
 cage clear "$t/steps-clear" $client --component $client.ClearActivity
-check "clear" "D/Keys: started slowly
+check "clear" "D/Keys: started
 D/Keys: clear from $caller
 D/Shop: cleared" "$(grep -e '^D/Keys: ' -e '^D/Shop: ' "$t/clear.log")"
 

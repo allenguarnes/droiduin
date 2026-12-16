@@ -1,7 +1,7 @@
 //! The hub's visual system, shared by every page: the scrolling [`Page`] with its title (and
 //! [`reveal`], which scrolls one to a part of it), a
 //! [`section`] (heading and a short description) or a [`CollapsedSection`], a [`Card`] of setting [`Row`]s, the
-//! [`segmented`] choice, the [`menu_button`] choice, the [`slider`] with its value, the
+//! [`segmented`] choice, the [`menu_button`] choice, the [`use_button`] of one option, the [`slider`] with its value, the
 //! [`AppIcon`], the [`full_logs_row`]
 //! (on two pages), and the icons the hub draws ([`Assets`]). Pages build from these instead of styling their
 //! own, so spacing, type sizes and colors (all from the theme) match across pages and themes.
@@ -73,7 +73,9 @@ const CONTENT_WIDTH: Pixels = px(760.);
 pub struct Page {
     id: ElementId,
     title: SharedString,
+    after_title: Option<AnyElement>,
     description: Option<SharedString>,
+    details: Option<AnyElement>,
     icon: Option<AnyElement>,
     tag: Option<AnyElement>,
     action: Option<AnyElement>,
@@ -88,7 +90,9 @@ impl Page {
         Page {
             id: id.into(),
             title: title.into(),
+            after_title: None,
             description: None,
+            details: None,
             icon: None,
             tag: None,
             action: None,
@@ -106,6 +110,19 @@ impl Page {
 
     pub fn description(mut self, description: impl Into<SharedString>) -> Page {
         self.description = Some(description.into());
+        self
+    }
+
+    /// A line under the title in place of a description, for one with controls in it (an
+    /// app's package name with its copy button).
+    pub fn details(mut self, details: impl IntoElement) -> Page {
+        self.details = Some(details.into_any_element());
+        self
+    }
+
+    /// A small control right after the title (its copy button), before the tag.
+    pub fn after_title(mut self, control: impl IntoElement) -> Page {
+        self.after_title = Some(control.into_any_element());
         self
     }
 
@@ -166,9 +183,11 @@ impl RenderOnce for Page {
                                             .font_semibold()
                                             .child(self.title),
                                     )
+                                    .children(self.after_title)
                                     .children(self.tag),
                             )
-                            .when_some(self.description, |d, text| d.child(muted(text, cx))),
+                            .when_some(self.description, |d, text| d.child(muted(text, cx)))
+                            .children(self.details),
                     ),
             )
             .children(self.action);
@@ -415,6 +434,27 @@ pub fn empty(icon: impl Into<Icon>, message: impl Into<SharedString>, cx: &App) 
                 .text_color(cx.theme().muted_foreground),
         )
         .child(muted(message, cx).text_center())
+}
+
+/// The control of one option of a choice among rows (which app does something): "In use"
+/// (selected) for the chosen one, else "Use", which runs `choose`.
+pub fn use_button(
+    id: impl Into<SharedString>,
+    chosen: bool,
+    choose: impl Fn(&mut Window, &mut App) + 'static,
+) -> Button {
+    let button = Button::new(id.into()).small();
+    if chosen {
+        return button
+            .label("In use")
+            .icon(gpui_component::IconName::Check)
+            .primary()
+            .selected(true);
+    }
+    button
+        .label("Use")
+        .outline()
+        .on_click(move |_, window, cx| choose(window, cx))
 }
 
 /// Content padded like a row, for a card's part that is not a setting (a group of radio

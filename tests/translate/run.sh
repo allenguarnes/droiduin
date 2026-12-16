@@ -39,6 +39,9 @@
 #       With `receiver`, <To> is a method name: `super.<To>()` calls on <From> take
 #       their receiver from local 1 instead of `this` (R8's invoke-super on another object).
 #       The expected half then runs unverified, which runs them as ART does.
+#   //@selfsuper <Class> <Method>     after d8, <Class>'s `super.<Method>()` calls name
+#       <Class> itself in their method id (SelfSuper.java): an invoke-super of the current
+#       class's own method, which d8 never emits and ART runs as a super call.
 #   //@classes2 <Class>...            these classes go to classes2.dex, the rest
 #       to classes.dex (calls across dex files).
 #   //@framework <Class>...           these classes (paths under the classes dir, e.g.
@@ -283,6 +286,12 @@ run_case() {
             "$JAVA_HOME/bin/jar" --create --no-manifest --file "$dir/in.dex.jar" \
                 -C "$dir/dex1" classes.dex -C "$dir/dex1" classes2.dex >>"$dir/d8.log" 2>&1
     fi || { echo "FAIL $name d8 failed"; show "$dir/d8.log"; return; }
+    while read -r _ cls to; do
+        if ! "$java" "$root/tests/translate/SelfSuper.java" "$dir/in.dex.jar" "$cls" "$to" \
+            >>"$dir/d8.log" 2>&1; then
+            echo "FAIL $name selfsuper failed"; show "$dir/d8.log"; return
+        fi
+    done < <(grep '^//@selfsuper ' "$cases_dir/$name.java")
     if [ "$dexdump" = 1 ]; then
         "$bt/dexdump" -d "$dir/in.dex.jar" >"$dir/dexdump.txt" 2>&1
     fi

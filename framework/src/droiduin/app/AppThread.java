@@ -10,6 +10,7 @@ import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * This process's application thread: the binder through which droiduin-system's activity
@@ -64,7 +65,10 @@ import java.io.IOException;
  * AOSP's {@code appRestrictedInBackgroundLOSP}), are stopped ("Stopping service due to app
  * idle") and the process exits once idle. Older targets otherwise keep their started
  * services, as Android's background check exempts them. Android also exempts apps on the battery-optimization allowlist; here that report is
- * a stand-in every app gets, so no app is exempt.
+ * a stand-in every app gets, so no app is exempt. A restricted app started in the background
+ * (another app's provider query or binding) can't start its own services there at all
+ * ({@link #serviceStartsRefused}), so it exits once idle when its clients let go, instead of
+ * a foreground service keeping it for good.
  *
  * <p>Orphaned: a process that attached (or was asked to) and now has no broker to work for
  * (its broker ended and none can be reached, or the broker did not take it). Nothing can send
@@ -108,6 +112,10 @@ public final class AppThread extends Binder {
     private static boolean sHadTask;
     /** The broker counts this process as idle (see the class doc); written on the main thread. */
     private static volatile boolean sIdleReported;
+    /** Work posted to binder threads and not done: incoming calls, death notices. */
+    private static final AtomicInteger sBinderWork = new AtomicInteger();
+    /** An idle check found binder work and runs again once that is done. */
+    private static volatile boolean sIdleDeferred;
 
     /** The process quit its main looper because nothing runs (main thread). */
     private static boolean sEndedIdle;
@@ -252,6 +260,25 @@ public final class AppThread extends Binder {
         }
     }
 
+    /**
+     * Whether the app's own service starts from this process are refused (any thread): the
+     * user restricted the app's background activity, and the process was started in the
+     * background for another app or process (it attached as it started) and has shown no
+     * activity task and runs no foreground service. AOSP ActiveServices refuses a restricted
+     * app's starts while its uid is not active ({@code forcedStandby}).
+     * shortcut: by this process's own state, so a background-started process of an app whose
+     * window is open in another process is refused too; the app-wide state is the
+     * supervisor's, which processes can't ask.
+     */
+    static boolean serviceStartsRefused() {
+        synchronized (sLock) {
+            if (!sAttached || sHadTask) {
+                return false;
+            }
+        }
+        return !inUse() && Processes.backgroundRestricted();
+    }
+
     /** Whether the user sees the app: an activity task, or a foreground service. */
     private static boolean inUse() {
         return ActivityTask.isRunning() || Services.hasForeground();
@@ -309,11 +336,43 @@ public final class AppThread extends Binder {
     /** Main thread: tells the broker the process is busy again once it is (class doc). */
     private static void busyCheck() {
         if (sIdleReported && !nothingRuns()) {
-            sIdleReported = false;
-            Parcel p = Parcel.obtain();
-            p.writeInt(AmClient.DETACH_BUSY);
-            AmClient.post(AmClient.DETACH, p);
+            reportBusy();
         }
+    }
+
+    private static void reportBusy() {
+        sIdleReported = false;
+        Parcel p = Parcel.obtain();
+        p.writeInt(AmClient.DETACH_BUSY);
+        AmClient.post(AmClient.DETACH, p);
+    }
+
+    /** BinderTransport posted work to a binder thread (any thread). */
+    public static void binderWorkPosted() {
+        sBinderWork.incrementAndGet();
+    }
+
+    /** A binder thread finished work {@link #binderWorkPosted} counted (any thread). */
+    public static void binderWorkDone() {
+        if (sBinderWork.decrementAndGet() == 0 && sIdleDeferred) {
+            sIdleDeferred = false;
+            idle();
+        }
+    }
+
+    /**
+     * Main thread: whether binder threads still run work (a call, or a death notice that came
+     * before the broker's answer to a detach), which an exit for idleness would cut short;
+     * the idle check then runs again once they are done.
+     */
+    private static boolean binderWorking() {
+        // Set before the count is read: work done meanwhile sees it (binderWorkDone).
+        sIdleDeferred = true;
+        if (sBinderWork.get() != 0) {
+            return true;
+        }
+        sIdleDeferred = false;
+        return false;
     }
 
     /**
@@ -340,7 +399,7 @@ public final class AppThread extends Binder {
             idle();
             return;
         }
-        if (!nothingRuns()) {
+        if (!nothingRuns() || binderWorking()) {
             return;
         }
         if (orphaned) {
@@ -383,10 +442,10 @@ public final class AppThread extends Binder {
             }
             return;
         }
-        if (!nothingRuns()) {
-            // Something started since: the broker keeps sending work.
-            sIdleReported = true;
-            busyCheck();
+        if (!nothingRuns() || binderWorking()) {
+            // Something started since, or binder threads still run work that came before the
+            // answer: the broker keeps sending work.
+            reportBusy();
             return;
         }
         Log.i(TAG, "Nothing runs: exiting");

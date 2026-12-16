@@ -36,7 +36,7 @@
 
 use std::{fs, io, path::Path};
 
-use crate::intent::{Filter, PathKind};
+use crate::intent::{Filter, Intent, PathKind};
 
 /// The index's file name in the app dir.
 pub const FILE: &str = "components";
@@ -59,6 +59,10 @@ pub const BIND_CREDENTIAL_PROVIDER_SERVICE: &str =
 /// `CredentialProviderService.SERVICE_INTERFACE`.
 pub const CREDENTIAL_PROVIDER_ACTION: &str =
     "android.service.credentials.CredentialProviderService";
+/// `CredentialProviderService.SYSTEM_SERVICE_INTERFACE`: a provider the system binds without
+/// the user enabling it, when its package is a system one (microG's `GoogleIdService`).
+pub const SYSTEM_CREDENTIAL_PROVIDER_ACTION: &str =
+    "android.service.credentials.system.CredentialProviderService";
 
 /// Most processes an app gets: the main one and [`Index::processes`].
 pub const MAX_PROCESSES: usize = 16;
@@ -192,6 +196,43 @@ impl Index {
     /// that take the `android.service.credentials.CredentialProviderService` action.
     pub fn credential_providers(&self) -> impl Iterator<Item = &Component> {
         self.system_bound(BIND_CREDENTIAL_PROVIDER_SERVICE, CREDENTIAL_PROVIDER_ACTION)
+    }
+
+    /// The app's system credential providers, as Android's
+    /// `CredentialProviderInfoFactory.getAvailableSystemServices` finds them: enabled services
+    /// guarded by `android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE` that take the
+    /// `android.service.credentials.system.CredentialProviderService` action. Only a system
+    /// package's are bound.
+    pub fn system_credential_providers(&self) -> impl Iterator<Item = &Component> {
+        self.system_bound(
+            BIND_CREDENTIAL_PROVIDER_SERVICE,
+            SYSTEM_CREDENTIAL_PROVIDER_ACTION,
+        )
+    }
+
+    /// The app's pickers: enabled, exported activities that an implicit `ACTION_PICK` of
+    /// pictures or videos (`image/*`, `video/*`) or `ACTION_GET_CONTENT` of anything reaches
+    /// (a filter with `CATEGORY_DEFAULT` that matches it), as other apps' picks would find
+    /// them. The user may choose one app's to pick for every app (`droiduin.picker_app`).
+    pub fn pickers(&self) -> impl Iterator<Item = &Component> {
+        let ask = |action: &str, mime: &str| Intent {
+            action: Some(action.into()),
+            mime: Some(mime.into()),
+            ..Intent::default()
+        };
+        let asks = [
+            ask("android.intent.action.PICK", "image/*"),
+            ask("android.intent.action.PICK", "video/*"),
+            ask("android.intent.action.GET_CONTENT", "*/*"),
+        ];
+        self.components.iter().filter(move |c| {
+            c.kind == Kind::Activity
+                && c.enabled()
+                && c.exported()
+                && c.filters
+                    .iter()
+                    .any(|f| asks.iter().any(|i| f.matches(i, true)))
+        })
     }
 
     /// Enabled services guarded by `permission` that take `action`.
@@ -575,29 +616,76 @@ mod tests {
 
     #[test]
     fn finds_credential_providers() {
-        let service = |name: &str, permission: Option<&str>| Component {
+        let service = |name: &str, permission: Option<&str>, action: &str| Component {
             name: name.into(),
             permission: permission.map(Into::into),
             flags: ENABLED,
             filters: vec![Filter {
-                actions: vec![CREDENTIAL_PROVIDER_ACTION.into()],
+                actions: vec![action.into()],
                 ..Filter::default()
             }],
             ..in_process(Kind::Service, "p")
         };
+        let bind = Some(BIND_CREDENTIAL_PROVIDER_SERVICE);
         let index = Index {
             components: vec![
-                service("p.Keys", Some(BIND_CREDENTIAL_PROVIDER_SERVICE)),
-                service("p.Open", None),
-                service("p.Fill", Some(BIND_AUTOFILL_SERVICE)),
+                service("p.Keys", bind, CREDENTIAL_PROVIDER_ACTION),
+                service("p.Open", None, CREDENTIAL_PROVIDER_ACTION),
+                service(
+                    "p.Fill",
+                    Some(BIND_AUTOFILL_SERVICE),
+                    CREDENTIAL_PROVIDER_ACTION,
+                ),
+                service("p.Id", bind, SYSTEM_CREDENTIAL_PROVIDER_ACTION),
+                service("p.OpenId", None, SYSTEM_CREDENTIAL_PROVIDER_ACTION),
             ],
             ..Index::default()
         };
-        let names: Vec<&str> = index
-            .credential_providers()
-            .map(|c| c.name.as_str())
-            .collect();
-        assert_eq!(names, ["p.Keys"]);
+        let names = |found: &mut dyn Iterator<Item = &Component>| -> Vec<String> {
+            found.map(|c| c.name.clone()).collect()
+        };
+        assert_eq!(names(&mut index.credential_providers()), ["p.Keys"]);
+        assert_eq!(names(&mut index.system_credential_providers()), ["p.Id"]);
+    }
+
+    #[test]
+    fn finds_pickers() {
+        let filter = |action: &str, default: bool, types: &[&str]| Filter {
+            actions: vec![action.into()],
+            categories: match default {
+                true => vec!["android.intent.category.DEFAULT".into()],
+                false => Vec::new(),
+            },
+            types: types.iter().map(|t| (*t).into()).collect(),
+            ..Filter::default()
+        };
+        let activity = |name: &str, flags: u32, f: Filter| Component {
+            name: name.into(),
+            flags,
+            filters: vec![f],
+            ..in_process(Kind::Activity, "p")
+        };
+        let pick = "android.intent.action.PICK";
+        let get = "android.intent.action.GET_CONTENT";
+        let on = ENABLED | EXPORTED;
+        let index = Index {
+            components: vec![
+                activity("p.Gallery", on, filter(pick, true, &["image/*"])),
+                activity("p.Clips", on, filter(pick, true, &["video/mp4"])),
+                activity("p.Files", on, filter(get, true, &["*/*"])),
+                activity(
+                    "p.Contacts",
+                    on,
+                    filter(pick, true, &["vnd.android.cursor.dir/contact"]),
+                ),
+                activity("p.NoDefault", on, filter(pick, false, &["image/*"])),
+                activity("p.Private", ENABLED, filter(pick, true, &["image/*"])),
+                activity("p.Off", EXPORTED, filter(get, true, &["image/*"])),
+            ],
+            ..Index::default()
+        };
+        let names: Vec<&str> = index.pickers().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["p.Gallery", "p.Clips", "p.Files"]);
     }
 
     #[test]

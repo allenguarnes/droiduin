@@ -11,10 +11,11 @@
 //!
 //! Format reference: AOSP `frameworks/base/libs/androidfw/include/androidfw/ResourceTypes.h`.
 //! Every parser borrows the caller's bytes and returns [`Error`] on malformed
-//! input; none of them panic. The signature checks use `ring`.
+//! input; none of them panic. The signature checks use `ring`, and our own DSA.
 
 mod chunk;
 mod config;
+mod dsa;
 pub mod jar;
 pub mod signing;
 mod string_pool;

@@ -144,15 +144,36 @@ pub(crate) enum Target {
     Dump,
 }
 
-/// A malformed op buffer: the byte offset of the op that failed to decode.
+/// A malformed op buffer: the byte offset of the root list's op that failed to decode, and
+/// when the failure was in a render node it draws, where in that node.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Malformed {
     pub offset: usize,
+    pub node: Option<Fault>,
+}
+
+/// The innermost op that failed in a render node's list or its property prologue: the
+/// list's id (`DisplayList` id), the op code and its byte offset there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Fault {
+    pub list: i32,
+    pub op: u8,
+    pub at: usize,
+    pub prologue: bool,
 }
 
 impl fmt::Display for Malformed {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(f, "malformed display list at byte {}", self.offset)
+        write!(f, "malformed display list at byte {}", self.offset)?;
+        if let Some(n) = self.node {
+            let part = if n.prologue { "'s properties" } else { "" };
+            write!(
+                f,
+                " (in render node list {}{part}: op {} at byte {})",
+                n.list, n.op, n.at
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -245,6 +266,8 @@ struct Replayer {
     projection: Projection,
     /// Off-screen nodes culled in a row.
     cull: Cull,
+    /// The innermost failure in a render node this replay met, for [`Malformed`].
+    fault: Option<Fault>,
 }
 
 impl Default for Replayer {
@@ -273,6 +296,7 @@ impl Default for Replayer {
             void: None,
             projection: Projection::default(),
             cull: Cull::default(),
+            fault: None,
         }
     }
 }
@@ -329,12 +353,14 @@ pub(crate) fn replay_frame(
         r.punching = false;
         r.projection.prepare(frame);
         r.cull.reset();
+        r.fault = None;
         if !r.dumping {
             r.layers.begin(root.id);
         }
-        let result = r
-            .run(frame, root, canvas)
-            .map_err(|offset| Malformed { offset });
+        let result = r.run(frame, root, canvas).map_err(|offset| Malformed {
+            offset,
+            node: r.fault,
+        });
         if !r.dumping {
             r.layers.end();
         }
@@ -360,6 +386,9 @@ impl Replayer {
                 .op(&mut rd, frame, list, canvas, base, &initial)
                 .is_err()
             {
+                if self.depth > 0 {
+                    self.note_fault(list.id, list.ops, at, false);
+                }
                 result = Err(at);
                 break;
             }
@@ -367,6 +396,19 @@ impl Replayer {
         canvas.restore_to_count(base);
         self.end_alphas(canvas);
         result
+    }
+
+    /// Notes the op at `at` of `ops` (render node list `list`, or its prologue) as the failure,
+    /// unless one nested deeper was noted first.
+    fn note_fault(&mut self, list: i32, ops: &[u8], at: usize, prologue: bool) {
+        if self.fault.is_none() {
+            self.fault = Some(Fault {
+                list,
+                op: ops.get(at).copied().unwrap_or(0),
+                at,
+                prologue,
+            });
+        }
     }
 
     /// Ends the `MODULATE_ALPHA` multipliers set at save counts the canvas restored below.

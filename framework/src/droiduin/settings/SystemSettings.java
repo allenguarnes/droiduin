@@ -31,6 +31,8 @@ public final class SystemSettings {
     public static final int GLOBAL = 0;
     public static final int SECURE = 1;
     public static final int SYSTEM = 2;
+    /** Droiduin's own keys ({@code [droiduin]} in the store): {@link #get} only. */
+    public static final int DROIDUIN = 3;
 
     /** Hears setting changes that affect the configuration, on the main thread. */
     public interface Listener {

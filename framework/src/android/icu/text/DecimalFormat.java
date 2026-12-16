@@ -2,8 +2,9 @@ package android.icu.text;
 
 /**
  * ICU decimal format over {@link java.text.DecimalFormat}: patterns, symbols, affixes,
- * grouping and digit counts go to the JDK format (ICU-only pattern features such as
- * significant digits, padding and rounding increments are not implemented).
+ * grouping and digit counts go to the JDK format. Significant digits (set through the API;
+ * {@code @} in patterns is not parsed) round here before the JDK format prints the result.
+ * Other ICU-only features such as padding and rounding increments are not implemented.
  */
 public class DecimalFormat extends android.icu.text.NumberFormat {
     public static final int MINIMUM_GROUPING_DIGITS_AUTO = -2;
@@ -34,19 +35,32 @@ public class DecimalFormat extends android.icu.text.NumberFormat {
         decimal("applyPattern(String)").applyPattern(p0);
     }
     public boolean areSignificantDigitsUsed() {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#areSignificantDigitsUsed()");
+        return mMinSig != -1 || mMaxSig != -1;
     }
     public StringBuffer format(double p0, StringBuffer p1, java.text.FieldPosition p2) {
-        return mJdk.format(p0, p1, p2);
+        if (!significant() || Double.isNaN(p0) || Double.isInfinite(p0)) {
+            return mJdk.format(p0, p1, p2);
+        }
+        java.math.BigDecimal rounded = roundSignificant(java.math.BigDecimal.valueOf(p0));
+        java.text.DecimalFormat d = significantFormat(rounded);
+        // BigDecimal has no negative zero; ICU keeps the sign of -0.0.
+        return rounded.signum() == 0 && Double.doubleToRawLongBits(p0) < 0
+                ? d.format(-0.0, p1, p2) : d.format(rounded, p1, p2);
     }
     public StringBuffer format(long p0, StringBuffer p1, java.text.FieldPosition p2) {
-        return mJdk.format(p0, p1, p2);
+        return significant() ? format(java.math.BigDecimal.valueOf(p0), p1, p2)
+                : mJdk.format(p0, p1, p2);
     }
     public StringBuffer format(java.math.BigInteger p0, StringBuffer p1, java.text.FieldPosition p2) {
-        return mJdk.format(p0, p1, p2);
+        return significant() ? format(new java.math.BigDecimal(p0), p1, p2)
+                : mJdk.format(p0, p1, p2);
     }
     public StringBuffer format(java.math.BigDecimal p0, StringBuffer p1, java.text.FieldPosition p2) {
-        return mJdk.format(p0, p1, p2);
+        if (!significant()) {
+            return mJdk.format(p0, p1, p2);
+        }
+        java.math.BigDecimal rounded = roundSignificant(p0);
+        return significantFormat(rounded).format(rounded, p1, p2);
     }
     public StringBuffer format(android.icu.math.BigDecimal p0, StringBuffer p1, java.text.FieldPosition p2) {
         throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#format(android.icu.math.BigDecimal,java.lang.StringBuffer,java.text.FieldPosition)");
@@ -74,7 +88,11 @@ public class DecimalFormat extends android.icu.text.NumberFormat {
         throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#getMathContextICU()");
     }
     public int getMaximumSignificantDigits() {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#getMaximumSignificantDigits()");
+        if (!areSignificantDigitsUsed()) {
+            return -1;
+        }
+        int min = getMinimumSignificantDigits();
+        return mMaxSig < 0 ? MAX_SIG : Math.min(Math.max(mMaxSig, min), MAX_SIG);
     }
     public byte getMinimumExponentDigits() {
         throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#getMinimumExponentDigits()");
@@ -83,7 +101,10 @@ public class DecimalFormat extends android.icu.text.NumberFormat {
         throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#getMinimumGroupingDigits()");
     }
     public int getMinimumSignificantDigits() {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#getMinimumSignificantDigits()");
+        if (!areSignificantDigitsUsed()) {
+            return -1;
+        }
+        return Math.min(Math.max(mMinSig, 1), MAX_SIG);
     }
     public int getMultiplier() {
         return decimal("getMultiplier()").getMultiplier();
@@ -173,7 +194,10 @@ public class DecimalFormat extends android.icu.text.NumberFormat {
         throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#setMathContextICU(android.icu.math.MathContext)");
     }
     public void setMaximumSignificantDigits(int p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#setMaximumSignificantDigits(int)");
+        if (mMinSig >= 0 && mMinSig > p0) {
+            mMinSig = p0;
+        }
+        mMaxSig = p0;
     }
     public void setMinimumExponentDigits(byte p0) {
         throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#setMinimumExponentDigits(byte)");
@@ -182,7 +206,10 @@ public class DecimalFormat extends android.icu.text.NumberFormat {
         throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#setMinimumGroupingDigits(int)");
     }
     public void setMinimumSignificantDigits(int p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#setMinimumSignificantDigits(int)");
+        if (mMaxSig >= 0 && mMaxSig < p0) {
+            mMaxSig = p0;
+        }
+        mMinSig = p0;
     }
     public void setMultiplier(int p0) {
         decimal("setMultiplier(int)").setMultiplier(p0);
@@ -236,13 +263,56 @@ public class DecimalFormat extends android.icu.text.NumberFormat {
         throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#setSignAlwaysShown(boolean)");
     }
     public void setSignificantDigitsUsed(boolean p0) {
-        throw new droiduin.NotImplemented("android.icu.text.DecimalFormat#setSignificantDigitsUsed(boolean)");
+        if (p0 != areSignificantDigitsUsed()) {
+            mMinSig = p0 ? 1 : -1;
+            mMaxSig = p0 ? 6 : -1;
+        }
     }
     public String toLocalizedPattern() {
         return decimal("toLocalizedPattern()").toLocalizedPattern();
     }
     public String toPattern() {
         return decimal("toPattern()").toPattern();
+    }
+
+    /** ICU's cap on integer, fraction and significant digit counts. */
+    private static final int MAX_SIG = 999;
+
+    /** Significant digit limits as set, -1 when unset (ICU resolves them at format time). */
+    private int mMinSig = -1;
+    private int mMaxSig = -1;
+
+    /**
+     * Whether formatting rounds to significant digits.
+     * shortcut: a compact format keeps the JDK's compact rounding, since the JDK hides the
+     * compact divisor; port ICU's compact rounding if an app needs both.
+     */
+    private boolean significant() {
+        return areSignificantDigitsUsed() && mJdk instanceof java.text.DecimalFormat;
+    }
+
+    /** {@code value} times the multiplier, rounded to the maximum significant digits. */
+    private java.math.BigDecimal roundSignificant(java.math.BigDecimal value) {
+        java.text.DecimalFormat d = (java.text.DecimalFormat) mJdk;
+        if (d.getMultiplier() != 1) {
+            value = value.multiply(java.math.BigDecimal.valueOf(d.getMultiplier()));
+        }
+        return value.round(new java.math.MathContext(getMaximumSignificantDigits(),
+                d.getRoundingMode()));
+    }
+
+    /**
+     * A copy of the JDK format showing {@code rounded} with at least the minimum significant
+     * digits and no further rounding.
+     */
+    private java.text.DecimalFormat significantFormat(java.math.BigDecimal rounded) {
+        java.text.DecimalFormat d = (java.text.DecimalFormat) mJdk.clone();
+        d.setMultiplier(1);
+        int magnitude = rounded.signum() == 0 ? 0 : rounded.precision() - rounded.scale() - 1;
+        int minFrac = Math.max(0, getMinimumSignificantDigits() - 1 - magnitude);
+        d.setMaximumFractionDigits(Math.max(minFrac, rounded.stripTrailingZeros().scale()));
+        d.setMinimumFractionDigits(minFrac);
+        return d;
     }
 
     /** The locale the format was made for. */
@@ -270,7 +340,8 @@ public class DecimalFormat extends android.icu.text.NumberFormat {
     @Override
     public boolean equals(Object obj) {
         return obj instanceof DecimalFormat other && getClass() == other.getClass()
-                && mJdk.equals(other.mJdk);
+                && mJdk.equals(other.mJdk) && mMinSig == other.mMinSig
+                && mMaxSig == other.mMaxSig;
     }
 
     @Override

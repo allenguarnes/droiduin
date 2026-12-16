@@ -11,8 +11,9 @@
 # Conscrypt's socket classes, as on Android. AndroidNSSP (the app's network security config;
 # Android inserts it first) comes before TrustProvider, so PKIX trust managers are the
 # config's; TrustProvider's are what the config's own checks use. The JDK's own keep JDK 25's
-# order; AndroidKeyStore, AndroidCAStore and BC (Android's Bouncy Castle provider, here only
-# its BKS key store) come last. The default key store type is Android's, BKS; the launcher
+# order; AndroidKeyStore, AndroidCAStore and BC (Android's Bouncy Castle provider, here its BKS
+# key store and password-based encryption) come last, so an algorithm the JDK's also offer
+# (PBKDF2WithHmacSHA1) is theirs, as on Android an algorithm both have is AndroidOpenSSL's. The default key store type is Android's, BKS; the launcher
 # names PKCS12 as the JDK's own trust store type (javax.net.ssl.trustStoreType), as the JDK
 # reads its cacerts file with the default type.
 security.provider.1=SUN

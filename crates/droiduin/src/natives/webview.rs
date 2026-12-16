@@ -103,6 +103,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                 asset_reply as *mut c_void,
             ),
             native(
+                "nInterceptReply",
+                "(IZZILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)V",
+                intercept_reply as *mut c_void,
+            ),
+            native(
                 "nSetCookie",
                 "(Ljava/lang/String;Ljava/lang/String;)Z",
                 set_cookie as *mut c_void,
@@ -506,6 +511,39 @@ extern "system" fn asset_reply(
         data,
         mime,
     });
+}
+
+/// The app's `shouldInterceptRequest` answer; `fd` (taken over here, -1 for none) is the
+/// read end of the socket the body is written into.
+#[allow(clippy::too_many_arguments)]
+extern "system" fn intercept_reply(
+    mut env: JNIEnv,
+    _: JClass,
+    id: jint,
+    response: jboolean,
+    failed: jboolean,
+    status: jint,
+    reason: JString,
+    mime: JString,
+    charset: JString,
+    headers: JString,
+    fd: jint,
+) {
+    use std::os::fd::FromRawFd as _;
+    // SAFETY: the caller detached `fd` from its owner and hands it over.
+    let fd = (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) });
+    let request = Request::InterceptReply {
+        id: id as u32,
+        response: response != 0,
+        failed: failed != 0,
+        status: status as u32,
+        reason: string(&mut env, &reason),
+        mime: string(&mut env, &mime),
+        charset: string(&mut env, &charset),
+        headers: string(&mut env, &headers),
+        body: fd.is_some(),
+    };
+    webview::send_fd(&request, fd);
 }
 
 /// Stores a cookie and waits until it is stored; true if it was.
@@ -1055,6 +1093,7 @@ fn java_exception(env: &mut JNIEnv) -> Option<String> {
 /// | JsResult | id | | json | |
 /// | Console | level | line | message | source |
 /// | AssetRequest | id | | url | |
+/// | InterceptRequest | id | main frame | url | method, then a line per header |
 /// | FindResult | ordinal | count << 1, 1 once done | | |
 /// | JsDialog | id | kind | message | default text |
 /// | HttpAuth | id | proxy | host | realm |
@@ -1138,6 +1177,12 @@ fn deliver(event: Event) {
             .enumerate()
             .fold(0, |f, (i, &b)| f | (i32::from(b) << i))
     };
+    let intercept_head = match &event {
+        Event::InterceptRequest {
+            method, headers, ..
+        } => format!("{method}\n{headers}"),
+        _ => String::new(),
+    };
     let pdf_error = match &event {
         Event::Pdf {
             view,
@@ -1204,6 +1249,19 @@ fn deliver(event: Event) {
             source,
         ),
         Event::AssetRequest { id, url } => (0, *id as i32, 0, Some(url), ""),
+        Event::InterceptRequest {
+            view,
+            id,
+            url,
+            main_frame,
+            ..
+        } => (
+            *view,
+            *id as i32,
+            i32::from(*main_frame),
+            Some(url),
+            &intercept_head[..],
+        ),
         Event::Cursor { view, icon } => (*view, *icon, 0, None, ""),
         Event::Pdf { view, id, .. } => (
             *view,
@@ -1386,6 +1444,7 @@ mod tests {
             ("SET_MULTIPLE_WINDOWS", settings::MULTIPLE_WINDOWS),
             ("SET_DARK", settings::DARK),
             ("SET_FORCE_DARK", settings::FORCE_DARK),
+            ("SET_INTERCEPT", settings::INTERCEPT),
             ("DIALOG_ALERT", u32::from(dialog::ALERT)),
             ("DIALOG_CONFIRM", u32::from(dialog::CONFIRM)),
             ("DIALOG_PROMPT", u32::from(dialog::PROMPT)),

@@ -341,7 +341,7 @@ for i in 1 2; do
         "-J-Ddroiduin.snapshot=$work/calc.png" com.example.calc 2>&1) || fail "run --log: $out"
     [ -z "$out" ] || fail "run --log printed: $out"
 done
-grep -q '^I/droiduin: com.example.calc log, started' "$applog" || fail "log: $(cat "$applog")"
+grep -Eq "^I/droiduin: com.example.calc log \($("$droiduin" --version)\), started" "$applog" || fail "log: $(cat "$applog")"
 grep -q '^I/droiduin: JVM start' "$applog.1" || fail "previous log: $(cat "$applog.1")"
 
 # Reinstall the same APK: data kept, translation and AOT cache still current.
@@ -662,7 +662,7 @@ exits_run 300
 [ "$(stat -c %a "$logs") $(stat -c %a "$elog")" = "700 600" ] ||
     fail "log modes: $(stat -c '%a %n' "$logs" "$elog")"
 grep -qx 'W/Exits: Authorization: ‹redacted›' "$elog" || fail "standard log: $(cat "$elog")"
-grep -q '^I/droiduin: com.example.exits log, started at .*, warnings and errors only$' "$elog" ||
+grep -q '^I/droiduin: com.example.exits log (droiduin .*), started at .*, warnings and errors only$' "$elog" ||
     fail "standard log: no start line: $(cat "$elog")"
 grep -q '^D/' "$elog" && fail "standard log has debug lines: $(cat "$elog")"
 exits_run crash
@@ -677,7 +677,7 @@ printf '\n[app."com.example.exits"]\nfull_logs_until = "%s"\n' $(($(date +%s) + 
     >> "$DROIDUIN_ROOT/data/system/permissions.toml"
 exits_run 300
 grep -qx 'D/Exits: mode 300, Auth=‹redacted›' "$elog" || fail "full log: $(cat "$elog")"
-grep -q '^I/droiduin: com.example.exits log, started at .*, full$' "$elog" ||
+grep -q '^I/droiduin: com.example.exits log (droiduin .*), started at .*, full$' "$elog" ||
     fail "full log: no start line: $(cat "$elog")"
 grep -rq PlantedFakeToken "$logs" && fail "a credential reached the logs: $(grep -r PlantedFakeToken "$logs")"
 exits_run 300

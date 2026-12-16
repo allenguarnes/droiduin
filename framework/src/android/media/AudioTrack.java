@@ -582,7 +582,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         }
         // ponytail: no resampler or time stretch in the stream; only speed and pitch 1 are
         // accepted (AOSP's answer for a rate the track can't play). Add with a native one.
-        if (p0.getSpeed() != 1f || p0.getPitch() != 1f) {
+        if ((p0.hasSpeed() && p0.getSpeed() != 1f) || (p0.hasPitch() && p0.getPitch() != 1f)) {
             throw new IllegalArgumentException("arguments out of range");
         }
     }

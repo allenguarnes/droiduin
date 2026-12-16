@@ -219,6 +219,38 @@ public class ParcelTest {
         check(data2.getType() == android.graphics.drawable.Icon.TYPE_DATA
                 && data2.toString().equals("Icon(typ=DATA len=3)"), "data icon: " + data2);
         check(uri2.getUri().toString().equals("content://example/icon"), "uri icon: " + uri2);
+
+        // LinkProperties and LinkAddress (addresses, DNS, proxy, DHCP server) through a Parcel.
+        try {
+            Parcel laParcel = Parcel.obtain();
+            laParcel.writeByteArray(new byte[] {10, 0, 2, 15});
+            laParcel.writeInt(24);
+            laParcel.setDataPosition(0);
+            android.net.LinkAddress la = android.net.LinkAddress.CREATOR.createFromParcel(laParcel);
+            laParcel.recycle();
+            android.net.LinkProperties lp = new android.net.LinkProperties();
+            lp.setInterfaceName("wlan0");
+            lp.setLinkAddresses(Arrays.asList(la));
+            lp.setDnsServers(Arrays.asList(
+                    java.net.InetAddress.getByAddress(new byte[] {1, 1, 1, 1}),
+                    java.net.InetAddress.getByAddress(new byte[] {8, 8, 8, 8})));
+            lp.setDomains("home.arpa");
+            lp.setMtu(1500);
+            lp.setHttpProxy(android.net.ProxyInfo.buildDirectProxy("proxy.local", 8080));
+            lp.setDhcpServerAddress((java.net.Inet4Address)
+                    java.net.InetAddress.getByAddress(new byte[] {(byte) 192, (byte) 168, 1, 1}));
+            Parcel lpParcel = Parcel.obtain();
+            lpParcel.writeParcelable(lp, 0);
+            lpParcel.setDataPosition(0);
+            android.net.LinkProperties lpBack = lpParcel.readParcelable(cl);
+            check(lpParcel.dataAvail() == 0, "link properties parcel read whole");
+            lpParcel.recycle();
+            check(lp.equals(lpBack)
+                    && lp.getDhcpServerAddress().equals(lpBack.getDhcpServerAddress()),
+                    "link properties round-trip");
+        } catch (java.net.UnknownHostException e) {
+            throw new AssertionError(e);
+        }
         System.out.println("ok: ParcelTest");
     }
 }

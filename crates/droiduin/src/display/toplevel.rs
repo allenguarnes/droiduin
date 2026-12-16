@@ -9,16 +9,21 @@
 //! as smithay-client-toolkit's windows did on the main queue (no commit can come between
 //! them); of a toplevel's configures read together, only the newest. The watchdog leaves
 //! what it dispatched for the main thread, wakes it, and acts on the closes among them
-//! ([`Toplevels::closes`]). Popups, and `xdg_wm_base` (whose pings
-//! must go unanswered while the main thread hangs, for the compositor's own check) stay on
-//! the main queue.
+//! ([`Toplevels::closes`]). Popups stay on the main queue.
+//!
+//! `xdg_wm_base` (with the decoration manager, both bound by [`Toplevels::bind_shell`]) is on
+//! this queue too, but its pings are only recorded: the main thread answers them
+//! ([`Toplevels::take`]), and the watchdog only while the app starts (`reader::Stall::
+//! answers_pings`), so that a slow cold start behind the starting window doesn't look hung to
+//! the compositor (GNOME's "not responding" dialog) while a hang afterwards still does: a
+//! compositor's own check must see the main thread.
 //!
 //! Events of one window on two queues: `wl_surface` events (scale, outputs) and input stay on
 //! the main queue, which the main thread dispatches first; a configure read with them applies
 //! after them.
 //!
 //! Spec: xdg-shell (`xdg_surface.configure`/`ack_configure`, `xdg_toplevel.configure`,
-//! `close`, `configure_bounds`, `wm_capabilities`), xdg-decoration-unstable-v1.
+//! `close`, `configure_bounds`, `wm_capabilities`, `xdg_wm_base.ping`), xdg-decoration-unstable-v1.
 
 use std::{
     convert::TryFrom,
@@ -29,17 +34,19 @@ use std::{
 };
 
 use smithay_client_toolkit::{
-    globals::ProvidesBoundGlobal,
+    globals::{GlobalData, ProvidesBoundGlobal},
     reexports::{
         csd_frame::{WindowManagerCapabilities, WindowState},
         protocols::xdg::{
             decoration::zv1::client::{
-                zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
+                zxdg_decoration_manager_v1::{self, ZxdgDecorationManagerV1},
                 zxdg_toplevel_decoration_v1::{self, Mode, ZxdgToplevelDecorationV1},
             },
+            dialog::v1::client::xdg_wm_dialog_v1::{self, XdgWmDialogV1},
             shell::client::{
                 xdg_surface::{self, XdgSurface},
                 xdg_toplevel::{self, ResizeEdge, XdgToplevel},
+                xdg_wm_base::{self, XdgWmBase},
             },
         },
     },
@@ -53,6 +60,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum,
+    globals::{BindError, GlobalList},
     protocol::{wl_seat::WlSeat, wl_surface::WlSurface},
 };
 
@@ -180,9 +188,17 @@ struct Queue {
     inbox: Inbox,
 }
 
-/// The dispatch target: events recorded for the main thread.
+/// The dispatch target: events recorded for the main thread, and pings not answered yet.
 #[derive(Default)]
-struct Inbox(Vec<ToplevelEvent>);
+struct Inbox(Vec<ToplevelEvent>, Vec<(XdgWmBase, u32)>);
+
+impl Inbox {
+    fn pong(&mut self) {
+        for (wm_base, serial) in self.1.drain(..) {
+            wm_base.pong(serial);
+        }
+    }
+}
 
 /// Each object's user data: its toplevel's surface and the state its configures build up.
 struct Pending {
@@ -209,6 +225,11 @@ impl Toplevels {
             }),
             wake,
         }
+    }
+
+    /// Binds `xdg_wm_base` (and the decoration manager) on this queue.
+    pub(super) fn bind_shell(&self, globals: &GlobalList) -> Result<XdgShell, BindError> {
+        XdgShell::bind(globals, &self.qh)
     }
 
     fn lock(&self) -> MutexGuard<'_, Queue> {
@@ -249,10 +270,12 @@ impl Toplevels {
 
     /// The main thread: everything the toplevels reported since the last call, in order,
     /// less each configure a later one of the same toplevel supersedes ([`keep_latest`]).
+    /// Answers the compositor's pings.
     pub(super) fn take(&self) -> Result<Vec<ToplevelEvent>, DispatchError> {
         let mut q = self.lock();
         let Queue { events, inbox } = &mut *q;
         events.dispatch_pending(inbox)?;
+        inbox.pong();
         let mut taken = std::mem::take(&mut inbox.0);
         keep_latest(&mut taken, |e| match e {
             ToplevelEvent::Configure { surface, .. } => Some(surface.id()),
@@ -263,14 +286,18 @@ impl Toplevels {
 
     /// Another thread (the watchdog), after a read: dispatches what was read and leaves it
     /// for the main thread, waking it when there is any. Returns the surfaces of toplevels the
-    /// compositor asked to close meanwhile. A dispatch error is the main thread's to report.
-    pub(super) fn closes(&self) -> Vec<WlSurface> {
+    /// compositor asked to close meanwhile. Answers the pings read so far with `pong` (the app
+    /// is starting). A dispatch error is the main thread's to report.
+    pub(super) fn closes(&self, pong: bool) -> Vec<WlSurface> {
         let mut q = self.lock();
         let Queue { events, inbox } = &mut *q;
         let before = inbox.0.len();
         if events.dispatch_pending(inbox).is_err() {
             reader::signal(&*self.wake);
             return Vec::new();
+        }
+        if pong {
+            inbox.pong();
         }
         let new = &inbox.0[before..];
         if new.is_empty() {
@@ -357,6 +384,45 @@ impl Dispatch<ZxdgToplevelDecorationV1, Arc<Pending>> for Inbox {
                 _ => DecorationMode::Client,
             };
         }
+    }
+}
+
+impl Dispatch<XdgWmBase, GlobalData> for Inbox {
+    fn event(
+        inbox: &mut Self,
+        wm_base: &XdgWmBase,
+        event: xdg_wm_base::Event,
+        _: &GlobalData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            inbox.1.push((wm_base.clone(), serial));
+        }
+    }
+}
+
+impl Dispatch<ZxdgDecorationManagerV1, GlobalData> for Inbox {
+    fn event(
+        _: &mut Self,
+        _: &ZxdgDecorationManagerV1,
+        _: zxdg_decoration_manager_v1::Event,
+        _: &GlobalData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<XdgWmDialogV1, GlobalData> for Inbox {
+    fn event(
+        _: &mut Self,
+        _: &XdgWmDialogV1,
+        _: xdg_wm_dialog_v1::Event,
+        _: &GlobalData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
     }
 }
 

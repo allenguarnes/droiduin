@@ -152,6 +152,10 @@ java "$root/Probe.java" "$root/dialog-headless.png" 60 380 "#ffffff" 4 55 400 "#
     fail "headless dialog snapshot" "$root/headless.log"
 
 # ---- 2. live sub-windows with real input ----
+# In the live steps here, an expect-pixel with a time (ms) checks a change the steps before
+# made (a pixel that was another color), captured again until it shows: no fixed settle time.
+# Fixed waits stay before input (a window must take it) and before a pixel that must stay
+# as it was.
 # Buttons (200x56 dp at density 1, inset 4 dp): Dialog (124,52), Menu (124,132),
 # Popup (124,212), Toast (124,292). Dialog OK is at (347,500). The edit dialog (y 345..555)
 # has its Spinner at y 465 (dropdown rows Red, Green, Blue at y 464, 486, 508 over it) and OK
@@ -169,26 +173,24 @@ move 300 700
 wait 300
 click 124 52
 wait-log "^D/Popup: dialog shown"
-wait 1000
+expect-pixel 1 1 #646464 4 5000
 screenshot $root/dialog.png
-expect-pixel 60 380 #ffffff 4
-expect-pixel 55 400 #212121 40
+expect-pixel 60 380 #ffffff 4 5000
+expect-pixel 55 400 #212121 40 5000
 # Centered in the window (card x 26..393) with its elevation shadow at its sides and below
 # it, also in the dialog surface's insets (below y 548), and the dim covers the window's
 # corners.
-expect-pixel 27 450 #ffffff 4
-expect-pixel 24 450 #585858 3
-expect-pixel 392 450 #ffffff 4
-expect-pixel 395 450 #5a5a5a 3
-expect-pixel 210 540 #585858 3
-expect-pixel 210 552 #5f5f5f 2
-expect-pixel 1 1 #646464 4
-expect-pixel 418 898 #646464 4
+expect-pixel 27 450 #ffffff 4 5000
+expect-pixel 24 450 #585858 3 5000
+expect-pixel 392 450 #ffffff 4 5000
+expect-pixel 395 450 #5a5a5a 3 5000
+expect-pixel 210 540 #585858 3 5000
+expect-pixel 210 552 #5f5f5f 2 5000
+expect-pixel 418 898 #646464 4 5000
 click 347 500
 wait-log "^D/Popup: dialog OK"
 wait-log "^D/Popup: dialog dismissed 1"
-wait 300
-expect-pixel 60 380 #fafafa 4
+expect-pixel 60 380 #fafafa 4 5000
 click 124 52
 wait-log "^D/Popup: dialog shown"
 wait 500
@@ -211,26 +213,22 @@ wait 500
 type abc
 wait 300
 click 200 465
-wait 500
+expect-pixel 300 486 #fafafa 4 5000
 screenshot $root/spinner.png
-expect-pixel 300 486 #fafafa 4
 click 50 508
 wait-log "^D/Popup: spinner Blue"
 wait 300
 click 347 507
 wait-log "^D/Popup: edit OK text=abc"
-wait 300
-expect-pixel 60 380 #fafafa 4
+expect-pixel 60 380 #fafafa 4 5000
 click 124 132
 wait-log "^D/Popup: menu shown"
-wait 500
+expect-pixel 41 188 #212121 40 5000
 screenshot $root/menu.png
-expect-pixel 41 188 #212121 40
 click 56 232
 wait-log "^D/Popup: menu Beta"
 wait-log "^D/Popup: menu dismissed 1"
-wait 300
-expect-pixel 41 188 #fafafa 4
+expect-pixel 41 188 #fafafa 4 5000
 click 124 132
 wait 500
 key Escape
@@ -245,20 +243,17 @@ expect-pixel 25 241 #fafafa 4
 expect-pixel 222 338 #fafafa 4
 click 350 700
 wait-log "^D/Popup: popup dismissed"
-wait 300
-expect-pixel 100 330 #fafafa 4
+expect-pixel 100 330 #fafafa 4 5000
 down 100 416
 wait 900
 up
 wait-log "^D/Popup: context menu for 1"
-wait 500
+expect-pixel 120 493 #212121 40 5000
 screenshot $root/context.png
-expect-pixel 120 493 #212121 40
 click 140 536
 wait-log "^D/Popup: context Delete position=1 id=1 target=Two"
 wait-log "^D/Popup: context menu closed"
-wait 300
-expect-pixel 120 487 #fafafa 4
+expect-pixel 120 487 #fafafa 4 5000
 down 100 466
 wait 900
 up
@@ -276,22 +271,19 @@ wait-log "^D/Popup: context menu closed"
 wait 300
 click 124 292
 wait-log "^D/Popup: toast shown"
-wait 500
+expect-pixel 183 830 #1a1b20 40 5000
 screenshot $root/toast.png
-expect-pixel 183 830 #1a1b20 40
 wait-log "^D/Popup: toast hidden" 5000
-wait 300
-expect-pixel 156 830 #fafafa 4
+expect-pixel 156 830 #fafafa 4 5000
 down 124 212
 wait 900
 up
 wait-log "^D/Popup: shadow popup shown"
-wait 500
+expect-pixel 124 40 #ffffff 4 5000
 screenshot $root/shadow.png
-expect-pixel 124 40 #ffffff 4
 # Its shadow, drawn in the surface insets around the content, below and left of it.
-expect-pixel 124 102 #e2e2e2 6
-expect-pixel 22 60 #e2e2e2 6
+expect-pixel 124 102 #e2e2e2 6 5000
+expect-pixel 22 60 #e2e2e2 6 5000
 # A click on the shadow goes through the popup's input region to the Menu button below.
 click 124 112
 wait-log "^D/Popup: menu shown"
@@ -352,15 +344,13 @@ java "$root/Probe.java" "$root/media.png" 5 820 "#323232" 6 5 805 "#fafafa" 2 \
 media=$root/media-live.log
 cat > "$root/steps-media" <<STEPS
 wait-log "^D/Popup: media live" 30000
-wait 500
-expect-pixel 5 820 #323232 6
+expect-pixel 5 820 #323232 6 5000
 click 209 842
 wait-log "^D/Popup: media start"
 wait 300
 expect-pixel 5 820 #323232 6
 key Escape
-wait 500
-expect-pixel 5 820 #fafafa 2
+expect-pixel 5 820 #fafafa 2 5000
 key Escape
 wait-exit 30000
 STEPS
@@ -393,13 +383,12 @@ got=$(grep '^D/Popup: location [a-z]* ' "$root/location.log" | sed 's/^D\/Popup:
 location=$root/location-live.log
 cat > "$root/steps-location" <<STEPS
 wait-log "^D/Popup: location done" 30000
-wait 300
-expect-pixel 35 168 #ff0000 6
-expect-pixel 133 206 #ff0000 6
-expect-pixel 40 211 #0000ff 6
-expect-pixel 98 239 #0000ff 6
-expect-pixel 31 41 #00ff00 6
-expect-pixel 79 59 #00ff00 6
+expect-pixel 35 168 #ff0000 6 5000
+expect-pixel 133 206 #ff0000 6 5000
+expect-pixel 40 211 #0000ff 6 5000
+expect-pixel 98 239 #0000ff 6 5000
+expect-pixel 31 41 #00ff00 6 5000
+expect-pixel 79 59 #00ff00 6 5000
 key Escape
 wait-exit 30000
 STEPS
@@ -455,17 +444,15 @@ java "$root/Probe.java" "$root/translucent.png" 1 1 "#aaaaaa" 3 ||
 dialogact=$root/dialog-activity-live.log
 cat > "$root/steps-dialog-activity" <<STEPS
 wait-log "^D/Popup: dialog activity [0-9]" 30000
-wait 1000
+expect-pixel 1 1 #646464 4 5000
 screenshot $root/dialog-activity-live.png
-expect-pixel 1 1 #646464 4
-expect-pixel 300 400 #ffffff 4
-expect-pixel 210 510 #515151 3
+expect-pixel 300 400 #ffffff 4 5000
+expect-pixel 210 510 #515151 3 5000
 click 210 482
 wait-log "^D/Popup: dialog activity click"
 key Escape
 wait-log "^D/Popup: dialog activity destroyed"
-wait 500
-expect-pixel 1 1 #fafafa 4
+expect-pixel 1 1 #fafafa 4 5000
 key Escape
 wait-exit 30000
 STEPS
@@ -480,12 +467,10 @@ cat "$dialogact" >> "$log"
 dialogbar=$root/dialog-activity-bar.log
 cat > "$root/steps-dialog-activity-bar" <<STEPS
 wait-log "^D/Popup: dialog activity [0-9]" 30000
-wait 1000
-expect-pixel 1 41 #646464 4
+expect-pixel 1 41 #646464 4 5000
 click 20 20
 wait-log "^D/Popup: dialog activity destroyed"
-wait 500
-expect-pixel 1 41 #fafafa 4
+expect-pixel 1 41 #fafafa 4 5000
 click 20 20
 wait-exit 30000
 STEPS
@@ -503,19 +488,17 @@ cat "$dialogbar" >> "$log"
 stacking=$root/stacking.log
 cat > "$root/steps-stacking" <<STEPS
 wait-log "^D/Popup: stacking shown" 30000
-wait 300
-expect-pixel 40 270 #00ff00 6
-expect-pixel 100 320 #0000ff 6
-expect-pixel 200 440 #0000ff 6
-expect-pixel 120 400 #ffff00 6
-expect-pixel 310 580 #0000ff 6
-expect-pixel 380 640 #ff00ff 6
+expect-pixel 40 270 #00ff00 6 5000
+expect-pixel 100 320 #0000ff 6 5000
+expect-pixel 200 440 #0000ff 6 5000
+expect-pixel 120 400 #ffff00 6 5000
+expect-pixel 310 580 #0000ff 6 5000
+expect-pixel 380 640 #ff00ff 6 5000
 key Escape
 wait-log "^D/Popup: stacking dialog dismissed"
-wait 300
-expect-pixel 100 320 #00ff00 6
-expect-pixel 120 400 #00ff00 6
-expect-pixel 310 580 #ff00ff 6
+expect-pixel 100 320 #00ff00 6 5000
+expect-pixel 120 400 #00ff00 6 5000
+expect-pixel 310 580 #ff00ff 6 5000
 key Escape
 wait-exit 30000
 STEPS
@@ -542,8 +525,7 @@ wait-log "^I/droiduin: renderer (Vulkan|Gl) " 10000
 wait 500
 click 124 212
 wait-log "^D/Popup: popup shown"
-wait 500
-expect-pixel 100 330 #94bb96 6
+expect-pixel 100 330 #94bb96 6 5000
 click 350 700
 wait-log "^D/Popup: popup dismissed"
 key Escape
@@ -565,11 +547,10 @@ fi
 early=$root/early.log
 cat > "$root/steps-early" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
-wait 1000
-screenshot $root/early.png
-expect-pixel 60 380 #ffffff 4
 # The Button behind the dialog, dimmed by 0.6 (#d6d7d7 to #565656).
-expect-pixel 60 300 #565656 6
+expect-pixel 60 300 #565656 6 5000
+screenshot $root/early.png
+expect-pixel 60 380 #ffffff 4 5000
 click 347 500
 wait-log "^D/Popup: dialog OK"
 wait 300
@@ -588,9 +569,8 @@ held=$root/held.log
 cat > "$root/steps-held" <<STEPS
 wait-log "^D/Popup: hold released" 30000
 wait-log "^I/Window: First frame on screen" 10000
-wait 1000
-expect-pixel 60 380 #ffffff 4
-expect-pixel 60 300 #565656 6
+expect-pixel 60 300 #565656 6 5000
+expect-pixel 60 380 #ffffff 4 5000
 key Escape
 wait 300
 key Escape
@@ -611,10 +591,9 @@ cat > "$root/steps-covered" <<STEPS
 wait-log "^D/Popup: cover resumed" 30000
 wait 1000
 key Escape
-wait 1500
+expect-pixel 60 300 #565656 6 5000
 screenshot $root/covered.png
-expect-pixel 60 380 #ffffff 4
-expect-pixel 60 300 #565656 6
+expect-pixel 60 380 #ffffff 4 5000
 click 347 500
 wait-log "^D/Popup: dialog OK"
 wait-log "^D/Popup: dialog dismissed 1"
@@ -721,13 +700,11 @@ wait-log "^D/Popup: option home"
 click 355 28
 wait-log "^D/Popup: option Add"
 click 398 28
-wait 500
+expect-pixel 300 40 #fafafa 1 5000
 screenshot $root/overflow.png
-expect-pixel 300 40 #fafafa 1
 click 265 24
 wait-log "^D/Popup: option Settings"
-wait 300
-expect-pixel 300 40 #f5f5f5 1
+expect-pixel 300 40 #f5f5f5 1 5000
 key Escape
 wait-exit 30000
 STEPS
@@ -751,21 +728,18 @@ dates=$root/dates.log
 cat > "$root/steps-date" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
 wait-log "^D/Popup: date picker shown"
-wait 1000
+expect-pixel 100 250 #008577 6 5000
+expect-pixel 265 494 #008577 6 5000
 screenshot $root/date.png
-expect-pixel 100 250 #008577 6
-expect-pixel 265 494 #008577 6
 expect-pixel 255 494 #ffffff 4
 click 278 534
-wait 600
-expect-pixel 265 534 #008577 6
-expect-pixel 265 494 #ffffff 4
+expect-pixel 265 534 #008577 6 5000
+expect-pixel 265 494 #ffffff 4 5000
 click 316 330
 wait 1000
 click 243 454
-wait 600
+expect-pixel 230 454 #008577 6 5000
 screenshot $root/date-april.png
-expect-pixel 230 454 #008577 6
 click 108 228
 wait 1000
 screenshot $root/date-years.png
@@ -792,10 +766,9 @@ times=$root/times.log
 cat > "$root/steps-time" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
 wait-log "^D/Popup: time picker shown"
-wait 1000
+expect-pixel 340 270 #008577 6 5000
+expect-pixel 107 477 #008577 6 5000
 screenshot $root/time.png
-expect-pixel 340 270 #008577 6
-expect-pixel 107 477 #008577 6
 click 299 477
 wait 1000
 click 120 477
@@ -903,31 +876,26 @@ java "$root/Probe.java" "$root/prefs-headless.png" 300 40 "#f5f5f5" 1 382 122 "#
 # y 422, None y 470).
 cat > "$root/steps-prefs" <<STEPS
 wait-log "^I/Window: First frame on screen" 30000
-wait 500
-expect-pixel 25 73 #212121 40
+expect-pixel 25 73 #212121 40 5000
 click 100 83
 wait-log "^D/Prefs: fragment from=header"
-wait 800
+expect-pixel 382 122 #008577 4 5000
 screenshot $root/prefs-fragment.png
-expect-pixel 382 122 #008577 4
-expect-pixel 18 193 #535353 40
-expect-pixel 376 357 #ececec 4
+expect-pixel 18 193 #535353 40 5000
+expect-pixel 376 357 #ececec 4 5000
 click 100 128
 wait-log "^D/Prefs: click sync"
-wait 1600
-expect-pixel 382 122 #fafafa 4
-expect-pixel 20 190 #c8c8c8 40
+expect-pixel 382 122 #fafafa 4 5000
+expect-pixel 20 190 #c8c8c8 40 5000
 click 100 258
 wait-log "^D/Prefs: click color"
-wait 800
+expect-pixel 300 700 #646464 4 5000
 screenshot $root/prefs-list.png
-expect-pixel 60 380 #ffffff 4
-expect-pixel 62 446 #008577 4
-expect-pixel 300 700 #646464 4
+expect-pixel 60 380 #ffffff 4 5000
+expect-pixel 62 446 #008577 4 5000
 click 90 398
 wait-log "^D/Prefs: change color=r refused"
-wait 800
-expect-pixel 300 700 #fafafa 4
+expect-pixel 300 700 #fafafa 4 5000
 click 100 258
 wait-log "^D/Prefs: click color"
 wait 800
@@ -936,31 +904,25 @@ wait-log "^D/Prefs: stored color=b"
 wait 800
 click 100 358
 wait-log "^D/Prefs: stored wifi=true"
-wait 800
-expect-pixel 395 357 #008275 4
+expect-pixel 395 357 #008275 4 5000
 click 100 478
 wait-log "^D/Prefs: click nested"
-wait 1000
+expect-pixel 380 83 #646464 30 5000
 screenshot $root/prefs-nested.png
-expect-pixel 380 83 #646464 30
-expect-pixel 30 160 #fafafa 4
+expect-pixel 30 160 #fafafa 4 5000
 click 100 138
 wait-log "^D/Prefs: click tone"
-wait 800
+expect-pixel 300 700 #646464 4 5000
 screenshot $root/prefs-ringtone.png
-expect-pixel 62 470 #008577 4
-expect-pixel 300 700 #646464 4
+expect-pixel 62 470 #008577 4 5000
 click 100 422
 wait-log "^D/Prefs: stored tone="
-wait 800
-expect-pixel 300 700 #fafafa 4
+expect-pixel 300 700 #fafafa 4 5000
 key Escape
-wait 1000
-expect-pixel 395 357 #008275 4
+expect-pixel 395 357 #008275 4 5000
 key Escape
 wait-log "^D/Prefs: back headers=false"
-wait 1000
-expect-pixel 25 73 #212121 40
+expect-pixel 25 73 #212121 40 5000
 key Escape
 wait-log "^D/Prefs: back headers=true"
 wait-exit 30000
@@ -1016,16 +978,15 @@ cat "$prefs" >> "$log"
 cat > "$root/steps-prefs-wide" <<STEPS
 wait-log "^D/Prefs: fragment from=header"
 wait-log "^I/Window: First frame on screen" 30000
-wait 800
+expect-pixel 300 98 #008577 4 5000
+expect-pixel 1354 202 #008577 4 5000
 screenshot $root/prefs-wide.png
-expect-pixel 300 98 #008577 4
-expect-pixel 1354 202 #008577 4
 expect-pixel 700 500 #fafafa 4
 click 700 208
 wait-log "^D/Prefs: stored sync=false"
-# The Android 12+ ripple (450 ms enter, 375 ms exit) fades before the switch is checked.
-wait 1600
-expect-pixel 1354 202 #fafafa 4
+# The Android 12+ ripple (450 ms enter, 375 ms exit) fades before the switch reads
+# unchecked.
+expect-pixel 1354 202 #fafafa 4 5000
 key Escape
 wait-log "^D/Prefs: back headers=true"
 wait-exit 30000

@@ -23,12 +23,16 @@
 #      ACTION_LOCALE_CHANGED. permissions.toml keeps it, the next launch starts in German,
 #      and an edit of the file as the hub makes it switches the running app to French.
 #      `run` recorded the supported languages for the hub (data/app/<pkg>/locales).
+#   4. the app's own Theme (night_mode in permissions.toml) over a light store: it starts
+#      dark, and taking it back while it runs relaunches the Activity light (uiMode alone,
+#      0x200) and fires the Secure.ui_night_mode observer.
 set -eu
 cd "$(dirname "$0")/../.."
 [ -f target/framework/framework.jar ] || sh framework/build.sh
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/settings/build.sh > /dev/null
-sh tests/build.sh -p droiduin -p settings --example dump
+sh tests/build.sh -p droiduin
+sh tests/build.sh -p settings --example dump
 
 root=target/framework-tests/settings
 rm -rf "$root" && mkdir -p "$root/prefix/data/system"
@@ -173,7 +177,30 @@ wait $pid 2> /dev/null || true
 grep -q '^I/Launcher: Relaunching com.example.settings/.MainActivity for config changes 0x2004$' \
     "$log" || fail "no relaunch for the hub's language change" "$log"
 
+# 4. The app's own Theme.
+theme() { # night mode, or empty for the store's
+    sed '/^night_mode = /d' "$perms" > "$perms.tmp"
+    [ -z "$1" ] || sed -i 's/^\[app\."com\.example\.settings"\]$/&\nnight_mode = "'"$1"'"/' \
+        "$perms.tmp"
+    mv "$perms.tmp" "$perms"
+}
+theme dark
+grep -q '^night_mode = "dark"$' "$perms" || fail "no table of the app in $perms" "$log"
+log=$root/theme.log
+target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 "$apk"     > "$log" 2>&1 &
+pid=$!
+trap 'kill $pid 2> /dev/null || true' EXIT
+wait_log '^D/Settings: create night=true .* ui_night_mode=2$'
+wait_log '^I/Launcher: Resumed'
+theme ''
+wait_log '^D/Settings: create night=false .* ui_night_mode=1$'
+wait_log '^D/Settings: changed content://settings/secure/ui_night_mode$'
+kill $pid
+trap - EXIT
+wait $pid 2> /dev/null || true
+grep -q '^I/Launcher: Relaunching com.example.settings/.MainActivity for config changes 0x200$'     "$log" || fail "no relaunch for the app's own theme" "$log"
+
 if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$root"/*.log; then
     fail "framework gaps or uncaught exceptions" "$log"
 fi
-echo "ok: settings (night, fontScale, Material You accent, TIME_12_24, writes; live relaunch to light + new palette, observer; per-app languages; input method)"
+echo "ok: settings (night, fontScale, Material You accent, TIME_12_24, writes; live relaunch to light + new palette, observer; per-app languages and theme; input method)"

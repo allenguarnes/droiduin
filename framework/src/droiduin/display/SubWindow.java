@@ -74,9 +74,10 @@ import java.util.ArrayList;
  * kept when the Activity windows close: while one is shown the app's process stays
  * ({@link Window#afterOverlays}). The compositor places it ({@code x}/{@code y} only place it
  * in the headless snapshot and for the app's own idea of its screen position); when the app
- * changes {@code x}/{@code y} during a press on it, the app is dragging it, and the drag is
- * handed to the compositor's interactive move (the app's gesture is cancelled). A size the
- * compositor gives it (the user resized it from its edges) becomes the size in its
+ * moves it past touch slop ({@code x}/{@code y}) during a press on it, the app is dragging
+ * it, and the drag is handed to the compositor's interactive move (the app's gesture is
+ * cancelled); a smaller move is the app animating it, and the press stays the app's. A size
+ * the compositor gives it (the user resized it from its edges) becomes the size in its
  * attributes. Without {@code FLAG_NOT_TOUCHABLE} it takes input over its whole surface,
  * with it none. A window that takes no touches and fills the screen both ways is a
  * screen-wide decoration (a dim, a drop target shown during a drag) that a desktop window
@@ -142,6 +143,16 @@ public final class SubWindow extends Surface {
     /** An overlay's position from its attributes, to see an app drag it. */
     private int mX;
     private int mY;
+    /**
+     * The app moved an overlay during the press held on it, from {@link #mDragX},
+     * {@link #mDragY}; a move past touch slop from there is a drag.
+     * shortcut: cleared by the next attribute change without a press, so a press that moved
+     * the window less than slop and a next press with no change between share the start;
+     * track the press itself in Input if that ever matters.
+     */
+    private boolean mDragStarted;
+    private int mDragX;
+    private int mDragY;
     /** An overlay's or dialog's surface takes input. */
     private boolean mInputOn;
     /** A dialog takes touches (the window manager's {@link #setTouchable}). */
@@ -151,6 +162,9 @@ public final class SubWindow extends Surface {
     /** An overlay's size from the compositor's last configure, px; 0 until the first. */
     private int mConfiguredWidth;
     private int mConfiguredHeight;
+    /** Another process's toplevel an overlay is a child of (xdg-foreign handle), or null. */
+    private String mForeignParent;
+    private boolean mForeignModal;
 
     /**
      * A surface for {@code root}, on top of {@code parent}; {@code onClose} runs when the
@@ -284,6 +298,20 @@ public final class SubWindow extends Surface {
         mDrawnUnconfigured = false;
     }
 
+    /**
+     * Makes an overlay a child ({@code modal}: a modal one) of the toplevel another process
+     * exported as {@code handle} ({@code Window.exportedHandle}), or of none (null): the
+     * compositor places it over that window. Set before the overlay opens, it ties it before
+     * its first frame. Nothing on compositors that can't tie windows of different processes.
+     */
+    public void setForeignParent(String handle, boolean modal) {
+        mForeignParent = handle;
+        mForeignModal = modal;
+        if (mKind == OVERLAY && mId >= 0) {
+            Bridge.setForeignParent(mId, handle, modal);
+        }
+    }
+
     /** Whether this is an overlay window, a desktop window of its own. */
     public boolean isOverlay() {
         return mKind == OVERLAY;
@@ -329,6 +357,53 @@ public final class SubWindow extends Surface {
         return false;
     }
 
+    /**
+     * Connects for overlay windows of a process without an Activity window (a service's) and
+     * gives {@code res} the density they will open at, so views inflated and measured before
+     * an overlay opens are at the display's density; the process's metrics are otherwise the
+     * 160 dpi default (see {@link #syncDensity}). Main thread only (the connection is the
+     * main Looper's); nothing on other threads.
+     */
+    public static void prepareOverlayDisplay(android.content.res.Resources res) {
+        if (Looper.myLooper() == Looper.getMainLooper() && Bridge.connectForOverlay()) {
+            syncDensity(res, Bridge.initialDensity());
+        }
+    }
+
+    /**
+     * Gives {@code res} display density {@code density} (snapped to a standard
+     * {@code densityDpi} as {@code Window.onConfigure} does) while no Activity window owns the
+     * app's metrics; the display keeps its size in dp. Whether the density changed.
+     */
+    private static boolean syncDensity(android.content.res.Resources res, float density) {
+        if (Window.hasMain() || density <= 0) {
+            return false;
+        }
+        final int dpi = Math.round(android.util.DisplayMetrics.DENSITY_DEFAULT * density);
+        final android.util.DisplayMetrics old = res.getDisplayMetrics();
+        if (dpi == old.densityDpi) {
+            return false;
+        }
+        final float scale = dpi * android.util.DisplayMetrics.DENSITY_DEFAULT_SCALE / old.density;
+        Window.setMetrics(res, Math.max(1, Math.round(old.widthPixels * scale)),
+                Math.max(1, Math.round(old.heightPixels * scale)), dpi);
+        return true;
+    }
+
+    /**
+     * An overlay's display density is {@code density}: when that changes the app's metrics
+     * (no Activity window owns them), the views hear of the new configuration, as Android's
+     * windows do of a density change, and the window is measured again (its surface takes
+     * the new content size, {@link #place}).
+     */
+    private void overlayDensity(float density) {
+        final android.view.View view = mRoot.getView();
+        if (syncDensity(view.getResources(), density)) {
+            view.dispatchConfigurationChanged(view.getResources().getConfiguration());
+            view.requestLayout();
+        }
+    }
+
     /** An overlay closed or was hidden: if it was the last, the app may end. */
     private static void overlayGone() {
         if (!anyOverlayShown()) {
@@ -357,7 +432,8 @@ public final class SubWindow extends Surface {
      * in {@link #place}).
      */
     private void overlayParams() {
-        final boolean moved = mParams.x != mX || mParams.y != mY;
+        final int oldX = mX;
+        final int oldY = mY;
         mX = mParams.x;
         mY = mParams.y;
         if (mId < 0) {
@@ -368,9 +444,25 @@ public final class SubWindow extends Surface {
             overlayGone();
             return;
         }
-        if (moved && mInput.pressed()) {
-            mInput.cancel(mRoot);
-            Bridge.moveOverlay(mId);
+        if (!mInput.pressed()) {
+            mDragStarted = false;
+        } else if (mX != oldX || mY != oldY) {
+            if (!mDragStarted) {
+                mDragStarted = true;
+                mDragX = oldX;
+                mDragY = oldY;
+            }
+            // Within touch slop it is the app animating the window under the press (a chat
+            // head bouncing), not a drag: the press stays the app's (a tap still clicks).
+            final int slop = android.view.ViewConfiguration.get(mRoot.getView().getContext())
+                    .getScaledTouchSlop();
+            final long dx = mX - mDragX;
+            final long dy = mY - mDragY;
+            if (dx * dx + dy * dy > (long) slop * slop) {
+                mDragStarted = false;
+                mInput.cancel(mRoot);
+                Bridge.moveOverlay(mId);
+            }
         }
         if (touchable() != mInputOn) {
             mInputOn = touchable();
@@ -542,10 +634,15 @@ public final class SubWindow extends Surface {
             if (!Bridge.connectForOverlay()) {
                 return; // drawn headless only
             }
+            overlayDensity(Bridge.initialDensity());
             final android.content.Context context = mRoot.getView().getContext();
             mInputOn = touchable();
             mId = Bridge.createOverlay(this, overlayTitle(), context.getPackageName(), mWidth,
                     mHeight, mInputOn);
+            // Before its first buffer, so the compositor maps it over the foreign parent.
+            if (mId >= 0 && mForeignParent != null) {
+                Bridge.setForeignParent(mId, mForeignParent, mForeignModal);
+            }
             opened();
             return;
         }
@@ -654,6 +751,8 @@ public final class SubWindow extends Surface {
     void onConfigure(int width, int height, float density) {
         mConfigured = true;
         if (mKind == OVERLAY) {
+            // The scale the compositor gave may not be the one guessed when it opened.
+            overlayDensity(density);
             overlayConfigured(width, height);
         }
         mRoot.setWindowSize(Math.max(1, width - mInsets.left - mInsets.right),

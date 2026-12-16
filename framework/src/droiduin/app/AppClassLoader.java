@@ -11,7 +11,8 @@ import java.io.File;
  *
  * <p>Non-class resources come from the APK itself, as on Android, where the class loader's
  * path is the APK: {@code getResource("migrations/09.sql")},
- * {@code META-INF/services/*} for {@link java.util.ServiceLoader},
+ * {@code META-INF/services/*} for {@link java.util.ServiceLoader} (not the entries for the
+ * JDK's {@code java.net.spi} interfaces, which Android lacks),
  * {@code kotlin/*.kotlin_builtins}, {@code AndroidManifest.xml} (whose URL names the APK).
  * The dex files, {@code resources.arsc} and {@code res/} are left out. Native libraries are found in the app's
  * {@code nativeLibraryDir} ({@code /data/app/<pkg>/lib/x86_64}), which the launcher names in

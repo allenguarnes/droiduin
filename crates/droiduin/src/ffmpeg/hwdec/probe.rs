@@ -45,8 +45,24 @@ use crate::display::{
 };
 
 /// How long the whole probe may take (normally 1-3 s: a few hundred ms per API to start, then
-/// milliseconds per stream).
+/// milliseconds per stream), unless [`LIMIT_ENV`] says otherwise.
 pub(in super::super) const LIMIT: Duration = Duration::from_secs(15);
+
+/// Seconds the probe may take instead of [`LIMIT`], for a machine under heavy load (the merge
+/// gate's parallel tests).
+const LIMIT_ENV: &str = "DROIDUIN_HWDEC_PROBE_SECS";
+
+/// How long this probe may take now, by [`LIMIT_ENV`].
+pub(in super::super) fn limit() -> Duration {
+    probe_limit(std::env::var(LIMIT_ENV).ok().as_deref())
+}
+
+/// How long this probe may take, by [`LIMIT_ENV`]'s value: 5 to 120 s, [`LIMIT`] when it is
+/// unset or not a whole number.
+fn probe_limit(secs: Option<&str>) -> Duration {
+    secs.and_then(|s| s.parse::<u64>().ok())
+        .map_or(LIMIT, |s| Duration::from_secs(s.clamp(5, 120)))
+}
 
 /// How often a stream's group of pictures is decoded for the rate.
 const GROUPS: usize = 6;
@@ -588,7 +604,7 @@ fn choose(
 }
 
 /// The hardware decoders that work here, in [`codec::CODECS`] order, and what was not proven
-/// of their frames and why ([`imports`]); codecs not answered within [`LIMIT`] are left out
+/// of their frames and why ([`imports`]); codecs not answered within [`probe_limit`] are left out
 /// and the thread abandoned (the helper process exits anyway).
 pub(in super::super) fn run(api: &'static Api) -> (Vec<Proven>, Vec<String>) {
     let codecs: Vec<&'static Codec> = codec::CODECS
@@ -622,7 +638,8 @@ pub(in super::super) fn run(api: &'static Api) -> (Vec<Proven>, Vec<String>) {
     if spawned.is_err() {
         return (Vec::new(), Vec::new());
     }
-    let deadline = Instant::now() + LIMIT;
+    let limit = limit();
+    let deadline = Instant::now() + limit;
     let (mut found, mut notes) = (Vec::new(), Vec::new());
     let mut answered = 0;
     while answered < codecs.len()
@@ -637,7 +654,7 @@ pub(in super::super) fn run(api: &'static Api) -> (Vec<Proven>, Vec<String>) {
         eprintln!(
             "W/droiduin: media codecs: the hardware decoder probe did not finish in {} s; \
              {} not answered",
-            LIMIT.as_secs(),
+            limit.as_secs(),
             codecs[answered].ffmpeg_name()
         );
     }
@@ -651,6 +668,21 @@ mod tests {
     /// As the probe judges two pictures the same.
     fn same_picture(a: &[u8], b: &[u8], w: usize, h: usize) -> bool {
         difference(a, b, w, h).is_some_and(|d| d <= TOLERANCE)
+    }
+
+    #[test]
+    fn the_limit_is_the_environments_within_bounds() {
+        for (value, secs) in [
+            (None, 15),
+            (Some("45"), 45),
+            (Some("0"), 5),
+            (Some("600"), 120),
+            (Some(""), 15),
+            (Some("-1"), 15),
+            (Some("soon"), 15),
+        ] {
+            assert_eq!(probe_limit(value).as_secs(), secs, "{value:?}");
+        }
     }
 
     #[test]

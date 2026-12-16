@@ -3,11 +3,13 @@
 //! desktop currently says. Developer holds Background caching too (`settings::background`),
 //! as Android's developer options hold its background process limit, and Experimental, with
 //! the ARM translation switch (`Store::arm_translation`), which links to the Components page
-//! while its component is missing.
+//! while its component is missing. An app's own Theme, on its page, is here too
+//! ([`app_appearance`]; `night_mode` in `permissions.toml`, which running apps follow live).
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, Hsla, IntoElement, ParentElement as _, Render,
-    Rgba, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+    App, AppContext as _, Context, Entity, EventEmitter, Hsla, IntoElement, ParentElement as _,
+    Render, Rgba, SharedString, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::{
     ActiveTheme as _, Sizable as _,
@@ -45,6 +47,46 @@ const NIGHT_OPTIONS: [(Pref<NightMode>, &str, &str); 3] = [
     (Pref::Set(NightMode::Light), "night-light", "Light"),
     (Pref::Set(NightMode::Dark), "night-dark", "Dark"),
 ];
+
+/// An app's own Theme choices, in order: value, id, label.
+const APP_NIGHT_OPTIONS: [(Option<NightMode>, &str, &str); 3] = [
+    (None, "night-follow", "Follow global"),
+    (Some(NightMode::Light), "night-light", "Light"),
+    (Some(NightMode::Dark), "night-dark", "Dark"),
+];
+
+/// The Appearance section of `package`'s page: its own Theme, or the Appearance page's.
+pub fn app_appearance(prefs: &Entity<Prefs>, package: &str, cx: &App) -> gpui::Div {
+    let p = prefs.read(cx);
+    let own = (p.permissions().apps.get(package)).and_then(|a| a.night_mode);
+    let description = match (own, p.effective().night_mode) {
+        (None, NightMode::Light) => "Follows Theme on the Appearance page (now light).",
+        (None, NightMode::Dark) => "Follows Theme on the Appearance page (now dark).",
+        (Some(NightMode::Light), _) => "Always light, whatever the Appearance page says.",
+        (Some(NightMode::Dark), _) => "Always dark, whatever the Appearance page says.",
+    };
+    let (prefs, owned) = (prefs.clone(), package.to_owned());
+    let choices = ui::segmented(
+        SharedString::from(format!("theme-{package}")),
+        APP_NIGHT_OPTIONS.map(|(_, id, l)| (id, l)),
+        APP_NIGHT_OPTIONS.iter().position(|(v, ..)| *v == own),
+        move |i, _, cx| {
+            let own = APP_NIGHT_OPTIONS[i].0;
+            eprintln!("hub: {owned} theme = {own:?}");
+            prefs.update(cx, |p, cx| {
+                p.edit_permissions(cx, |ps| {
+                    ps.apps.entry(owned.clone()).or_default().night_mode = own
+                })
+            });
+        },
+    );
+    ui::section(
+        "Appearance",
+        "For an app that is hard to read in light or dark. Changes apply at once.",
+        cx,
+    )
+    .child(Card::new().child(Row::new("Theme").description(description).control(choices)))
+}
 
 /// A "Match desktop" switch.
 fn follow_switch(id: &'static str, label: &'static str, on: bool) -> Switch {
@@ -602,6 +644,10 @@ mod tests {
                 .iter()
                 .filter(|(v, ..)| *v == store.night_mode());
             assert_eq!(hits.count(), 1, "{pref:?}");
+        }
+        for own in [None, Some(NightMode::Light), Some(NightMode::Dark)] {
+            let hits = APP_NIGHT_OPTIONS.iter().filter(|(v, ..)| *v == own);
+            assert_eq!(hits.count(), 1, "{own:?}");
         }
     }
 

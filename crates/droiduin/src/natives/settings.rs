@@ -5,7 +5,9 @@
 //! permissions file, and the HTTP proxy (`android.net.Proxy`, from the same file's
 //! `[network]`).
 //!
-//! Namespaces cross as ints: 0 `Settings.Global`, 1 `Secure`, 2 `System`.
+//! Namespaces cross as ints: 0 `Settings.Global`, 1 `Secure`, 2 `System`, and 3 Droiduin's
+//! own keys, which the framework reads (who picks files, `droiduin.picker_app`) and never
+//! writes.
 
 use std::{ffi::c_void, ptr};
 
@@ -149,9 +151,13 @@ extern "system" fn http_proxy(mut env: JNIEnv, _: JClass) -> jobjectArray {
     }
 }
 
-/// `Settings.<ns>.getString(key)`: null when unset.
+/// `Settings.<ns>.getString(key)`, and Droiduin's own keys (3): null when unset.
 extern "system" fn lookup(mut env: JNIEnv, _: JClass, ns: jint, key: JString) -> jstring {
-    let (Some(ns), Ok(key)) = (namespace(ns), env.get_string(&key)) else {
+    let ns = match ns {
+        3 => Some(Namespace::Droiduin),
+        n => namespace(n),
+    };
+    let (Some(ns), Ok(key)) = (ns, env.get_string(&key)) else {
         return ptr::null_mut();
     };
     let key = String::from(key);

@@ -52,7 +52,10 @@ pub(crate) use pulse::Microphone;
 
 use std::{
     collections::HashMap,
-    os::unix::net::{UnixDatagram, UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::net::{UnixDatagram, UnixStream},
+    },
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -90,8 +93,8 @@ fn helper_binary() -> Option<PathBuf> {
 }
 
 struct Connection {
-    /// Encoded requests for the writer thread.
-    requests: mpsc::Sender<Vec<u8>>,
+    /// Encoded requests for the writer thread, each with the descriptor it carries, if any.
+    requests: mpsc::Sender<(Vec<u8>, Option<OwnedFd>)>,
     /// Which start this is (a finished reader clears only its own connection).
     generation: u64,
 }
@@ -237,10 +240,10 @@ pub fn start(
 
 /// Writes queued requests to the helper until the connection is dropped or the helper is
 /// gone. Blocking here (a helper that stops reading) blocks no app thread.
-fn write_loop(socket: UnixStream, queue: mpsc::Receiver<Vec<u8>>) {
+fn write_loop(socket: UnixStream, queue: mpsc::Receiver<(Vec<u8>, Option<OwnedFd>)>) {
     // ponytail: unbounded queue; a helper that never reads again grows it until it exits.
-    while let Ok(bytes) = queue.recv() {
-        if let Err(e) = channel::send(&socket, &bytes, None) {
+    while let Ok((bytes, fd)) = queue.recv() {
+        if let Err(e) = channel::send(&socket, &bytes, fd.as_ref().map(|fd| fd.as_fd())) {
             eprintln!("webview: sending to droiduin-webview failed: {e}");
             break;
         }
@@ -254,10 +257,17 @@ pub fn take_bridge() -> Option<Server> {
 
 /// Queues `request` for the helper without waiting; false if the helper is not running.
 pub fn send(request: &Request) -> bool {
+    send_fd(request, None)
+}
+
+/// [`send`], with `fd` riding along (closed here once sent).
+pub fn send_fd(request: &Request, fd: Option<OwnedFd>) -> bool {
     let mut out = Vec::new();
     request.encode(&mut out);
     let guard = CONNECTION.lock().unwrap_or_else(|e| e.into_inner());
-    guard.as_ref().is_some_and(|c| c.requests.send(out).is_ok())
+    guard
+        .as_ref()
+        .is_some_and(|c| c.requests.send((out, fd)).is_ok())
 }
 
 /// Sends the cookie request `request(id)` and waits for the helper's answer (see the module
@@ -276,7 +286,7 @@ fn ask_cookies(request: impl FnOnce(u32) -> Request) -> Option<Event> {
             .lock()
             .unwrap()
             .insert(id, (connection.generation, tx));
-        if connection.requests.send(out).is_err() {
+        if connection.requests.send((out, None)).is_err() {
             cookie_waiters().lock().unwrap().remove(&id);
             return None;
         }

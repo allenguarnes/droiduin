@@ -1,10 +1,13 @@
 //! The Apps page: installed packages (icon, label, package, version) with a search box, a
 //! filter, an order and a list or grid view (`app_list`), and each app's own page: its permission answers, special access (Install other apps,
-//! Full access, see `sandbox`), its language (`language`), the web links it opens
+//! Full access, see `sandbox`), its language (`language`), its theme (`preferences`), the web links it opens
 //! (`open_by_default`), its links, kept files and folders, and its data, then a collapsed
 //! Advanced section (Touch input, Key mapping, its memory limit, `settings::heap`). Actions run the `droiduin` CLI
 //! (launch, uninstall, install, verify-links, clear-data); their progress shows in an output
 //! card. The list reloads when `packages.list` changes.
+//!
+//! An app's page has a copy button after its name and one after its package name, for
+//! pasting them into a compatibility report.
 //!
 //! An app's page says what its native code runs as (`native_code`, from what its install
 //! recorded, read with the list); an app that runs translated ARM code has an ARM badge in the
@@ -54,6 +57,7 @@ use gpui_component::{
     alert::Alert,
     button::{Button, ButtonGroup, ButtonVariant, ButtonVariants as _},
     checkbox::Checkbox,
+    clipboard::Clipboard,
     h_flex,
     input::{Input, InputEvent, InputState},
     scroll::ScrollableElement as _,
@@ -1343,7 +1347,29 @@ impl AppsPage {
             page.tag(tag)
         })
         .when_some(self.state_tag(p), |page, tag| page.tag(tag))
-        .description(details(p, &kind))
+        .after_title(
+            Clipboard::new(SharedString::from(format!("copy-name-{}", p.name)))
+                .value(p.label.clone())
+                .tooltip("Copy name")
+                .accessibility_label("Copy name"),
+        )
+        .details(
+            h_flex()
+                .min_w_0()
+                .gap_1()
+                .child(ui::muted(p.name.clone(), cx).min_w_0().truncate())
+                .child(
+                    Clipboard::new(SharedString::from(format!("copy-package-{}", p.name)))
+                        .value(p.name.clone())
+                        .tooltip("Copy package name")
+                        .accessibility_label("Copy package name"),
+                )
+                .child(
+                    ui::muted(format!("·  {}", version(p, &kind)), cx)
+                        .min_w_0()
+                        .truncate(),
+                ),
+        )
         .when(!add_on, |page| {
             page.action(
                 h_flex()
@@ -1409,6 +1435,7 @@ impl AppsPage {
                 &self.languages,
                 cx,
             ))
+            .child(crate::preferences::app_appearance(&self.prefs, &p.name, cx))
             .child(self.window_size.clone())
         })
         // Add-ons too: an add-on's activities open links.
@@ -1929,7 +1956,13 @@ fn native_code(prefix: &Prefix, packages: &[Package]) -> HashMap<String, NativeC
 /// The line under an app's name: package name, version, and for an add-on the app that
 /// installed it.
 fn details(p: &Package, kind: &Kind) -> String {
-    let base = format!("{}  ·  Version {}", p.name, p.version_name);
+    format!("{}  ·  {}", p.name, version(p, kind))
+}
+
+/// `p`'s version, and the app that installed it for an add-on: [`details`] without the
+/// package name, which an app's page shows with its copy button.
+fn version(p: &Package, kind: &Kind) -> String {
+    let base = format!("Version {}", p.version_name);
     match kind {
         Kind::AddOn(Some(by)) => format!("{base}  ·  Installed by {by}"),
         _ => base,

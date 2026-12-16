@@ -2,7 +2,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
 
 --- a/frameworks/libs/binary_translation/base/Android.bp
 +++ b/frameworks/libs/binary_translation/base/Android.bp
-@@ -58,6 +58,7 @@ cc_library_static {
+@@ -58,6 +58,7 @@
          "config_globals.cc",
          "exec_region.cc",
          "format_buffer.cc",
@@ -12,7 +12,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
          "mapped_file_fragment.cc",
 --- a/frameworks/libs/binary_translation/base/include/berberis/base/host_signal.h
 +++ b/frameworks/libs/binary_translation/base/include/berberis/base/host_signal.h
-@@ -40,7 +40,20 @@ using HostStructSigaction = struct sigaction;
+@@ -40,7 +40,20 @@
  
  #define HostSigaddset sigaddset
  #define HostSigfillset sigfillset
@@ -52,7 +52,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
  #include "scoped_signal_blocker.h"
  
  // Glibc didn't define this macro for i386 and x86_64 at the moment of adding
-@@ -625,7 +628,10 @@ void GuestThread::ProcessPendingSignalsImpl() {
+@@ -628,7 +631,10 @@
              "  SP=%p", (void*)sp_val);
        }
  
@@ -64,7 +64,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
        raise(signo);
      }
  #else
-@@ -665,9 +671,33 @@ bool SetGuestSignalHandler(int signal,
+@@ -668,9 +674,33 @@
  
    std::lock_guard<std::mutex> lock(*GetSignalActionsGuardMutex());
    GuestSignalAction& action = GetCurrentGuestThread()->GetSignalActionsTable()->at(signal - 1);
@@ -99,7 +99,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
  // region digitalis
  #if defined(NATIVE_BRIDGE_GUEST_ARCH_ARM64)
  namespace {
-@@ -720,7 +750,10 @@ void HandleFaultForRecovery(int sig, siginfo_t* info, void* context) {
+@@ -723,7 +753,10 @@
    }
  
    // No recovery found. Re-raise with default handler to terminate.
@@ -111,7 +111,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
    raise(sig);
  }
  
-@@ -734,7 +767,7 @@ void ClaimHostFaultSignals() {
+@@ -737,7 +770,7 @@
      sa.sa_sigaction = HandleFaultForRecovery;
      sa.sa_flags = SA_SIGINFO | SA_RESTART | SA_NODEFER;
      sigfillset(&sa.sa_mask);
@@ -120,7 +120,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
    }
  
    // Neutralize a handler-less SIGALRM deadman watchdog.
-@@ -764,12 +797,12 @@ void ClaimHostFaultSignals() {
+@@ -767,12 +800,12 @@
    // whole function is arm64-only).
    {
      struct sigaction old_sa = {};
@@ -137,7 +137,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
    }
 --- a/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling_arch.cc
 +++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_signal_handling_arch.cc
-@@ -111,7 +111,7 @@ void ProcessGuestSignal(GuestThread* thread, const Guest_sigaction* sa, Guest_si
+@@ -111,7 +111,7 @@
      // performs the default action for this signal (terminate + tombstone).
      struct sigaction dfl {};
      dfl.sa_handler = SIG_DFL;
@@ -148,7 +148,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
      // function unblocks it on return; nothing below should run.
 --- a/frameworks/libs/binary_translation/guest_os_primitives/include/berberis/guest_os_primitives/guest_signal.h
 +++ b/frameworks/libs/binary_translation/guest_os_primitives/include/berberis/guest_os_primitives/guest_signal.h
-@@ -92,6 +92,15 @@ void InitGuestSignalHandling();
+@@ -92,6 +92,15 @@
  void ClaimHostFaultSignals();
  #endif
  // endregion
@@ -166,7 +166,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
  
 --- a/frameworks/libs/binary_translation/kernel_api/arm64/gen_syscall_emulation_arm64_to_x86_64-inl.h
 +++ b/frameworks/libs/binary_translation/kernel_api/arm64/gen_syscall_emulation_arm64_to_x86_64-inl.h
-@@ -536,7 +536,9 @@ long RunGuestSyscallImpl(long guest_nr,
+@@ -536,7 +536,9 @@
      case 136:  // __NR_rt_sigpending
        return syscall(127, arg_1, arg_2);
      case 135:  // __NR_rt_sigprocmask
@@ -179,7 +179,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
      case 139:  // __NR_rt_sigreturn
 --- a/frameworks/libs/binary_translation/kernel_api/include/berberis/kernel_api/runtime_bridge.h
 +++ b/frameworks/libs/binary_translation/kernel_api/include/berberis/kernel_api/runtime_bridge.h
-@@ -23,6 +23,9 @@ long RunGuestSyscall___NR_rt_sigaction(long sig_num_arg,
+@@ -23,6 +23,9 @@
                                         long act_arg,
                                         long old_act_arg,
                                         long sigset_size_arg);
@@ -199,7 +199,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
  #include "berberis/base/tracing.h"
  #include "berberis/guest_os_primitives/guest_signal.h"
  #include "berberis/guest_os_primitives/guest_thread.h"
-@@ -75,6 +76,25 @@ long RunGuestSyscall___NR_rt_sigaction(long sig_num_arg,
+@@ -75,6 +76,25 @@
    return -1;
  }
  
@@ -235,7 +235,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
  #include "berberis/base/tracing.h"
  #include "berberis/instrument/crash.h"
  
-@@ -72,7 +73,7 @@ void HandleFatalSignal(int sig, siginfo_t* info, void* context) {
+@@ -72,7 +73,7 @@
  
    // Let the default crash reporter do the job. Restore the original signal action, as the default
    // crash reporter can re-raise the signal.
@@ -244,7 +244,7 @@ Reason: JVM host: set every host signal action through the host sigaction (droid
    if (g_orig_action[sig].sa_flags & SA_SIGINFO) {
      // Run the original signal action manually and provide actual siginfo and context.
      g_orig_action[sig].sa_sigaction(sig, info, context);
-@@ -88,10 +89,10 @@ void HandleFatalSignal(int sig, siginfo_t* info, void* context) {
+@@ -88,10 +89,10 @@
  }
  
  void InitCrashReporter() {

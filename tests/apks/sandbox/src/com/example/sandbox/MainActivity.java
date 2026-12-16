@@ -212,6 +212,7 @@ public class MainActivity extends Activity {
                 + nativeWrite("/data/local/tmp/x", "x") + " tzdata="
                 + tzdata("/apex/com.android.tzdata/etc/tz/tzdata", zone) + ","
                 + tzdata("/system/usr/share/zoneinfo/tzdata", zone));
+        Log.d(TAG, "getprop program " + getpropProgram());
 
         Uri data = getIntent().getData();
         if (data != null) {
@@ -551,6 +552,46 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * The program /system/bin/getprop, started by a shell: in a script of several commands,
+     * which the runtime leaves to the real shell (it answers a lone getprop in the app's VM).
+     * Whether its list is the app's own but the VM's time zone and locales, the SDK level, the
+     * model (also whether Build.MODEL is the same), an unset property's default, and a write
+     * to it.
+     */
+    private static String getpropProgram() {
+        java.util.List<String> own = new java.util.ArrayList<>(lines("getprop"));
+        own.removeIf(line -> line.startsWith("[persist.sys.") || line.startsWith("[ro.product.locale]"));
+        String program = "/system/bin/getprop";
+        java.util.List<String> listed = lines("/system/bin/sh", "-c", program + "; true");
+        java.util.List<String> read = lines("/system/bin/sh", "-c", program
+                + " ro.build.version.sdk; " + program + " ro.product.model; " + program
+                + " nonexistent.key fallback; getprop nonexistent.key");
+        if (read.size() != 4) return "read=" + read;
+        return "list=" + (!own.isEmpty() && listed.equals(own) ? "same" : listed + "!=" + own)
+                + " sdk=" + same(read.get(0), android.os.Build.VERSION.SDK)
+                + " model=" + read.get(1) + "," + same(read.get(1), android.os.Build.MODEL)
+                + " default=" + read.get(2) + " unset=[" + read.get(3) + "] write="
+                + nativeWrite(program, "x");
+    }
+
+    /** The output lines of {@code command}, its errors too; or the exception's name. */
+    private static java.util.List<String> lines(String... command) {
+        try {
+            Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
+            java.io.BufferedReader in = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
+            java.util.List<String> lines = new java.util.ArrayList<>();
+            for (String line; (line = in.readLine()) != null; ) {
+                lines.add(line);
+            }
+            p.waitFor();
+            return lines;
+        } catch (Exception e) {
+            return java.util.Collections.singletonList(e.getClass().getSimpleName());
+        }
+    }
+
     /** Logs what the app sees that could name the host's user (see the class docs). */
     private void leaks() {
         String tag = "Leaks";
@@ -663,6 +704,7 @@ public class MainActivity extends Activity {
             Log.d(tag, "hostfd " + request + " " + hostFd(request));
         }
         Log.d(tag, "native socknames " + nativeEscape("socknames", ""));
+        Log.d(tag, "native execfn " + nativeEscape("execfn", ""));
         // The kernel's own files, read by a child program (past the app's libc and the VM):
         // the supervisor's (PID 1), the child's, this process's and its threads'.
         try {

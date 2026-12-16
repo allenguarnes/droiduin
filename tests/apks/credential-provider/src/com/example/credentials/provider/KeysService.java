@@ -127,8 +127,9 @@ public class KeysService extends CredentialProviderService {
     }
 
     PendingIntent intent(String mode) {
+        Class<?> activity = "locked".equals(mode) ? UiEntryActivity.class : EntryActivity.class;
         return PendingIntent.getActivity(this, ++sRequest,
-                new Intent(this, EntryActivity.class).putExtra("mode", mode),
+                new Intent(this, activity).putExtra("mode", mode),
                 PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 

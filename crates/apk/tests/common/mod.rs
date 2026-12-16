@@ -107,16 +107,22 @@ pub fn signed_apks() -> &'static SignedApks {
 /// An unsigned one-file APK signed v1-only, v2-only, with a rotation from key `a` to key `b`
 /// (lineage a → b) with RSA keys (in a v3 block for every SDK, and targeted at SDK 33 as
 /// apksigner does by default: `b` in a v3.1 block, `a` in the v3 block for SDK 28-32), and
-/// v2-only with EC (P-256) key `c`, with each key's certificate (DER) as `keytool` exports it.
+/// v2-only with EC (P-256) key `c`; v1-only and v2-only with 1024-bit DSA key `d`, and
+/// rotated from `d` to `a` in a v3.1 block as WhatsApp is; with each key's certificate (DER)
+/// as `keytool` exports it.
 pub struct SignedApks {
     pub v1: PathBuf,
     pub v2: PathBuf,
     pub v3: PathBuf,
     pub v31: PathBuf,
     pub v2_ec: PathBuf,
+    pub v1_dsa: PathBuf,
+    pub v2_dsa: PathBuf,
+    pub v31_dsa: PathBuf,
     pub cert_a: Vec<u8>,
     pub cert_b: Vec<u8>,
     pub cert_c: Vec<u8>,
+    pub cert_d: Vec<u8>,
 }
 
 impl SignedApks {
@@ -124,7 +130,7 @@ impl SignedApks {
         let dir = work_dir().join(format!("signed-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut certs = Vec::new();
-        for (k, alg) in [("a", "RSA"), ("b", "RSA"), ("c", "EC")] {
+        for (k, alg) in [("a", "RSA"), ("b", "RSA"), ("c", "EC"), ("d", "DSA")] {
             let ks = dir.join(format!("{k}.p12"));
             run(Command::new("keytool")
                 .args([
@@ -135,10 +141,10 @@ impl SignedApks {
                     "droiduin",
                 ])
                 .args(["-alias", k, "-keyalg", alg])
-                .args(if alg == "RSA" {
-                    ["-keysize", "2048"]
-                } else {
-                    ["-groupname", "secp256r1"]
+                .args(match alg {
+                    "RSA" => ["-keysize", "2048"],
+                    "DSA" => ["-keysize", "1024"],
+                    _ => ["-groupname", "secp256r1"],
                 })
                 .args(["-validity", "10000", "-dname"])
                 .arg(format!("CN=Droiduin Test {k}"))
@@ -161,16 +167,26 @@ impl SignedApks {
         let apksigner = sdk().join("build-tools/36.0.0/apksigner");
         let ks = |k: &str| ["--ks".into(), dir.join(format!("{k}.p12")).into_os_string()];
         let pass = ["--ks-pass", "pass:droiduin"];
-        let lineage = dir.join("lineage");
-        run(Command::new(&apksigner)
-            .args(["rotate", "--out"])
-            .arg(&lineage)
-            .arg("--old-signer")
-            .args(ks("a"))
-            .args(pass)
-            .arg("--new-signer")
-            .args(ks("b"))
-            .args(pass));
+        let rotate = |old: &str, new: &str| {
+            let lineage = dir.join(format!("lineage-{old}{new}"));
+            run(Command::new(&apksigner)
+                .args(["rotate", "--out"])
+                .arg(&lineage)
+                .arg("--old-signer")
+                .args(ks(old))
+                .args(pass)
+                .arg("--new-signer")
+                .args(ks(new))
+                .args(pass));
+            lineage
+        };
+        let next_signer = |new: &str, lineage: PathBuf| {
+            let mut next: Vec<std::ffi::OsString> = vec!["--next-signer".into()];
+            next.extend(ks(new));
+            next.extend(pass.map(Into::into));
+            next.extend(["--lineage".into(), lineage.into_os_string()]);
+            next
+        };
         let sign = |name: &str, key: &str, scheme: u32, extra: &[std::ffi::OsString]| {
             let out = dir.join(name);
             let on = |v| if v == scheme { "true" } else { "false" };
@@ -192,12 +208,10 @@ impl SignedApks {
                 .arg(&unsigned));
             out
         };
-        let mut next: Vec<std::ffi::OsString> = vec!["--next-signer".into()];
-        next.extend(ks("b"));
-        next.extend(pass.map(Into::into));
-        next.extend(["--lineage".into(), lineage.into_os_string()]);
+        let next = next_signer("b", rotate("a", "b"));
         let mut untargeted = next.clone();
         untargeted.extend(["--rotation-min-sdk-version".into(), "28".into()]);
+        let cert_d = certs.pop().unwrap();
         let cert_c = certs.pop().unwrap();
         let cert_b = certs.pop().unwrap();
         SignedApks {
@@ -206,9 +220,13 @@ impl SignedApks {
             v3: sign("v3.apk", "a", 3, &untargeted),
             v31: sign("v31.apk", "a", 3, &next),
             v2_ec: sign("v2-ec.apk", "c", 2, &[]),
+            v1_dsa: sign("v1-dsa.apk", "d", 1, &[]),
+            v2_dsa: sign("v2-dsa.apk", "d", 2, &[]),
+            v31_dsa: sign("v31-dsa.apk", "d", 3, &next_signer("a", rotate("d", "a"))),
             cert_a: certs.pop().unwrap(),
             cert_b,
             cert_c,
+            cert_d,
         }
     }
 }

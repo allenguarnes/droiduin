@@ -43,7 +43,7 @@ vm_pid() {
     ps -e -o pid=,ppid= | awk -v r="$1" '{ p[$1] = $2 } END {
         for (k in p) { x = k; while (x in p && x != r) x = p[x]; if (x == r) print k } }' |
         while read -r pid; do
-            case $(readlink /proc/"$pid"/exe 2> /dev/null) in */droiduin) ;; *) continue ;; esac
+            case $(readlink /proc/"$pid"/exe 2> /dev/null) in */droiduin|*/app_process64) ;; *) continue ;; esac
             grep -qx "VM Thread" /proc/"$pid"/task/*/comm 2> /dev/null && echo "$pid"
         done | head -1
 }

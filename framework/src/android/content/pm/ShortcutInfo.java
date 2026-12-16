@@ -351,7 +351,7 @@ public final class ShortcutInfo implements android.os.Parcelable {
         }
 
         public android.content.pm.ShortcutInfo.Builder setPerson(android.app.Person p0) {
-            throw new droiduin.NotImplemented("android.content.pm.ShortcutInfo.Builder#setPerson(android.app.Person)");
+            return setPersons(new android.app.Person[] {p0});
         }
         public android.content.pm.ShortcutInfo.Builder setPersons(android.app.Person[] p0) {
             java.util.Objects.requireNonNull(p0, "persons cannot be null");

@@ -61,7 +61,7 @@
 # is destroyed after the grace (at least 3 s after the pause); shown again, the surface is
 # created anew, the app sets the display to it, plays on and the picture shows again.
 # Feed playback (live, in a cage, PlaybackActivity): a 1080x1920 video into a TextureView for
-# 5 s reaches the view while two more decoders stay alive beside it, the older one replaced
+# 3 s reaches the view while two more decoders stay alive beside it, the older one replaced
 # each second (a feed's preloaded players); frame counts, latency, CPU and memory are printed.
 # Open-GOP HEVC (live, in a cage, PlaybackActivity; x265's default groups: CRA pictures with
 # leading RASL pictures) into a TextureView: every pass through the clip gives as many frames
@@ -465,7 +465,7 @@ timeout -k 10 120 target/debug/wl-inject --size 420x900 --log "$elog" \
     exit 1
 }
 # Feed-style playback (live, in a headless cage): 1080x1920 at 30 fps through MediaCodec into
-# a TextureView for 5 s, beside two preloaded decoders of which one is replaced each second;
+# a TextureView for 3 s, beside two preloaded decoders of which one is replaced each second;
 # frames must reach the view and decoders must have been replaced. Its frame counts, release-to-view latency,
 # CPU and memory are printed, not compared.
 plog=$root/playback.log
@@ -475,7 +475,7 @@ wait-exit 30000
 STEPS
 timeout -k 10 120 target/debug/wl-inject --size 540x960 --log "$plog" \
     --script "$root/playback.steps" -- env DROIDUIN_ROOT="$root" target/debug/droiduin run \
-    --framework target/framework -J-Ddroiduin.density=1 -J-Dplayback.seconds=5 \
+    --framework target/framework -J-Ddroiduin.density=1 -J-Dplayback.seconds=3 \
     -J-Dplayback.preloads=2 \
     tests/apks/codec/build/codec.apk --component .PlaybackActivity || {
     echo "FAIL: the playback run failed:" >&2

@@ -18,6 +18,8 @@ use std::io::{self, Read, Seek, SeekFrom};
 
 use ring::{digest, signature};
 
+use crate::dsa;
+
 const V2_ID: u32 = 0x7109_871a;
 const V3_ID: u32 = 0xf053_68c0;
 const V31_ID: u32 = 0x1b93_ad61;
@@ -323,8 +325,8 @@ fn verified_lineage(lineage: &[u8], signer: &[u8]) -> io::Result<Vec<Vec<u8>>> {
 }
 
 /// How strongly Android ranks signature algorithm `id` among those we can verify (higher
-/// wins): SHA-512 before SHA-256, then PKCS#1 before PSS before ECDSA as `apksig` orders
-/// them; `None` for those we can't (DSA, ECDSA with SHA-512, verity digests).
+/// wins): SHA-512 before SHA-256, then PKCS#1 before PSS before ECDSA before DSA as
+/// `apksig` orders them; `None` for those we can't (ECDSA with SHA-512, verity digests).
 fn rank(id: u32) -> Option<u8> {
     Some(match id {
         0x0104 => 6,
@@ -332,6 +334,7 @@ fn rank(id: u32) -> Option<u8> {
         0x0103 => 3,
         0x0101 => 2,
         0x0201 => 1,
+        0x0301 => 0,
         _ => return None,
     })
 }
@@ -356,6 +359,7 @@ fn scheme(id: u32) -> Option<(Scheme, &'static digest::Algorithm)> {
             &digest::SHA512,
         ),
         0x0201 => (Scheme::EcdsaSha256, &digest::SHA256),
+        0x0301 => (Scheme::Dsa(&digest::SHA256), &digest::SHA256),
         _ => return None,
     })
 }
@@ -367,9 +371,13 @@ pub(crate) enum Scheme {
     RsaPss(&'static signature::RsaParameters),
     EcdsaSha256,
     EcdsaSha384,
+    /// DSA over the message's digest with this algorithm ([`crate::dsa`]).
+    Dsa(&'static digest::Algorithm),
 }
 
 pub(crate) const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+/// 1.2.840.10040.4.1
+pub(crate) const DSA: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x38, 0x04, 0x01];
 const EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 const P384: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
@@ -381,9 +389,18 @@ pub(crate) fn verify(spki: &[u8], scheme: Scheme, message: &[u8], sig: &[u8]) ->
     let mut info = top.expect(SEQUENCE)?;
     let mut alg = info.expect(SEQUENCE)?;
     let oid = alg.expect_element(OID)?.data;
-    let param = alg.next().ok().map(|e| e.data);
+    let param = alg.next().ok();
     let key = info.expect_element(BIT_STRING)?.data;
     let key = key.strip_prefix(&[0]).ok_or_else(bad)?;
+    if let (Scheme::Dsa(hash), DSA, Some(param)) = (scheme, oid, &param) {
+        return dsa::verify(
+            param.whole,
+            key,
+            digest::digest(hash, message).as_ref(),
+            sig,
+        );
+    }
+    let param = param.map(|e| e.data);
     let alg: &dyn signature::VerificationAlgorithm = match (scheme, oid, param) {
         (Scheme::Rsa(p) | Scheme::RsaPss(p), RSA_ENCRYPTION, _) => p,
         (Scheme::EcdsaSha256, EC_PUBLIC_KEY, Some(P256)) => &signature::ECDSA_P256_SHA256_ASN1,
@@ -614,10 +631,11 @@ mod tests {
     fn signature_ranks_prefer_sha512_then_pkcs1() {
         assert!(rank(0x0104) > rank(0x0102) && rank(0x0102) > rank(0x0103));
         assert!(rank(0x0103) > rank(0x0101) && rank(0x0101) > rank(0x0201));
-        for unsupported in [0x0202, 0x0301, 0x0421, 0x0423, 0] {
+        assert!(rank(0x0201) > rank(0x0301));
+        for unsupported in [0x0202, 0x0421, 0x0423, 0] {
             assert_eq!(rank(unsupported), None);
         }
-        for id in [0x0101, 0x0102, 0x0103, 0x0104, 0x0201] {
+        for id in [0x0101, 0x0102, 0x0103, 0x0104, 0x0201, 0x0301] {
             assert!(scheme(id).is_some());
         }
     }

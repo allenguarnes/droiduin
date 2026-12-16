@@ -360,7 +360,7 @@ public final class Window extends Surface implements FrameSink {
         sMain = w;
         // Before its first buffer, so the compositor maps it over the caller.
         if (parent != null) {
-            Bridge.setForeignParent(w.mId, parent);
+            Bridge.setForeignParent(w.mId, parent, true);
         }
         w.updateIdleInhibit();
         // Before the configure: the window's first buffer shows it.
@@ -1142,20 +1142,7 @@ public final class Window extends Surface implements FrameSink {
         if (width != mWidth || height != mHeight || density != old.density) {
             mWidth = width;
             mHeight = height;
-            DisplayMetrics m = new DisplayMetrics();
-            m.setTo(old);
-            m.density = density;
-            m.scaledDensity = density;
-            m.densityDpi = dpi;
-            m.xdpi = m.ydpi = dpi;
-            m.widthPixels = width;
-            m.heightPixels = height;
-            mResources.updateConfiguration(
-                    AppResources.windowConfiguration(mResources.getConfiguration(), m), m);
-            // AOSP ResourcesManager.applyConfigurationToResources: the system's too, with the
-            // system configuration (not the app's own, which may carry its locale).
-            Resources.updateSystemConfiguration(AppResources.configuration(
-                    mResources.getDisplayMetrics()), mResources.getDisplayMetrics());
+            setMetrics(mResources, width, height, dpi);
             // While restarting, mRestart sizes the root once the app restarted at this size.
             if (!mRestarting && mRoot != null) {
                 if (mConfigurationCallback != null) {
@@ -1167,6 +1154,32 @@ public final class Window extends Surface implements FrameSink {
             }
         }
         maybeRunUnpaced();
+    }
+
+    /**
+     * Sets {@code res}'s display metrics to {@code width} x {@code height} px at {@code dpi}
+     * ({@code density == dpi / 160}), and its configuration with them.
+     */
+    static void setMetrics(Resources res, int width, int height, int dpi) {
+        final float density = dpi * DisplayMetrics.DENSITY_DEFAULT_SCALE;
+        DisplayMetrics m = new DisplayMetrics();
+        m.setTo(res.getDisplayMetrics());
+        m.density = density;
+        m.scaledDensity = density;
+        m.densityDpi = dpi;
+        m.xdpi = m.ydpi = dpi;
+        m.widthPixels = width;
+        m.heightPixels = height;
+        res.updateConfiguration(AppResources.windowConfiguration(res.getConfiguration(), m), m);
+        // AOSP ResourcesManager.applyConfigurationToResources: the system's too, with the
+        // system configuration (not the app's own, which may carry its locale).
+        Resources.updateSystemConfiguration(AppResources.configuration(
+                res.getDisplayMetrics()), res.getDisplayMetrics());
+    }
+
+    /** Whether the task's window is open (its configures set the app's display metrics). */
+    static boolean hasMain() {
+        return sMain != null;
     }
 
     void onFrame() {

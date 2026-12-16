@@ -489,6 +489,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         android.R.attr.overScrollMode,
         android.R.attr.scrollIndicators,
         android.R.attr.nestedScrollingEnabled,
+        android.R.attr.layoutDirection,
+        android.R.attr.textDirection,
     };
     /**
      * The scroll bar and fading edge attributes, read only when a view has scroll bars or
@@ -570,6 +572,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private static final int A_OVER_SCROLL_MODE = 59;
     private static final int A_SCROLL_INDICATORS = 60;
     private static final int A_NESTED_SCROLLING_ENABLED = 61;
+    private static final int A_LAYOUT_DIRECTION = 62;
+    private static final int A_TEXT_DIRECTION = 63;
     /** {@code android:scrollbars} and {@code requiresFadingEdge} flag values (AOSP). */
     private static final int SCROLLBARS_HORIZONTAL = 0x00000100;
     private static final int SCROLLBARS_VERTICAL = 0x00000200;
@@ -612,6 +616,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private int mTransientStateCount;
     private boolean mScrollContainer;
     private int mTextAlignment = TEXT_ALIGNMENT_INHERIT;
+    /**
+     * The raw (unresolved) layout and text directions, as set by XML or the setters. Only LTR
+     * layout and first-strong text are applied, but AOSP's resolution queries
+     * ({@link #canResolveLayoutDirection()}, {@link #canResolveTextDirection()}) read them.
+     */
+    private int mRawLayoutDirection = LAYOUT_DIRECTION_INHERIT;
+    private int mRawTextDirection = TEXT_DIRECTION_INHERIT;
     private int mImportantForAutofill = IMPORTANT_FOR_AUTOFILL_AUTO;
     private boolean mNestedScrollingEnabled = false;
     /** The ancestor that accepted the nested scroll in progress (AOSP), or null. */
@@ -1054,6 +1065,12 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 }
                 case A_TEXT_ALIGNMENT:
                     mTextAlignment = a.getInt(attr, TEXT_ALIGNMENT_INHERIT);
+                    break;
+                case A_LAYOUT_DIRECTION:
+                    mRawLayoutDirection = a.getInt(attr, LAYOUT_DIRECTION_INHERIT);
+                    break;
+                case A_TEXT_DIRECTION:
+                    mRawTextDirection = a.getInt(attr, TEXT_DIRECTION_INHERIT);
                     break;
                 case A_ELEVATION:
                     mElevation = a.getDimension(attr, 0);
@@ -1513,7 +1530,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
 
     public void setLayoutDirection(int layoutDirection) {
-        // Only LTR is supported.
+        // Only LTR is laid out; the raw value only feeds canResolveLayoutDirection().
+        mRawLayoutDirection = layoutDirection;
     }
 
     /**
@@ -4988,14 +5006,29 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
         updateDisplayListIfDirty();
     }
+    /**
+     * AOSP: an explicit layout direction always resolves; an inherited one resolves only
+     * through a parent that can resolve its own (a detached view can't).
+     */
     public boolean canResolveLayoutDirection() {
-        throw new droiduin.NotImplemented("android.view.View#canResolveLayoutDirection()");
+        if (mRawLayoutDirection != LAYOUT_DIRECTION_INHERIT) {
+            return true;
+        }
+        return mParent != null && mParent.canResolveLayoutDirection();
     }
+    /** AOSP: as {@link #canResolveLayoutDirection()}, for the raw text alignment. */
     public boolean canResolveTextAlignment() {
-        throw new droiduin.NotImplemented("android.view.View#canResolveTextAlignment()");
+        if (mTextAlignment != TEXT_ALIGNMENT_INHERIT) {
+            return true;
+        }
+        return mParent != null && mParent.canResolveTextAlignment();
     }
+    /** AOSP: as {@link #canResolveLayoutDirection()}, for the raw text direction. */
     public boolean canResolveTextDirection() {
-        throw new droiduin.NotImplemented("android.view.View#canResolveTextDirection()");
+        if (mRawTextDirection != TEXT_DIRECTION_INHERIT) {
+            return true;
+        }
+        return mParent != null && mParent.canResolveTextDirection();
     }
     public boolean canScrollHorizontally(int p0) {
         final int offset = computeHorizontalScrollOffset();
@@ -6192,11 +6225,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public final boolean isTemporarilyDetached() {
         return mTemporarilyDetached;
     }
+    /**
+     * AOSP resolves text alignment on attach/measure and leaves an inherited value unresolved
+     * while it can't be; ours resolves on read, so it is resolved exactly when it can be.
+     */
     public boolean isTextAlignmentResolved() {
-        throw new droiduin.NotImplemented("android.view.View#isTextAlignmentResolved()");
+        return canResolveTextAlignment();
     }
+    /** As {@link #isTextAlignmentResolved()}, for the text direction. */
     public boolean isTextDirectionResolved() {
-        throw new droiduin.NotImplemented("android.view.View#isTextDirectionResolved()");
+        return canResolveTextDirection();
     }
     public boolean isVerticalFadingEdgeEnabled() {
         return mVerticalFadingEdge;
@@ -7504,7 +7542,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
     }
     public void setTextDirection(int p0) {
-        // Text direction is not resolved yet; first-strong is used.
+        // First-strong is always applied; the raw value only feeds canResolveTextDirection().
+        mRawTextDirection = p0;
     }
     public void setTooltipText(CharSequence p0) {
         mTooltipText = p0;

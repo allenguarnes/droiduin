@@ -157,23 +157,15 @@ fn provider_controls(
     h_flex().gap_2().items_center().child(button).child(toggle)
 }
 
-/// "In use" (selected) for the chosen option, else "Use", which chooses it.
+/// "In use" for the chosen autofill service (`None`: no autofill), else "Use".
 fn use_button(
     id: String,
     chosen: bool,
     prefix: &Prefix,
     service: Option<(String, String)>,
 ) -> Button {
-    let button = Button::new(SharedString::from(id)).small();
-    if chosen {
-        return button
-            .label("In use")
-            .icon(IconName::Check)
-            .primary()
-            .selected(true);
-    }
     let prefix = prefix.clone();
-    button.label("Use").outline().on_click(move |_, window, _| {
+    ui::use_button(id, chosen, move |window, _| {
         choose(
             &prefix,
             service.as_ref().map(|(p, c)| (p.as_str(), c.as_str())),

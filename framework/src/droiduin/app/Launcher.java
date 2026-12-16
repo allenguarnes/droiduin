@@ -1010,6 +1010,7 @@ public final class Launcher {
         if (background) {
             startLaunches(packageName, null, mainLooper);
             Processes.startInbox(new Handler(mainLooper), loader);
+            droiduin.display.Bridge.startupDone();
             Looper.loop();
             return;
         }
@@ -1091,6 +1092,7 @@ public final class Launcher {
                     .append(launcher.mComponent.flattenToShortString()).append(" in ")
                     .append((System.nanoTime() - start) / 1_000_000).append(" ms").toString());
         }
+        droiduin.display.Bridge.startupDone();
         Looper.loop();
     }
 
@@ -1134,11 +1136,11 @@ public final class Launcher {
             return false;
         }
         final android.content.pm.ActivityInfo info = found.get(0).activityInfo;
-        if (Processes.indexOf(info.processName) != Processes.index()) {
-            Log.w(TAG, "Not starting " + info.name + " for a result here: another process's");
-            return false;
-        }
         intent.setComponent(new ComponentName(sState.packageName, info.name));
+        if (Processes.indexOf(info.processName) != Processes.index()) {
+            return RemoteActivities.startForCallback(intent, result, sState.loader,
+                    new Handler(sState.mainLooper));
+        }
         new Handler(sState.mainLooper).post(() -> {
             if (ActivityTask.isRunning()) {
                 ActivityTask.startForCallback(intent, info, result);

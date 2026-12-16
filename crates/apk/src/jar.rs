@@ -289,25 +289,31 @@ fn pkcs7_signer<'a>(der: &'a [u8], content: &[u8]) -> io::Result<&'a [u8]> {
         .find(|c| signing::tbs_fields(c).is_ok_and(|t| t.serial == serial && t.issuer == issuer))
         .ok_or_else(|| invalid_data("PKCS#7 signer's certificate missing"))?;
     let spki = signing::cert_public_key(cert)?;
-    let rsa = Der::new(spki)
+    let key_oid = Der::new(spki)
         .expect(SEQUENCE)
         .and_then(|mut s| s.expect(SEQUENCE))
-        .and_then(|mut a| a.expect_element(OID))
-        .is_ok_and(|oid| oid.data == signing::RSA_ENCRYPTION);
-    let scheme = match (rsa, digest_alg) {
-        (true, a) if a == &digest::SHA1_FOR_LEGACY_USE_ONLY => {
-            Scheme::Rsa(&ring::signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY)
+        .and_then(|mut a| a.expect_element(OID))?
+        .data;
+    let sha1 = &digest::SHA1_FOR_LEGACY_USE_ONLY;
+    let scheme = match key_oid {
+        signing::RSA_ENCRYPTION => match digest_alg {
+            a if a == sha1 => {
+                Scheme::Rsa(&ring::signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY)
+            }
+            a if a == &digest::SHA256 => {
+                Scheme::Rsa(&ring::signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY)
+            }
+            a if a == &digest::SHA384 => Scheme::Rsa(&ring::signature::RSA_PKCS1_2048_8192_SHA384),
+            _ => Scheme::Rsa(&ring::signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY),
+        },
+        // SHA1withDSA (jarsigner's old default) and SHA256withDSA, as apksig accepts.
+        signing::DSA if digest_alg == sha1 || digest_alg == &digest::SHA256 => {
+            Scheme::Dsa(digest_alg)
         }
-        (true, a) if a == &digest::SHA256 => {
-            Scheme::Rsa(&ring::signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY)
-        }
-        (true, a) if a == &digest::SHA384 => {
-            Scheme::Rsa(&ring::signature::RSA_PKCS1_2048_8192_SHA384)
-        }
-        (true, _) => Scheme::Rsa(&ring::signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY),
-        (false, a) if a == &digest::SHA256 => Scheme::EcdsaSha256,
-        (false, a) if a == &digest::SHA384 => Scheme::EcdsaSha384,
-        (false, _) => return Err(invalid_data("unsupported v1 signature algorithm")),
+        signing::DSA => return Err(invalid_data("unsupported v1 signature algorithm")),
+        _ if digest_alg == &digest::SHA256 => Scheme::EcdsaSha256,
+        _ if digest_alg == &digest::SHA384 => Scheme::EcdsaSha384,
+        _ => return Err(invalid_data("unsupported v1 signature algorithm")),
     };
     let Some(attrs) = attrs else {
         signing::verify(spki, scheme, content, sig)?;

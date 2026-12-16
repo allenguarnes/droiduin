@@ -75,6 +75,16 @@ impl Snapshot {
             .unwrap_or(self.effective.render_scale)
     }
 
+    /// Makes [`Snapshot::effective`] what the app `package` sees, its own Theme ahead of the
+    /// `droiduin.night_mode` setting and the host's; `None`: what apps without one see. A
+    /// snapshot from [`watch`] or [`Snapshot::load`] is resolved for no app.
+    pub fn resolve_for(&mut self, package: Option<&str>) {
+        self.effective = Effective::resolve(&self.store, &self.host);
+        if let Some(own) = package.and_then(|p| self.permissions.apps.get(p)?.night_mode) {
+            self.effective.night_mode = own;
+        }
+    }
+
     /// The `Settings.{Global,Secure,System}` keys whose value apps see
     /// ([`Effective::lookup`]) differs between `prev` and `self`: the ones whose
     /// `content://settings/<ns>/<key>` observers to notify.
@@ -392,6 +402,59 @@ mod tests {
         std::fs::write(path.with_file_name("other"), "x").unwrap();
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
 
+        drop(watcher);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_apps_own_theme_wins_over_the_setting_and_the_host() {
+        let mut s = Snapshot::defaults();
+        let night = |s: &mut Snapshot, package| {
+            s.resolve_for(package);
+            s.effective.night_mode
+        };
+        s.host.night_mode = Some(NightMode::Dark);
+        assert_eq!(night(&mut s, Some("a")), NightMode::Dark);
+        s.permissions.apps.entry("a".into()).or_default().night_mode = Some(NightMode::Light);
+        assert_eq!(night(&mut s, Some("a")), NightMode::Light);
+        // Other apps, and a process that names none, follow the host, then the setting.
+        assert_eq!(night(&mut s, Some("b")), NightMode::Dark);
+        assert_eq!(night(&mut s, None), NightMode::Dark);
+        s.host.night_mode = Some(NightMode::Light);
+        s.store.set_night_mode(Pref::Set(NightMode::Dark));
+        assert_eq!(night(&mut s, Some("a")), NightMode::Light);
+        assert_eq!(night(&mut s, Some("b")), NightMode::Dark);
+    }
+
+    #[test]
+    fn an_apps_own_theme_changes_live() {
+        let dir = std::env::temp_dir().join(format!("settings-theme-{}", std::process::id()));
+        let path = store_path(&dir);
+        let (tx, rx) = mpsc::channel();
+        let (watcher, mut prev) = watch(&path, move |s| tx.send(s.clone()).unwrap()).unwrap();
+        prev.resolve_for(Some("a.b"));
+        let other = match prev.effective.night_mode {
+            NightMode::Light => NightMode::Dark,
+            NightMode::Dark => NightMode::Light,
+        };
+        let set = |own| {
+            permissions::update(&permissions::beside(&path), |p| {
+                p.apps.entry("a.b".into()).or_default().night_mode = own
+            })
+            .unwrap();
+            rx.recv_timeout(Duration::from_secs(5)).unwrap()
+        };
+        // Set, then taken back: the app sees what a change of the setting reports.
+        for own in [Some(other), None] {
+            let mut next = set(own);
+            next.resolve_for(Some("a.b"));
+            assert!(next.settings_differ(&prev));
+            assert_eq!(
+                next.changed_settings(&prev),
+                [(Namespace::Secure, "ui_night_mode".to_owned())]
+            );
+            prev = next;
+        }
         drop(watcher);
         std::fs::remove_dir_all(&dir).unwrap();
     }

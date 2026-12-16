@@ -815,6 +815,9 @@ fn hint(group: Group) -> &'static str {
         Group::Location => {
             "Allow privately: the app sees a place you pick in Droiduin Hub, not where you are."
         }
+        Group::Notifications => {
+            "Allow privately: the app believes notifications are on, but none are shown."
+        }
         Group::Storage => "Allow privately: the app keeps its files to itself.",
         _ => "Allow privately: the app gets empty stand-in data, never yours.",
     }

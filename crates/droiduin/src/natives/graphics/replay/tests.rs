@@ -280,7 +280,13 @@ fn draws_images_from_the_object_table() {
     for _ in 0..8 {
         bad.f(0.0);
     }
-    assert_eq!(render_with(&bad.0, &[None]).0, Err(Malformed { offset: 0 }));
+    assert_eq!(
+        render_with(&bad.0, &[None]).0,
+        Err(Malformed {
+            offset: 0,
+            node: None
+        })
+    );
 }
 
 /// A fill paint in `slot` with `flags` whose shader is image 0 (`halves`) scaled 8x, of
@@ -658,7 +664,50 @@ fn replays_render_nodes() {
     bad.op(op::DRAW_RENDER_NODE, 0).i(0);
     let bad_refs = [5];
     let frame = [list(&bad, &bad_refs, &none)];
-    assert_eq!(render_frame(&frame).0, Err(Malformed { offset: 0 }));
+    assert_eq!(
+        render_frame(&frame).0,
+        Err(Malformed {
+            offset: 0,
+            node: None
+        })
+    );
+
+    // A node's bad op fails the root op drawing it, and names the node's list and op.
+    let mut draws = Ops::default();
+    draws.op(op::DRAW_RENDER_NODE, 0).i(0);
+    let mut nested = Ops::default();
+    nested.op(op::SAVE, 0).op(op::DRAW_RENDER_NODE, 0).i(5);
+    let frame = [
+        list(&draws, &node_refs, &none),
+        List {
+            id: 7,
+            ..list(&nested, &node_refs, &none)
+        },
+    ];
+    let failed = render_frame(&frame).0.unwrap_err();
+    assert_eq!(
+        failed.to_string(),
+        "malformed display list at byte 0 (in render node list 7: op 28 at byte 4)"
+    );
+    // Its prologue's, too.
+    let mut bad_prologue = Ops::default();
+    bad_prologue.op(op::TRANSLATE, 0).f(1.0);
+    let frame = [
+        list(&draws, &node_refs, &none),
+        List {
+            id: 9,
+            ..list(&node, &node_refs, &bad_prologue)
+        },
+    ];
+    assert_eq!(
+        render_frame(&frame).0.unwrap_err().node,
+        Some(Fault {
+            list: 9,
+            op: op::TRANSLATE,
+            at: 0,
+            prologue: true
+        })
+    );
 }
 
 #[test]
@@ -745,7 +794,13 @@ fn rejects_shaders_nested_too_deep() {
         o.i(5).i(3).i(0);
     }
     o.0.extend(std::iter::repeat_n(0u8, 4 * 40));
-    assert_eq!(render(&o.0).0, Err(Malformed { offset: 0 }));
+    assert_eq!(
+        render(&o.0).0,
+        Err(Malformed {
+            offset: 0,
+            node: None
+        })
+    );
 }
 
 #[test]
@@ -792,7 +847,14 @@ fn rejects_malformed() {
         },
     ];
     for (k, c) in cases.iter().enumerate() {
-        assert_eq!(render(c).0, Err(Malformed { offset: 0 }), "case {k}");
+        assert_eq!(
+            render(c).0,
+            Err(Malformed {
+                offset: 0,
+                node: None
+            }),
+            "case {k}"
+        );
     }
 }
 
@@ -1216,7 +1278,13 @@ fn modulates_alpha_until_restored() {
     assert_eq!(red(56), 0, "multiplier ends at its restore");
     let mut bad = Ops::default();
     bad.op(op::MODULATE_ALPHA, 0).f(1.5);
-    assert_eq!(render(&bad.0).0, Err(Malformed { offset: 0 }));
+    assert_eq!(
+        render(&bad.0).0,
+        Err(Malformed {
+            offset: 0,
+            node: None
+        })
+    );
 }
 
 #[test]

@@ -1168,6 +1168,82 @@ extern "C" jstring Java_com_example_ndk_MainActivity_directBuffer(JNIEnv *env, j
     return NewStringUTF(env, out);
 }
 
+// What native code sees of a direct buffer (MainActivity.directViews), as Conscrypt reads one:
+// isDirect() through CallBooleanMethod (Conscrypt's getDirectBufferAddress returns 0 when it
+// is false), then GetDirectBufferAddress and GetDirectBufferCapacity.
+static unsigned char call_boolean_v(JNIEnv *e, jobject o, jmethodID m, ...) {
+    __builtin_va_list ap;
+    __builtin_va_start(ap, m);
+    unsigned char r = fn<unsigned char (*)(JNIEnv *, jobject, jmethodID, __builtin_va_list)>(e, 38)(e, o, m, ap);
+    __builtin_va_end(ap);
+    return r;
+}
+static jmethodID GetMethodID(JNIEnv *e, jclass c, const char *n, const char *s) { return fn<jmethodID (*)(JNIEnv *, jclass, const char *, const char *)>(e, 33)(e, c, n, s); }
+static jclass GetObjectClass(JNIEnv *e, jobject o) { return fn<jclass (*)(JNIEnv *, jobject)>(e, 31)(e, o); }
+static void DeleteLocalRef(JNIEnv *e, jobject o) { fn<void (*)(JNIEnv *, jobject)>(e, 23)(e, o); }
+static unsigned char buffer_is_direct(JNIEnv *env, jobject o) {
+    jclass buffer = FindClass(env, "java/nio/Buffer");
+    unsigned char r = fn<unsigned char (*)(JNIEnv *, jobject, jmethodID, ...)>(env, 37)(env, o, GetMethodID(env, buffer, "isDirect", "()Z"));
+    DeleteLocalRef(env, buffer);
+    return r;
+}
+static jstring direct_probe(JNIEnv *env, jclass, jobject base, jobject buffers) {
+    auto address = fn<char *(*)(JNIEnv *, jobject)>(env, 230);
+    auto capacity = fn<long (*)(JNIEnv *, jobject)>(env, 231);
+    char *b = address(env, base);
+    int n = fn<jint (*)(JNIEnv *, jobject)>(env, 171)(env, buffers); // GetArrayLength
+    char out[1024];
+    int len = 0;
+    for (int i = 0; i < n && len < (int)sizeof out - 64; i++) {
+        jobject o = fn<jobject (*)(JNIEnv *, jobject, jint)>(env, 173)(env, buffers, i); // GetObjectArrayElement
+        jclass c = GetObjectClass(env, o);
+        jmethodID own = GetMethodID(env, c, "isDirect", "()Z");
+        char *p = address(env, o);
+        unsigned char v = call_boolean_v(env, o, own);
+        unsigned char a = fn<unsigned char (*)(JNIEnv *, jobject, jmethodID, const void *)>(env, 39)(env, o, own, 0);
+        if (p && b) len += snprintf(out + len, sizeof out - len, "%s+%ld", i ? ", " : "", (long)(p - b));
+        else len += snprintf(out + len, sizeof out - len, "%s%s", i ? ", " : "", p ? "address" : "null");
+        len += snprintf(out + len, sizeof out - len, " %ld %c%c%c", capacity(env, o),
+                        buffer_is_direct(env, o) ? 't' : 'f', v ? 't' : 'f', a ? 't' : 'f');
+        DeleteLocalRef(env, c);
+        DeleteLocalRef(env, o);
+    }
+    return NewStringUTF(env, out);
+}
+extern "C" jobject Java_com_example_ndk_MainActivity_newDirect(JNIEnv *env, jclass) {
+    static char memory[64];
+    return fn<jobject (*)(JNIEnv *, void *, long)>(env, 229)(env, memory, sizeof memory);
+}
+// Conscrypt's read of a buffer per TLS record: isDirect() through CallBooleanMethod, then
+// GetDirectBufferAddress; GetDirectBufferAddress alone; CallBooleanMethod of another method
+// (hasRemaining).
+extern "C" jstring Java_com_example_ndk_MainActivity_directTiming(JNIEnv *env, jclass, jobject pinned, jobject jdk) {
+    jclass buffer = FindClass(env, "java/nio/Buffer");
+    jmethodID is_direct = GetMethodID(env, buffer, "isDirect", "()Z");
+    jmethodID remaining = GetMethodID(env, buffer, "hasRemaining", "()Z");
+    auto call = fn<unsigned char (*)(JNIEnv *, jobject, jmethodID, ...)>(env, 37);
+    auto address = fn<char *(*)(JNIEnv *, jobject)>(env, 230);
+    const int rounds = 200000;
+    long ns[4];
+    jobject bufs[2] = {pinned, jdk};
+    long sum = 0;
+    for (int k = 0; k < 4; k++) {
+        timespec t0, t1;
+        clock_gettime(1, &t0);
+        for (int i = 0; i < rounds; i++) {
+            if (k < 2) sum += call(env, bufs[k], is_direct) ? (long)address(env, bufs[k]) : 0;
+            else if (k == 2) sum += (long)address(env, pinned);
+            else sum += call(env, pinned, remaining);
+        }
+        clock_gettime(1, &t1);
+        ns[k] = ((t1.tv_sec - t0.tv_sec) * 1000000000L + t1.tv_nsec - t0.tv_nsec) / rounds;
+    }
+    char out[160];
+    snprintf(out, sizeof out, "allocateDirect %ld ns (address alone %ld), NewDirectByteBuffer %ld ns, hasRemaining %ld ns%s",
+             ns[0], ns[2], ns[1], ns[3], sum ? "" : " (no address)");
+    return NewStringUTF(env, out);
+}
+
 // Strings as ART's JNI encodes them: a supplementary character is one 4-byte UTF-8 sequence
 // (the JNI specification's Modified UTF-8 has its two surrogates, three bytes each), U+0000
 // two bytes and an unpaired surrogate three, in GetStringUTFChars, GetStringUTFLength and
@@ -1724,6 +1800,8 @@ extern "C" jint JNI_OnLoad(JavaVM *vm, void *) {
     jclass critical = FindClass(env, "com/example/ndk/Critical");
     static const JNINativeMethod crit[] = {{"mix", "(JJIDJJJ)J", (void *)critical_mix}};
     if (!critical || RegisterNatives(env, critical, crit, 1) != 0) return -1;
+    static const JNINativeMethod probe[] = {{"directProbe", "(Ljava/nio/Buffer;[Ljava/nio/Buffer;)Ljava/lang/String;", (void *)direct_probe}};
+    if (RegisterNatives(env, c, probe, 1) != 0) return -1;
     __android_log_print(3, "NdkNative", "JNI_OnLoad found %s", "MainActivity");
     auxv_check();
     // ART's GetVersion is JNI_VERSION_1_6, which Play's PairIP returns from its JNI_OnLoad

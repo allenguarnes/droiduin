@@ -11,6 +11,7 @@
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-works">What works</a> ·
+  <a href="docs/compatibility.md">App compatibility</a> ·
   <a href="#limitations">Limitations</a> ·
   <a href="#using-droiduin">Usage</a> ·
   <a href="#reporting-a-problem">Report a problem</a> ·
@@ -55,19 +56,19 @@ Droiduin needs Linux on **x86_64** (64-bit Intel or AMD) with a **Wayland** desk
 - **Ubuntu 24.04 or newer, Debian 13 or newer:**
 
   ```sh
-  sudo apt install ./droiduin_0.1.0_amd64.deb
+  sudo apt install ./droiduin_0.2.3_amd64.deb
   ```
 
 - **Arch Linux:**
 
   ```sh
-  sudo pacman -U droiduin-0.1.0-1-x86_64.pkg.tar.zst
+  sudo pacman -U droiduin-0.2.3-1-x86_64.pkg.tar.zst
   ```
 
 - **Other distributions** (glibc 2.39 or newer): the tarball installs into `/usr/local`. First install your distribution's PipeWire, Wayland, xkbcommon, fontconfig, FreeType, zlib and EGL/OpenGL ES (Mesa or your GPU driver); the `README` inside the tarball lists them.
 
   ```sh
-  sudo tar -xf droiduin-0.1.0-x86_64-linux.tar.zst -C /usr/local --strip-components 2
+  sudo tar -xf droiduin-0.2.3-x86_64-linux.tar.zst -C /usr/local --strip-components 2
   ```
 
   The tarball can't install the AppArmor profile the `.deb` brings. Where AppArmor restricts user namespaces (Ubuntu 24.04 and newer), the app sandbox needs it (without it, only apps you give Full access start), so use the `.deb` there.
@@ -126,7 +127,7 @@ Android 15 (API level 35) is the target, and apps built with classic views or Je
 - **Web content:** `WebView` through Chromium, sandboxed, with WebGL and WebGPU.
 - **Google Play services:** [microG](https://microg.org), installed from the Hub, with Google accounts and Play license checks.
 
-The full list, with details, is in **[docs/features.md](docs/features.md)**.
+The full list, with details, is in **[docs/features.md](docs/features.md)**. Confirmed working apps and games are listed in **[docs/compatibility.md](docs/compatibility.md)** (contributions welcome).
 
 ## Limitations
 
@@ -162,7 +163,7 @@ The full command and Hub reference, where Droiduin keeps things, and its logs: *
 
 ## Reporting a problem
 
-1. **Run `droiduin doctor`.** It checks your system, the installation and your apps, and says what to do about each problem. `droiduin doctor --fix` repairs what Droiduin can rebuild by itself; it never deletes app data.
+1. **Run `droiduin doctor`.** It checks your system, the installation and your apps, and says what to do about each problem. `droiduin doctor --fix` repairs what Droiduin can rebuild by itself and removes stale source-install binaries shadowing a system package; it never deletes app data.
 2. **Turn on full logs** for the app: its page in the Hub, **Advanced**, **Full logs** (or run `droiduin run --log --verbose <package>`). They turn off by themselves after a day.
 3. **Reproduce the problem** and [open an issue](https://github.com/allenguarnes/droiduin/issues/new/choose) (the **An app doesn't work** form asks for all of this) with the app's name and version, your Linux distribution and desktop, and the app's log, `~/.droiduin/log/<package>.log`. If it crashed in native code, also attach `~/.droiduin/log/<package>.crash.txt`.
 

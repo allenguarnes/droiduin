@@ -40,6 +40,7 @@ Most scripts are in `tests/framework/` and run in the gate; the opt-in ones are 
 | `keygesture.sh` | key mapping's gestures: a swipe from A to B in its time (once per press, beside a held tap), the pinch's two symmetric fingers by its keys and by Ctrl+wheel (the plain wheel still the app's), a macro's steps in order with its waits (once per press, a press meanwhile ignored), the editor's swipe, pinch and macro recording (with Undo), and hints for every kind of control (pixel checks) | keys, wheel and pointer from wl-inject to `tests/apks/keytap`, which logs every touch with its time |
 | `gamepad-tester.sh` | the Gamepad Tester with a fake controller | `tests/apks/gamepad-tester`: devices, a live drawing of the pad, an event log and a navigation test of the framework's fallbacks. It uses only public APIs, so the same APK on a phone shows what a phone gets |
 | `documents.sh` | the document picker | |
+| `picker.sh` | picture and video picks (`ACTION_PICK`): the desktop's file chooser, the app chosen to pick (and the chooser when it is not installed), and another app's picker by name with its result's URI grant | `tests/apks/picker-a` (asks), `tests/apks/picker-b` (a gallery) |
 | `media.sh` | the media store | |
 | `packages.sh` | package archives, split APKs and bundles, PackageInstaller sessions, APK install intents and self-updates, package visibility, uninstall confirmation | |
 | `microg.sh` | microG's reserved package names and Google-signature rule | a stand-in GmsCore (`tests/apks/gms`) |

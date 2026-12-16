@@ -1,6 +1,7 @@
 //! Signers of APKs signed by `apksigner` at test time (v1, v2, v3 and v3.1 with a key
 //! rotation, v2 with an EC key), verified and compared with the keys' certificates as
-//! `keytool` exports them; and copies altered after signing, which must not verify.
+//! `keytool` exports them; DSA signers and a rotation away from DSA; and copies altered
+//! after signing, which must not verify.
 
 mod common;
 
@@ -121,4 +122,28 @@ fn v3_rotated_signer_and_lineage() {
     };
     assert!(!pair(&apks.v3, 0x1b93_ad61), "v3.apk has no v3.1 block");
     assert!(pair(&apks.v31, 0x1b93_ad61), "v31.apk has a v3.1 block");
+}
+
+/// A DSA key signs directly (v1, SHA-256withDSA; v2, `DSA_WITH_SHA256`) and proves a
+/// rotation to an RSA key in a v3.1 lineage, as WhatsApp's original 2009 key does.
+#[test]
+fn dsa_signers_and_rotation_from_dsa() {
+    if !common::have_apksigner() {
+        return;
+    }
+    let apks = common::signed_apks();
+    assert_eq!(
+        jar_signers(&apks.v1_dsa).unwrap(),
+        Some(vec![apks.cert_d.clone()])
+    );
+    let s = block_signers(&apks.v2_dsa).unwrap().unwrap();
+    assert_eq!((s.scheme, s.certs), (2, vec![apks.cert_d.clone()]));
+    let tampered = altered(&apks.v2_dsa, "v2-dsa-tampered.apk", |b| {
+        replace(b, b"x\n", b"y\n")
+    });
+    let e = block_signers(&tampered).unwrap_err().to_string();
+    assert!(e.contains("content digest"), "{e}");
+    let s = block_signers(&apks.v31_dsa).unwrap().unwrap();
+    assert_eq!(s.certs, std::slice::from_ref(&apks.cert_a));
+    assert_eq!(s.history, [apks.cert_d.clone(), apks.cert_a.clone()]);
 }

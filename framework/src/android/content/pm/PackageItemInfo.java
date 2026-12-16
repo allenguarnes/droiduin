@@ -1,3 +1,19 @@
+/*
+ * Copyright (C) 2007 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package android.content.pm;
 
 /**
@@ -43,11 +59,21 @@ public class PackageItemInfo {
         banner = in.readInt();
         isArchived = in.readInt() != 0;
     }
-    protected void dumpBack(android.util.Printer p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#dumpBack(android.util.Printer,java.lang.String)");
+    protected void dumpBack(android.util.Printer pw, String prefix) {
+        // no back here
     }
-    protected void dumpFront(android.util.Printer p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageItemInfo#dumpFront(android.util.Printer,java.lang.String)");
+    // Derived from AOSP frameworks/base/core/java/android/content/pm/PackageItemInfo.java @ android-15.0.0_r36
+    protected void dumpFront(android.util.Printer pw, String prefix) {
+        if (name != null) {
+            pw.println(prefix + "name=" + name);
+        }
+        pw.println(prefix + "packageName=" + packageName);
+        if (labelRes != 0 || nonLocalizedLabel != null || icon != 0 || banner != 0) {
+            pw.println(prefix + "labelRes=0x" + Integer.toHexString(labelRes)
+                    + " nonLocalizedLabel=" + nonLocalizedLabel
+                    + " icon=0x" + Integer.toHexString(icon)
+                    + " banner=0x" + Integer.toHexString(banner));
+        }
     }
     public android.graphics.drawable.Drawable loadBanner(android.content.pm.PackageManager p0) {
         return drawable(p0, this instanceof ComponentInfo c ? c.getBannerResource() : banner);

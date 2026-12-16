@@ -60,6 +60,8 @@ import java.util.Collections;
  * sign-in flow across two sites: a new window, a cross-site POST redirect setting a cookie,
  * credential API probes, a cross-site frame and an unknown scheme. {@code webtest.mode=cookies}
  * ({@link Cookies}) checks that {@code CookieManager} calls apply in call order.
+ * {@code webtest.mode=intercept} ({@link Intercept}) serves pages through
+ * {@code shouldInterceptRequest}.
  * {@code webtest.mode=restart} ({@link Restart}) ends the main process and starts it again.
  * {@code webtest.mode=scripts} ({@link Scripts}) turns JavaScript on and off on a live WebView.
  * {@code webtest.mode=look} ({@link Look}) reports how an unstyled page looks.
@@ -94,7 +96,11 @@ public class MainActivity extends Activity {
             + "#sel{position:absolute;left:0;top:260px;width:200px;height:30px;font-size:20px}"
             + "</style></head><body><div id=red></div>"
             + "<a id=link href=\"https://example.invalid/next\">next page</a>"
-            + "<input id=in oninput=\"document.title='typed:'+this.value\">"
+            // Typing also loads a hidden frame, as a third-party script's iframe does: a
+            // subframe's http(s) load never reaches shouldOverrideUrlLoading.
+            + "<iframe id=f style=display:none></iframe>"
+            + "<input id=in oninput=\"document.title='typed:'+this.value;"
+            + "document.getElementById('f').src='https://example.invalid/frame'\">"
             + "<select id=sel onchange=\"document.title='picked:'+this.value\">"
             + "<option value=a>alpha<option value=b>beta<option value=c>gamma</select>"
             + "<script>console.log('script ran');"
@@ -291,6 +297,10 @@ public class MainActivity extends Activity {
             new Scripts(this).start();
             return;
         }
+        if ("intercept".equals(System.getProperty("webtest.mode"))) {
+            new Intercept(this, server).start();
+            return;
+        }
         if ("cookies".equals(System.getProperty("webtest.mode"))) {
             new Cookies(this).start();
             return;
@@ -373,8 +383,9 @@ public class MainActivity extends Activity {
                     if (blocked && server != null) {
                         // An app page at a file: URL (Chromium lets only pages it considers
                         // local, as file: ones, reach 127.0.0.1) opens a WebSocket to the
-                        // server; once it closed, the server's page loads.
-                        view.loadDataWithBaseURL("file:///android_asset/ws.html", "<script>"
+                        // server; once it closed, the server's page loads. The base has an extra
+                        // slash, as apps build them: Chromium requests it as file:///android_asset/.
+                        view.loadDataWithBaseURL("file:////android_asset/ws.html", "<script>"
                                 + "var w = new WebSocket('ws" + server.substring(4) + "ws');"
                                 + "w.onclose = function(e) { console.log('ws closed ' + e.code) }"
                                 + "</script>", "text/html", null, null);

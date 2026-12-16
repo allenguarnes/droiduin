@@ -22,7 +22,8 @@ import java.util.Map;
  * (the hub's Components page installs it). Natives in {@code natives/webview.rs}.
  *
  * <p>Events arrive on a native thread through {@link #onEvent}; asset requests are answered
- * there, everything else is posted to the main Looper for the WebView it names. The browser
+ * there, {@code shouldInterceptRequest} runs on a background pool ({@link #intercept}),
+ * everything else is posted to the main Looper for the WebView it names. The browser
  * profile is {@code <app data>/app_webview} (with {@link WebView#setDataDirectorySuffix}'s
  * suffix), as on Android; one app process at a time uses it.
  *
@@ -70,6 +71,7 @@ final class WebViewHost {
     static final int EV_PERMISSION_REQUEST = 27;
     static final int EV_PERMISSION_CANCELED = 28;
     static final int EV_MEDIA_ACCESS = 29;
+    static final int EV_INTERCEPT_REQUEST = 30;
 
     // Request constants (webview::protocol::{nav, mouse, touch, key}).
     static final int NAV_RELOAD = 0;
@@ -103,6 +105,7 @@ final class WebViewHost {
     static final int SET_DARK = 64;
     static final int SET_FORCE_DARK = 128;
     static final int SET_ALLOW_FILE_ACCESS = 256;
+    static final int SET_INTERCEPT = 512;
     // JavaScript dialog kinds (webview::protocol::dialog).
     static final int DIALOG_ALERT = 0;
     static final int DIALOG_CONFIRM = 1;
@@ -315,6 +318,10 @@ final class WebViewHost {
             serveAsset(a, s1);
             return;
         }
+        if (kind == EV_INTERCEPT_REQUEST) {
+            sIntercepts.execute(() -> intercept(view, a, (b & 1) != 0, s1, s2));
+            return;
+        }
         if (kind == EV_READY) {
             if (s1 != null) {
                 stopped(s1);
@@ -421,6 +428,102 @@ final class WebViewHost {
         sSuffix = suffix;
     }
 
+    /**
+     * Where {@code shouldInterceptRequest} runs: background threads, never the main one, as
+     * Chromium's thread pool on Android (each waits as long as the app's callback takes).
+     */
+    private static final java.util.concurrent.ExecutorService sIntercepts =
+            java.util.concurrent.Executors.newCachedThreadPool(r -> {
+                Thread t = new Thread(r, "WebViewIntercept");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /**
+     * Asks view {@code view}'s client about request {@code id} ({@code head}: the method, then
+     * a {@code Name: value} line per header) and answers the helper; a response's body is
+     * then copied into the socket the helper reads, as Chromium reads the app's stream.
+     */
+    private static void intercept(int view, int id, boolean mainFrame, String url, String head) {
+        WebView v = sViews.get(view);
+        WebResourceResponse response;
+        try {
+            response = v != null ? v.shouldIntercept(url, mainFrame, head) : null;
+        } catch (Throwable e) {
+            // As ShouldInterceptRequestMediator: the request fails and the app crashes.
+            Log.e(TAG, "Client raised exception in shouldInterceptRequest. Re-throwing on UI thread.");
+            post(() -> {
+                Log.e(TAG, "The following exception was raised by shouldInterceptRequest:");
+                if (e instanceof RuntimeException) {
+                    throw (RuntimeException) e;
+                }
+                if (e instanceof Error) {
+                    throw (Error) e;
+                }
+                throw new RuntimeException(e);
+            });
+            nInterceptReply(id, false, true, 0, "", "", "", "", -1);
+            return;
+        }
+        if (response == null) {
+            nInterceptReply(id, false, false, 0, "", "", "", "", -1);
+            return;
+        }
+        InputStream data = response.getData();
+        // As AndroidStreamReaderURLLoader: 200 with a stream, else 404 without type, unless
+        // the app set a valid status.
+        int status = response.getStatusCode();
+        String reason = response.getReasonPhrase();
+        if (status < 100 || status >= 600 || reason == null) {
+            status = data != null ? 200 : 404;
+            reason = data != null ? "OK" : "Not Found";
+        }
+        String mime = data != null && response.getMimeType() != null ? response.getMimeType() : "";
+        String charset = data != null && response.getEncoding() != null
+                ? response.getEncoding() : "";
+        StringBuilder headers = new StringBuilder();
+        Map<String, String> map = response.getResponseHeaders();
+        if (map != null) {
+            for (Map.Entry<String, String> h : map.entrySet()) {
+                String name = h.getKey();
+                String value = h.getValue();
+                if (name != null && value != null && name.indexOf('\n') < 0
+                        && name.indexOf(':') < 0 && value.indexOf('\n') < 0) {
+                    headers.append(name).append(": ").append(value).append('\n');
+                }
+            }
+        }
+        android.os.ParcelFileDescriptor[] pair = null;
+        if (data != null) {
+            try {
+                pair = android.os.ParcelFileDescriptor.createSocketPair();
+            } catch (IOException e) {
+                Log.w(TAG, "No socket for " + url + ": " + e);
+            }
+        }
+        nInterceptReply(id, true, false, status, reason, mime, charset, headers.toString(),
+                pair != null ? pair[0].detachFd() : -1);
+        if (data == null) {
+            return;
+        }
+        try (InputStream in = data;
+                java.io.OutputStream out = pair != null
+                        ? new android.os.ParcelFileDescriptor.AutoCloseOutputStream(pair[1])
+                        : null) {
+            if (out != null) {
+                byte[] buf = new byte[64 << 10];
+                for (int n; (n = in.read(buf)) != -1; ) {
+                    out.write(buf, 0, n);
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            // The page stopped reading, or the app's stream failed: the body ends here.
+            if (Log.DIAGNOSTICS) {
+                Log.i(TAG, "Intercepted body of " + url + " ended early: " + e);
+            }
+        }
+    }
+
     /** Answers {@code file:///android_asset/} and {@code file:///android_res/} requests. */
     private static void serveAsset(int id, String url) {
         byte[] data = null;
@@ -510,6 +613,9 @@ final class WebViewHost {
     static native long nFrameBitmap(int width, int height);
     static native void nReply(int id, boolean cancel);
     static native void nAssetReply(int id, byte[] data, String mime);
+    /** {@code fd}: the read end of the body's socket, handed over; -1 for no body. */
+    static native void nInterceptReply(int id, boolean response, boolean failed, int status,
+            String reason, String mime, String charset, String headers, int fd);
     static native boolean nSetCookie(String url, String value);
     static native String nGetCookies(String url);
     static native boolean nRemoveAllCookies();

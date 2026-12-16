@@ -37,16 +37,21 @@ public class Application extends android.content.ContextWrapper implements andro
             mActivityLifecycleCallbacks.add(callback);
         }
     }
-    public void registerOnProvideAssistDataListener(android.app.Application.OnProvideAssistDataListener p0) {
-        throw new droiduin.NotImplemented("android.app.Application#registerOnProvideAssistDataListener(android.app.Application.OnProvideAssistDataListener)");
+    /** Kept as AOSP keeps it; nothing on a desktop asks for assist data. */
+    public void registerOnProvideAssistDataListener(android.app.Application.OnProvideAssistDataListener callback) {
+        synchronized (mAssistCallbacks) {
+            mAssistCallbacks.add(callback);
+        }
     }
     public void unregisterActivityLifecycleCallbacks(android.app.Application.ActivityLifecycleCallbacks callback) {
         synchronized (mActivityLifecycleCallbacks) {
             mActivityLifecycleCallbacks.remove(callback);
         }
     }
-    public void unregisterOnProvideAssistDataListener(android.app.Application.OnProvideAssistDataListener p0) {
-        throw new droiduin.NotImplemented("android.app.Application#unregisterOnProvideAssistDataListener(android.app.Application.OnProvideAssistDataListener)");
+    public void unregisterOnProvideAssistDataListener(android.app.Application.OnProvideAssistDataListener callback) {
+        synchronized (mAssistCallbacks) {
+            mAssistCallbacks.remove(callback);
+        }
     }
     public static interface ActivityLifecycleCallbacks {
         public void onActivityCreated(android.app.Activity p0, android.os.Bundle p1);
@@ -95,6 +100,8 @@ public class Application extends android.content.ContextWrapper implements andro
     private final java.util.ArrayList<android.content.ComponentCallbacks> mComponentCallbacks =
             new java.util.ArrayList<>();
     private final java.util.ArrayList<ActivityLifecycleCallbacks> mActivityLifecycleCallbacks =
+            new java.util.ArrayList<>();
+    private final java.util.ArrayList<OnProvideAssistDataListener> mAssistCallbacks =
             new java.util.ArrayList<>();
 
     @Override

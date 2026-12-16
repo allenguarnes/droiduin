@@ -413,6 +413,9 @@ impl View {
                 base_url,
                 ..
             } => {
+                // Matched against the URLs Chromium requests, which are canonical: an app's
+                // `file:////data/...` base is requested as `file:///data/...`.
+                let base_url = canonical(&base_url);
                 let page = Page::new(data, mime, encoding);
                 *self.page.lock().unwrap() = Some((base_url.clone(), Arc::new(page)));
                 load(b, &base_url);
@@ -874,6 +877,23 @@ fn frame_event(view: u32, Sent { slot, rect: r, seq }: Sent) -> Event {
         y: r.y,
         w: r.w,
         h: r.h,
+    }
+}
+
+/// `url` as Chromium canonicalizes it (a `CefRequest` keeps its URL as a `GURL`), or as it
+/// is if Chromium can't parse it.
+fn canonical(url: &str) -> String {
+    // SAFETY: cef_request_create returns a new reference.
+    let Some(request) = (unsafe { Ref::own(lib().cef_request_create()) }) else {
+        return url.to_owned();
+    };
+    let raw = CefStr::new(url);
+    call!(request.get(), set_url, raw.as_ptr());
+    let spec = userfree(call!(request.get(), get_url));
+    if spec.is_empty() {
+        url.to_owned()
+    } else {
+        spec
     }
 }
 

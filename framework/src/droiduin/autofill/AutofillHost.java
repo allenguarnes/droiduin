@@ -2,7 +2,6 @@ package droiduin.autofill;
 
 import android.app.assist.AssistStructure;
 import android.content.ComponentName;
-import android.graphics.Rect;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
@@ -132,7 +131,7 @@ public final class AutofillHost extends Binder {
                 int id = data.readInt();
                 int requestFlags = data.readInt();
                 AutofillId focused = AutofillId.CREATOR.createFromParcel(data);
-                Rect bounds = Wire.readRect(data);
+                Wire.Anchor anchor = Wire.readAnchor(data);
                 AssistStructure structure = AssistStructure.CREATOR.createFromParcel(data);
                 if (client == null) {
                     return false;
@@ -145,22 +144,22 @@ public final class AutofillHost extends Binder {
                     HostSession s = new HostSession(this, client, caller);
                     mSessions.put(key + id, s);
                     Log.i(TAG, "Session for " + caller + " started on " + focused);
-                    s.request(focused, bounds, requestFlags, structure);
+                    s.request(focused, anchor, requestFlags, structure);
                 });
             }
             case Wire.FILL_REQUEST -> {
                 int id = data.readInt();
                 int requestFlags = data.readInt();
                 AutofillId focused = AutofillId.CREATOR.createFromParcel(data);
-                Rect bounds = Wire.readRect(data);
+                Wire.Anchor anchor = Wire.readAnchor(data);
                 AssistStructure structure = AssistStructure.CREATOR.createFromParcel(data);
-                session(key + id, s -> s.request(focused, bounds, requestFlags, structure));
+                session(key + id, s -> s.request(focused, anchor, requestFlags, structure));
             }
             case Wire.VIEW_ENTERED -> {
                 int id = data.readInt();
                 AutofillId field = AutofillId.CREATOR.createFromParcel(data);
-                Rect bounds = Wire.readRect(data);
-                session(key + id, s -> s.entered(field, bounds));
+                Wire.Anchor anchor = Wire.readAnchor(data);
+                session(key + id, s -> s.entered(field, anchor));
             }
             case Wire.VIEW_EXITED -> {
                 int id = data.readInt();

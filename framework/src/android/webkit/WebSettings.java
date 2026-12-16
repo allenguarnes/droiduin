@@ -94,6 +94,11 @@ public abstract class WebSettings {
     public abstract void setAllowFileAccess(boolean p0);
     @Deprecated public abstract void setAllowFileAccessFromFileURLs(boolean p0);
     @Deprecated public abstract void setAllowUniversalAccessFromFileURLs(boolean p0);
+    // Removed from the public SDK in API 33 (HTML5 AppCache was removed from Chromium),
+    // but Android keeps them as no-ops for apps and SDKs compiled against older APIs.
+    @Deprecated @droiduin.Internal public void setAppCacheEnabled(boolean flag) {}
+    @Deprecated @droiduin.Internal public void setAppCacheMaxSize(long appCacheMaxSize) {}
+    @Deprecated @droiduin.Internal public void setAppCachePath(String appCachePath) {}
     public abstract void setBlockNetworkImage(boolean p0);
     public abstract void setBlockNetworkLoads(boolean p0);
     public abstract void setBuiltInZoomControls(boolean p0);

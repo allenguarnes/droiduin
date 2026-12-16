@@ -346,6 +346,14 @@ public class NotificationManager {
                 android.util.Log.d(TAG, "Notification " + recordKey(r.tag, r.id) + ": "
                         + skipped + " updates coalesced");
             }
+            if (droiduin.app.Permissions.isPrivate(mContext,
+                    droiduin.app.Permissions.NOTIFICATIONS)) {
+                if (android.util.Log.DIAGNOSTICS) {
+                    android.util.Log.i(TAG, "Notification " + recordKey(r.tag, r.id)
+                            + " suppressed: notifications are private");
+                }
+                return;
+            }
             if (importance != IMPORTANCE_NONE) {
                 show(r.key, n, importance, silent);
             }
@@ -699,7 +707,10 @@ public class NotificationManager {
         if (r != null) {
             // After a send in progress, so the close is the last word.
             synchronized (r) {
-                nCancel(r.key);
+                if (!droiduin.app.Permissions.isPrivate(mContext,
+                        droiduin.app.Permissions.NOTIFICATIONS)) {
+                    nCancel(r.key);
+                }
             }
         }
     }

@@ -284,8 +284,9 @@ pub fn run(args: &[String]) -> Result<()> {
         match crate::app_log::open(&path) {
             Ok(file) => {
                 eprintln!(
-                    "I/droiduin: {} log, started at {} (Unix time), {}",
+                    "I/droiduin: {} log (droiduin {}), started at {} (Unix time), {}",
                     manifest.package,
+                    crate::VERSION,
                     launched.as_secs(),
                     match verbose() {
                         true => "full",
@@ -1026,6 +1027,10 @@ pub(crate) fn app_vm(
         // http: URLs use droiduin.security.http.Handler, which honors the app's cleartext
         // traffic policy; the JDK loads it at the first http: URL (see export_jdk_internals).
         "-Djava.protocol.handler.pkgs=droiduin.security".to_owned(),
+        // Android's HttpURLConnection (OkHttp) lets apps set Host and other restricted headers
+        // (HTTP-DNS clients connect to an IP and pass the domain in Host); the JDK drops them
+        // unless this property is set.
+        "-Dsun.net.http.allowRestrictedHeaders=true".to_owned(),
     ];
     all.extend(VM_FLAGS.iter().map(|f| f.to_string()));
     all.extend(opts);

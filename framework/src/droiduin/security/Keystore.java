@@ -30,17 +30,27 @@ import javax.crypto.spec.SecretKeySpec;
  * <p>File format (big-endian): magic {@code DKS1}, entry count, then per entry: alias (UTF),
  * kind (1 private key, 2 secret key, 3 trusted certificate), creation time (ms), key
  * algorithm (UTF, empty for a certificate), key bytes (int length + PKCS#8 or raw bytes) and
- * the certificate chain (count, then each X.509 DER with its length).
+ * the certificate chain (count, then each X.509 DER with its length). After the entries: magic
+ * {@code PURP} and each entry's purposes, in the same order. Files written before purposes were
+ * kept end without that part; their keys are authorized for any purpose.
  */
 final class Keystore {
     static final int PRIVATE = 1;
     static final int SECRET = 2;
     static final int CERTIFICATE = 3;
 
-    private static final int MAGIC = 0x444b5331; // "DKS1"
+    /** Purposes of a key stored before they were kept: every purpose bit. */
+    static final int ANY_PURPOSE = -1;
 
-    /** One alias's entry; the key is null for a trusted certificate. */
-    record Entry(int kind, long created, Key key, Certificate[] chain) {
+    private static final int MAGIC = 0x444b5331; // "DKS1"
+    private static final int PURPOSES_MAGIC = 0x50555250; // "PURP"
+
+    /**
+     * One alias's entry; the key is null for a trusted certificate. {@code purposes} are the
+     * {@code KeyProperties.PURPOSE_*} bits the key is authorized for (0 for a certificate).
+     * Only key import checks them ({@link WrappedKeyImport}): the JDK's ciphers don't.
+     */
+    record Entry(int kind, long created, Key key, Certificate[] chain, int purposes) {
     }
 
     private static Keystore sInstance;
@@ -121,7 +131,15 @@ final class Keystore {
                     case SECRET -> new SecretKeySpec(material, algorithm);
                     default -> null;
                 };
-                mEntries.put(alias, new Entry(kind, created, key, chain));
+                mEntries.put(alias, new Entry(kind, created, key, chain, ANY_PURPOSE));
+            }
+            if (in.available() > 0) {
+                if (in.readInt() != PURPOSES_MAGIC) throw new IOException("bad purposes");
+                for (java.util.Map.Entry<String, Entry> e : mEntries.entrySet()) {
+                    Entry entry = e.getValue();
+                    e.setValue(new Entry(entry.kind(), entry.created(), entry.key(),
+                            entry.chain(), in.readInt()));
+                }
             }
         } catch (IOException | GeneralSecurityException e) {
             // A damaged store loses its keys, as a wiped keystore does on Android.
@@ -154,6 +172,8 @@ final class Keystore {
                     out.write(der);
                 }
             }
+            out.writeInt(PURPOSES_MAGIC);
+            for (Entry entry : mEntries.values()) out.writeInt(entry.purposes());
             out.flush();
             Files.write(tmp.toPath(), new byte[0]);
             tmp.setReadable(false, false);
