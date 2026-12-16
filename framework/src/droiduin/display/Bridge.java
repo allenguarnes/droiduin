@@ -35,6 +35,9 @@ public final class Bridge {
     /** The app has started ({@link #startupDone}). */
     private static boolean sStarted;
 
+    /** The surface with keyboard focus, or null: game controllers' input goes there. */
+    private static Surface sFocused;
+
     /** Key repeat from the seat ({@code wl_keyboard.repeat_info}); rate 0 = no repeat. */
     static int sRepeatRate = 25;
     static int sRepeatDelayMs = 600;
@@ -143,6 +146,7 @@ public final class Bridge {
     static void disconnect() {
         nDisconnect();
         sWindows = new Surface[0];
+        sFocused = null;
         sConnected = false;
     }
 
@@ -397,9 +401,42 @@ public final class Bridge {
         return nTouchInput();
     }
 
+    /**
+     * What key {@code keyCode} going down for window {@code window} is ({@link KeyTaps}): -3
+     * the key mapping's own (a joystick direction, mouse-look's toggle), whose release goes
+     * to {@link #keyUp}, -2 a key for the app, -1 the key mapping editor's, else the toplevel
+     * it touches, at the px written to {@code at}.
+     */
+    static int keyTap(int window, int keyCode, float[] at) {
+        return nKeyTap(window, keyCode, at);
+    }
+
+    /** A key {@link #keyTap} answered -3 for went up. */
+    static void keyUp(int keyCode) {
+        nKeyUp(keyCode);
+    }
+
+    /**
+     * A game controller's left stick, right stick and D-pad hat as they are now (each axis
+     * -1..1, 0 at rest), for the key mapping of focused window {@code window}. Returns which
+     * of them are not the app's: bit 0 the left stick, 1 the right, 2 the hat.
+     */
+    static int padSticks(int window, float lx, float ly, float rx, float ry, float hx,
+            float hy) {
+        return nPadSticks(window, lx, ly, rx, ry, hx, hy);
+    }
+
+    /** A touch point made here ({@link KeyTaps}), as one the compositor delivered. */
+    static void touch(int id, int kind, int pointer, float x, float y, long time) {
+        onTouch(id, kind, pointer, x, y, time);
+    }
+
     /** Destroys a sub-window surface (and, natively, any still open on top of it). */
     static void destroy(int id) {
         if (window(id) != null) {
+            if (sWindows[id] == sFocused) {
+                sFocused = null;
+            }
             sWindows[id] = null;
             nDestroy(id);
         }
@@ -511,9 +548,27 @@ public final class Bridge {
 
     private static void onFocus(int id, boolean focused) {
         Surface w = window(id);
+        if (focused) {
+            sFocused = w;
+        } else if (w == sFocused) {
+            sFocused = null;
+        }
+        if (!focused) {
+            // Before the window forgets its touches: the keys' releases go with the focus.
+            KeyTaps.cancel();
+        }
         if (w != null) {
             w.onFocus(focused);
         }
+        if (focused && w != null) {
+            // Game controllers are read once a window can get their input.
+            Gamepads.start();
+        }
+    }
+
+    /** The surface with keyboard focus, or null. */
+    static Surface focused() {
+        return sFocused != null && sFocused.root() != null ? sFocused : null;
     }
 
     /** Window {@code id} got or lost pointer capture ({@link PointerCapture}). */
@@ -656,6 +711,38 @@ public final class Bridge {
         }
     }
 
+    /**
+     * The key mapping editor opened over window {@code id}, or closed: while it is open the
+     * app gets no input, and what it held is cancelled.
+     */
+    private static void onKeyEditing(int id, boolean editing) {
+        KeyTaps.setEditing(editing);
+        if (editing) {
+            KeyTaps.cancel();
+            final Surface w = window(id);
+            if (w != null && w.root() != null) {
+                w.input().cancel(w.root());
+            }
+        }
+    }
+
+    /**
+     * The app's key mapping settings changed outside this process (the Hub); from the
+     * settings watcher's thread. The display follows them on the main thread.
+     */
+    private static void onKeyMappingChanged() {
+        new android.os.Handler(Looper.getMainLooper()).post(Bridge::nSyncKeyMapping);
+    }
+
+    /**
+     * The Hub asked for the app's key mapping editor (its button, for a window without
+     * Droiduin's title bar and its menu); from the settings watcher's thread. The display
+     * opens it over the app's window on the main thread.
+     */
+    private static void onKeyEditRequested() {
+        new android.os.Handler(Looper.getMainLooper()).post(Bridge::nEditKeyMapping);
+    }
+
     /** Linux mouse buttons: side and back are Back, extra and forward are Forward. */
     private static final int BTN_SIDE = 0x113;
     private static final int BTN_EXTRA = 0x114;
@@ -752,7 +839,7 @@ public final class Bridge {
     private static void onKey(int id, boolean pressed, int keyCode, int scanCode, int metaState,
             int unicode, long time) {
         Surface w = window(id);
-        if (w != null) {
+        if (w != null && !KeyTaps.key(w, pressed, keyCode, time)) {
             Keyboard.key(w, pressed, keyCode, scanCode, metaState, unicode, true, time);
         }
     }
@@ -894,6 +981,17 @@ public final class Bridge {
     private static native int nBackKeys();
 
     private static native boolean nTouchInput();
+
+    private static native int nKeyTap(int window, int keyCode, float[] at);
+
+    private static native void nKeyUp(int keyCode);
+
+    private static native int nPadSticks(int window, float lx, float ly, float rx, float ry,
+            float hx, float hy);
+
+    private static native void nSyncKeyMapping();
+
+    private static native void nEditKeyMapping();
 
     private static native void nSetTextInput(int window, int inputType, int imeOptions,
             String text, int selStart, int selEnd, int x, int y, int width, int height);

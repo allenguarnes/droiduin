@@ -65,6 +65,9 @@
 //!   - `window <mode>`: the app's own window size mode (`settings::SizeMode`, or `default`
 //!     to follow the default mode), from the title bar's size menu;
 //!   - `touch-input <true|false>`: the app's Touch input switch, from the title bar's menu;
+//!   - `key-mapping <true|false>`, `key-hints <true|false>`, `key-layout <layout>`: the app's
+//!     key mapping switches and its bound keys (`settings::keymap`), from the title bar's menu
+//!     and the key mapping editor;
 //!   - `pick <open|tree|save> <multiple|single> <write|read> <title> <name> <initial>
 //!     <mime>...`: the desktop's file chooser (`crate::file_chooser`), opening in `initial`
 //!     (a host path; empty for none) only when the app holds a grant for it, else where
@@ -458,6 +461,25 @@ fn serve(listener: UnixListener, host: Arc<Host>) {
                     eprintln!("W/droiduin: sandbox host refused PipeWire: {e}");
                 }
                 let _ = super::answer_fd(&stream, answer.map_err(|e| host.for_app(&e)));
+                return;
+            }
+            // Game controllers, opened here: the app never sees /dev/input
+            // (`crate::gamepad::node` opens nothing but game controllers). One that rumbles
+            // comes read-write, for its force feedback requests.
+            let gamepad = match request.as_slice() {
+                [watch] if watch == "gamepad-watch" => Some(crate::gamepad::node::watch()),
+                [open, name] if open == "gamepad" => Some(
+                    crate::gamepad::node::open(name).map(|(fd, caps)| (fd, vec![caps.to_text()])),
+                ),
+                _ => None,
+            };
+            if let Some(answer) = gamepad {
+                if let Err(e) = &answer
+                    && crate::run::verbose()
+                {
+                    eprintln!("I/droiduin: game controller {request:?} not opened: {e}");
+                }
+                let _ = super::answer_fd_values(&stream, answer);
                 return;
             }
             if let [establish, fields @ ..] = request.as_slice()
@@ -1083,6 +1105,26 @@ impl Host {
             ["touch-input", on @ ("true" | "false")] => {
                 settings::update_permissions(&permissions, |p| {
                     p.apps.entry(self.package.clone()).or_default().touch_input = on == "true"
+                })
+                .map(drop)
+            }
+            [key @ ("key-mapping" | "key-hints"), on @ ("true" | "false")] => {
+                let on = on == "true";
+                settings::update_permissions(&permissions, |p| {
+                    let app = p.apps.entry(self.package.clone()).or_default();
+                    if key == "key-mapping" {
+                        app.key_mapping = on;
+                    } else {
+                        app.key_hints = on;
+                    }
+                })
+                .map(drop)
+            }
+            ["key-layout", layout] => {
+                let layout = settings::KeyLayout::parse(layout)
+                    .ok_or_else(|| io::Error::other("not a key layout"))?;
+                settings::update_permissions(&permissions, |p| {
+                    p.apps.entry(self.package.clone()).or_default().key_layout = Some(layout)
                 })
                 .map(drop)
             }

@@ -16,7 +16,9 @@
 //! that start there are dropped. Input on Droiduin's title bar and resize band, and on an
 //! overlay's resize edges (`overlay`), goes to `caption` instead (a press there keeps the
 //! pointer until released), and on the size menu
-//! to `caption::menu`, as do keys while the menu has the keyboard. With detailed logs on, a
+//! to `caption::menu`, as do keys while the menu has the keyboard. While the key mapping
+//! editor is open on a window (`keymap`), its content's pointer and touch input and its keys
+//! go to the editor. With detailed logs on, a
 //! press or release that reaches no app this way (chrome, letterbox, a SurfaceView's
 //! subsurface, the not-responding prompt) is logged as `touch: ...`.
 //!
@@ -52,7 +54,7 @@ use super::{
 const MAX_AGE_MS: u32 = 10_000;
 
 /// `CLOCK_MONOTONIC` in ms: Java's `SystemClock.uptimeMillis` (HotSpot's `System.nanoTime`).
-fn monotonic_ms() -> u64 {
+pub(super) fn monotonic_ms() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -87,9 +89,7 @@ impl State {
 
     fn key(&mut self, conn: &Connection, pressed: bool, e: KeyEvent) {
         // The capture release shortcut (`capture`), down and up, is not the app's.
-        if pressed
-            && self.capture.captured().is_some()
-            && capture::is_release_key(e.raw_code, &self.modifiers)
+        if pressed && self.capture.locked() && capture::is_release_key(e.raw_code, &self.modifiers)
         {
             self.capture.swallow_esc = true;
             self.release_capture(conn, None);
@@ -105,6 +105,10 @@ impl State {
             if pressed {
                 self.menu_key(e.raw_code);
             }
+            return;
+        }
+        // The key mapping editor's keys (`keymap`), and the releases of keys it took.
+        if self.editor_key(pressed, e.raw_code) {
             return;
         }
         if let Some(window) = self.key_focus {
@@ -144,6 +148,10 @@ impl State {
     }
 
     fn push_pointer(&mut self, window: WindowId, x: f32, y: f32, kind: PointerKind, time_ms: u64) {
+        // Under the key mapping editor the app gets no input.
+        if self.editing_keys(window) {
+            return;
+        }
         self.events.push_back(Event::Pointer {
             window,
             x,
@@ -211,6 +219,10 @@ impl State {
         if kind == TouchKind::Up {
             self.touches.swap_remove(i);
         }
+        if self.editing_keys(window) {
+            self.editor_touch(window, kind, (x, y));
+            return;
+        }
         self.events.push_back(Event::Touch {
             window,
             id,
@@ -246,6 +258,20 @@ fn steps(a: &AxisScroll) -> i32 {
         a.value120 / 120
     } else {
         a.discrete
+    }
+}
+
+/// A vertical scroll in notches of a wheel turned away from the user (which zooms in): a
+/// wheel's own notches, or for a touchpad's scroll the distance a notch stands for.
+fn notches(a: &AxisScroll) -> f32 {
+    /// What libinput reports for one notch of a wheel.
+    const NOTCH: f64 = 15.0;
+    if a.value120 != 0 {
+        -a.value120 as f32 / 120.0
+    } else if a.discrete != 0 {
+        -a.discrete as f32
+    } else {
+        (-a.absolute / NOTCH) as f32
     }
 }
 
@@ -285,6 +311,29 @@ impl PointerHandler for State {
             // A captured pointer (`capture`) is locked on the window: its motion comes as
             // relative motion, and buttons and scroll go to the window wherever it rests.
             let captured = self.capture.captured() == Some(window);
+            // Mouse-look's lock (`keymap`): the buttons are its, and nothing is the app's.
+            if self.capture.looking() == Some(window) {
+                match e.kind {
+                    PointerEventKind::Press { button, time, .. } => {
+                        self.look_button(button, true, uptime_ms(time));
+                    }
+                    PointerEventKind::Release { button, time, .. } => {
+                        let time = uptime_ms(time);
+                        // A button the app saw go down before the pointer locked: its
+                        // release is the app's too.
+                        if !self.look_button(button, false, time) && self.pointer_buttons > 0 {
+                            self.pointer_buttons -= 1;
+                            let (x, y, _) = self.content_px(window, e.position);
+                            self.push_pointer(window, x, y, PointerKind::Up { button }, time);
+                        }
+                    }
+                    PointerEventKind::Axis { vertical, .. } => {
+                        self.pinch_wheel(window, notches(&vertical), self.modifiers.ctrl);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             if captured
                 && matches!(
                     e.kind,
@@ -348,6 +397,16 @@ impl PointerHandler for State {
                     stop: horizontal.stop || vertical.stop,
                 },
             };
+            if self.editing_keys(window) {
+                self.editor_pointer(window, e);
+                continue;
+            }
+            // The wheel is the key mapping's pinch, when its layout says so (`keymap`).
+            if let PointerEventKind::Axis { vertical, .. } = &e.kind
+                && self.pinch_wheel(window, notches(vertical), self.modifiers.ctrl)
+            {
+                continue;
+            }
             self.push_pointer(window, x, y, kind, time);
         }
     }
@@ -464,8 +523,10 @@ impl KeyboardHandler for State {
         _: u32,
     ) {
         if let Some(window) = self.key_focus.take() {
-            // Capture is the focused window's (`capture`).
+            // Capture is the focused window's (`capture`), as are the key mapping's
+            // fingers (`keymap`): they lift before the window hears it lost the keyboard.
             self.release_capture(conn, Some(window));
+            self.drop_key_fingers(conn);
             self.events.push_back(Event::Focus {
                 window,
                 focused: false,

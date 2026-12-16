@@ -16,6 +16,11 @@
 //! common desktops' (GNOME takes Super+Esc for its shortcut-inhibit escape, KDE Ctrl+Esc and
 //! Ctrl+Alt+Esc) uses it, and Esc alone still reaches the app.
 //!
+//! Key mapping's mouse-look (`keymap`) locks the pointer the same way, for the user and not
+//! the app: the window hears nothing of it, the relative motion drags mouse-look's finger,
+//! and the buttons are its too. One lock at a time: the app asking for capture ends
+//! mouse-look, and the app releasing its capture leaves mouse-look alone.
+//!
 //! Spec: pointer-constraints-unstable-v1, relative-pointer-unstable-v1; AOSP
 //! `services/inputflinger/docs/pointer_capture.md`.
 
@@ -64,6 +69,8 @@ struct Held {
     relative: ZwpRelativePointerV1,
     /// The compositor activated the lock: the window has capture.
     locked: bool,
+    /// Mouse-look's lock, not a capture of the app's.
+    look: bool,
 }
 
 impl Capture {
@@ -78,7 +85,19 @@ impl Capture {
 
     /// The window with capture, if one.
     pub(super) fn captured(&self) -> Option<WindowId> {
-        self.held.as_ref().filter(|h| h.locked).map(|h| h.window)
+        let held = self.held.as_ref().filter(|h| h.locked && !h.look);
+        held.map(|h| h.window)
+    }
+
+    /// The window mouse-look has the pointer locked on, if one.
+    pub(super) fn looking(&self) -> Option<WindowId> {
+        let held = self.held.as_ref().filter(|h| h.locked && h.look);
+        held.map(|h| h.window)
+    }
+
+    /// Whether the pointer is locked, for the app or for mouse-look.
+    pub(super) fn locked(&self) -> bool {
+        self.held.as_ref().is_some_and(|h| h.locked)
     }
 }
 
@@ -87,13 +106,23 @@ impl Display {
     /// refused (no pointer constraints or relative pointer, no pointer, no such window).
     pub fn set_pointer_capture(&mut self, window: WindowId, on: bool) -> bool {
         let s = &mut self.state;
+        let own = |h: &Held| h.window == window && !h.look;
         if !on {
-            s.release_capture(&self.conn, Some(window));
+            if s.capture.held.as_ref().is_some_and(own) {
+                s.release_capture(&self.conn, Some(window));
+            }
             return true;
         }
-        if s.capture.held.as_ref().is_some_and(|h| h.window == window) {
+        if s.capture.held.as_ref().is_some_and(own) {
             return true;
         }
+        self.lock_pointer(window, false)
+    }
+
+    /// Asks for the pointer locked on `window`, for the app's capture or (`look`) for
+    /// mouse-look, in place of any lock there is. False: refused.
+    pub(super) fn lock_pointer(&mut self, window: WindowId, look: bool) -> bool {
+        let s = &mut self.state;
         s.release_capture(&self.conn, None);
         let qh = self.queue.handle();
         let (Some(pointer), Some(surface)) = (
@@ -118,6 +147,7 @@ impl Display {
             lock,
             relative,
             locked: false,
+            look,
         });
         true
     }
@@ -136,11 +166,15 @@ impl State {
         };
         h.lock.destroy();
         h.relative.destroy();
-        if h.locked {
+        if h.look {
+            self.look_ended(h.window);
+        } else if h.locked {
             self.events.push_back(Event::PointerCapture {
                 window: h.window,
                 captured: false,
             });
+        }
+        if h.locked {
             self.apply_cursor(conn);
         }
     }
@@ -179,14 +213,21 @@ impl PointerConstraintsHandler for State {
             return;
         };
         h.locked = true;
-        let window = h.window;
+        let (window, look) = (h.window, h.look);
         if crate::run::verbose() {
-            eprintln!("I/droiduin: window {window}: pointer locked");
+            let what = if look {
+                "mouse look on"
+            } else {
+                "pointer locked"
+            };
+            eprintln!("I/droiduin: window {window}: {what}");
         }
-        self.events.push_back(Event::PointerCapture {
-            window,
-            captured: true,
-        });
+        if !look {
+            self.events.push_back(Event::PointerCapture {
+                window,
+                captured: true,
+            });
+        }
         self.apply_cursor(conn);
     }
 
@@ -220,11 +261,16 @@ impl RelativePointerHandler for State {
         _: &WlPointer,
         e: RelativeMotionEvent,
     ) {
+        // The µs time is on the same clock as `wl_pointer`'s ms times.
+        let time_ms = super::input::uptime_ms((e.utime / 1000) as u32);
+        if self.capture.looking().is_some() {
+            let by = (e.delta_unaccel.0 as f32, e.delta_unaccel.1 as f32);
+            self.look_motion(by, time_ms);
+            return;
+        }
         let Some(window) = self.capture.captured() else {
             return;
         };
-        // The µs time is on the same clock as `wl_pointer`'s ms times.
-        let time_ms = super::input::uptime_ms((e.utime / 1000) as u32);
         self.events.push_back(Event::Pointer {
             window,
             x: e.delta_unaccel.0 as f32,

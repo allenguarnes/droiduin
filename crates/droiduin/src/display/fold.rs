@@ -11,7 +11,7 @@
 
 use settings::SizeMode;
 
-use super::{Display, Event, WindowId, caption, sizing};
+use super::{Display, Event, WindowId, sizing};
 
 /// The inner screen's size in dp: 2208 × 1840 px at 420 dpi.
 const SIZE_DP: (u32, u32) = (841, 701);
@@ -67,14 +67,7 @@ impl Display {
             };
             // A preview size turns from its natural landscape, as a rotated one does.
             w.rotated = false;
-            let mode = w.policy.mode;
-            if let Some(d) = &mut w.decor {
-                d.set_label(match fold {
-                    Some(_) => "Foldable".into(),
-                    None => caption::menu::bar_label(mode, false),
-                });
-            }
-            self.state.redecorate(id);
+            self.state.relabel(id);
         }
         if crate::run::verbose() {
             eprintln!("I/droiduin: window {id}: foldable preview {fold:?}");

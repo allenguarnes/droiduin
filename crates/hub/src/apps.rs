@@ -2,7 +2,7 @@
 //! filter, an order and a list or grid view (`app_list`), and each app's own page: its permission answers, special access (Install other apps,
 //! Full access, see `sandbox`), its language (`language`), its theme (`preferences`), the web links it opens
 //! (`open_by_default`), its links, kept files and folders, and its data, then a collapsed
-//! Advanced section (Touch input, its memory limit, `settings::heap`). Actions run the `droiduin` CLI
+//! Advanced section (Touch input, Key mapping, its memory limit, `settings::heap`). Actions run the `droiduin` CLI
 //! (launch, uninstall, install, verify-links, clear-data); their progress shows in an output
 //! card. The list reloads when `packages.list` changes.
 //!
@@ -156,6 +156,8 @@ pub struct AppsPage {
     search: Entity<InputState>,
     output: Option<Output>,
     runs: Runs,
+    /// The app whose key mapping editor is to open once its launch has its window up.
+    edit_keys: Option<String>,
     /// The open app's Window section.
     window_size: Entity<crate::windows::AppWindow>,
     /// This machine's RAM in MB, which bounds the memory limits offered.
@@ -255,6 +257,7 @@ impl AppsPage {
         runs.refresh(packages.iter().map(|p| p.name.as_str()));
         AppsPage {
             runs,
+            edit_keys: None,
             native: native_code(&prefix, &packages),
             packages,
             prefs,
@@ -503,6 +506,7 @@ impl AppsPage {
                     if p.runs.launched(&package, started, event) {
                         cx.notify();
                     }
+                    p.request_key_editor(&package, cx);
                 });
                 if updated.is_err() {
                     break;
@@ -510,6 +514,37 @@ impl AppsPage {
             }
         })
         .detach();
+    }
+
+    /// Opens `package`'s key mapping editor in its own window: starts the app (or brings it
+    /// forward), then asks it for the editor once its window is up.
+    fn edit_key_mapping(&mut self, package: &str, cx: &mut Context<Self>) {
+        eprintln!("hub: {package} edit key mapping");
+        self.edit_keys = Some(package.to_owned());
+        self.launch(package, cx);
+    }
+
+    /// Asks `package`, now that its launch is over, for its key mapping editor if that is
+    /// what it was launched for: the running app sees the request in its settings change
+    /// (`key_edit`) and opens the editor over its window. Nothing is asked of an app that
+    /// did not come up.
+    fn request_key_editor(&mut self, package: &str, cx: &mut Context<Self>) {
+        let state = self.runs.state(package);
+        if state == State::Launching || self.edit_keys.as_deref() != Some(package) {
+            return;
+        }
+        self.edit_keys = None;
+        if state != State::Running {
+            return;
+        }
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(1, |d| d.as_millis() as u64);
+        eprintln!("hub: {package} key mapping editor asked");
+        let owned = package.to_owned();
+        self.prefs.update(cx, |p, cx| {
+            p.edit_permissions(cx, |ps| ps.apps.entry(owned).or_default().key_edit = now)
+        });
     }
 
     /// Shows the part of `p`'s log about its crash in the output card.
@@ -1498,6 +1533,7 @@ impl AppsPage {
                 .child(
                     Card::new()
                         .child(self.touch_input(&p.name, cx))
+                        .child(self.key_mapping(&p.name, cx))
                         .child(self.memory_limit(&p.name, cx))
                         .child(self.full_logs(&p.name, cx)),
                 ),
@@ -1527,6 +1563,57 @@ impl AppsPage {
                 "Mouse clicks act as finger taps and swipes. For games made for touchscreens.",
             )
             .control(switch)
+    }
+
+    /// The Key mapping row of `package`: whether its bound keys touch their points, with how
+    /// many controls its layout has (taps, joysticks, the look, gestures). The keys
+    /// are bound in the app's own window: from its title bar's menu, or from the Edit
+    /// button here, which starts the app if need be and opens the editor over it (the way
+    /// in for a window with the desktop's title bar).
+    fn key_mapping(&self, package: &str, cx: &mut Context<Self>) -> Row {
+        const LABEL: &str = "Key mapping";
+        let (on, keys) = {
+            let prefs = self.prefs.read(cx);
+            let app = prefs.permissions().apps.get(package);
+            (
+                app.is_some_and(|a| a.key_mapping),
+                app.and_then(|a| a.key_layout.as_ref())
+                    .map_or(0, settings::KeyLayout::count),
+            )
+        };
+        let (prefs, owned) = (self.prefs.clone(), package.to_owned());
+        let switch = Switch::new(SharedString::from(format!("key-mapping-{package}")))
+            .checked(on)
+            .accessibility_label(LABEL)
+            .on_click(move |on: &bool, _: &mut Window, cx: &mut App| {
+                let on = *on;
+                eprintln!("hub: {owned} key mapping = {on}");
+                prefs.update(cx, |p, cx| {
+                    p.edit_permissions(cx, |ps| {
+                        ps.apps.entry(owned.clone()).or_default().key_mapping = on
+                    })
+                });
+            });
+        let bound = match keys {
+            0 => "No keys bound yet: Edit opens the app with the editor over it.".to_owned(),
+            1 => "1 control bound.".to_owned(),
+            n => format!("{n} controls bound."),
+        };
+        let edit = package.to_owned();
+        let edit = Button::new(SharedString::from(format!("edit-keys-{package}")))
+            .label("Edit key mapping")
+            .small()
+            .outline()
+            .disabled(self.runs.state(package) == State::Launching)
+            .on_click(cx.listener(move |this, _, _, cx| this.edit_key_mapping(&edit, cx)));
+        Row::new(LABEL)
+            .description(format!(
+                "Keyboard keys and controller buttons tap points of the app's window, keys or \
+                 a controller stick move an on-screen joystick, the mouse looks around, and \
+                 keys swipe, pinch or play a recorded macro. The window keeps the shape the \
+                 keys were placed at. For games made for touchscreens. {bound}"
+            ))
+            .control(h_flex().gap_2().items_center().child(edit).child(switch))
     }
 
     /// The memory limit row of `package`: the choices this machine allows.

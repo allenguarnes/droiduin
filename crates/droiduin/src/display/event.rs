@@ -101,6 +101,9 @@ pub enum Event {
     /// after Android's per-app aspect ratio setting. The size and fold events that follow
     /// in the same dispatch are that new size, not a configuration change of their own.
     Restart { window: WindowId },
+    /// The key mapping editor opened over the toplevel, or closed (`keymap`): while it is
+    /// open the app gets no input.
+    KeyEditing { window: WindowId, editing: bool },
     /// The toplevel is exported (`foreign`): another process's toplevel given `handle` can
     /// be its child.
     Exported { window: WindowId, handle: String },
@@ -126,6 +129,7 @@ impl Event {
             | Event::AppInfo { window }
             | Event::Fold { window, .. }
             | Event::Restart { window }
+            | Event::KeyEditing { window, .. }
             | Event::Exported { window, .. } => Some(window),
             Event::Outputs
             | Event::Selection

@@ -59,7 +59,7 @@
 //!
 //! Desktop identity: a toplevel's `app_id` is the app's desktop file id (`desktop::app_id`),
 //! so the compositor groups its windows under the launcher entry and icon.
-//! Toplevels draw Droiduin's own title bar (`caption`: Back, title, size menu, window
+//! Toplevels draw Droiduin's own title bar (`caption`: Back, title, size and Input menus, window
 //! buttons) where the compositor lets clients decorate, or, with the Hub's "the desktop's
 //! title bar", request server-side decorations (`zxdg_decoration_manager_v1`, `toplevel`)
 //! and draw none. Focus requests go through xdg-activation (`activation`); output modes for
@@ -89,6 +89,8 @@ mod idle;
 pub(crate) mod import;
 mod input;
 mod keyboard_layout;
+mod keycode;
+mod keymap;
 mod letterbox;
 mod metrics;
 mod output;
@@ -159,6 +161,8 @@ use wayland_client::{
 pub use clipboard::{Selection, SelectionState};
 pub use event::{Event, PointerKind, TouchKind, WindowId};
 pub use keyboard_layout::layouts as keyboard_layouts;
+pub use keycode::android_keycode;
+pub use keymap::KeyTap;
 pub use metrics::WindowSize;
 use metrics::{SCALE_DENOM, Scaling, dp_to_logical, initial_scale_120};
 use render::{Renderer, Target};
@@ -241,9 +245,11 @@ struct State {
     /// Windows whose chrome changed (`caption`), and bar clicks for `Display` to act on.
     redecorate: Vec<WindowId>,
     pending: Vec<(WindowId, Pending)>,
-    /// The open size menu, and when the last one closed.
+    /// The open title bar menu (size or Input), and when the last one closed.
     menu: Option<caption::menu::Menu>,
     menu_closed: Option<std::time::Instant>,
+    /// Key mapping: its editor and overlays (`keymap`).
+    keys: keymap::KeyMapping,
     /// The single black pixel opaque windows' backdrops show, when the compositor makes one
     /// (`backdrop`).
     black: Option<wl_buffer::WlBuffer>,
@@ -262,11 +268,13 @@ struct State {
 enum Pending {
     /// Unmap the toplevel at once: the user closed it ([`Display::hide`]).
     Hide,
-    /// Open (or close) the size menu of the toplevel.
-    Menu,
-    /// Close the size menu, this popup.
+    /// Open (or close) this title bar menu of the toplevel.
+    Menu(caption::menu::Kind),
+    /// Close the title bar menu, this popup.
     CloseMenu,
     Action(caption::menu::Action),
+    /// The key mapping editor of the toplevel finished ([`Display::finish_key_editing`]).
+    KeysDone,
 }
 
 struct Win {
@@ -337,6 +345,8 @@ struct Win {
     applied_geometry: Option<[u32; 4]>,
     /// A toplevel's black backdrop, shown while it is opaque.
     backdrop: Option<backdrop::Backdrop>,
+    /// The key mapping overlay is drawn over its content (`keymap`).
+    key_cover: bool,
     /// An overlay window (`overlay`): a toplevel sized by the framework.
     overlay: bool,
     /// An overlay the user is resizing from its edge (`overlay`).
@@ -452,6 +462,7 @@ impl Display {
             pending: Vec::new(),
             menu: None,
             menu_closed: None,
+            keys: keymap::KeyMapping::new(wake.clone()),
             black: backdrop::black_pixel(&globals, &qh),
             hang: None,
             toplevels,
@@ -573,7 +584,7 @@ impl Display {
             });
             if let Some(forced) = caption {
                 let mut decor = caption::Decor::new(title, forced);
-                decor.set_label(caption::menu::bar_label(policy.mode, false));
+                decor.set_label(caption::size_label(&policy, false, false));
                 decor.fixed = dialog;
                 w.decor = Some(decor);
             }
@@ -581,6 +592,8 @@ impl Display {
         if let (Some(h), Some(w)) = (&self.state.hang, self.state.win(id)) {
             h.add(id, w.shell.wl_surface(), title, app_id);
         }
+        // Its key mapping hints, if they are on.
+        self.state.keys_stale(id);
         if crate::run::verbose() {
             eprintln!(
                 "I/droiduin: window {id}: toplevel app_id={app_id} title=\"{title}\" size={}x{} \
@@ -612,11 +625,7 @@ impl Display {
         w.shape = Some(shape);
         if sizing::fixes_orientation(Some(shape)) && w.rotated {
             w.rotated = false;
-            let mode = w.policy.mode;
-            if let Some(d) = w.decor.as_mut().filter(|_| w.fold.is_none()) {
-                d.set_label(caption::menu::bar_label(mode, false));
-            }
-            self.state.redecorate(id);
+            self.state.relabel(id);
         }
         let why = format!("{shape:?}");
         self.relock(id, notify, None, &why)
@@ -729,10 +738,7 @@ impl Display {
         w.policy.mode = mode;
         w.policy.own = own.is_some();
         w.rotated = false;
-        if let Some(d) = &mut w.decor {
-            d.set_label(caption::menu::bar_label(mode, false));
-        }
-        self.state.redecorate(id);
+        self.state.relabel(id);
         if crate::run::verbose() {
             eprintln!(
                 "I/droiduin: window {id}: size mode {}{}",
@@ -761,11 +767,7 @@ impl Display {
             self.relock(id, true, Some(swap), "rotate");
         } else {
             w.rotated = !w.rotated;
-            let (mode, rotated) = (w.policy.mode, w.rotated);
-            if let Some(d) = w.decor.as_mut().filter(|_| w.fold.is_none()) {
-                d.set_label(caption::menu::bar_label(mode, rotated));
-            }
-            self.state.redecorate(id);
+            self.state.relabel(id);
             self.relock(id, true, None, "rotate");
         }
         self.flush_chrome();
@@ -790,7 +792,7 @@ impl Display {
             return None;
         };
         let mut lock = sizing::resolve(fold::policy(w.policy, w.fold), w.shape);
-        if w.rotated && !sizing::fixes_orientation(w.shape) {
+        if w.rotated && !sizing::fixes_orientation(w.shape) && w.policy.keys.is_none() {
             lock = lock.turned();
         }
         if lock == w.lock && swap.is_none() {
@@ -925,6 +927,7 @@ impl Display {
             decor: None,
             applied_geometry: None,
             backdrop: None,
+            key_cover: false,
             overlay: false,
             overlay_resize: None,
             links: foreign::Links::default(),
@@ -963,7 +966,7 @@ impl Display {
     pub fn next_event(&mut self) -> Option<Event> {
         loop {
             let e = self.state.events.pop_front()?;
-            // The size menu is the display's own: the framework never hears of it.
+            // The title bar menus are the display's own: the framework never hears of them.
             if !e.window().is_some_and(|w| self.state.is_menu(w)) {
                 return Some(e);
             }
@@ -1024,6 +1027,7 @@ impl Display {
             self.state.toplevel_event(event);
         }
         self.state.settle_visibility();
+        self.state.play_gestures();
         self.flush_chrome();
         lost.map_or(Ok(()), |e| Err(io_err(e)))
     }
@@ -1117,7 +1121,7 @@ impl Display {
     /// until the app destroys it; should the app not answer the close, the "not responding"
     /// prompt comes up in a window of its own (`hang`).
     fn hide(&mut self, id: WindowId) {
-        // Its size menu, a popup of it, goes with it.
+        // Its open title bar menu, a popup of it, goes with it.
         if let Some(popup) = self
             .state
             .menu
@@ -1315,6 +1319,9 @@ impl State {
             self.apply_opaque_region(id);
         }
         self.place_prompt(id);
+        if self.win(id).is_some_and(|w| w.key_cover) {
+            self.keys_stale(id);
+        }
     }
 
     /// Tells the "not responding" prompt (`hang`) where toplevel `id`'s window geometry is.
@@ -1343,10 +1350,12 @@ impl State {
     }
 
     /// Whether the size menu's Rotate can turn toplevel `id`: the shown activity doesn't fix
-    /// its orientation, and the window has a lock to turn or floats.
+    /// its orientation, no key mapping locks it to its layout's ratio, and the window has a
+    /// lock to turn or floats.
     fn can_rotate(&self, id: WindowId) -> bool {
         self.win(id).is_some_and(|w| {
             !sizing::fixes_orientation(w.shape)
+                && w.policy.keys.is_none()
                 && (w.lock != sizing::Lock::Free || !w.proposal.is_some_and(|p| p.forced))
         })
     }

@@ -1,5 +1,5 @@
-//! Drawing Droiduin's window chrome with Skia: the caption bar with its shadow and the size
-//! menu, as vector shapes and shaped text at the surface's scale, so they stay crisp at any
+//! Drawing Droiduin's window chrome with Skia: the caption bar with its shadow and its
+//! menus, as vector shapes and shaped text at the surface's scale, so they stay crisp at any
 //! scale. The render thread rasterizes a [`Look`] once per change, into images of the parts
 //! of the surface outside the content ([`rasterize`]), and blits them over each frame
 //! (`render`); the main thread only measures text here, for hit-testing the
@@ -48,7 +48,31 @@ pub(in crate::display) struct Theme {
 }
 
 /// gpui-component's danger red (red-500), Close's hover.
-pub(super) const DANGER: u32 = 0xff_ef_44_44;
+pub(in crate::display) const DANGER: u32 = 0xff_ef_44_44;
+/// Droiduin's orange (the logo's): what is on, selected or responding. Text on it is
+/// [`INK`] (8.6:1); white fails on it.
+pub(in crate::display) const BRAND: u32 = 0xff_f5_a6_3b;
+/// The orange for text, icons and marks on a light surface, where [`BRAND`] is too pale:
+/// 5.9:1 on white, 5.2:1 on the pale orange a light popover's tinted button has.
+pub(in crate::display) const BRAND_DEEP: u32 = 0xff_9a_52_08;
+/// The logo's ink: text and icons on a [`BRAND`] fill.
+pub(in crate::display) const INK: u32 = 0xff_1a_1a_1a;
+
+/// WCAG contrast of two opaque ARGB colors, 1..21.
+fn contrast(a: u32, b: u32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The orange that reads better on `surface` (opaque ARGB): [`BRAND`] on a dark one,
+/// [`BRAND_DEEP`] on a light one. A mark in it has 3:1 on the neutral bars and popovers.
+pub(in crate::display) fn brand_on(surface: u32) -> u32 {
+    if contrast(BRAND, surface) >= contrast(BRAND_DEEP, surface) {
+        BRAND
+    } else {
+        BRAND_DEEP
+    }
+}
 
 impl Theme {
     /// The chrome for night mode `dark`, the bar in the app's `color` (opaque ARGB) when it
@@ -142,12 +166,16 @@ pub(in crate::display) struct CaptionLook {
     pub title: String,
     pub layout: BarLayout,
     pub size_label: String,
+    /// The app's key mapping is on: the Input button is lit.
+    pub keys_on: bool,
+    /// The bar's menu that is open: its button shows held.
+    pub menu_open: Option<menu::Kind>,
     pub hover: Option<Part>,
     pub pressed: Option<Part>,
     pub maximized: bool,
 }
 
-/// The size menu, its content at `content` (x, y, width, height) in a surface with room for
+/// One of the bar's menus, its content at `content` (x, y, width, height) in a surface with room for
 /// its shadow around it.
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::display) struct MenuLook {
@@ -384,8 +412,13 @@ fn caption(canvas: &Canvas, c: &CaptionLook, pen: &Pen) {
     canvas.translate((gx, gy));
     let fg = if c.active { t.fg } else { t.muted };
     let l = &c.layout;
+    let open = |part: Part| match c.menu_open {
+        Some(menu::Kind::Size) => part == Part::Size,
+        Some(menu::Kind::Input) => part == Part::Input,
+        None => false,
+    };
     let state = |part: Part| {
-        if c.pressed == Some(part) {
+        if c.pressed == Some(part) || open(part) {
             Some(0x29)
         } else if c.hover == Some(part) && c.pressed.is_none() {
             Some(0x17)
@@ -423,6 +456,25 @@ fn caption(canvas: &Canvas, c: &CaptionLook, pen: &Pen) {
             chevron(canvas, (sx1 - 14.0, c.bar / 2.0), fg, pen);
         } else {
             resize(canvas, (pill.center_x(), c.bar / 2.0), fg, pen);
+        }
+    }
+    // Input menu: a pill with a keyboard, lit (a stronger pill and a dot in Droiduin's
+    // orange) while the app's key mapping is on.
+    let (ix0, ix1) = l.input;
+    if ix1 > ix0 {
+        let pill = Rect::from_xywh(ix0, (c.bar - 28.0) / 2.0, ix1 - ix0, 28.0);
+        let rest = match (c.keys_on, t.app_color) {
+            (true, _) => 0x24,
+            (false, true) => 0x14,
+            (false, false) => 0x0d,
+        };
+        let alpha = state(Part::Input).unwrap_or(rest);
+        canvas.draw_round_rect(pill, 8.0, 8.0, &fill(with_alpha(t.fg, alpha)));
+        keyboard(canvas, (pill.center_x(), c.bar / 2.0), fg, pen);
+        if c.keys_on {
+            let dot = (pill.right - 5.5, pill.top + 5.5);
+            canvas.draw_circle(dot, 4.5, &fill(t.bar));
+            canvas.draw_circle(dot, 3.0, &fill(brand_on(t.bar)));
         }
     }
     // Window buttons.
@@ -536,6 +588,24 @@ fn chevron(canvas: &Canvas, (cx, cy): (f32, f32), color: u32, pen: &Pen) {
         .line_to((cx, cy + 2.0))
         .line_to((cx + 4.0, cy - 2.0));
     canvas.draw_path(&path.detach(), &pen.stroke(color));
+}
+
+/// A keyboard, 16 px wide, centered: three keys above a space bar.
+fn keyboard(canvas: &Canvas, (cx, cy): (f32, f32), color: u32, pen: &Pen) {
+    let (l, t) = (pen.snap(cx - 8.0), pen.snap(cy - 5.5));
+    canvas.draw_round_rect(
+        Rect::from_xywh(l, t, 16.0, 11.0),
+        2.5,
+        2.5,
+        &pen.stroke(color),
+    );
+    let (cx, cy) = (l + 8.0, t + 5.5);
+    for dx in [-4.0, 0.0, 4.0] {
+        canvas.draw_circle((cx + dx, cy - 1.75), 0.9, &fill(color));
+    }
+    let mut space = pen.stroke(color);
+    space.set_stroke_width(pen.width.min(1.5));
+    canvas.draw_line((cx - 3.5, cy + 2.0), (cx + 3.5, cy + 2.0), &space);
 }
 
 /// A check mark in a 16 px box at (`x`, `cy`).
@@ -660,11 +730,12 @@ fn soft_edge(canvas: &Canvas, r: Rect, radius: f32, spread: [f32; 4], alpha: u32
     );
 }
 
-fn menu_popup(canvas: &Canvas, m: &MenuLook, pen: &Pen) {
-    let [x, y, w, h] = m.content;
-    let t = m.theme;
-    let shape = RRect::new_rect_xy(Rect::from_xywh(x, y, w, h), MENU_RADIUS, MENU_RADIUS);
-    shadow(canvas, shape, t.dark, pen);
+/// A floating panel in the chrome's look: `rect` rounded by `radius`, in the popover color
+/// with a hairline border and a soft shadow around it. `scale`: buffer px per logical unit.
+pub(in crate::display) fn panel(canvas: &Canvas, rect: Rect, radius: f32, t: &Theme, scale: f32) {
+    let pen = Pen::new(scale);
+    let shape = RRect::new_rect_xy(rect, radius, radius);
+    shadow(canvas, shape, t.dark, &pen);
     canvas.draw_rrect(shape, &fill(t.popover));
     let mut border = Paint::default();
     border.set_anti_alias(true);
@@ -674,6 +745,18 @@ fn menu_popup(canvas: &Canvas, m: &MenuLook, pen: &Pen) {
     let mut inner = shape;
     inner.inset((pen.hairline() / 2.0, pen.hairline() / 2.0));
     canvas.draw_rrect(inner, &border);
+}
+
+fn menu_popup(canvas: &Canvas, m: &MenuLook, pen: &Pen) {
+    let [x, y, w, h] = m.content;
+    let t = m.theme;
+    panel(
+        canvas,
+        Rect::from_xywh(x, y, w, h),
+        MENU_RADIUS,
+        &t,
+        pen.scale,
+    );
     canvas.save();
     canvas.translate((x, y));
     for (i, row) in m.rows.iter().enumerate() {
@@ -759,6 +842,27 @@ mod tests {
         let t = Theme::new(false, Some(0x00_00_00_00));
         assert!(!t.app_color);
         assert_eq!(t.bar, 0xff_f8_f8_f8);
+    }
+
+    #[test]
+    fn the_brand_orange_reads_on_what_it_is_drawn_on() {
+        // Text on an orange fill is ink (WCAG AA: 4.5).
+        assert!(contrast(INK, BRAND) >= 4.5);
+        // Orange text and icons: the orange itself on the dark popover, on its tinted
+        // button and on the overlay's dark chips; the deep one on the light popover and
+        // its tinted button.
+        let (dark, light) = (Theme::new(true, None), Theme::new(false, None));
+        assert!(contrast(BRAND, dark.popover) >= 4.5);
+        assert!(contrast(BRAND, 0xff_3f_31_1d) >= 4.5);
+        assert!(contrast(BRAND_DEEP, light.popover) >= 4.5);
+        assert!(contrast(BRAND_DEEP, 0xff_fd_ef_dc) >= 4.5);
+        // The Input button's dot is a mark: 3:1 on the neutral bars, and on an app's dark or
+        // light color.
+        assert_eq!(brand_on(dark.bar), BRAND);
+        assert_eq!(brand_on(light.bar), BRAND_DEEP);
+        for bar in [dark.bar, light.bar, 0xff_1a_23_7e, 0xff_ff_eb_3b] {
+            assert!(contrast(brand_on(bar), bar) >= 3.0, "{bar:08x}");
+        }
     }
 
     #[test]
