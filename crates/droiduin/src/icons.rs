@@ -94,6 +94,12 @@ fn draw(framework: &Path, apk: &Path, stage: &Path) -> Result<(String, String)> 
         apk.parent().ok_or("no dir of the APK")?.to_owned(),
         exe.parent().ok_or("no dir of this binary")?.to_owned(),
     ];
+    // `confine` hides `/home`, so a packaged install unpacked under `/home` (e.g. `~/.local` on
+    // SteamOS) also needs its `packaged` marker bound for `prefix::system_install()` to find the
+    // bundled JRE.
+    if let Some(root) = prefix::system_install() {
+        ro.push(root.join(prefix::PACKAGED));
+    }
     ro.extend(with_link_targets(framework));
     let out = confine::command(&exe, &ro, &[stage.to_owned()])?
         .arg("export-icons")

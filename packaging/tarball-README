@@ -11,6 +11,11 @@ Install into /usr/local:
 
     sudo tar -xf droiduin-*-x86_64-linux.tar.zst -C /usr/local --strip-components 2
 
+Or without sudo / on immutable distributions (such as SteamOS / Steam Deck), into ~/.local
+(with ~/.local/bin on PATH):
+
+    mkdir -p ~/.local && tar -xf droiduin-*-x86_64-linux.tar.zst -C ~/.local --strip-components 2
+
 Then run `droiduin doctor`, and open Droiduin Hub from your app menu.
 
 Uninstall (your apps and their data stay in ~/.droiduin):
