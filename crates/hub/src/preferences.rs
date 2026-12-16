@@ -473,7 +473,10 @@ impl DeveloperPage {
         let version = self.arm.current();
         let component = Row::new("ARM translation component")
             .description(match &version {
-                Some(v) => format!("Installed ({v})."),
+                Some(v) => match crate::components::arm::newer(v) {
+                    Some(new) => format!("Installed ({v}). Update available: {new}."),
+                    None => format!("Installed ({v})."),
+                },
                 None => "Not installed. ARM translation does nothing without it.".to_owned(),
             })
             .control(

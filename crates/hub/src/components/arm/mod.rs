@@ -6,7 +6,8 @@
 //! carries); any build can build it on this computer ([`build`]: `droiduin component build
 //! arm64-bridge`, with its progress and output) or install it from a file, the archive the
 //! source tree's `bridge/package.sh` makes (`prefix::arm64_bridge`, which a download goes
-//! through too). Check its files, remove it; and the credits of what it holds.
+//! through too). Check its files, remove it; and the credits of what it holds. An installed
+//! version older than this Droiduin's ([`newer`]) is shown as outdated.
 //!
 //! `DROIDUIN_ARM_COMPONENT_ARCHIVE` names the archive "Install from file…" installs without
 //! asking for one, `DROIDUIN_ARM_COMPONENT_DOWNLOAD` the archive Download fetches
@@ -44,11 +45,21 @@ use super::{
     ComponentsPage,
     card::{ComponentCard, Credit, Status},
     megabytes,
+    webview::numbers,
 };
 use crate::http;
 
 /// The entry's key: `--page components:arm`.
 pub const KEY: &str = "arm";
+
+/// The packaging script of the component this Droiduin's Download and Build install.
+const PACKAGE: &str = include_str!("../../../../../bridge/package.sh");
+
+/// This Droiduin's version of the component, when it is newer than the `installed` one.
+pub fn newer(installed: &str) -> Option<&'static str> {
+    let ours = PACKAGE.lines().find_map(|l| l.strip_prefix("VERSION="))?;
+    (numbers(ours) > numbers(installed)).then_some(ours)
+}
 
 pub struct Arm {
     component: Component,
@@ -322,9 +333,11 @@ impl Arm {
         let version = self.component.current();
         let installed = version.is_some();
         let busy = self.busy();
-        let status = match installed {
-            true => Status::Installed,
-            false => Status::NotInstalled,
+        let update = version.as_deref().and_then(newer);
+        let status = match (installed, update) {
+            (_, Some(_)) => Status::Outdated,
+            (true, None) => Status::Installed,
+            (false, None) => Status::NotInstalled,
         };
         let mut card = ComponentCard::new(
             KEY,
@@ -335,6 +348,7 @@ impl Arm {
             version,
         )
         .size((self.download.as_ref()).map(|d| format!("{} MB", megabytes(d.size).max(1))))
+        .notice(update.map(|v| format!("Update available: {v}").into()))
         .action(
             Button::new("arm-build")
                 .icon(IconName::Settings)
@@ -359,7 +373,15 @@ impl Arm {
         .action(match &self.download {
             Some(d) => Button::new("arm-download")
                 .icon(IconName::ArrowDown)
-                .label(format!("Download ({} MB)", megabytes(d.size).max(1)))
+                .label(format!(
+                    "{} ({} MB)",
+                    if update.is_some() {
+                        "Update"
+                    } else {
+                        "Download"
+                    },
+                    megabytes(d.size).max(1)
+                ))
                 .primary()
                 .disabled(busy)
                 .on_click(cx.listener(|p, _, _, cx| Self::download(p, cx))),
@@ -481,5 +503,18 @@ impl Arm {
             "Built from the Android Open Source Project and the Digitalis project's sources.",
             &CREDITS,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_older_version_is_outdated() {
+        let ours = newer("0.0.1").unwrap();
+        assert!(prefix::components::valid_version(ours), "{ours}");
+        assert_eq!(newer(ours), None);
+        assert_eq!(newer("999.0.0+local"), None);
     }
 }
