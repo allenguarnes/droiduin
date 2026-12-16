@@ -15,6 +15,7 @@ Or without sudo / on immutable distributions (such as SteamOS / Steam Deck), int
 (with ~/.local/bin on PATH):
 
     mkdir -p ~/.local && tar -xf droiduin-*-x86_64-linux.tar.zst -C ~/.local --strip-components 2
+    sed -i "s|^Exec=droiduin-hub|Exec=$HOME/.local/bin/droiduin-hub|" ~/.local/share/applications/droiduin-hub.desktop
 
 Then run `droiduin doctor`, and open Droiduin Hub from your app menu.
 

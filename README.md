@@ -65,14 +65,15 @@ Droiduin needs Linux on **x86_64** (64-bit Intel or AMD) with a **Wayland** desk
   sudo pacman -U droiduin-0.2.5-1-x86_64.pkg.tar.zst
   ```
 
-- **Steam Deck (SteamOS) and immutable distributions** (Bazzite, Fedora Silverblue, ...): unpack the release tarball into `~/.local` (no `sudo` required, survives OS updates) and make sure `~/.local/bin` is on your `PATH`:
+- **Steam Deck (SteamOS) and immutable distributions** (Bazzite, Fedora Silverblue, ...): unpack the release tarball into `~/.local` (no `sudo` required, survives OS updates), point the app-menu entry at `~/.local/bin/droiduin-hub` (desktop launchers on SteamOS don't include `~/.local/bin` on `PATH`), and add `~/.local/bin` to your shell `PATH`:
 
   ```sh
   mkdir -p ~/.local
   tar -xf droiduin-0.2.5-x86_64-linux.tar.zst -C ~/.local --strip-components 2
+  sed -i "s|^Exec=droiduin-hub|Exec=$HOME/.local/bin/droiduin-hub|" ~/.local/share/applications/droiduin-hub.desktop
   ```
 
-  On Steam Deck, apps run in Desktop Mode (KDE Plasma Wayland) as usual. For Game Mode, add `droiduin gamemode <package>` (or `droiduin gamemode` for Droiduin Hub) to Steam as a non-Steam game: it runs the app fullscreen in a nested KWin, since Game Mode's gamescope session does not expose Wayland to apps directly ([Command line](docs/usage.md#command-line)).
+  On Steam Deck, apps run in Desktop Mode (KDE Plasma Wayland) as usual. For Game Mode, add `~/.local/bin/droiduin` to Steam as a non-Steam game with Launch Options `gamemode` (for Droiduin Hub) or `gamemode <package>` (for a specific app): it runs fullscreen in a nested KWin, since Game Mode's gamescope session does not expose Wayland to apps directly ([Command line](docs/usage.md#command-line)).
 
 - **Other distributions** (glibc 2.39 or newer): the tarball installs into `/usr/local`. First install your distribution's PipeWire, Wayland, xkbcommon, fontconfig, FreeType, zlib and EGL/OpenGL ES (Mesa or your GPU driver); the `README` inside the tarball lists them.
 

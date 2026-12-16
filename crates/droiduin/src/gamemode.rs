@@ -109,12 +109,14 @@ pub fn run(args: &[String]) -> Result<()> {
             .args([
                 "--no-kactivities",
                 "--socket",
-                &format!("droiduin-gm-{pid}"),
+                &format!("droiduin-gm-wl-{pid}"),
             ])
             .arg("--exit-with-session")
             .arg(&session)
             // Steam's overlay library, which must not reach the apps' processes.
             .env_remove("LD_PRELOAD")
+            // gamescope's session startup script sets this to suppress desktop portals.
+            .env_remove("XDG_DESKTOP_PORTAL_DIR")
             // KWin would nest on that compositor instead of the X11 display.
             .env_remove("WAYLAND_DISPLAY")
             .env("XDG_CONFIG_HOME", &dir)

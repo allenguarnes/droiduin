@@ -26,13 +26,14 @@ pub struct AboutPage {
 impl AboutPage {
     pub fn new(prefix: &Prefix) -> AboutPage {
         let root = &prefix.root;
+        let fw_dir = prefix.system_framework();
         let droiduin = paths::droiduin();
         let framework = [
-            "system/framework/framework.jar",
-            "system/framework/framework-res.apk",
-            "system/framework/fonts",
+            ("system/framework/framework.jar", "framework.jar"),
+            ("system/framework/framework-res.apk", "framework-res.apk"),
+            ("system/framework/fonts", "fonts"),
         ]
-        .map(|rel| (rel, root.join(rel).exists()))
+        .map(|(rel, name)| (rel, fw_dir.join(name).exists()))
         .to_vec();
         AboutPage {
             version: format!("Version {}", crate::VERSION).into(),
