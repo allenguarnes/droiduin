@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app another app's provider query wakes (tests/apks/restricted/build.sh): no activity,
+     so only droiduin-system starts it, in the background. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.restricted">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <application android:name=".HostApp" android:label="Restricted host">
+        <service android:name=".IdleService" android:exported="false" />
+        <provider android:name=".DataProvider" android:authorities="com.example.restricted.data"
+            android:exported="true" />
+    </application>
+</manifest>

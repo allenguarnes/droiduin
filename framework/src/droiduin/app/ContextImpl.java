@@ -1485,7 +1485,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.ComponentName startForegroundService(android.content.Intent p0) {
-        return Services.start(p0);
+        return Services.startFromApp(p0);
     }
 
     @Override
@@ -1505,7 +1505,7 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.ComponentName startService(android.content.Intent p0) {
-        return Services.start(p0);
+        return Services.startFromApp(p0);
     }
 
     @Override

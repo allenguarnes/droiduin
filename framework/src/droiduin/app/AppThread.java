@@ -65,7 +65,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * AOSP's {@code appRestrictedInBackgroundLOSP}), are stopped ("Stopping service due to app
  * idle") and the process exits once idle. Older targets otherwise keep their started
  * services, as Android's background check exempts them. Android also exempts apps on the battery-optimization allowlist; here that report is
- * a stand-in every app gets, so no app is exempt.
+ * a stand-in every app gets, so no app is exempt. A restricted app started in the background
+ * (another app's provider query or binding) can't start its own services there at all
+ * ({@link #serviceStartsRefused}), so it exits once idle when its clients let go, instead of
+ * a foreground service keeping it for good.
  *
  * <p>Orphaned: a process that attached (or was asked to) and now has no broker to work for
  * (its broker ended and none can be reached, or the broker did not take it). Nothing can send
@@ -255,6 +258,25 @@ public final class AppThread extends Binder {
         if (f != null) {
             f.delete();
         }
+    }
+
+    /**
+     * Whether the app's own service starts from this process are refused (any thread): the
+     * user restricted the app's background activity, and the process was started in the
+     * background for another app or process (it attached as it started) and has shown no
+     * activity task and runs no foreground service. AOSP ActiveServices refuses a restricted
+     * app's starts while its uid is not active ({@code forcedStandby}).
+     * shortcut: by this process's own state, so a background-started process of an app whose
+     * window is open in another process is refused too; the app-wide state is the
+     * supervisor's, which processes can't ask.
+     */
+    static boolean serviceStartsRefused() {
+        synchronized (sLock) {
+            if (!sAttached || sHadTask) {
+                return false;
+            }
+        }
+        return !inUse() && Processes.backgroundRestricted();
     }
 
     /** Whether the user sees the app: an activity task, or a foreground service. */

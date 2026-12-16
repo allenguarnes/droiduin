@@ -17,10 +17,15 @@
 #    shows as running; `droiduin stop` ends the whole tree.
 # 4. legacy: an app targeting API 25 (tests/apks/legacy), started in the background with no
 #    window (`run --background --process :svc`), starts a sticky service. Restricted, the
-#    background limits apply whatever its target (AOSP appRestrictedInBackgroundLOSP): after
-#    the background settle time (lowered to 2 s) the service is stopped and the process exits
-#    idle, and ActivityManager.isBackgroundRestricted() says so. Not restricted, the service
-#    keeps its process past the settle time, as Android's background check exempts the app.
+#    start is refused whatever its target (AOSP appRestrictedInBackgroundLOSP: null, no
+#    exception) and the process exits idle, and ActivityManager.isBackgroundRestricted() says
+#    so. Not restricted, the service keeps its process past the background settle time
+#    (lowered to 2 s), as Android's background check exempts the app.
+# 5. provider wake: a client's activity queries the provider of a restricted host app
+#    (tests/apks/restricted) that doesn't run; the broker starts the host in the background,
+#    its Application's startService and startForegroundService of its own service are refused
+#    (null), the query answers, and the host exits idle once the client released the provider
+#    instead of a started service keeping it.
 set -eu
 cd "$(dirname "$0")/../.."
 ulimit -c 0
@@ -31,6 +36,7 @@ unset WAYLAND_DISPLAY DISPLAY AT_SPI_BUS_ADDRESS XDG_ACTIVATION_TOKEN
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/procs/build.sh > /dev/null
 sh tests/apks/legacy/build.sh > /dev/null
+sh tests/apks/restricted/build.sh > /dev/null
 sh tests/build.sh -p droiduin -p system -p wl-inject
 
 t=$PWD/target/framework-tests/restricted
@@ -304,10 +310,9 @@ printf '[app."%s"]\nbackground = "restricted"\n' "$legacy" >> "$perms"
 background 60
 [ "$status" = 0 ] || err "exit status $status, want 0"
 want "D/Legacy: app onCreate process=$legacy:svc restricted=true" "isBackgroundRestricted()"
-want "D/Legacy: sticky started" "the service started"
-want "W/Services: Stopping service due to app idle: $legacy/.StickyService" \
-    "the background limits stopped the service"
-want "D/Legacy: sticky destroyed" "the service was destroyed"
+want "W/Services: Background start not allowed: service .*background activity restricted" \
+    "the service start was refused"
+! grep -q "D/Legacy: sticky started" "$t/$name.log" || err "a restricted app's service started"
 want "process $legacy:svc (pid [0-9]*) exited with 0" ":svc exited idle"
 phase=legacy-on
 name=legacy-on
@@ -319,8 +324,43 @@ want "D/Legacy: sticky started" "the service started"
 ! grep -q "Stopping service" "$t/$name.log" || err "an unrestricted legacy app's service was stopped"
 rm "$root/data/system/settings.toml"
 
+# 5. A restricted app woken in the background by another app's provider query.
+phase=provider-wake
+name=provider-wake
+host=com.example.restricted
+for apk in host client; do
+    DROIDUIN_ROOT="$root" XDG_DATA_HOME="$t/xdg" "$d" install --framework target/framework \
+        "tests/apks/restricted/build/$apk.apk" > /dev/null 2>&1
+done
+cp "$t/permissions.base" "$perms"
+printf '[app."%s"]\nbackground = "restricted"\n' "$host" >> "$perms"
+# The host's debug lines in its log (the broker's background runs log there).
+printf '[droiduin]\nfull_logs_until = "%s"\n' $(($(date +%s) + 3600)) \
+    > "$root/data/system/settings.toml"
+hostlog=$root/log/$host.log
+status=0
+DROIDUIN_ROOT="$root" XDG_DATA_HOME="$t/xdg" timeout 60 "$d" run --framework target/framework \
+    -J-Ddroiduin.headless=1 "$host.client" > "$t/$name.log" 2>&1 || status=$?
+[ "$status" = 0 ] || err "the client's exit status $status, want 0"
+want "D/RestrictedClient: query 1 hello" "the provider answered"
+# Released, the host exits after its idle time (3 s), not the background settle time.
+for _ in $(seq 150); do
+    grep -q "process $host (pid [0-9]*) exited" "$hostlog" 2> /dev/null && break
+    sleep 0.1
+done
+cp "$hostlog" "$t/$name.host.log" 2> /dev/null || touch "$t/$name.host.log"
+name=$name.host
+want "D/Restricted: startService null" "startService refused"
+want "D/Restricted: startForegroundService null" "startForegroundService refused"
+[ "$(grep -c "W/Services: Background start not allowed: service" "$t/$name.log")" = 2 ] \
+    || err "two refused starts logged"
+! grep -q "D/Restricted: service started" "$t/$name.log" || err "the host's service started"
+want "I/AppThread: Nothing runs: exiting" "the host exited idle"
+want "process $host (pid [0-9]*) exited with 0" "the host's process ended"
+rm "$root/data/system/settings.toml"
+
 if grep -q 'NotImplemented\|FATAL EXCEPTION\|panicked' "$t"/close.log "$t"/kill.log "$t"/on.log \
-        "$t"/legacy-*.log; then
+        "$t"/legacy-*.log "$t"/provider-wake*.log; then
     echo "FAIL: framework gaps, uncaught exceptions or panics:" >&2
     grep -B2 -A6 'NotImplemented\|FATAL EXCEPTION\|panicked' "$t"/*.log >&2
     fail=1
