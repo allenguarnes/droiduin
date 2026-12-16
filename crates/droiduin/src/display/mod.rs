@@ -558,7 +558,11 @@ impl Display {
         window.set_title(title);
         window.set_app_id(app_id);
         set_hints(&window, hints, bar);
-        if maximized {
+        // `droiduin gamemode`: an app's windows fill the nested compositor's screen (a dialog
+        // keeps its size).
+        if !dialog && crate::gamemode::active() {
+            window.set_fullscreen();
+        } else if maximized {
             window.set_maximized();
         }
         let backdrop = backdrop::Backdrop::new(&self.state, window.wl_surface(), &qh);

@@ -169,6 +169,19 @@ pub fn run(args: &[String]) -> Result<()> {
         return Err(USAGE.into());
     };
     let mut intent = launch::Intent::parse(intent_opts)?;
+    // Steam Deck Game Mode has X11 and gamescope's own Wayland socket, whose clients get no
+    // focus: an app started there would run headless, unseen.
+    if !background
+        && env::var_os("WAYLAND_DISPLAY").is_none()
+        && env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some()
+        && !vm_args.opts.iter().any(|o| o == "-Ddroiduin.headless=1")
+    {
+        return Err(
+            "Steam Deck Game Mode does not expose Wayland directly; launch with \
+                    `droiduin gamemode <package>` (or `droiduin gamemode` for Droiduin Hub)"
+                .into(),
+        );
+    }
     if background {
         // The Launcher's (and a running app's launch message's) marker; no intent options.
         intent.args = vec!["--background".to_owned()];
