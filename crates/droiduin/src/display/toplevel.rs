@@ -100,6 +100,11 @@ impl Toplevel {
         self.0.toplevel.set_maximized();
     }
 
+    /// Fullscreen on the output the compositor picks.
+    pub(super) fn set_fullscreen(&self) {
+        self.0.toplevel.set_fullscreen(None);
+    }
+
     pub(super) fn unset_maximized(&self) {
         self.0.toplevel.unset_maximized();
     }

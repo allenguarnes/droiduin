@@ -39,6 +39,7 @@ mod doctor;
 mod exec;
 mod ffmpeg;
 mod file_chooser;
+mod gamemode;
 mod gamepad;
 mod geoclue;
 mod heap_trim;
@@ -105,6 +106,7 @@ const USAGE: &str = "usage:
   droiduin demo-window
   droiduin doctor [--fix] [--json]
   droiduin exec [--vm <libjvm.so>] [-J<vm-option>]... <main-class> [args...]
+  droiduin gamemode [<package> [intent options...] | --hub]
   droiduin install [--as-unsigned] [--replace-signers] [--allow-missing-native] [--framework <dir>]
       [--vm <libjvm.so>] [-J<vm-option>]...
       <app.apk> [<split.apk>...] | <bundle>
@@ -162,6 +164,10 @@ without its component) and the installed apps. It changes nothing;
 missing prefix folders, the broker's systemd units), then checks again. It never
 deletes app data, installs or downloads anything, or stops apps. --json prints the result as
 JSON. It exits with status 1 when something required is broken.
+
+gamemode, for Steam Deck Game Mode (an X11 session), runs the app (with run's intent options
+after it, and --log), or with no package the hub, fullscreen in a nested KWin (kwin_wayland) on the
+X11 display, and stops the app when KWin ends (Steam's Exit Game).
 
 stop ends a running app and all its processes, even one that hangs (SIGTERM, then SIGKILL
 after 2 s); the hub then shows it as stopped, not crashed.
@@ -301,6 +307,7 @@ fn main() {
         Some("desktop-entry") => install::desktop_entry(&args[1..]),
         Some("doctor") => doctor::run(&args[1..]),
         Some("exec") => exec::run(&args[1..]),
+        Some("gamemode") => gamemode::run(&args[1..]),
         // Internal: `install` runs it, confined.
         Some("export-icons") => icons::export(&args[1..]),
         Some("exec-native") => ndk::exec::run(&args[1..]),

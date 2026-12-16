@@ -600,12 +600,22 @@ fn main() {
             .detach();
         let options = WindowOptions {
             app_id: Some("droiduin-hub".into()),
-            window_bounds: Some(gpui::WindowBounds::centered(
-                // The sidebar (255) plus a full-width page column (760, four app tiles a
-                // row) and its scrollbar.
-                gpui::size(gpui::px(1040.), gpui::px(640.)),
-                cx,
-            )),
+            window_bounds: Some({
+                let bounds = gpui::WindowBounds::centered(
+                    // The sidebar (255) plus a full-width page column (760, four app tiles a
+                    // row) and its scrollbar.
+                    gpui::size(gpui::px(1040.), gpui::px(640.)),
+                    cx,
+                )
+                .get_bounds();
+                // `droiduin gamemode` (Steam Deck Game Mode): the hub fills the screen.
+                if std::env::var_os("DROIDUIN_GAMEMODE").is_some_and(|v| !v.is_empty() && v != "0")
+                {
+                    gpui::WindowBounds::Fullscreen(bounds)
+                } else {
+                    gpui::WindowBounds::Windowed(bounds)
+                }
+            }),
             window_min_size: Some(gpui::size(gpui::px(480.), gpui::px(360.))),
             ..Default::default()
         };
