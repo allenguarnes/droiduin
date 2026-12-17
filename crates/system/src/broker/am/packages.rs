@@ -167,6 +167,21 @@ pub(crate) struct Packages {
     /// The packages that interacted with each package, since the broker started (recorded in
     /// the prefix's `queryable` file, for the apps' own views).
     interacted: HashMap<String, Vec<String>>,
+    /// Where a component replaces another package's service: each target package of a
+    /// `droiduin.overlay` pair declared by a package installed with
+    /// `prefix::microg::INSTALLER` ([`Index::overlays`]), its actions with the declaring
+    /// services, best filter priority first ([`Overlay`]). Built by [`Packages::rank`], read
+    /// by [`Packages::resolve`]: a bind with no target and action named of no overlay looks
+    /// nothing up.
+    overlays: HashMap<String, HashMap<String, Vec<Overlay>>>,
+}
+
+/// One [`Packages::overlays`] candidate: `all`'s index of the declaring package and of its
+/// service, and that service's best filter priority for the action.
+struct Overlay {
+    priority: i32,
+    package: usize,
+    component: usize,
 }
 
 impl Packages {
@@ -187,6 +202,7 @@ impl Packages {
             by_name: HashMap::new(),
             platform: OnceLock::new(),
             interacted: HashMap::new(),
+            overlays: HashMap::new(),
         }
     }
 
@@ -241,6 +257,53 @@ impl Packages {
         for (i, p) in self.all.iter().enumerate() {
             self.by_name.insert(p.name.clone(), i);
         }
+        self.rank_overlays();
+    }
+
+    /// Builds [`Packages::overlays`]: each `droiduin.overlay` pair of a package installed
+    /// with `prefix::microg::INSTALLER` (a component), pointing at one of its own enabled
+    /// services with a filter of that action, best filter priority first (equal priorities
+    /// keep registration order, as [`Packages::resolve`] does).
+    fn rank_overlays(&mut self) {
+        let mut overlays: HashMap<String, HashMap<String, Vec<Overlay>>> = HashMap::new();
+        for (i, p) in self.all.iter().enumerate() {
+            if p.installer.as_deref() != Some(prefix::microg::INSTALLER) {
+                continue;
+            }
+            for (target, action) in &p.index.overlays {
+                for (j, c) in p.index.components.iter().enumerate() {
+                    if c.kind != Kind::Service || !c.enabled() {
+                        continue;
+                    }
+                    let Some(priority) = c
+                        .filters
+                        .iter()
+                        .filter(|f| f.actions.iter().any(|a| a == action))
+                        .map(|f| f.priority)
+                        .max()
+                    else {
+                        continue;
+                    };
+                    overlays
+                        .entry(target.clone())
+                        .or_default()
+                        .entry(action.clone())
+                        .or_default()
+                        .push(Overlay {
+                            priority,
+                            package: i,
+                            component: j,
+                        });
+                }
+            }
+        }
+        for candidates in overlays
+            .values_mut()
+            .flat_map(|by_action| by_action.values_mut())
+        {
+            candidates.sort_by_key(|o| std::cmp::Reverse(o.priority));
+        }
+        self.overlays = overlays;
     }
 
     /// Whether `p` is stopped (`prefix::stopped`); a system package never is, nor one of a
@@ -331,7 +394,8 @@ impl Packages {
     /// by filter priority. `default_only` asks for `CATEGORY_DEFAULT` (activity starts).
     /// An activity filter's priority above 0 counts only for microG's packages, as AOSP
     /// `ComponentResolver.adjustPriority` keeps it for privileged apps alone: any app could
-    /// otherwise take every share, camera or sign-in intent.
+    /// otherwise take every share, camera or sign-in intent. For a service, a component
+    /// overlaying its target package and action goes first instead ([`Packages::overlays`]).
     pub fn resolve(
         &self,
         kind: Kind,
@@ -340,12 +404,20 @@ impl Packages {
         sees: Option<&str>,
     ) -> Vec<(&Package, &Component)> {
         if let Some((package, class)) = &intent.component {
-            return self
+            let found: Vec<(&Package, &Component)> = self
                 .get(package)
                 .and_then(|p| Some((p, p.index.component(kind, class)?)))
                 .filter(|(_, c)| c.enabled())
                 .into_iter()
                 .collect();
+            if kind != Kind::Service {
+                return found;
+            }
+            // A component that declared this `<package>` and action in its
+            // `droiduin.overlay` meta-data takes the service, whatever the target's own
+            // manifest says (Android's signature-permission override).
+            let overlays = self.overlay_matches(intent, sees);
+            return if overlays.is_empty() { found } else { overlays };
         }
         let mut found: Vec<(i32, &Package, &Component)> = Vec::new();
         for p in &self.all {
@@ -372,7 +444,46 @@ impl Packages {
         }
         // Stable: equal priorities keep install order.
         found.sort_by_key(|(priority, ..)| std::cmp::Reverse(*priority));
-        found.into_iter().map(|(_, p, c)| (p, c)).collect()
+        let mut found = found
+            .into_iter()
+            .map(|(_, p, c)| (p, c))
+            .collect::<Vec<_>>();
+        if kind != Kind::Service {
+            return found;
+        }
+        let mut overlays = self.overlay_matches(intent, sees);
+        overlays.append(&mut found);
+        overlays
+    }
+
+    /// The services [`Packages::overlays`] says replace `intent`'s: when it names a target
+    /// package (its component's or its own) and a non-empty action, the declaring packages'
+    /// services for that pair, best filter priority first, of those `sees` allows (`None`:
+    /// the system's own calls, as in [`Packages::resolve`]).
+    fn overlay_matches(&self, intent: &Intent, sees: Option<&str>) -> Vec<(&Package, &Component)> {
+        let target = match (&intent.component, &intent.package) {
+            (Some((package, _)), _) | (None, Some(package)) => package,
+            (None, None) => return Vec::new(),
+        };
+        let action = match intent.action.as_deref() {
+            Some(action) if !action.is_empty() => action,
+            _ => return Vec::new(),
+        };
+        let Some(candidates) = self
+            .overlays
+            .get(target)
+            .and_then(|by_action| by_action.get(action))
+        else {
+            return Vec::new();
+        };
+        candidates
+            .iter()
+            .filter_map(|o| {
+                let p = &self.all[o.package];
+                (!sees.is_some_and(|from| !self.sees(from, &p.name)))
+                    .then(|| (p, &p.index.components[o.component]))
+            })
+            .collect()
     }
 
     /// The activity of `found` (a web link's matches, [`Packages::resolve`] order) that a
@@ -806,6 +917,207 @@ mod tests {
             Package::of("com.z", 10_002, share(999), &[]),
         ]);
         assert_eq!(first(&p), "com.a");
+    }
+
+    /// A component's `droiduin.overlay` meta-data: its service takes the action from the
+    /// package the intent names — for a class named there explicitly, and from the target's
+    /// own service (Android's signature-permission override) — but only when a component's
+    /// installer installed it, and the rule needs an action named and one of its services'
+    /// filters matching it.
+    #[test]
+    fn an_overlay_component_takes_its_targets_service() {
+        use system::index::EXPORTED;
+        use system::intent::{Filter, Intent};
+        const TARGET: &str = "com.google.android.gms";
+        const ACTION: &str = "com.google.android.gms.trustagent.StateApi";
+        let service = |name: &str, action: &str, priority: i32| Component {
+            kind: Kind::Service,
+            name: name.into(),
+            flags: ENABLED | EXPORTED,
+            permission: None,
+            process: String::new(),
+            filters: vec![Filter {
+                priority,
+                actions: vec![action.into()],
+                ..Filter::default()
+            }],
+            authorities: Vec::new(),
+            read_permission: None,
+            write_permission: None,
+            authenticator: None,
+        };
+        let component = |name: &str, uid: u32, index: Index| {
+            let mut p = Package::of(name, uid, index, &[]);
+            p.installer = Some(microg::INSTALLER.into());
+            p
+        };
+        let overlay = |name: &str, uid: u32, priority: i32| {
+            let index = Index {
+                overlays: vec![(TARGET.into(), ACTION.into())],
+                components: vec![service("test.Service", ACTION, priority)],
+                ..Index::default()
+            };
+            component(name, uid, index)
+        };
+        let target_own = || {
+            Package::of(
+                TARGET,
+                10_020,
+                Index {
+                    components: vec![service("StateService", ACTION, 0)],
+                    ..Index::default()
+                },
+                &[],
+            )
+        };
+        let client = || {
+            Package::of(
+                "com.client",
+                10_030,
+                Index {
+                    target_sdk: 35,
+                    queries: vec!["a.overlay".into(), "z.overlay".into(), TARGET.into()],
+                    ..Index::default()
+                },
+                &[],
+            )
+        };
+        let explicit = |action: Option<&str>| Intent {
+            action: action.map(str::to_owned),
+            component: Some((TARGET.into(), "StateService".into())),
+            ..Intent::default()
+        };
+        let names = |p: &Packages, intent: &Intent| {
+            p.resolve(Kind::Service, intent, false, Some("com.client"))
+                .iter()
+                .map(|(p, c)| format!("{}.{}", p.name, c.name))
+                .collect::<Vec<String>>()
+        };
+        // The target's own service goes to the overlay, class and all.
+        let p = Packages::of(vec![
+            overlay("a.overlay", 10_100, 0),
+            target_own(),
+            client(),
+        ]);
+        assert_eq!(
+            names(&p, &explicit(Some(ACTION))),
+            ["a.overlay.test.Service"]
+        );
+        // An explicit class without an action stays the named one.
+        assert_eq!(
+            names(&p, &explicit(None)),
+            [format!("{TARGET}.StateService")]
+        );
+        // The same declaration by an ordinary app (no component installer) changes nothing.
+        let p = Packages::of(vec![
+            Package::of(
+                "a.overlay",
+                10_100,
+                overlay("a.overlay", 10_100, 0).index,
+                &[],
+            ),
+            target_own(),
+            client(),
+        ]);
+        assert_eq!(
+            names(&p, &explicit(Some(ACTION))),
+            [format!("{TARGET}.StateService")]
+        );
+        // A target that is not installed resolves through the overlay at all.
+        let p = Packages::of(vec![overlay("a.overlay", 10_100, 0), client()]);
+        assert_eq!(
+            names(&p, &explicit(Some(ACTION))),
+            ["a.overlay.test.Service"]
+        );
+        // The pair declared but no service filtering that action: no answer.
+        let index = Index {
+            overlays: vec![(TARGET.into(), ACTION.into())],
+            components: vec![service("test.Service", "other.ACTION", 0)],
+            ..Index::default()
+        };
+        let p = Packages::of(vec![component("a.overlay", 10_100, index), client()]);
+        assert_eq!(names(&p, &explicit(Some(ACTION))), Vec::<String>::new());
+        // An implicit intent for the target: the overlay first, the target's own after.
+        let implicit = Intent {
+            action: Some(ACTION.into()),
+            package: Some(TARGET.into()),
+            ..Intent::default()
+        };
+        let p = Packages::of(vec![
+            overlay("a.overlay", 10_100, 0),
+            target_own(),
+            client(),
+        ]);
+        assert_eq!(
+            names(&p, &implicit),
+            [
+                "a.overlay.test.Service".to_owned(),
+                format!("{TARGET}.StateService")
+            ]
+        );
+        // Without the target named the overlay table is not consulted, but its filter still
+        // matches the action like any service's.
+        assert_eq!(
+            names(
+                &p,
+                &Intent {
+                    action: Some(ACTION.into()),
+                    ..Intent::default()
+                }
+            ),
+            [
+                format!("{TARGET}.StateService"),
+                "a.overlay.test.Service".to_owned()
+            ]
+        );
+        // The better filter takes the service, whatever the install order (its own match
+        // follows, and the target's own service is replaced).
+        let p = Packages::of(vec![
+            overlay("a.overlay", 10_100, 0),
+            overlay("z.overlay", 10_101, 5),
+            target_own(),
+            client(),
+        ]);
+        assert_eq!(
+            names(&p, &explicit(Some(ACTION))),
+            ["z.overlay.test.Service", "a.overlay.test.Service"]
+        );
+        // A service its app disabled takes nothing.
+        let mut index = Index {
+            overlays: vec![(TARGET.into(), ACTION.into())],
+            components: vec![service("test.Service", ACTION, 0)],
+            ..Index::default()
+        };
+        index.components[0].flags = EXPORTED;
+        let p = Packages::of(vec![
+            component("a.overlay", 10_100, index),
+            target_own(),
+            client(),
+        ]);
+        assert_eq!(
+            names(&p, &explicit(Some(ACTION))),
+            [format!("{TARGET}.StateService")]
+        );
+        // An overlay of no filter match is not even looked up: a client that does not see
+        // the component package (no query for it) gets the target's own service.
+        let p = Packages::of(vec![
+            overlay("a.overlay", 10_100, 0),
+            target_own(),
+            Package::of(
+                "com.client",
+                10_030,
+                Index {
+                    target_sdk: 35,
+                    queries: vec![TARGET.into()],
+                    ..Index::default()
+                },
+                &[],
+            ),
+        ]);
+        assert_eq!(
+            names(&p, &explicit(Some(ACTION))),
+            [format!("{TARGET}.StateService")]
+        );
     }
 
     /// The rule itself is `system::visibility`'s; this checks what the broker feeds it.
