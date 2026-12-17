@@ -51,6 +51,19 @@ pub(crate) const ISA: &str = "x86_64";
 #[cfg(target_arch = "aarch64")]
 pub(crate) const ISA: &str = prefix::native_code::ARM64_ISA;
 
+/// The kernel an app sees, an Android 15 GKI one: `uname`'s release and version
+/// (`crate::ndk::shim`'s `uname`) and `/proc/version` ([`proc_version`]), never the host's.
+pub(crate) const KERNEL_RELEASE: &str = "6.6.30-android15-8-g000000000000";
+pub(crate) const KERNEL_VERSION: &str = "#1 SMP PREEMPT Thu Jan  1 00:00:00 UTC 2026";
+
+/// `/proc/version` of [`KERNEL_RELEASE`] and [`KERNEL_VERSION`], as a GKI build prints it.
+pub(crate) fn proc_version() -> String {
+    format!(
+        "Linux version {KERNEL_RELEASE} (build-user@build-host) (Android (11368308, +pgo, \
+         +bolt, +lto, +mlgo, based on r510928) clang version 18.0.0) {KERNEL_VERSION}\n"
+    )
+}
+
 /// The device an app sees: what its properties but the VM's ([`FROM_VM`]) come from.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Device {

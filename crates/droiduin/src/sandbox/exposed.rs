@@ -554,7 +554,8 @@ pub(super) fn boot_id() -> io::Result<String> {
 }
 
 /// Covers in the `/proc` just mounted at `root`'s `proc` what names the machine ([`PROC`])
-/// and binds `boot_id` ([`boot_id`]) on its [`BOOT_ID`], and `cpuinfo` on its `cpuinfo` when
+/// and binds `boot_id` ([`boot_id`]) on its [`BOOT_ID`], the device's kernel on `version`
+/// (`crate::device::proc_version`), and `cpuinfo` on its `cpuinfo` when
 /// given (the CPU an app's code runs on is not the host's: `crate::arm64_bridge::cpuinfo`),
 /// all read-only. The files bound are staged in the view's `/tmp`, writable here, and
 /// removed from there once bound.
@@ -563,23 +564,26 @@ pub(super) fn finish_proc(root: &Path, boot_id: &str, cpuinfo: Option<&str>) -> 
     let tmp = root.join("tmp");
     let (empty, stand_in) = (tmp.join(".proc-empty"), tmp.join(".proc-boot_id"));
     let cpus = tmp.join(".proc-cpuinfo");
+    let version = tmp.join(".proc-version");
     let covered = fs::write(&empty, "")
         .and_then(|()| fs::write(&stand_in, format!("{boot_id}\n")))
+        .and_then(|()| fs::write(&version, crate::device::proc_version()))
         .and_then(|()| cpuinfo.map_or(Ok(()), |text| fs::write(&cpus, text)))
         .and_then(|()| {
-            for file in [&empty, &stand_in, &cpus] {
+            for file in [&empty, &stand_in, &version, &cpus] {
                 if file.exists() {
                     fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
                 }
             }
             let proc = root.join("proc");
             cover_proc(&proc, &empty, &stand_in)?;
+            bind_ro(&version, &proc.join("version"))?;
             match cpuinfo {
                 Some(_) => bind_ro(&cpus, &proc.join("cpuinfo")),
                 None => Ok(()),
             }
         });
-    for file in [&empty, &stand_in, &cpus] {
+    for file in [&empty, &stand_in, &version, &cpus] {
         let _ = fs::remove_file(file);
     }
     covered
