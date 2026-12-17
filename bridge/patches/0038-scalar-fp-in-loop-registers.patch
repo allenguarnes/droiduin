@@ -1,0 +1,157 @@
+Reason: The heavy optimizer keeps a scalar FP register in a host register across a loop. Its loop pass left in memory every guest register accessed at two widths, and the ARM64 frontend reads each scalar FP operand with an 8-byte MOVSD and writes each result as the whole 16-byte register: every scalar FP operation in a loop loaded its operands and stored its result, and a value carried to the next iteration went through memory. Such a register is now mapped as the vector, and the 8-byte read takes its low half zero-extended, as it did from memory
+
+--- a/frameworks/libs/binary_translation/cpu_emulation/backend/x86_64/loop_guest_context_optimizer.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/backend/x86_64/loop_guest_context_optimizer.cc
+@@ -58,6 +58,14 @@
+   }
+ 
+   auto dst = insn->RegAt(0);
++  // region droiduin
++  // The low half of a slot mapped as a whole vector (OptimizeLoop), read as MOVSD reads it from
++  // memory: with the upper half of the destination zeroed.
++  if (regtype == MovType::kMovsd && mem_reg_map[disp].value().mov_type == MovType::kMovdqa) {
++    *insn_it = ir->NewInsn<MovqXRegXReg>(dst, mem_reg_map[disp].value().reg);
++    return;
++  }
++  // endregion
+   auto* new_insn =
+       regtype == MovType::kMovdqa
+           ? ir->NewInsn<Copy>(dst, mem_reg_map[disp].value().reg, kMeta<&kXmmReg>)
+@@ -258,9 +266,22 @@
+ // (PMULL2 reads the upper half of a vector register at its own offset): a
+ // register mapped for either offset would hide the other access's write, or
+ // miss it. Leave both slots in memory.
++// region droiduin
++// One mix of widths is mapped: a slot written and read as a whole vector (MOVDQA) whose low
++// half is also read with MOVSD. The ARM64 frontend reads every scalar FP operand that way and
++// writes every scalar FP result as a whole register, so without it no scalar FP register
++// stayed in a host register across a loop: each operation loaded its operands and stored its
++// result, and a value carried from one iteration to the next went through memory. The slot is
++// mapped as the vector, and such a read takes the register's low half
++// (ReplaceGetAndUpdateMap). An 8-byte store into a vector slot still leaves it in memory.
++// endregion
+ ArenaVector<bool> FindUnmappableOffsets(const MachineIR* ir, const Loop* loop) {
+   ArenaVector<bool> unmappable(sizeof(CPUState), false, ir->arena());
+-  ArenaVector<int> seen_width(sizeof(CPUState), 0, ir->arena());
++  // region droiduin
++  // ArenaVector<int> seen_width(sizeof(CPUState), 0, ir->arena());
++  enum : uint8_t { kWord = 1, kQuad = 2, kLowHalfGet = 4, kVector = 8 };
++  ArenaVector<uint8_t> seen_kinds(sizeof(CPUState), 0, ir->arena());
++  // endregion
+   ArenaVector<int> byte_owner(sizeof(CPUState), -1, ir->arena());
+   for (auto* bb : *loop) {
+     for (auto* base_insn : bb->insn_list()) {
+@@ -271,25 +292,38 @@
+       // A get and the put of the same register are different opcodes, so
+       // compare the width each one moves rather than the opcode itself.
+       int width;
++      // region droiduin
++      uint8_t kind;
++      // endregion
+       switch (insn->opcode()) {
+         case kMachineOpMovwRegMemBaseDisp:
+         case kMachineOpMovwMemBaseDispReg:
+           width = 2;
++          kind = kWord;
+           break;
+         case kMachineOpMovdqaXRegMemBaseDisp:
+         case kMachineOpMovdqaMemBaseDispXReg:
+           width = 16;
++          kind = kVector;
+           break;
+         default:
+           width = 8;
++          kind = insn->opcode() == kMachineOpMovsdXRegMemBaseDisp ? kLowHalfGet : kQuad;
+           break;
+       }
+-      auto& seen = seen_width.at(insn->disp());
+-      if (seen == 0) {
+-        seen = width;
+-      } else if (seen != width) {
++      // region droiduin - one width, or whole vectors and reads of their low half
++      // auto& seen = seen_width.at(insn->disp());
++      // if (seen == 0) {
++      //   seen = width;
++      // } else if (seen != width) {
++      //   unmappable.at(insn->disp()) = true;
++      // }
++      uint8_t kinds = seen_kinds.at(insn->disp()) |= kind;
++      if (kinds != kWord && (kinds & ~(kQuad | kLowHalfGet)) != 0 &&
++          (kinds & ~(kVector | kLowHalfGet)) != 0) {
+         unmappable.at(insn->disp()) = true;
+       }
++      // endregion
+       int disp = static_cast<int>(insn->disp());
+       for (int byte = disp; byte < disp + width && byte < static_cast<int>(sizeof(CPUState));
+            byte++) {
+@@ -349,6 +383,23 @@
+   }
+ 
+   MemRegMap mem_reg_map(sizeof(CPUState), std::nullopt, machine_ir->arena());
++  // region droiduin
++  // A slot with a whole-vector access is mapped as a vector, also when a MOVSD read of its low
++  // half comes first: the first access seen would make it the 8 bytes that read moves.
++  for (auto* bb : *loop) {
++    for (auto* base_insn : bb->insn_list()) {
++      if (!machine_ir->IsCPUStateGet(base_insn) && !machine_ir->IsCPUStatePut(base_insn)) {
++        continue;
++      }
++      auto* insn = AsMachineInsnX86_64(base_insn);
++      if ((insn->opcode() == kMachineOpMovdqaXRegMemBaseDisp ||
++           insn->opcode() == kMachineOpMovdqaMemBaseDispXReg) &&
++          optimized_offsets.at(insn->disp()) && !mem_reg_map[insn->disp()].has_value()) {
++        mem_reg_map[insn->disp()] = {machine_ir->AllocVReg(), MovType::kMovdqa, false};
++      }
++    }
++  }
++  // endregion
+   // Replace gets and puts with copy and update mem_reg_map.
+   for (auto* bb : *loop) {
+     for (auto insn_it = bb->insn_list().begin(); insn_it != bb->insn_list().end(); insn_it++) {
+--- a/frameworks/libs/binary_translation/cpu_emulation/heavy_optimizer/arm64/loop_context_tests.cc
++++ b/frameworks/libs/binary_translation/cpu_emulation/heavy_optimizer/arm64/loop_context_tests.cc
+@@ -310,6 +310,44 @@
+   EXPECT_EQ(state_.cpu.x[6], 35u);
+ }
+ 
++// region droiduin
++// v1 keeps a full vector that the loop only reads: with FADD at 64 bits (which sees the upper
++// half as zero) between two vector ADDs at 128 bits. The loop pass keeps v1 in one host
++// register for all three, and the 64-bit read must not cost the others its upper half.
++TEST_F(Arm64HeavyLoopContextTest, LowHalfReadLeavesMappedVectorIntact) {
++  static const uint32_t code[] = {
++      0x4e228424,      // [0] loop top: add v4.16b, v1.16b, v2.16b
++      kFaddD3D3D1,     // [1]
++      0x4e228426,      // [2] add v6.16b, v1.16b, v2.16b
++      kSubsX5X5Imm1,   // [3]
++      BneBy(-16),      // [4] -> [0]
++  };
++  double d1 = 1.25;
++  uint64_t d1_bits;
++  memcpy(&d1_bits, &d1, sizeof(d1_bits));
++  const __uint128_t v1 = (static_cast<__uint128_t>(0x1112131415161718) << 64) | d1_bits;
++  __uint128_t ones = 0;
++  for (int i = 0; i < 16; i++) {
++    ones |= static_cast<__uint128_t>(1) << (i * 8);
++  }
++  state_.cpu.v[1] = v1;
++  state_.cpu.v[2] = ones;
++  // Garbage above the scalar: the first FADD's write must zero it.
++  state_.cpu.v[3] = static_cast<__uint128_t>(~uint64_t{0}) << 64;
++  state_.cpu.x[5] = 3;
++  Run(code);
++
++  // No byte of v1 is 0xff, so adding one to each never carries.
++  double d3 = 3 * d1;
++  uint64_t d3_bits;
++  memcpy(&d3_bits, &d3, sizeof(d3_bits));
++  EXPECT_TRUE(state_.cpu.v[1] == v1);
++  EXPECT_TRUE(state_.cpu.v[3] == d3_bits);
++  EXPECT_TRUE(state_.cpu.v[4] == v1 + ones);
++  EXPECT_TRUE(state_.cpu.v[6] == v1 + ones);
++}
++// endregion
++
+ }  // namespace
+ 
+ }  // namespace berberis
