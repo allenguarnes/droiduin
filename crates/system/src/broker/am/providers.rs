@@ -140,6 +140,13 @@ impl Broker {
             self.am_provider_reply(caller.conn, txn, &package, &class, node);
             return Ok(());
         }
+        if !own
+            && !granted
+            && !self.am_in_use(&package)
+            && self.am_is_background_restricted(&package)
+        {
+            return self.am_provider_status(caller, txn, RESULT_NOT_FOUND);
+        }
         let id = self.am.provider_waits.insert(Wait {
             client: caller.conn,
             txn,

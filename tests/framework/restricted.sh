@@ -21,11 +21,10 @@
 #    exception) and the process exits idle, and ActivityManager.isBackgroundRestricted() says
 #    so. Not restricted, the service keeps its process past the background settle time
 #    (lowered to 2 s), as Android's background check exempts the app.
-# 5. provider wake: a client's activity queries the provider of a restricted host app
-#    (tests/apks/restricted) that doesn't run; the broker starts the host in the background,
-#    its Application's startService and startForegroundService of its own service are refused
-#    (null), the query answers, and the host exits idle once the client released the provider
-#    instead of a started service keeping it.
+# 5. provider wake: a client's activity queries an ungranted provider of a restricted host app
+#    (tests/apks/restricted) that doesn't run; the broker refuses to start the host in the
+#    background and silently returns RESULT_NOT_FOUND so the client gets null (no crash, no
+#    host process started, no host log written).
 set -eu
 cd "$(dirname "$0")/../.."
 ulimit -c 0
@@ -342,21 +341,9 @@ status=0
 DROIDUIN_ROOT="$root" XDG_DATA_HOME="$t/xdg" timeout 60 "$d" run --framework target/framework \
     -J-Ddroiduin.headless=1 "$host.client" > "$t/$name.log" 2>&1 || status=$?
 [ "$status" = 0 ] || err "the client's exit status $status, want 0"
-want "D/RestrictedClient: query 1 hello" "the provider answered"
-# Released, the host exits after its idle time (3 s), not the background settle time.
-for _ in $(seq 150); do
-    grep -q "process $host (pid [0-9]*) exited" "$hostlog" 2> /dev/null && break
-    sleep 0.1
-done
-cp "$hostlog" "$t/$name.host.log" 2> /dev/null || touch "$t/$name.host.log"
-name=$name.host
-want "D/Restricted: startService null" "startService refused"
-want "D/Restricted: startForegroundService null" "startForegroundService refused"
-[ "$(grep -c "W/Services: Background start not allowed: service" "$t/$name.log")" = 2 ] \
-    || err "two refused starts logged"
-! grep -q "D/Restricted: service started" "$t/$name.log" || err "the host's service started"
-want "I/AppThread: Nothing runs: exiting" "the host exited idle"
-want "process $host (pid [0-9]*) exited with 0" "the host's process ended"
+want "D/RestrictedClient: query none" "the provider query returned null cleanly"
+[ ! -f "$hostlog" ] || err "restricted host was started by ungranted provider query ($hostlog exists)"
+! grep -q "starting $host" "$root/log/droiduin-system.log" || err "broker started restricted host $host"
 rm "$root/data/system/settings.toml"
 
 if grep -q 'NotImplemented\|FATAL EXCEPTION\|panicked' "$t"/close.log "$t"/kill.log "$t"/on.log \

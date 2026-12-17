@@ -30,9 +30,10 @@
 //! (`settings::AppPermissions::background_restricted`, read when asked). While an app is
 //! restricted and not in use, its alarms wait (alarm clocks and activity alarms excepted, as
 //! AOSP's `isBackgroundRestricted`) and go off when the user opens it, and the broker starts
-//! none of its processes for broadcasts, service starts or `PendingIntent`s
-//! ([`Broker::am_background_start_blocked`]); activity starts, bindings and providers other
-//! apps use still start it. An app's own work while it runs is its own, until its last window
+//! none of its processes for broadcasts, service starts, `PendingIntent`s
+//! ([`Broker::am_background_start_blocked`]) or ungranted `ContentProvider` queries from
+//! other apps (`providers`); activity starts, bindings and URI-granted providers still start
+//! it. An app's own work while it runs is its own, until its last window
 //! is gone: then the app's supervisor ends its processes, after the same grace the broker
 //! counts it in use for (`droiduin`'s `supervisor`).
 
@@ -262,6 +263,11 @@ impl Broker {
             .collect()
     }
 
+    /// Whether `package` has its background activity restricted by the user.
+    pub(super) fn am_is_background_restricted(&self, package: &str) -> bool {
+        self.am_background_restricted().iter().any(|p| p == package)
+    }
+
     /// Whether starting process `key` now would only run background work of an app whose
     /// background activity is restricted, while the user doesn't use it: its queue holds
     /// nothing but broadcasts, service starts and `PendingIntent` sends.
@@ -276,9 +282,7 @@ impl Broker {
                     )
                 })
         });
-        only_background
-            && !self.am_in_use(package)
-            && self.am_background_restricted().iter().any(|p| p == package)
+        only_background && !self.am_in_use(package) && self.am_is_background_restricted(package)
     }
 }
 
