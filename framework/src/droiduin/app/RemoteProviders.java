@@ -195,6 +195,9 @@ final class RemoteProviders {
                 mBinder.transact(code, data, reply, 0);
                 reply.setDataPosition(0);
                 reply.readException();
+                if (code != GET_TYPE && code != CALL) {
+                    PrivateStores.recordSharedAccess(mAuthority);
+                }
                 return reply;
             } catch (RemoteException e) {
                 reply.recycle();
