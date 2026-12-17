@@ -40,7 +40,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * or, with background caching on (off by default), the broker keeps it as a cached process,
  * as Android keeps the processes nothing needs in its LRU list, so the next broadcast,
  * provider request or bind finds it warm; when the broker evicts it (the cache is full, it
- * was cached for its time, or memory is low) it asks again and exits. A process that showed
+ * was cached for its time, or memory is low) it asks again and exits. On a machine with little
+ * RAM a cached process's memory goes to swap, as Android compacts its cached processes
+ * ({@link #nCached}). A process that showed
  * an activity task is never cached once the task ended: closing an app's last window is
  * removing its task on Android, which kills the app's processes.
  * What needs
@@ -438,8 +440,11 @@ public final class AppThread extends Binder {
             // Kept by its clients (bindings, providers held), or cached: it tells the broker
             // when something of its own runs again (see the class doc).
             sIdleReported = true;
-            if (granted == AmClient.DETACH_CACHED && Log.DIAGNOSTICS) {
-                Log.i(TAG, "Nothing runs: cached");
+            if (granted == AmClient.DETACH_CACHED) {
+                if (Log.DIAGNOSTICS) {
+                    Log.i(TAG, "Nothing runs: cached");
+                }
+                nCached();
             }
             return;
         }
@@ -608,4 +613,7 @@ public final class AppThread extends Binder {
         });
         return true;
     }
+
+    /** The process was cached: gives its memory back where RAM is short (the launcher's mem_trim). */
+    private static native void nCached();
 }

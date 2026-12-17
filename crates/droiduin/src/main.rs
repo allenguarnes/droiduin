@@ -53,6 +53,7 @@ mod links;
 mod live_settings;
 mod logcat;
 mod manifest;
+mod mem_trim;
 mod microg;
 mod mpris;
 mod native_libs;
