@@ -147,6 +147,8 @@ pub struct AppsPage {
     access: settings::AccessLog,
     languages: Vec<String>,
     protection: Vec<String>,
+    /// Whether the app whose page is open runs outside the sandbox now.
+    unsandboxed: bool,
     /// Its domains and the other apps', for its Open by default section.
     links: crate::open_by_default::Links,
     /// The file types it opens, for its "Open supported files".
@@ -265,6 +267,7 @@ impl AppsPage {
             access: settings::AccessLog::default(),
             languages: Vec::new(),
             protection: Vec::new(),
+            unsandboxed: false,
             links: Default::default(),
             files: Default::default(),
             pinned: Vec::new(),
@@ -314,6 +317,7 @@ impl AppsPage {
             .unwrap_or_default();
         self.languages = crate::language::supported(&self.prefix.app_dir(package));
         self.read_protection(package);
+        self.read_unsandboxed();
         self.read_links(package);
         self.files = crate::open_by_default::Files::read(package, None);
         self.pinned = crate::pinned_shortcuts::read(package);
@@ -486,6 +490,7 @@ impl AppsPage {
             .runs
             .refresh(self.packages.iter().map(|p| p.name.as_str()))
         {
+            self.read_unsandboxed();
             cx.notify();
         }
     }
@@ -504,6 +509,7 @@ impl AppsPage {
             while let Ok(event) = events.recv().await {
                 let updated = this.update(cx, |p, cx| {
                     if p.runs.launched(&package, started, event) {
+                        p.read_unsandboxed();
                         cx.notify();
                     }
                     p.request_key_editor(&package, cx);
@@ -964,6 +970,14 @@ impl AppsPage {
         }
     }
 
+    /// Whether the app whose page is open runs outside the sandbox, for its page's badge.
+    fn read_unsandboxed(&mut self) {
+        self.unsandboxed = self
+            .selected
+            .as_deref()
+            .is_some_and(|p| crate::monitor::runs_unsandboxed(&self.prefix, p));
+    }
+
     /// What `p`'s native code runs as, as its install recorded.
     fn native_code(&self, p: &Package) -> NativeCode {
         self.native
@@ -1339,14 +1353,19 @@ impl AppsPage {
                 .on_click(cx.listener(|this, _, _, cx| _ = this.show_list(cx))),
         )
         .icon(AppIcon::new(&p.name, &p.label, 56.))
-        .when(add_on && component(p).is_none(), |page| {
-            page.tag(add_on_tag())
-        })
-        .when(component(p).is_some(), |page| page.tag(component_tag()))
-        .when_some(crate::native_code::tag(self.native_code(p)), |page, tag| {
-            page.tag(tag)
-        })
-        .when_some(self.state_tag(p), |page, tag| page.tag(tag))
+        .tag(
+            h_flex()
+                .flex_shrink_0()
+                .gap_2()
+                .when(add_on && component(p).is_none(), |d| d.child(add_on_tag()))
+                .when(component(p).is_some(), |d| d.child(component_tag()))
+                .children(crate::native_code::tag(self.native_code(p)))
+                .children(sandbox::page_tag(
+                    self.unsandboxed,
+                    !add_on && self.prefs.read(cx).permissions().full_access(&p.name),
+                ))
+                .children(self.state_tag(p)),
+        )
         .after_title(
             Clipboard::new(SharedString::from(format!("copy-name-{}", p.name)))
                 .value(p.label.clone())

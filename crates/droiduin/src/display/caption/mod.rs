@@ -1,5 +1,7 @@
 //! Droiduin's own title bar on app toplevels (client-side decorations), in the spirit of
 //! ChromeOS's caption for Android apps: `[←] Title …… [size ▾] [input] [–] [□] [×]`.
+//! An app running outside the sandbox (Full access, or no user namespaces) has an
+//! "Unsandboxed" badge before the size menu, only its warning sign in a narrow window.
 //!
 //! A toplevel asks for client-side decorations through `zxdg_decoration_manager_v1` when the
 //! Hub's title bar setting is Droiduin's (the default) or Droiduin's always, else for the
@@ -64,6 +66,10 @@ const SLOT: f32 = 36.0;
 const END: f32 = 4.0;
 /// The Input menu's button is this wide.
 const INPUT: f32 = 28.0;
+/// The least room the title keeps beside a size menu with its label, and beside the
+/// "Unsandboxed" badge.
+const TITLE_MIN: f32 = 64.0;
+const TITLE_MIN_BADGED: f32 = 48.0;
 /// Two presses on the title this close (ms, px) are a double click.
 const DOUBLE_CLICK_MS: u32 = 400;
 const DOUBLE_CLICK_SLOP: f64 = 6.0;
@@ -91,6 +97,10 @@ pub(in crate::display) enum Part {
 pub(in crate::display) struct BarLayout {
     pub back: (f32, f32),
     pub title: (f32, f32),
+    /// The "Unsandboxed" badge, left of the size menu: empty when sandboxed (or in a window
+    /// too narrow for even its sign), [`paint::BADGE_SIGN`] wide when only its sign fits.
+    /// Part of the title for input.
+    pub badge: (f32, f32),
     pub size: (f32, f32),
     /// The size menu's label width, its icon included (`paint::SIZE_ICON`); 0: only its icon
     /// fits.
@@ -105,8 +115,16 @@ pub(in crate::display) struct BarLayout {
 impl BarLayout {
     /// The bar of a window `width` wide whose size menu label is `label_w` wide (neither
     /// menu unless `size`), with minimize and maximize buttons when the compositor supports
-    /// them.
-    pub(super) fn new(width: f32, label_w: f32, size: bool, min: bool, max: bool) -> BarLayout {
+    /// them, and the "Unsandboxed" badge `badge_w` wide (0: none). The badge keeps its text
+    /// before the size menu keeps its label.
+    pub(super) fn new(
+        width: f32,
+        label_w: f32,
+        badge_w: f32,
+        size: bool,
+        min: bool,
+        max: bool,
+    ) -> BarLayout {
         let back = (END, END + SLOT);
         let close = (width - END - SLOT, width - END);
         let mut right = close.0;
@@ -119,10 +137,40 @@ impl BarLayout {
         let max = slot(max);
         let min = slot(min);
         let title_x = back.1 + 8.0;
+        // The badge `w` wide ending at `end`, where the title would.
+        let badged = |w: f32, end: f32| {
+            let title_end = if w > 0.0 { end - w - 8.0 } else { end };
+            (title_end.max(title_x), (end - w, end))
+        };
+        // Only the sign, in the gaps around an empty title if need be.
+        let sign = |end: f32| {
+            let (title_end, badge) = badged(paint::BADGE_SIGN, end);
+            if badge.0 >= title_x {
+                return (title_end, badge);
+            }
+            let x = (back.1 + end + 12.0 - paint::BADGE_SIGN) / 2.0;
+            let fits = x >= back.1;
+            (
+                title_x,
+                if fits {
+                    (x, x + paint::BADGE_SIGN)
+                } else {
+                    (end, end)
+                },
+            )
+        };
         if !size {
+            let end = (right - 8.0).max(title_x);
+            let (title_end, badge) = match badged(badge_w, end) {
+                (_, badge) if badge_w > 0.0 && badge.0 - 8.0 - title_x < TITLE_MIN_BADGED => {
+                    sign(end)
+                }
+                fits => fits,
+            };
             return BarLayout {
                 back,
-                title: (title_x, (right - 8.0).max(title_x)),
+                title: (title_x, title_end),
+                badge,
                 size: (right, right),
                 label_w: 0.0,
                 input: (right, right),
@@ -136,15 +184,43 @@ impl BarLayout {
             let pill = if label_w > 0.0 { label_w + 36.0 } else { 28.0 };
             (input.0 - 4.0 - pill, input.0 - 4.0)
         };
-        let mut label_w = label_w;
-        let mut size = with_label(label_w);
-        if size.0 - 12.0 - title_x < 64.0 {
-            label_w = 0.0;
-            size = with_label(0.0);
-        }
+        // The first of these that leaves the title its room: label and badge widths.
+        let least = if badge_w > 0.0 {
+            TITLE_MIN_BADGED
+        } else {
+            TITLE_MIN
+        };
+        let (label_w, badge_w) = [
+            (label_w, badge_w),
+            (0.0, badge_w),
+            (label_w, paint::BADGE_SIGN),
+        ]
+        .into_iter()
+        .take(if badge_w > 0.0 { 3 } else { 1 })
+        .find(|&(label, badge)| {
+            let end = with_label(label).0 - 12.0;
+            let end = if badge > 0.0 { end - badge - 8.0 } else { end };
+            end - title_x >= least
+        })
+        .unwrap_or((
+            0.0,
+            if badge_w > 0.0 {
+                paint::BADGE_SIGN
+            } else {
+                0.0
+            },
+        ));
+        let size = with_label(label_w);
+        let end = (size.0 - 12.0).max(title_x);
+        let (title_end, badge) = if badge_w == paint::BADGE_SIGN {
+            sign(size.0 - 12.0)
+        } else {
+            badged(badge_w, end)
+        };
         BarLayout {
             back,
-            title: (title_x, (size.0 - 12.0).max(title_x)),
+            title: (title_x, title_end),
+            badge,
             size,
             label_w,
             input,
@@ -206,6 +282,8 @@ pub(super) struct Decor {
     /// What the size menu shows as the current mode, and its width.
     label: String,
     label_w: f32,
+    /// The "Unsandboxed" badge's width with its text; 0 while the app is sandboxed.
+    badge_w: f32,
     /// The menu that closed last (`menu`).
     menu_closed: Option<menu::Kind>,
     hover: Option<Part>,
@@ -231,6 +309,7 @@ impl Decor {
             color: None,
             label: String::new(),
             label_w: 0.0,
+            badge_w: 0.0,
             menu_closed: None,
             hover: None,
             pressed: None,
@@ -284,10 +363,16 @@ impl Decor {
         }
     }
 
+    /// Shows the "Unsandboxed" badge: the app runs outside the sandbox.
+    pub(super) fn set_unsandboxed(&mut self) {
+        self.badge_w = paint::badge_width();
+    }
+
     fn layout(&self, width: u32) -> BarLayout {
         BarLayout::new(
             width as f32,
             self.label_w,
+            self.badge_w,
             !self.fixed,
             self.caps.contains(WindowManagerCapabilities::MINIMIZE),
             !self.fixed && self.caps.contains(WindowManagerCapabilities::MAXIMIZE),
@@ -861,7 +946,7 @@ mod tests {
 
     #[test]
     fn bar_layout_keeps_buttons_and_shrinks_the_title() {
-        let l = BarLayout::new(420.0, 60.0, true, true, true);
+        let l = BarLayout::new(420.0, 60.0, 0.0, true, true, true);
         assert_eq!(l.back, (4.0, 40.0));
         assert_eq!(l.close, (380.0, 416.0));
         assert_eq!(l.max, Some((344.0, 380.0)));
@@ -876,7 +961,7 @@ mod tests {
         assert_eq!(l.hit(320.0), Part::Minimize);
         assert_eq!(l.hit(400.0), Part::Close);
         // Narrow: the size menu keeps only its icon; no minimize without the capability.
-        let l = BarLayout::new(250.0, 60.0, true, false, true);
+        let l = BarLayout::new(250.0, 60.0, 0.0, true, false, true);
         assert_eq!(l.label_w, 0.0);
         assert_eq!(l.min, None);
         assert_eq!(l.size.1 - l.size.0, 28.0);
@@ -885,12 +970,56 @@ mod tests {
 
     #[test]
     fn a_fixed_size_bar_has_no_size_menu() {
-        let l = BarLayout::new(353.0, 60.0, false, true, false);
+        let l = BarLayout::new(353.0, 60.0, 0.0, false, true, false);
         assert_eq!((l.size.1 - l.size.0, l.label_w, l.max), (0.0, 0.0, None));
         assert_eq!(l.input.1 - l.input.0, 0.0);
         assert_eq!(l.min, Some((277.0, 313.0)));
         assert_eq!(l.title, (48.0, 269.0));
         assert_eq!(l.hit(260.0), Part::Title);
+    }
+
+    #[test]
+    fn the_unsandboxed_badge_shows_at_every_width_and_moves_no_button() {
+        const BADGE: f32 = 114.0;
+        let bar = |width, badge| BarLayout::new(width, 60.0, badge, true, true, true);
+        // Sandboxed: nothing.
+        let l = bar(800.0, 0.0);
+        assert_eq!(l.badge.1 - l.badge.0, 0.0);
+        for width in (250..1000).map(|w| w as f32) {
+            let (plain, l) = (bar(width, 0.0), bar(width, BADGE));
+            let w = l.badge.1 - l.badge.0;
+            assert!(w == BADGE || w == paint::BADGE_SIGN, "{width}: {l:?}");
+            assert!(
+                l.badge.0 >= l.back.1 && l.badge.1 <= l.size.0,
+                "{width}: {l:?}"
+            );
+            assert!(
+                l.title.0 == l.title.1 || l.title.1 <= l.badge.0,
+                "{width}: {l:?}"
+            );
+            assert_eq!(
+                (l.back, l.size.1, l.input, l.min, l.max, l.close),
+                (
+                    plain.back,
+                    plain.size.1,
+                    plain.input,
+                    plain.min,
+                    plain.max,
+                    plain.close
+                )
+            );
+            assert_eq!(l.hit((l.badge.0 + l.badge.1) / 2.0), Part::Title);
+        }
+        // At the default width its text stays and the size menu's label goes; wider, both fit.
+        let l = bar(450.0, BADGE);
+        assert_eq!((l.badge.1 - l.badge.0, l.label_w), (BADGE, 0.0));
+        let l = bar(600.0, BADGE);
+        assert_eq!((l.badge.1 - l.badge.0, l.label_w), (BADGE, 60.0));
+        // A fixed-size window's bar.
+        for (width, w) in [(353.0, BADGE), (260.0, paint::BADGE_SIGN)] {
+            let l = BarLayout::new(width, 60.0, BADGE, false, true, false);
+            assert_eq!(l.badge.1 - l.badge.0, w, "{l:?}");
+        }
     }
 
     fn decor(floating: bool) -> Decor {

@@ -590,6 +590,9 @@ impl Display {
                 let mut decor = caption::Decor::new(title, forced);
                 decor.set_label(caption::size_label(&policy, false, false));
                 decor.fixed = dialog;
+                if crate::sandbox::host_socket().is_none() {
+                    decor.set_unsandboxed();
+                }
                 w.decor = Some(decor);
             }
         }

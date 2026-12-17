@@ -1714,6 +1714,12 @@ mod tests {
         );
         assert_eq!(p.device("org.x"), Identity::Droiduin);
         assert_eq!(p.device("com.example.maps").key(), "pixel_9");
+        // A file from before the default existed, or naming a profile since dropped:
+        // Droiduin's own.
+        for default in ["", "device = \"gone\"\n"] {
+            let old = Permissions::parse(&format!("[default]\nversion = \"3\"\n{default}"));
+            assert_eq!(old.device("org.x"), Identity::Droiduin);
+        }
         assert!(
             text.contains(
                 "\nwindow_size = \"500x800\"\nwindow_mode = \"ratio:9:21\"\nwindow_remember = \"false\"\ntitle_bar = \"desktop\"\nback_alt_left = \"false\"\n"

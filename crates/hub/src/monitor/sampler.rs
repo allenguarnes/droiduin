@@ -142,6 +142,38 @@ pub(super) struct Group {
     pub cpu_time: f64,
 }
 
+impl Group {
+    /// Whether it is an app running outside the sandbox.
+    pub fn unsandboxed(&self) -> bool {
+        unsandboxed(self.processes.iter().map(|p| &p.role))
+    }
+}
+
+/// Whether an app's processes of these roles run outside the sandbox: an app process with no
+/// sandbox to supervise it (neither, while the app is still starting).
+fn unsandboxed<'a>(roles: impl Iterator<Item = &'a Role>) -> bool {
+    let mut app = false;
+    for role in roles {
+        match role {
+            Role::Sandbox => return false,
+            Role::App { .. } => app = true,
+            _ => {}
+        }
+    }
+    app
+}
+
+/// Whether `package` runs now, outside the sandbox.
+pub fn runs_unsandboxed(prefix: &Prefix, package: &str) -> bool {
+    if !prefix.running(package) {
+        return false;
+    }
+    let sampler = Sampler::new(prefix);
+    sampler
+        .holder(prefix, package)
+        .is_some_and(|holder| sampler.holds_unsandboxed(package, holder))
+}
+
 /// What a process was at the last sample.
 struct Known {
     start: u64,
@@ -287,7 +319,7 @@ impl Sampler {
                         now,
                         deep,
                         &mut gpu_seen,
-                        |fs| app_role(fs, pid, &stat, *holder, &run.names),
+                        |fs| app_role(fs, pid, &stat, package, *holder, &run.names),
                         names_grew,
                     ))
                 })
@@ -368,6 +400,20 @@ impl Sampler {
             stack.extend(self.fs.children(pid));
         }
         out
+    }
+
+    /// Whether `package`'s run, held by `holder`, is outside the sandbox.
+    fn holds_unsandboxed(&self, package: &str, holder: i32) -> bool {
+        let names = LogNames::new(PathBuf::new());
+        let roles: Vec<Role> = self
+            .tree(holder, &HashSet::new())
+            .into_iter()
+            .filter_map(|pid| {
+                let stat = self.fs.stat(pid)?;
+                Some(app_role(&self.fs, pid, &stat, package, holder, &names))
+            })
+            .collect();
+        unsandboxed(roles.iter())
     }
 
     /// The broker and speech helpers of this user that serve this prefix.
@@ -479,8 +525,8 @@ impl Sampler {
     }
 }
 
-/// What app process `pid` (of the run held by `holder`) is.
-fn app_role(fs: &Fs, pid: i32, stat: &Stat, holder: i32, names: &LogNames) -> Role {
+/// What process `pid` of `package`'s run (held by `holder`) is.
+fn app_role(fs: &Fs, pid: i32, stat: &Stat, package: &str, holder: i32, names: &LogNames) -> Role {
     if pid == holder {
         return Role::Launcher;
     }
@@ -491,26 +537,34 @@ fn app_role(fs: &Fs, pid: i32, stat: &Stat, holder: i32, names: &LogNames) -> Ro
     if comm == SPEECH {
         return Role::Speech;
     }
+    let nspid = fs.nspid(pid);
+    // Its pid as its supervisor (its parent) knows it.
+    let level = fs.nspid(stat.ppid).len().max(1);
+    let name = nspid.get(level - 1).and_then(|n| names.names.get(n));
     let args = fs.args(pid);
     match args.get(1).map(String::as_str) {
         Some("sandbox-host") => return Role::SandboxHost,
         Some("aot-cache") => return Role::AotCache,
         Some("run") => {}
+        // An app process shows its process name as its command line once it is set up.
+        _ if name.is_some() || args.first().is_some_and(|a| process_of(a, package)) => {}
         _ => return Role::Other(comm),
     }
-    let nspid = fs.nspid(pid);
     if stat.ppid == holder && nspid.len() > 1 && nspid.last() == Some(&1) {
         return Role::Sandbox;
     }
-    // Its pid as its supervisor (its parent) knows it.
-    let level = fs.nspid(stat.ppid).len().max(1);
     Role::App {
-        name: nspid
-            .get(level - 1)
-            .and_then(|n| names.names.get(n))
-            .cloned(),
+        name: name.cloned(),
         isolated: nspid.len() > level,
     }
+}
+
+/// Whether the command line `arg` (padded with spaces) is `package`'s main process's name or
+/// one of its private ones' (`<package>:<name>`).
+fn process_of(arg: &str, package: &str) -> bool {
+    arg.trim_end()
+        .strip_prefix(package)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
 }
 
 /// What system process `pid` is.
@@ -712,7 +766,7 @@ mod tests {
             &[],
         );
         fake.process(13, 10, 0, 1, 502, RUN, &[13, 1], &[14, 15, 16]);
-        fake.process(14, 13, 100, 30, 503, RUN, &[14, 2], &[]);
+        fake.process(14, 13, 100, 30, 503, &["com.a      "], &[14, 2], &[]);
         fake.process(15, 13, 0, 20, 600, RUN, &[15, 3], &[]);
         fake.process(16, 13, 0, 10, 700, RUN, &[16, 4, 1], &[]);
         fake.write(
@@ -752,6 +806,28 @@ mod tests {
         let system: Vec<i32> = groups[1].processes.iter().map(|p| p.pid).collect();
         assert_eq!(system, [50]);
         assert_eq!(groups[1].processes[0].role, Role::Hub);
+    }
+
+    #[test]
+    fn an_app_without_a_sandbox_process_is_unsandboxed() {
+        let fake = Fake::new("unsandboxed");
+        sandboxed_app(&fake);
+        // Full access: the run forks the app's processes itself.
+        fake.process(20, 1, 0, 1, 500, RUN, &[20], &[21, 22]);
+        fake.process(21, 20, 0, 1, 501, &["droiduin-log"], &[21], &[]);
+        fake.process(22, 20, 0, 30, 502, &["com.b      "], &[22], &[]);
+        // Still starting: no app process yet.
+        fake.process(30, 1, 0, 1, 500, RUN, &[30], &[]);
+        let mut sampler = fake.sampler();
+        let runs = [("com.a", 10), ("com.b", 20), ("com.c", 30)];
+        let groups = sampler.sample_runs(&runs.map(|(p, h)| (p.into(), h)), 0.);
+        let of = |groups: &[Group]| groups.iter().map(Group::unsandboxed).collect::<Vec<_>>();
+        // The last one is Droiduin's own processes.
+        assert_eq!(of(&groups), [false, true, false, false]);
+        assert_eq!(
+            runs.map(|(p, h)| sampler.holds_unsandboxed(p, h)),
+            [false, true, false]
+        );
     }
 
     #[test]
@@ -852,6 +928,14 @@ mod tests {
         assert!(!app_unit("/a/app-droiduin\\x2dcom.ab-12.scope", "com.a"));
         assert!(!app_unit("/a/app-droiduin\\x2dhub@f6.service", "com.a"));
         assert!(!app_unit("/a/t3code-claude.scope", "com.a"));
+    }
+
+    #[test]
+    fn app_processes_are_told_by_their_command_line() {
+        assert!(process_of("com.a        ", "com.a"));
+        assert!(process_of("com.a:worker", "com.a"));
+        assert!(!process_of("com.ab", "com.a"));
+        assert!(!process_of("/x/droiduin", "com.a"));
     }
 
     #[test]

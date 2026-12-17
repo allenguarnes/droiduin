@@ -19,6 +19,8 @@ mod sampler;
 mod storage;
 mod view;
 
+pub use sampler::runs_unsandboxed;
+
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io::{BufRead as _, BufReader},

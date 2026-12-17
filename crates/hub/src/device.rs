@@ -58,13 +58,13 @@ fn wrap(text: &str, width: usize) -> String {
     out
 }
 
-/// The "Device identity" row of `package`: use the default, or a choice of its own.
+/// The "Device identity" row of `package`: follow the default, or a choice of its own.
 pub fn app_row(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Row {
     let perms = prefs.read(cx).permissions();
     let own = perms.apps.get(package).and_then(|a| a.device);
     let default = perms.default_device;
     let mut options = vec![(
-        SharedString::from(format!("Use default ({})", default.name())),
+        SharedString::from(format!("Follow default ({})", default.name())),
         None,
     )];
     options.extend(Identity::all().map(|i| (SharedString::from(i.name()), Some(i))));
