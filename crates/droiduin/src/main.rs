@@ -114,6 +114,7 @@ const USAGE: &str = "usage:
       <app.apk> [<split.apk>...] | <bundle>
   droiduin list
   droiduin microg device-check [on | off]
+  droiduin microg push [on | off]
   droiduin pinned-shortcuts <package> [remove <id>]
   droiduin run [--log] [--verbose] [--background [--process <name>]] [--framework <dir>] [--vm <libjvm.so>]
       [-J<vm-option>]... <package|app.apk>
@@ -152,7 +153,9 @@ Python 3, zstd, git, curl, patch) and names the packages that have the missing o
 
 microg device-check turns microG's Google device check on or off, or prints which it is: on,
 microG downloads and runs Google's device-checking code (DroidGuard, SafetyNet) and registers
-this computer with Google as a device (check-in). microG makes the change itself (its setup
+this computer with Google as a device (check-in). microg push turns microG's push notifications
+on or off (or prints which it is): on, microG keeps its push connection to Google open in the
+background and delivers push messages to apps. microG makes both changes itself (its setup
 service, started through droiduin-system).
 
 pinned-shortcuts lists the shortcuts of an app the user added to the app menu (id, label and

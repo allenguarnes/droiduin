@@ -59,7 +59,8 @@ These don't run in the gate, or skip there unless you supply what they need.
   - a client of Google's binder protocol (`tests/apks/gmsclient`);
   - Play licensing through microG's Companion (`tests/apks/lvlclient`);
   - sign-in through microG's authenticator (`tests/apks/signin`);
-  - the Google device check switch (`droiduin microg device-check`: microG's settings, and its check-in attempt once on).
+  - the Google device check switch (`droiduin microg device-check`: microG's settings, and its check-in attempt once on);
+  - push notifications (`droiduin microg push`, `tests/apks/pushclient`: registration and push delivery waking a closed app).
 
   Google's endpoints are played by `tests/framework/google-fake.py`, a local stand-in for Google's auth and licensing endpoints. Google's host names point at it inside the test only, with a per-run test CA. There is no other network: everything after the download runs in a new network namespace with only a loopback and a dummy link (a default route that drops everything, so apps see a network), with the host resolver's sockets hidden. The script checks this before starting anything. Run real microG only that way: it checks in with Google on its own.
 - **`tests/compat/mihon.sh`** runs Mihon against a local extension store.

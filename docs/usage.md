@@ -16,6 +16,7 @@ droiduin clear-data com.example.someapp
 droiduin uninstall com.example.someapp   # --keep-data keeps its data
 droiduin accounts                     # accounts apps added; accounts remove <type> <name>
 droiduin microg device-check          # prints on or off; device-check on|off sets it
+droiduin microg push                  # prints on or off; push on|off sets push notifications
 droiduin component build arm64-bridge # build the experimental ARM translation component
 droiduin doctor                       # check the installation; --fix repairs what it can
 droiduin gamemode com.example.someapp # Steam Deck Game Mode; no package opens the Hub
@@ -44,7 +45,7 @@ Open **Droiduin Hub** from your app menu, or double-click an `.apk`, `.apkm`, `.
 | **Appearance** | Android settings such as dark mode and font size. The Hub follows your dark mode and accent color, and tints its window with the accent unless you turn that off here. |
 | **Windows** | Default window sizes and size modes, the title bar, the Back shortcuts, and **Display size** and **Render resolution** ([Windows](features.md#windows-and-title-bar), [Graphics](features.md#graphics-and-looks)). |
 | **Speech** | Text-to-speech engine, voice, rate and pitch ([Text-to-speech](features.md#text-to-speech)). |
-| **Google Play services** | Your Google accounts and the Google device check, while microG is installed ([microG](features.md#google-play-services-microg)). |
+| **Google Play services** | Your Google accounts, the Google device check and push notifications, while microG is installed ([microG](features.md#google-play-services-microg)). |
 | **Developer** | Animation scales, the renderer, full logs for all apps, Background caching, and the experimental ARM translation switch. |
 | **Components** | Download, update and remove the WebView engine, Natural voices, microG and the ARM translation component. |
 | **Diagnostics** | What `droiduin doctor` finds, with a **Fix problems** button. |

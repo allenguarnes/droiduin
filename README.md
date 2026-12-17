@@ -136,7 +136,7 @@ Android 15 (API level 35) is the target, and apps built with classic views or Je
 - **Apps together:** services, content providers, broadcasts and activities between apps; add-ons; background starts and alarms; a shared calendar and address book.
 - **Password managers:** Android autofill and Credential Manager passwords and passkeys (checked with KeePassDX).
 - **Web content:** `WebView` through Chromium, sandboxed, with WebGL and WebGPU.
-- **Google Play services:** [microG](https://microg.org), installed from the Hub, with Google accounts, Google Sign-In in apps, Play Games accounts, fused location, and Play license checks.
+- **Google Play services:** [microG](https://microg.org), installed from the Hub, with Google accounts, Google Sign-In in apps, Play Games accounts, push notifications (opt-in), fused location, and Play license checks.
 
 The full list, with details, is in **[docs/features.md](docs/features.md)**. Confirmed working apps and games are listed in **[docs/compatibility.md](docs/compatibility.md)** (contributions welcome).
 
@@ -145,7 +145,7 @@ The full list, with details, is in **[docs/features.md](docs/features.md)**. Con
 Not supported, yet or by design:
 
 - **Apps whose native code exists only for ARM**, or whose x86_64 native code is incomplete (X, for one). Droiduin runs x86_64 native code and refuses such apps. [ARM translation](docs/features.md#arm-translation-experimental) runs many of them, but is experimental and off by default; the release packages' Hub downloads it, and a build from source builds it on your computer.
-- **Some Google services:** Firebase push notifications (while apps are closed) and Play Billing / in-app purchases aren't supported; Maps through microG is untested. (Google accounts, Google Sign-In in apps, Play Games accounts, fused location and Play license checks work through microG.)
+- **Some Google services:** Play Billing / in-app purchases aren't supported; Maps through microG is untested. (Google accounts, Google Sign-In in apps, Play Games accounts, opt-in push notifications, fused location and Play license checks work through microG.)
 - **Play Integrity and SafetyNet** aren't expected to pass.
 - **DRM-protected video.**
 - **X11 sessions.** Droiduin needs a Wayland desktop.
