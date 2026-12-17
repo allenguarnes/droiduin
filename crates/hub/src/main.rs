@@ -642,13 +642,14 @@ fn main() {
                     }
                 })
                 .detach();
+                let privacy =
+                    cx.new(|cx| PrivacyPage::new(prefix.clone(), prefs.clone(), window, cx));
                 Hub {
                     page,
                     focus: cx.focus_handle(),
                     apps: apps.clone(),
                     monitor: monitor.clone(),
-                    privacy: cx
-                        .new(|cx| PrivacyPage::new(prefix.clone(), prefs.clone(), window, cx)),
+                    privacy: privacy.clone(),
                     passwords: cx.new(|_| PasswordsPage::new(prefix.clone())),
                     networking: networking.clone(),
                     links: cx.new(|cx| LinksPage::new(prefix.clone(), prefs.clone(), cx)),
@@ -669,6 +670,11 @@ fn main() {
                             draw_now(window, cx);
                         }),
                         cx.subscribe_in(&networking, window, |hub, _, e: &OpenApp, window, cx| {
+                            hub.apps.update(cx, |p, cx| p.show_package(&e.0, cx));
+                            hub.show(Page::Apps, cx);
+                            draw_now(window, cx);
+                        }),
+                        cx.subscribe_in(&privacy, window, |hub, _, e: &OpenApp, window, cx| {
                             hub.apps.update(cx, |p, cx| p.show_package(&e.0, cx));
                             hub.show(Page::Apps, cx);
                             draw_now(window, cx);

@@ -83,7 +83,7 @@ Droiduin needs Linux on **x86_64** (64-bit Intel or AMD) with a **Wayland** desk
 
   The tarball can't install the AppArmor profile the `.deb` brings. Where AppArmor restricts user namespaces (Ubuntu 24.04 and newer), the app sandbox needs it (without it, only apps you give Full access start), so use the `.deb` there.
 
-Each release has a `SHA256SUMS` file. To check your download, run `sha256sum --check --ignore-missing SHA256SUMS` in the folder you downloaded to. To also verify its signed build provenance, run `gh attestation verify <file> --owner allenguarnes` with the [GitHub CLI](https://cli.github.com).
+Each release has a `SHA256SUMS` file. To check your download, run `sha256sum --check --ignore-missing SHA256SUMS` in the folder you downloaded to. To also verify its signed build provenance, run `gh attestation verify <file> --repo allenguarnes/droiduin` with the [GitHub CLI](https://cli.github.com).
 
 To build it yourself instead, see [Building from source](#building-from-source).
 
