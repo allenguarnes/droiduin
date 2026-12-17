@@ -489,7 +489,7 @@ impl PrivacyPage {
         };
         ui::section(
             "Recent access",
-            "The last time each app used your real location, camera or microphone. Uses of the \
+            "The last time each app used your real location, camera, microphone, contacts or calendar. Uses of the \
              made-up data it gets when allowed privately aren't listed.",
             cx,
         )

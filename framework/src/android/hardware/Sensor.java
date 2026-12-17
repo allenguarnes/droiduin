@@ -1029,6 +1029,22 @@ public final class Sensor {
     }
 
     /**
+     * The natives' sensor at {@code index} (handle {@code index + 1}): a continuous sensor
+     * polled every 5 to 200 ms.
+     */
+    Sensor(String name, int type, int index, float maxRange, float resolution) {
+        mName = name;
+        mVendor = "Linux IIO";
+        mVersion = 1;
+        mHandle = index + 1;
+        setType(type);
+        mMaxRange = maxRange;
+        mResolution = resolution;
+        mMinDelay = 5000;
+        mMaxDelay = 200000;
+    }
+
+    /**
      * @return name string of the sensor. The name is guaranteed to be unique
      * for a particular sensor type.
      */

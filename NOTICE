@@ -469,6 +469,7 @@ framework/src/android/os/Vibrator.java  frameworks/base core/java/android/os/Vib
   framework/src/android/graphics/pdf/PdfDocument.java       frameworks/base graphics/java/android/graphics/pdf/PdfDocument.java
   framework/src/android/print/pdf/PrintedPdfDocument.java   frameworks/base core/java/android/print/pdf/PrintedPdfDocument.java
   framework/src/android/hardware/Sensor.java                frameworks/base core/java/android/hardware/Sensor.java
+  framework/src/android/hardware/SensorEvent.java           frameworks/base core/java/android/hardware/SensorEvent.java
   framework/src/android/media/MediaCodecInfo.java (VideoCapabilities.PerformancePoint)  frameworks/base media/java/android/media/MediaCodecInfo.java
   framework/src/android/media/audiofx/DynamicsProcessing.java (configuration value classes)  frameworks/base media/java/android/media/audiofx/DynamicsProcessing.java
   framework/src/android/os/ParcelUuid.java                  frameworks/base core/java/android/os/ParcelUuid.java
