@@ -2,7 +2,8 @@
 //! (`crate::supervisor`): sending envelopes, signal requests and isolated process starts, and
 //! reading the inbox; saying whether it has a task open (`supervisor::task_state`); whether
 //! the user restricted the app's background activity (`live_settings`); and ending the process
-//! (`supervisor::exiting`, `supervisor::end`).
+//! (`supervisor::exiting`, `supervisor::end`). And `droiduin.app.AppThread`'s: the process
+//! was cached (`mem_trim`).
 
 use std::{ffi::c_void, ptr};
 
@@ -50,6 +51,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native("nEnd", "(I)V", end as *mut c_void),
         ],
+    )?;
+    let app_thread = env.find_class("droiduin/app/AppThread")?;
+    env.register_native_methods(
+        app_thread,
+        &[native("nCached", "()V", cached as *mut c_void)],
     )
 }
 
@@ -146,6 +152,11 @@ extern "system" fn exiting(
         }
     }
     let _ = supervisor::exiting(again != 0);
+}
+
+/// The broker keeps this process cached (`mem_trim::cached`).
+extern "system" fn cached(_: JNIEnv, _: JClass) {
+    crate::mem_trim::cached();
 }
 
 /// Ends the process with `status` at once, unless its VM must do its exit work.

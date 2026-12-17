@@ -23,6 +23,11 @@ pub(super) const PURGE_AFTER: Duration = Duration::from_secs(5);
 /// than the display, so the floor matters more here.
 const BYTES_PER_PX: u64 = 12 * 4;
 
+/// [`BYTES_PER_PX`] on a machine with little RAM ([`crate::mem_trim::low_ram`]): 5 screens, as
+/// HWUI's policy for the smallest devices (`sExtremeLowRam`). Still above the about four
+/// screens under which a feed uploads again what it scrolls back to (see [`FLOOR`]).
+const LOW_RAM_BYTES_PER_PX: u64 = 5 * 4;
+
 /// The least budget: about four screens of a 1080p window. Below it a feed of full-width
 /// images uploads again what it scrolls back to (measured on a Radeon 890M: 16 and 32 MB
 /// re-uploaded on every return, 64 MB not).
@@ -39,9 +44,14 @@ const RETAIN: Duration = Duration::from_secs(10);
 /// How often [`GpuCache::frame`] looks for resources older than [`RETAIN`].
 const CLEANUP_EVERY: Duration = Duration::from_secs(1);
 
-/// The cache budget for a largest window of `px` buffer pixels.
-fn budget(px: u64) -> usize {
-    usize::try_from(px.saturating_mul(BYTES_PER_PX))
+/// The cache budget for a largest window of `px` buffer pixels, on a machine with little RAM
+/// or not.
+fn budget(px: u64, low_ram: bool) -> usize {
+    let per_px = match low_ram {
+        true => LOW_RAM_BYTES_PER_PX,
+        false => BYTES_PER_PX,
+    };
+    usize::try_from(px.saturating_mul(per_px))
         .unwrap_or(usize::MAX)
         .clamp(FLOOR, CEILING)
 }
@@ -77,7 +87,8 @@ impl GpuCache {
         }
         self.areas[window] = u64::from(width) * u64::from(height);
         if let Some(context) = backend.gpu() {
-            let wanted = budget(self.areas.iter().copied().max().unwrap_or(0));
+            let largest = self.areas.iter().copied().max().unwrap_or(0);
+            let wanted = budget(largest, crate::mem_trim::low_ram());
             // Read back from the context, so a backend switched since gets it too.
             if context.resource_cache_limit() != wanted {
                 context.set_resource_cache_limit(wanted);
@@ -131,18 +142,24 @@ mod tests {
     #[test]
     fn budget_is_twelve_screens_of_the_largest_window() {
         // A 1920×1200 window: 12 × 4 bytes × 2.3 Mpx.
-        assert_eq!(budget(1920 * 1200), 1920 * 1200 * 48);
+        assert_eq!(budget(1920 * 1200, false), 1920 * 1200 * 48);
     }
 
     #[test]
     fn small_windows_get_the_floor() {
-        assert_eq!(budget(0), FLOOR);
-        assert_eq!(budget(420 * 900), FLOOR);
+        assert_eq!(budget(0, false), FLOOR);
+        assert_eq!(budget(420 * 900, false), FLOOR);
     }
 
     #[test]
     fn large_windows_stop_at_skias_default() {
-        assert_eq!(budget(3840 * 2160), CEILING);
-        assert_eq!(budget(u64::MAX), CEILING);
+        assert_eq!(budget(3840 * 2160, false), CEILING);
+        assert_eq!(budget(u64::MAX, false), CEILING);
+    }
+
+    #[test]
+    fn little_ram_means_five_screens_with_the_same_floor() {
+        assert_eq!(budget(3840 * 2160, true), 3840 * 2160 * 20);
+        assert_eq!(budget(1920 * 1080, true), FLOOR);
     }
 }
