@@ -1,6 +1,14 @@
 package android.view;
 
 import android.content.Context;
+import android.os.IBinder;
+import android.os.Looper;
+import android.window.InputTransferToken;
+import android.window.TrustedPresentationThresholds;
+
+import java.util.concurrent.Executor;
+import java.util.function.Consumer;
+import java.util.function.IntConsumer;
 
 /**
  * A context's {@link WindowManager} (AOSP {@code WindowManagerImpl}): it forwards to the app's
@@ -70,5 +78,92 @@ public final class WindowManagerImpl implements WindowManager {
     @Deprecated
     public Display getDefaultDisplay() {
         return mContext.getDisplay();
+    }
+
+    // The interface's other defaults, declared here as AOSP does: reflection helpers such as
+    // Unity's search only the declared methods of the object's class and its superclasses.
+
+    @Override
+    public WindowMetrics getMaximumWindowMetrics() {
+        return WindowManager.super.getMaximumWindowMetrics();
+    }
+
+    @Override
+    public void addCrossWindowBlurEnabledListener(Consumer<Boolean> listener) {
+        WindowManager.super.addCrossWindowBlurEnabledListener(listener);
+    }
+
+    @Override
+    public void addCrossWindowBlurEnabledListener(Executor executor, Consumer<Boolean> listener) {
+        WindowManager.super.addCrossWindowBlurEnabledListener(executor, listener);
+    }
+
+    @Override
+    public void removeCrossWindowBlurEnabledListener(Consumer<Boolean> listener) {
+        WindowManager.super.removeCrossWindowBlurEnabledListener(listener);
+    }
+
+    @Override
+    public boolean isCrossWindowBlurEnabled() {
+        return WindowManager.super.isCrossWindowBlurEnabled();
+    }
+
+    @Override
+    public void addProposedRotationListener(Executor executor, IntConsumer listener) {
+        WindowManager.super.addProposedRotationListener(executor, listener);
+    }
+
+    @Override
+    public void removeProposedRotationListener(IntConsumer listener) {
+        WindowManager.super.removeProposedRotationListener(listener);
+    }
+
+    @Override
+    public int addScreenRecordingCallback(Executor executor, Consumer<Integer> callback) {
+        return WindowManager.super.addScreenRecordingCallback(executor, callback);
+    }
+
+    @Override
+    public void removeScreenRecordingCallback(Consumer<Integer> callback) {
+        WindowManager.super.removeScreenRecordingCallback(callback);
+    }
+
+    @Override
+    public void registerTrustedPresentationListener(IBinder window,
+            TrustedPresentationThresholds thresholds, Executor executor,
+            Consumer<Boolean> listener) {
+        WindowManager.super.registerTrustedPresentationListener(
+                window, thresholds, executor, listener);
+    }
+
+    @Override
+    public void unregisterTrustedPresentationListener(Consumer<Boolean> listener) {
+        WindowManager.super.unregisterTrustedPresentationListener(listener);
+    }
+
+    @Override
+    public InputTransferToken registerBatchedSurfaceControlInputReceiver(
+            InputTransferToken hostToken, SurfaceControl surfaceControl,
+            Choreographer choreographer, SurfaceControlInputReceiver receiver) {
+        return WindowManager.super.registerBatchedSurfaceControlInputReceiver(
+                hostToken, surfaceControl, choreographer, receiver);
+    }
+
+    @Override
+    public InputTransferToken registerUnbatchedSurfaceControlInputReceiver(
+            InputTransferToken hostToken, SurfaceControl surfaceControl, Looper looper,
+            SurfaceControlInputReceiver receiver) {
+        return WindowManager.super.registerUnbatchedSurfaceControlInputReceiver(
+                hostToken, surfaceControl, looper, receiver);
+    }
+
+    @Override
+    public void unregisterSurfaceControlInputReceiver(SurfaceControl surfaceControl) {
+        WindowManager.super.unregisterSurfaceControlInputReceiver(surfaceControl);
+    }
+
+    @Override
+    public boolean transferTouchGesture(InputTransferToken from, InputTransferToken to) {
+        return WindowManager.super.transferTouchGesture(from, to);
     }
 }

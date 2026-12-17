@@ -83,6 +83,7 @@ jobs:
             target/pkg/out/*.pkg.tar.zst
             target/pkg/out/*-linux.tar.zst
             target/pkg/out/droiduin-arm64-bridge-*.tar.zst
+            target/pkg/out/SHA256SUMS
       - name: Upload to a draft release
         if: steps.check.outputs.skip != 'true'
         env:
