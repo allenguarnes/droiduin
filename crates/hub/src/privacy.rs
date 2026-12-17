@@ -1,6 +1,7 @@
 //! The Privacy page: what new permission requests get, the custom location that apps allowed
-//! privately see instead of yours, and each permission with the apps that declare it, as one
-//! card per permission. The sandbox's parts of the page (status, Storage) live in
+//! privately see instead of yours, the apps' recent accesses to real data (the access log, read
+//! again when it changes), and each permission with the apps that declare it, as one card per
+//! permission. The sandbox's parts of the page (status, Storage) live in
 //! `crate::sandbox`. The answer control ([`grant_choice`]), the notes beside it
 //! ([`not_asked`], [`last_access`]), each app's "Install other apps" row ([`install_apps`])
 //! and its VPN row ([`vpn`]) are shared with an app's page, whose "Background activity" row
@@ -11,14 +12,17 @@
 //! so, since Allow then gives apps no location. The custom location's coordinates field also
 //! takes a pasted map link ([`crate::map_link`]).
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    cmp::Reverse,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use gpui::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
+    App, AppContext as _, Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render,
+    SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _, WindowExt as _,
     button::{Button, ButtonGroup},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -27,10 +31,12 @@ use gpui_component::{
     switch::Switch,
     v_flex,
 };
-use settings::{Grant, Group, NewRequests, Permissions, Place};
+use gpui_kit_assets::IconName as Lucide;
+use settings::{AccessLog, Grant, Group, NewRequests, Permissions, Place};
 
 use crate::{
     map_link,
+    monitor::OpenApp,
     prefs::Prefs,
     sandbox,
     toc::Toc,
@@ -311,6 +317,22 @@ pub fn last_access(group: Group, ms: u64) -> String {
     )
 }
 
+/// How many accesses the Recent access card lists.
+const RECENT: usize = 15;
+
+/// The accesses in `log` by the apps `installed` accepts, newest first. The log keeps each
+/// app's last access to each group, so an app shows once per group.
+fn recent(log: &AccessLog, installed: impl Fn(&str) -> bool) -> Vec<(&str, Group, u64)> {
+    let mut all: Vec<_> = log
+        .apps
+        .iter()
+        .filter(|(pkg, _)| installed(pkg))
+        .flat_map(|(pkg, groups)| groups.iter().map(|(&g, &ms)| (pkg.as_str(), g, ms)))
+        .collect();
+    all.sort_by_key(|&(_, _, ms)| Reverse(ms));
+    all
+}
+
 pub struct PrivacyPage {
     prefix: prefix::Prefix,
     prefs: Entity<Prefs>,
@@ -321,9 +343,12 @@ pub struct PrivacyPage {
     /// Whether the machine has a location service; `None` until known, or if it can't be
     /// asked.
     location_service: Option<bool>,
+    access: AccessLog,
     toc: Toc,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<OpenApp> for PrivacyPage {}
 
 impl PrivacyPage {
     /// The page's sections, for the sidebar.
@@ -369,10 +394,32 @@ impl PrivacyPage {
             });
         })
         .detach();
+        let log = settings::access_log_path(&prefix.root);
+        // Watched before the first read, so no access falls between the two.
+        let changes = crate::packages::watch(&log);
+        let access = AccessLog::load(&log).unwrap_or_default();
+        match changes {
+            Ok(changes) => cx
+                .spawn(async move |page, cx| {
+                    while changes.recv().await.is_ok() {
+                        let access = AccessLog::load(&log).unwrap_or_default();
+                        let alive = page.update(cx, |page, cx| {
+                            page.access = access;
+                            cx.notify();
+                        });
+                        if alive.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach(),
+            Err(e) => eprintln!("hub: watching {} failed: {e}", log.display()),
+        }
         PrivacyPage {
             toc: Toc::new(&[
                 "New requests",
                 "Custom location",
+                "Recent access",
                 "Permissions",
                 "Storage",
                 "Device identity",
@@ -388,6 +435,7 @@ impl PrivacyPage {
             coordinates,
             place_error: None,
             location_service: None,
+            access,
         }
     }
 
@@ -396,6 +444,56 @@ impl PrivacyPage {
         self.place_error = None;
         self.prefs
             .update(cx, |p, cx| p.edit_permissions(cx, |ps| ps.stand_in = place));
+    }
+
+    /// The Recent access section: what the apps in `installed` last used, newest first.
+    fn recent_access(
+        &self,
+        installed: &[prefix::packages::Package],
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let find = |pkg: &str| installed.iter().find(|p| p.name == pkg);
+        let all = recent(&self.access, |pkg| find(pkg).is_some());
+        let card = if all.is_empty() {
+            Card::new().child(ui::empty(
+                IconName::EyeOff,
+                "No recent permission access recorded yet",
+                cx,
+            ))
+        } else {
+            let rows = all.iter().take(RECENT).map(|&(pkg, group, ms)| {
+                let name = find(pkg).map_or(pkg, |p| &p.label).to_owned();
+                let open = pkg.to_owned();
+                Row::new(name.clone())
+                    .leading(AppIcon::new(pkg, &name, 32.))
+                    .description(last_access(group, ms))
+                    .control(
+                        Button::new(SharedString::from(format!("recent-{pkg}-{}", group.key())))
+                            .label("App settings")
+                            .icon(Icon::new(Lucide::ChevronRight))
+                            .small()
+                            .outline()
+                            .accessibility_label(format!("{name} settings"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                eprintln!("hub: privacy: open {open}");
+                                cx.emit(OpenApp(open.clone()));
+                            })),
+                    )
+            });
+            Card::new().children(rows).when(all.len() > RECENT, |card| {
+                card.child(ui::block(ui::muted(
+                    format!("Showing the {RECENT} most recent of {}.", all.len()),
+                    cx,
+                )))
+            })
+        };
+        ui::section(
+            "Recent access",
+            "The last time each app used your real location, camera or microphone. Uses of the \
+             made-up data it gets when allowed privately aren't listed.",
+            cx,
+        )
+        .child(card)
     }
 
     fn use_typed_place(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -540,6 +638,7 @@ impl Render for PrivacyPage {
             )
         });
 
+        let recent_access = self.recent_access(&installed, cx);
         let toc = &self.toc;
         Page::new("privacy-page", "Privacy")
             .scroll(toc.scroll())
@@ -596,9 +695,10 @@ impl Render for PrivacyPage {
                     ),
                 ),
             )
+            .child(toc.section(2, recent_access))
             .child(
                 toc.section(
-                    2,
+                    3,
                     ui::section(
                         "Permissions",
                         "Each permission and the apps that use it. Permissions with nothing real \
@@ -609,8 +709,8 @@ impl Render for PrivacyPage {
                     .child(v_flex().gap_4().children(groups)),
                 ),
             )
-            .child(toc.section(3, sandbox::storage_section(&self.prefs, cx)))
-            .child(toc.section(4, crate::device::default_section(&self.prefs, cx)))
+            .child(toc.section(4, sandbox::storage_section(&self.prefs, cx)))
+            .child(toc.section(5, crate::device::default_section(&self.prefs, cx)))
     }
 }
 
@@ -688,6 +788,27 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn recent_access_is_newest_first_for_installed_apps() {
+        let mut log = AccessLog::default();
+        for (pkg, group, ms) in [
+            ("a", Group::Camera, 1),
+            ("a", Group::Location, 3),
+            ("b", Group::Camera, 2),
+            ("gone", Group::Camera, 4),
+        ] {
+            log.apps.entry(pkg.into()).or_default().insert(group, ms);
+        }
+        assert_eq!(
+            recent(&log, |pkg| pkg != "gone"),
+            [
+                ("a", Group::Location, 3),
+                ("b", Group::Camera, 2),
+                ("a", Group::Camera, 1),
+            ]
+        );
     }
 
     #[test]
