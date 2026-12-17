@@ -57,6 +57,9 @@ pub(in crate::display) const BRAND: u32 = 0xff_f5_a6_3b;
 pub(in crate::display) const BRAND_DEEP: u32 = 0xff_9a_52_08;
 /// The logo's ink: text and icons on a [`BRAND`] fill.
 pub(in crate::display) const INK: u32 = 0xff_1a_1a_1a;
+/// The "Unsandboxed" badge's fill: gpui-component's warning yellow (yellow-500), as the
+/// Hub's badge. Text on it is [`INK`].
+const WARNING: u32 = 0xff_ea_b3_08;
 
 /// WCAG contrast of two opaque ARGB colors, 1..21.
 fn contrast(a: u32, b: u32) -> f32 {
@@ -277,6 +280,17 @@ pub(super) fn text_width(text: &str) -> f32 {
         .ceil()
 }
 
+/// What the title bar of an app outside the sandbox says.
+const UNSANDBOXED: &str = "Unsandboxed";
+/// The badge's width with only its warning sign, and what its text adds around itself.
+pub(super) const BADGE_SIGN: f32 = 22.0;
+const BADGE_PAD: f32 = 8.0;
+
+/// The "Unsandboxed" badge's width with its text, px (logical).
+pub(super) fn badge_width() -> f32 {
+    BADGE_SIGN + text_width(UNSANDBOXED) + BADGE_PAD
+}
+
 /// `look` rasterized for a surface `size_px` big at `scale` (buffer px per logical unit), as
 /// images of the parts outside `area` (px `[x, y, w, h]`, the content and its letterbox), or
 /// of the whole surface when `area` is empty: the chrome is never under the content. Each
@@ -435,6 +449,22 @@ fn caption(canvas: &Canvas, c: &CaptionLook, pen: &Pen) {
         let p = paragraph(&c.title, TITLE_SIZE, Weight::SEMI_BOLD, fg, title_w);
         p.paint(canvas, (l.title.0, ((c.bar - p.height()) / 2.0).round()));
     }
+    // The "Unsandboxed" badge, in its own colors whatever the app's, focused or not.
+    let (bx0, bx1) = l.badge;
+    if bx1 > bx0 {
+        let pill = Rect::from_xywh(bx0, (c.bar - 22.0) / 2.0, bx1 - bx0, 22.0);
+        canvas.draw_round_rect(pill, 6.0, 6.0, &fill(WARNING));
+        let text_w = bx1 - bx0 - BADGE_SIGN;
+        let nudge = if text_w > 0.0 { 1.0 } else { 0.0 };
+        warning(canvas, (bx0 + BADGE_SIGN / 2.0 + nudge, c.bar / 2.0), INK);
+        if text_w > 0.0 {
+            let p = paragraph(UNSANDBOXED, LABEL_SIZE, Weight::MEDIUM, INK, text_w);
+            p.paint(
+                canvas,
+                (bx0 + BADGE_SIGN, ((c.bar - p.height()) / 2.0).round()),
+            );
+        }
+    }
     // Size menu: a pill with a resize icon, the current mode and a chevron; only the icon
     // when the label doesn't fit (no pill on a fixed-size window).
     let (sx0, sx1) = l.size;
@@ -579,6 +609,23 @@ fn resize(canvas: &Canvas, (cx, cy): (f32, f32), color: u32, pen: &Pen) {
         .line_to((l, b))
         .line_to((l + 4.0, b));
     canvas.draw_path(&path.detach(), &pen.stroke(color));
+}
+
+/// A warning sign, 12 px wide, centered: an outlined triangle with an exclamation mark.
+fn warning(canvas: &Canvas, (cx, cy): (f32, f32), color: u32) {
+    let mut line = fill(color);
+    line.set_style(PaintStyle::Stroke);
+    line.set_stroke_width(1.4);
+    line.set_stroke_cap(PaintCap::Round);
+    line.set_stroke_join(PaintJoin::Round);
+    let mut path = PathBuilder::new();
+    path.move_to((cx, cy - 5.5))
+        .line_to((cx + 6.0, cy + 4.5))
+        .line_to((cx - 6.0, cy + 4.5))
+        .close();
+    canvas.draw_path(&path.detach(), &line);
+    canvas.draw_line((cx, cy - 2.0), (cx, cy + 0.8), &line);
+    canvas.draw_circle((cx, cy + 2.7), 0.8, &fill(color));
 }
 
 /// A downward chevron, 8 px wide, centered.
@@ -848,6 +895,8 @@ mod tests {
     fn the_brand_orange_reads_on_what_it_is_drawn_on() {
         // Text on an orange fill is ink (WCAG AA: 4.5).
         assert!(contrast(INK, BRAND) >= 4.5);
+        // So is the "Unsandboxed" badge's on its yellow.
+        assert!(contrast(INK, WARNING) >= 4.5);
         // Orange text and icons: the orange itself on the dark popover, on its tinted
         // button and on the overlay's dark chips; the deep one on the light popover and
         // its tinted button.

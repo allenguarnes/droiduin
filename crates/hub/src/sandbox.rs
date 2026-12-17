@@ -1,10 +1,14 @@
-//! The app sandbox in the hub: each app's Full access switch, the Privacy page's Storage
+//! The app sandbox in the hub: each app's Full access switch, the "Unsandboxed" badge of
+//! apps outside the sandbox (their page, the Monitor), the Privacy page's Storage
 //! section (where Android's shared folders map), and a note when the sandbox can't work on
 //! this system (`data/system/sandbox_status`, written by each launch) or the desktop's
 //! compositor can't keep apps from its privileged features (`data/system/display_status`).
 
-use gpui::{App, Entity, IntoElement, ParentElement as _, PathPromptOptions, SharedString, Window};
-use gpui_component::{alert::Alert, switch::Switch};
+use gpui::{
+    App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+};
+use gpui_component::{Sizable as _, alert::Alert, switch::Switch, tag::Tag, tooltip::Tooltip};
 use prefix::Prefix;
 use settings::{Folder, Mapping, UserDirs};
 
@@ -51,6 +55,38 @@ pub fn status_note(prefix: &Prefix) -> Option<Alert> {
         )
         .title("Apps can't be sandboxed on this system"),
     )
+}
+
+/// The badge's tooltips (they size to their text, so the lines are broken here).
+pub const RUNS_UNSANDBOXED: &str = "This app is running outside the sandbox. It can read and\n\
+    change everything in your home folder, like any program you run.";
+const STILL_UNSANDBOXED: &str = "This app is still running outside the sandbox: it can read and\n\
+    change everything in your home folder. Full access is off now,\n\
+    so it will be sandboxed the next time it starts.";
+const STARTS_UNSANDBOXED: &str = "Full access is on, so this app starts outside the sandbox. It can\n\
+    read and change everything in your home folder, like any\n\
+    program you run.";
+
+/// The "Unsandboxed" badge, saying why on hover.
+pub fn unsandboxed_tag(id: impl Into<SharedString>, why: &'static str) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .flex_shrink_0()
+        .child(Tag::warning().small().child("Unsandboxed"))
+        .aria_description(why)
+        .tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
+}
+
+/// The badge on an app's page, if it runs outside the sandbox (`running`) or will the next
+/// time it starts (`full_access`).
+pub fn page_tag(running: bool, full_access: bool) -> Option<impl IntoElement> {
+    let why = match (running, full_access) {
+        (true, true) => RUNS_UNSANDBOXED,
+        (true, false) => STILL_UNSANDBOXED,
+        (false, true) => STARTS_UNSANDBOXED,
+        (false, false) => return None,
+    };
+    Some(unsandboxed_tag("app-unsandboxed", why))
 }
 
 /// The Full access row of `package`: its switch and what it means.

@@ -25,6 +25,7 @@ use super::{
 };
 use crate::{
     app_list::Choice as _,
+    sandbox,
     ui::{self, AppIcon, Card, Page},
 };
 
@@ -276,7 +277,7 @@ fn row(p: &MonitorPage, e: &Entry, cx: &mut Context<MonitorPage>) -> impl IntoEl
     };
     let g = e.group;
     h_flex()
-        .id(SharedString::from(id))
+        .id(SharedString::from(id.clone()))
         .px_2()
         .py_2()
         .gap_2()
@@ -296,7 +297,25 @@ fn row(p: &MonitorPage, e: &Entry, cx: &mut Context<MonitorPage>) -> impl IntoEl
             h_flex().flex_1().min_w_0().gap_2().child(icon).child(
                 v_flex()
                     .min_w_0()
-                    .child(div().truncate().text_sm().font_medium().child(e.label()))
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_medium()
+                                    .child(e.label()),
+                            )
+                            .when(g.is_some_and(Group::unsandboxed), |d| {
+                                d.child(sandbox::unsandboxed_tag(
+                                    format!("{id}-unsandboxed"),
+                                    sandbox::RUNS_UNSANDBOXED,
+                                ))
+                            }),
+                    )
                     .child(ui::muted(state, cx).text_xs().truncate()),
             ),
         )
