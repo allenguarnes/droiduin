@@ -84,6 +84,40 @@ fn install_root(exe: &Path) -> Option<PathBuf> {
     root.join(PACKAGED).is_file().then(|| root.to_owned())
 }
 
+/// Removes `dir` and its contents, making any read-only directories inside it writable first.
+/// Apps (e.g. dynamic code loaders) sometimes `chmod 0555` subdirectories of their data dir,
+/// which makes `fs::remove_dir_all` fail with `PermissionDenied`. Never follows symlinks.
+pub fn remove_dir_all(dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            make_dirs_writable(dir);
+            fs::remove_dir_all(dir)
+        }
+        other => other,
+    }
+}
+
+fn make_dirs_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Ok(meta) = dir.symlink_metadata() else {
+        return;
+    };
+    if !meta.is_dir() {
+        return;
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(mode | 0o700));
+    }
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                make_dirs_writable(&entry.path());
+            }
+        }
+    }
+}
+
 /// The disk space of `path` and everything below it, links not followed.
 pub fn disk_usage(path: &Path) -> u64 {
     use std::os::unix::fs::MetadataExt as _;
@@ -323,7 +357,7 @@ impl Prefix {
         for entry in entries {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
-                fs::remove_dir_all(entry.path())?;
+                remove_dir_all(&entry.path())?;
             } else {
                 fs::remove_file(entry.path())?;
             }
@@ -363,6 +397,15 @@ mod tests {
         let data = prefix.data_dir("a.b");
         fs::create_dir_all(data.join("shared_prefs")).unwrap();
         fs::write(data.join("shared_prefs/p.xml"), "x").unwrap();
+        // Read-only subdirectory with a read-only file inside (e.g. dynamic code loader cache).
+        let ro = data.join("files/zoin/ro_dir");
+        fs::create_dir_all(&ro).unwrap();
+        fs::write(ro.join("lib.so"), "x").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(ro.join("lib.so"), fs::Permissions::from_mode(0o444)).unwrap();
+            fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
+        }
         fs::write(data.join("f"), "x").unwrap();
         fs::create_dir_all(prefix.log_dir()).unwrap();
         fs::write(prefix.log_file("a.b"), "x").unwrap();

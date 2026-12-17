@@ -80,7 +80,7 @@ pub(super) fn clear_cache(prefix: &Prefix, package: &str) -> io::Result<()> {
         for entry in entries {
             let entry = entry?;
             match entry.file_type()?.is_dir() {
-                true => fs::remove_dir_all(entry.path())?,
+                true => prefix::remove_dir_all(&entry.path())?,
                 false => fs::remove_file(entry.path())?,
             }
         }

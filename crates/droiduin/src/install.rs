@@ -1182,7 +1182,7 @@ fn relative_to(from: &Path, to: &Path) -> PathBuf {
 }
 
 fn remove_dir(dir: &Path) -> Result<()> {
-    match fs::remove_dir_all(dir) {
+    match prefix::remove_dir_all(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             Err(format!("{}: {e}", dir.display()).into())
         }
