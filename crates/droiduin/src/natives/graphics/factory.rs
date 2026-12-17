@@ -227,7 +227,7 @@ struct Out<'a, 'l> {
 }
 
 /// The request in `info`, `[inSampleSize, inDensity, targetDensity, flags]` (flags: 1 bounds
-/// only, 2 mutable, 4 RGB_565), with the preferred space `color_space`.
+/// only, 2 mutable, 4 RGB_565, 8 ALPHA_8), with the preferred space `color_space`.
 fn request(env: &mut JNIEnv, info: &JIntArray, color_space: &JFloatArray) -> Option<Request> {
     let mut request = [0; 4];
     env.get_int_array_region(info, 0, &mut request).ok()?;
@@ -239,6 +239,7 @@ fn request(env: &mut JNIEnv, info: &JIntArray, color_space: &JFloatArray) -> Opt
         bounds_only: flags & 1 != 0,
         mutable: flags & 2 != 0,
         rgb565: flags & 4 != 0,
+        alpha8: flags & 8 != 0,
         color_space: color_space::read(env, color_space),
     })
 }

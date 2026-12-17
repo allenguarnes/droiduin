@@ -906,7 +906,7 @@ public final class ImageDecoder implements AutoCloseable {
         float ow = origin >= 5 ? h : w;
         float oh = origin >= 5 ? w : h;
         m.postScale(width / ow, height / oh);
-        Bitmap out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888, bm.hasAlpha());
+        Bitmap out = Bitmap.createBitmap(width, height, bm.getConfig(), bm.hasAlpha());
         Canvas c = new Canvas(out);
         c.drawBitmap(bm, m, new Paint(Paint.FILTER_BITMAP_FLAG));
         c.setBitmap(null);
@@ -962,6 +962,9 @@ public final class ImageDecoder implements AutoCloseable {
         }
         opts.inSampleSize = sample;
         opts.inPreferredColorSpace = mDesiredColorSpace;
+        if (mDecodeAsAlphaMask) {
+            opts.inPreferredConfig = Bitmap.Config.ALPHA_8; // only a grayscale image is one
+        }
         Bitmap bm = mInput.decode(opts);
         if (bm == null) {
             DecodeException e = new DecodeException(DecodeException.SOURCE_INCOMPLETE,
@@ -982,7 +985,7 @@ public final class ImageDecoder implements AutoCloseable {
         }
         if (mPostProcessor != null) {
             if (!bm.isMutable()) {
-                bm = bm.copy(Bitmap.Config.ARGB_8888, true);
+                bm = bm.copy(bm.getConfig(), true);
             }
             int opacity = mPostProcessor.onPostProcess(new Canvas(bm));
             if (opacity == PixelFormat.OPAQUE) {
@@ -992,7 +995,7 @@ public final class ImageDecoder implements AutoCloseable {
                 throw new IllegalArgumentException("Unsupported PixelFormat " + opacity);
             }
         } else if (mMutable && !bm.isMutable()) {
-            bm = bm.copy(Bitmap.Config.ARGB_8888, true);
+            bm = bm.copy(bm.getConfig(), true);
         }
         // AOSP: the default and hardware allocators give a HARDWARE bitmap unless it must be
         // mutable or is an alpha mask (ImageDecoder.cpp `isHardware`).

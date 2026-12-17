@@ -25,13 +25,14 @@ import android.util.TypedValue;
  * Decodes PNG, JPEG, WebP, BMP, GIF (first frame), ICO and WBMP through Skia's codecs. Density
  * scaling follows AOSP ({@code inDensity}, {@code inTargetDensity}, {@code inScreenDensity},
  * {@code inScaled}) and happens at decode time, like AOSP's. Resource images decode natively
- * from the APK and are shared process-wide, except with an {@code inSampleSize} above 1, which
- * decodes the file's bytes like a stream. {@code inSampleSize} gives AOSP's sizes (JPEG
+ * from the APK and are shared process-wide, except with an {@code inSampleSize} above 1 or as
+ * ALPHA_8, which decode the file's bytes like a stream. {@code inSampleSize} gives AOSP's sizes (JPEG
  * rounds up, PNG down, WebP to nearest), which image loaders size their pooled bitmaps by.
  * A mutable {@code inBitmap} is decoded into as AOSP: its allocation is laid out again at the
  * decoded size and config, and it is returned; a decode that fails with one set, or whose
  * pixels don't fit it, throws. Shared resource decodes ignore it. {@code inPreferredConfig} RGB_565
- * applies to opaque images; other configs are ignored (ARGB_8888). Color spaces follow AOSP: the
+ * applies to opaque images and ALPHA_8 to grayscale ones, whose gray levels become the alpha;
+ * other configs are ignored (ARGB_8888). Color spaces follow AOSP: the
  * pixels stay in the image's embedded ICC space (sRGB without one) unless
  * {@code inPreferredColorSpace} names another, which they are converted into; {@code outColorSpace}
  * reports it.
@@ -127,8 +128,9 @@ public class BitmapFactory {
         if (opts == null) {
             opts = new Options();
         }
-        if (opts.inSampleSize > 1 || opts.inPreferredColorSpace != null) {
-            // Sampled or converted pixels are not the shared ones: decode the file's bytes, as
+        if (opts.inSampleSize > 1 || opts.inPreferredColorSpace != null
+                || opts.inPreferredConfig == Bitmap.Config.ALPHA_8) {
+            // Sampled or converted pixels, or an alpha mask, are not the shared ones: decode the file's bytes, as
             // AOSP.
             try (java.io.InputStream is = res.openRawResource(id, value)) {
                 return decodeResourceStream(res, value, is, null, opts);
@@ -253,7 +255,8 @@ public class BitmapFactory {
         info[1] = scales ? opts.inDensity : 0;
         info[2] = scales ? opts.inTargetDensity : 0;
         info[3] = (bounds ? 1 : 0) | (reuse != null || mutable ? 2 : 0)
-                | (opts != null && opts.inPreferredConfig == Bitmap.Config.RGB_565 ? 4 : 0);
+                | (opts != null && opts.inPreferredConfig == Bitmap.Config.RGB_565 ? 4 : 0)
+                | (opts != null && opts.inPreferredConfig == Bitmap.Config.ALPHA_8 ? 8 : 0);
         info[6] = -1;
         long h = source.decode(opts != null && opts.inPreferredColorSpace != null
                         ? ((ColorSpace.Rgb) opts.inPreferredColorSpace).nativeForm() : null,
@@ -403,7 +406,7 @@ public class BitmapFactory {
     /**
      * Decodes {@code data[offset, offset + length)}. {@code info} holds the request
      * {@code [inSampleSize, inDensity, targetDensity, flags]} (flags: 1 bounds only, 2 mutable,
-     * 4 RGB_565 for an opaque image); the image is sampled, then scaled by
+     * 4 RGB_565 for an opaque image, 8 ALPHA_8 for a grayscale one); the image is sampled, then scaled by
      * {@code targetDensity / inDensity} when both are non-zero. Returns a bitmap handle, or
      * 0 when the data is not an image or only bounds were asked; {@code info} then gets
      * {@code [width, height, opaque, nine-patch chunk length, EXIF origin, config ordinal]}

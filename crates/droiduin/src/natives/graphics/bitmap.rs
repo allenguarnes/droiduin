@@ -377,6 +377,7 @@ pub(crate) struct Decoded {
 }
 
 /// `Bitmap.Config` ordinals a decode produces.
+const ALPHA_8: i32 = 0;
 const RGB_565: i32 = 1;
 pub(super) const ARGB_8888: i32 = 3;
 
@@ -438,6 +439,9 @@ pub(crate) struct Request {
     /// `inPreferredConfig` is RGB_565: an opaque image without a nine-patch chunk decodes to
     /// it, as AOSP. Anything else is N32.
     pub rgb565: bool,
+    /// `inPreferredConfig` is ALPHA_8: a grayscale image decodes to it, its gray levels as the
+    /// alpha (AOSP keeps this from before Skia had a gray color type). Anything else is N32.
+    pub alpha8: bool,
     /// `inPreferredColorSpace`; without it the image's own space (sRGB if it has none).
     pub color_space: Option<ColorSpace>,
 }
@@ -535,14 +539,17 @@ impl Plan {
         } else {
             sampled
         };
-        let opaque = codec.info().alpha_type() == AlphaType::Opaque;
+        let mask = req.alpha8 && codec.info().color_type() == ColorType::Gray8;
+        let opaque = !mask && codec.info().alpha_type() == AlphaType::Opaque;
         let want_565 = req.rgb565 && opaque;
         let chunk = if want_565 || !req.bounds_only {
             chunk()
         } else {
             None
         };
-        let (config, color_type) = if want_565 && chunk.is_none() {
+        let (config, color_type) = if mask {
+            (ALPHA_8, ColorType::Alpha8)
+        } else if want_565 && chunk.is_none() {
             (RGB_565, ColorType::RGB565)
         } else {
             (ARGB_8888, ColorType::N32)
@@ -555,7 +562,11 @@ impl Plan {
             .clone()
             .or_else(|| codec.info().color_space())
             .unwrap_or_else(ColorSpace::new_srgb);
-        let cs = color_space::normalized(Some(target.clone()));
+        let cs = if mask {
+            None
+        } else {
+            color_space::normalized(Some(target.clone()))
+        };
         Plan {
             decoded: Decoded {
                 width: scaled.width,
@@ -641,7 +652,8 @@ impl Plan {
 
 /// Decodes the image at `decode_dims` (a size the codec offers) into every pixel of `dst`:
 /// straight into its memory when the size matches and the codec writes its color type, else
-/// through N32 pixels scaled (linear) or converted. Incomplete input counts as decoded.
+/// through N32 pixels scaled (linear) or converted. An Alpha8 `dst` gets the image's gray levels.
+/// Incomplete input counts as decoded.
 fn fill(codec: &mut Codec, decode_dims: ISize, dst: &Bitmap) -> bool {
     use skia_safe::codec::Result as R;
     let decoded = |r: R| matches!(r, R::Success | R::IncompleteInput | R::ErrorInInput);
@@ -649,16 +661,30 @@ fn fill(codec: &mut Codec, decode_dims: ISize, dst: &Bitmap) -> bool {
         return false;
     };
     let info = dst.info();
+    let mask = info.color_type() == ColorType::Alpha8;
+    // What the codec writes: it has no Alpha8, whose bytes are laid out as Gray8's.
+    let written = |info: &ImageInfo| {
+        if mask {
+            info.with_color_type(ColorType::Gray8)
+                .with_alpha_type(AlphaType::Opaque)
+        } else {
+            info.clone()
+        }
+    };
     if decode_dims == info.dimensions() {
         let row_bytes = dst_pm.row_bytes();
-        let direct = dst_pm
-            .bytes_mut()
-            .is_some_and(|b| decoded(codec.get_pixels_with_options(info, b, row_bytes, None)));
-        if direct || info.color_type() == ColorType::N32 {
+        let direct = dst_pm.bytes_mut().is_some_and(|b| {
+            decoded(codec.get_pixels_with_options(&written(info), b, row_bytes, None))
+        });
+        if direct || mask || info.color_type() == ColorType::N32 {
             return direct;
         }
     }
-    let tmp_info = ImageInfo::new_n32(decode_dims, info.alpha_type(), info.color_space());
+    let tmp_info = if mask {
+        info.with_dimensions(decode_dims)
+    } else {
+        ImageInfo::new_n32(decode_dims, info.alpha_type(), info.color_space())
+    };
     let Some(tmp) = alloc(&tmp_info) else {
         return false;
     };
@@ -666,9 +692,9 @@ fn fill(codec: &mut Codec, decode_dims: ISize, dst: &Bitmap) -> bool {
         return false;
     };
     let row_bytes = tmp_pm.row_bytes();
-    let ok = tmp_pm
-        .bytes_mut()
-        .is_some_and(|b| decoded(codec.get_pixels_with_options(&tmp_info, b, row_bytes, None)));
+    let ok = tmp_pm.bytes_mut().is_some_and(|b| {
+        decoded(codec.get_pixels_with_options(&written(&tmp_info), b, row_bytes, None))
+    });
     let sampling = SamplingOptions::new(FilterMode::Linear, MipmapMode::None);
     ok && tmp.pixmap().scale_pixels(&mut dst_pm, sampling)
 }
@@ -1433,6 +1459,53 @@ mod tests {
         let fixed = decode(&png(2, 2, Color::RED), &Request::default(), None).unwrap();
         let small = png(1, 1, Color::RED);
         assert!(decode(&small, &Request::default(), fixed.bitmap.as_deref()).is_none());
+    }
+
+    #[test]
+    fn gray_images_decode_to_alpha_masks() {
+        // 2x2 grayscale: 0, 0x55 / 0xaa, 0xff.
+        let levels = [0, 0x55, 0xaa, 0xff];
+        let info = ImageInfo::new((2, 2), ColorType::Gray8, AlphaType::Opaque, None);
+        let image = images::raster_from_data(&info, Data::new_copy(&levels), 2).unwrap();
+        let data = image.encode(None, EncodedImageFormat::PNG, None).unwrap();
+        let req = Request {
+            alpha8: true,
+            ..Request::default()
+        };
+        let d = decode(&data, &req, None).unwrap();
+        assert_eq!((d.config, d.opaque), (ALPHA_8, false));
+        let alphas = |b: &NativeBitmap| {
+            let p = b.lock();
+            assert_eq!(p.bitmap.color_type(), ColorType::Alpha8);
+            let (w, h) = (p.bitmap.width(), p.bitmap.height());
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .map(|at| p.bitmap.get_color(at).a())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(alphas(d.bitmap.as_deref().unwrap()), levels);
+
+        // Scaled by density: the corners keep their levels.
+        let scaled = Request {
+            in_density: 160,
+            target_density: 320,
+            ..req.clone()
+        };
+        let d = decode(&data, &scaled, None).unwrap();
+        assert_eq!((d.width, d.height, d.config), (4, 4, ALPHA_8));
+        let got = alphas(d.bitmap.as_deref().unwrap());
+        assert_eq!([got[0], got[3], got[12], got[15]], levels);
+
+        // Bounds report it too; without the request, and for a color image, it is N32.
+        let bounds = Request {
+            bounds_only: true,
+            ..req.clone()
+        };
+        assert_eq!(decode(&data, &bounds, None).unwrap().config, ALPHA_8);
+        let plain = decode(&data, &Request::default(), None).unwrap();
+        assert_eq!((plain.config, plain.opaque), (ARGB_8888, true));
+        let color = decode(&png(2, 2, Color::RED), &req, None).unwrap();
+        assert_eq!(color.config, ARGB_8888);
     }
 
     #[test]

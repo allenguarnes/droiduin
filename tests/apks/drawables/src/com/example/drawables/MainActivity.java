@@ -144,6 +144,7 @@ public class MainActivity extends Activity {
                 + " density=" + decoded.getDensity() + " again=" + again.getWidth() + "x"
                 + again.getHeight() + " patch " + decodedPatch.getClass().getSimpleName() + " "
                 + size(decodedPatch) + " padding " + decodedPad);
+        alphaMasks(res);
         dot.setBounds(0, 0, 8, 8);
         dot.draw(c);
         mdpi.setBounds(20, 0, 20 + mdpi.getIntrinsicWidth(), mdpi.getIntrinsicHeight());
@@ -445,6 +446,32 @@ public class MainActivity extends Activity {
         png = BitmapFactory.decodeFile(out);
         Log.d(TAG, "rendernode discarded valid=" + node.hasDisplayList());
         probe(png, "node discarded b center", 130, 25);
+    }
+
+    /**
+     * A grayscale PNG decoded as ALPHA_8 is a mask of its gray levels (WhatsApp's tinted icons):
+     * a color filter colors the shape, not the whole square. A color image stays ARGB_8888.
+     */
+    private static void alphaMasks(Resources res) throws java.io.IOException {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inPreferredConfig = Bitmap.Config.ALPHA_8;
+        Bitmap mask = BitmapFactory.decodeResource(res, R.drawable.mask, o);
+        Bitmap color = BitmapFactory.decodeResource(res, R.drawable.only_mdpi, o);
+        Bitmap decoded = ImageDecoder.decodeBitmap(
+                ImageDecoder.createSource(res, R.drawable.mask), (decoder, info, source) -> {
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    decoder.setDecodeAsAlphaMaskEnabled(true);
+                });
+        Bitmap out = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888);
+        BitmapDrawable icon = new BitmapDrawable(res, mask);
+        icon.setTint(Color.BLUE);
+        icon.setBounds(0, 0, 16, 16);
+        icon.draw(new Canvas(out));
+        Log.d(TAG, "alpha mask " + mask.getConfig() + " " + mask.getWidth() + "x"
+                + mask.getHeight() + " tinted=" + hex(out.getPixel(2, 8)) + ","
+                + hex(out.getPixel(13, 8)) + " color image=" + color.getConfig()
+                + " ImageDecoder=" + decoded.getConfig() + " " + hex(decoded.getPixel(1, 4))
+                + "," + hex(decoded.getPixel(6, 4)));
     }
 
     private static Bitmap decodeUnscaled(Resources res, int id) {

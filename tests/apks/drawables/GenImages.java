@@ -5,7 +5,7 @@ import javax.imageio.ImageIO;
 /**
  * Writes the drawables test APK's PNGs into the resource directory given as the argument
  * (run with {@code java GenImages.java <dir>}): density variants of a dot, an mdpi-only
- * square, a 2x2 checker, a nine-patch source and a 144x144 icon for decode timing.
+ * square, a grayscale icon mask, a 2x2 checker, a nine-patch source and a 144x144 icon for decode timing.
  */
 public class GenImages {
     public static void main(String[] args) throws Exception {
@@ -13,6 +13,15 @@ public class GenImages {
         solid(res, "drawable-mdpi/dot.png", 4, 0xFFFF0000);
         solid(res, "drawable-xhdpi/dot.png", 8, 0xFF00FF00);
         solid(res, "drawable-mdpi/only_mdpi.png", 5, 0xFF0000FF);
+
+        // An 8x8 grayscale mask: the right half is the icon.
+        BufferedImage mask = new BufferedImage(8, 8, BufferedImage.TYPE_BYTE_GRAY);
+        for (int y = 0; y < 8; y++) {
+            for (int x = 4; x < 8; x++) {
+                mask.setRGB(x, y, 0xFFFFFFFF);
+            }
+        }
+        write(res, "drawable-mdpi/mask.png", mask);
 
         BufferedImage checker = new BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB);
         checker.setRGB(0, 0, 0xFF000000);
