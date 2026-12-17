@@ -581,7 +581,7 @@ gpu_path() { # gpu_path <path>: whether the path is a GPU's dir, in one or above
 opt=$(cat /etc/ld.so.conf /etc/ld.so.conf.d/*.conf 2> /dev/null |
     sed -n 's|^\(/opt/[^/]*\).*|\1|p' | sed 's/[.]/\\./g' | paste -sd'|' -)
 readable="/[^/]*
-/(usr|bin|sbin|lib|lib64|system|apex|data|storage|sdcard|tmp|nix|gnu)/.*
+/(usr|bin|sbin|lib|lib64|system|vendor|apex|data|storage|sdcard|tmp|nix|gnu)/.*
 /etc/($etc)(/.*)?
 /etc/pki(/(tls|ca-trust|java|nssdb)(/.*)?)?
 /etc/xdg(/vulkan(/.*)?)?

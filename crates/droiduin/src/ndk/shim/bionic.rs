@@ -7,7 +7,8 @@
 //! `pthread_cleanup_push`/`pop` (functions over a caller-provided record, where glibc's are
 //! macros over its own unwinding buffers; `pthread_exit` runs them, then glibc's),
 //! `pthread_atfork` (glibc has it only in the static `libc_nonshared.a`, over the exported
-//! `__register_atfork`, which bionic also exports) and Android's libc extras (bionic's own fortify checks are in [`super::fortify`]).
+//! `__register_atfork`, which bionic also exports), `uname` (the device's kernel, never the
+//! host's: `crate::device::KERNEL_RELEASE`) and Android's libc extras (bionic's own fortify checks are in [`super::fortify`]).
 //!
 //! Spec references: bionic `libc/include/bits/sysconf.h`, `unistd.h` (`_PC_*`),
 //! `libgen.h`, `bionic/libgen.cpp`, `bits/termios_inlines.h`,
@@ -67,6 +68,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         // Bionic's `struct mallinfo` has size_t fields: glibc's `struct mallinfo2`.
         b"mallinfo" => glibc("mallinfo2"),
         b"getprogname" => getprogname as *const () as usize,
+        b"uname" => uname as *const () as usize,
         b"__system_property_get" => system_property_get as *const () as usize,
         b"__system_property_find" => system_property_find as *const () as usize,
         b"__system_property_foreach" => system_property_foreach as *const () as usize,
@@ -599,6 +601,31 @@ extern "C" fn getprogname() -> *const c_char {
     unsafe { program_invocation_short_name }
 }
 
+/// `uname(2)` as on a phone: the host's `machine` (the app's ABI's, as its code runs on the
+/// host CPU), with the device's kernel and an Android node name. `struct utsname` is the
+/// kernel's on both libcs. Code that makes the system call itself sees the host's.
+unsafe extern "C" fn uname(buf: *mut ::libc::utsname) -> c_int {
+    // SAFETY: `buf` points to a `struct utsname`, as uname(2) requires.
+    if unsafe { ::libc::uname(buf) } != 0 {
+        return -1;
+    }
+    // SAFETY: as above; uname succeeded, so `buf` is valid and writable.
+    let name = unsafe { &mut *buf };
+    for (field, value) in [
+        (&mut name.nodename, "localhost"),
+        (&mut name.release, crate::device::KERNEL_RELEASE),
+        (&mut name.version, crate::device::KERNEL_VERSION),
+        (&mut name.domainname, "(none)"),
+    ] {
+        field.fill(0);
+        // Each value is shorter than the 65-byte field, so it stays NUL-terminated.
+        for (to, &b) in field.iter_mut().zip(value.as_bytes()) {
+            *to = b as c_char;
+        }
+    }
+    0
+}
+
 /// bionic's `prop_info` (bionic/libc/system_properties/include/system_properties/prop_info.h):
 /// the API makes it opaque, but libraries that call only `__system_property_find` read the
 /// fields themselves. Interned for the process's life, so the handle stays valid as on bionic.
@@ -731,6 +758,20 @@ unsafe extern "C" fn system_property_read_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uname_names_the_device_kernel() {
+        // SAFETY: zero is a valid `struct utsname`; `uname` fills it.
+        let mut name: ::libc::utsname = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { uname(&mut name) }, 0);
+        // SAFETY: every field is NUL-terminated.
+        let field = |f: &[c_char; 65]| unsafe { CStr::from_ptr(f.as_ptr()) }.to_str().unwrap();
+        assert_eq!(field(&name.sysname), "Linux");
+        assert_eq!(field(&name.release), crate::device::KERNEL_RELEASE);
+        assert_eq!(field(&name.version), crate::device::KERNEL_VERSION);
+        assert_eq!(field(&name.nodename), "localhost");
+        assert_eq!(field(&name.machine), std::env::consts::ARCH);
+    }
 
     #[test]
     fn pthread_atfork_handlers_run_in_the_child() {

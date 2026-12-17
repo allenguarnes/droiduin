@@ -31,7 +31,8 @@
 //!   Full access), links to the host's shell and the plain tools apps start by path
 //!   ([`SYSTEM_BIN`]), a `getprop` that answers the app's properties ([`getprop`]), and what [`View::elsewhere`] puts there (the bundled fonts and their
 //!   `fonts.xml` at `/system/fonts` and `/system/etc/fonts.xml`, the time zone database at
-//!   `/system/usr/share/zoneinfo/tzdata`);
+//!   `/system/usr/share/zoneinfo/tzdata`), and a `build.prop` of the same properties, also
+//!   at a read-only `/vendor` of its own ([`build_prop`]);
 //! - [`View::elsewhere`]: host paths shown at other paths, such as the JDK at
 //!   `/apex/com.android.art`.
 //!
@@ -450,6 +451,18 @@ fn getprop(properties: &[(String, &'static str)]) -> String {
     )
 }
 
+/// Writes Android's `build.prop` of `properties` (sorted by name) at `path`, read-only: one
+/// `name=value` line each, the same properties `getprop` answers ([`getprop`]), for native
+/// code and SDKs that read `/system/build.prop` or `/vendor/build.prop` themselves.
+fn build_prop(path: &Path, properties: &[(String, &'static str)]) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let text: String = (properties.iter())
+        .map(|(name, value)| format!("{name}={value}\n"))
+        .collect();
+    fs::write(path, text)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o444))
+}
+
 /// `text` as one literal word of a shell script.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
@@ -458,7 +471,7 @@ fn quoted(text: &str) -> String {
 /// Host top-level directories the sandboxed view builds itself.
 const BUILT: [&str; 3] = ["proc", "dev", "tmp"];
 /// Host top-level entries hidden behind the Android roots (and `/system`, built here).
-const ANDROID: [&str; 4] = ["data", "sdcard", "storage", "system"];
+const ANDROID: [&str; 5] = ["data", "sdcard", "storage", "system", "vendor"];
 
 /// Builds `view` under `view.root` in the current mount namespace (see the module docs).
 ///
@@ -609,8 +622,14 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
         }
     }
     system_bin(&root.join("system/bin"), &view.properties)?;
+    build_prop(&root.join("system/build.prop"), &view.properties)?;
     // Read-only as Android's; the framework bound in keeps its own flags.
     remount_ro(&root.join("system"))?;
+    let vendor = root.join("vendor");
+    fs::create_dir(&vendor)?;
+    tmpfs(&vendor, c"mode=0755")?;
+    build_prop(&vendor.join("build.prop"), &view.properties)?;
+    remount_ro(&vendor)?;
     let unlisted: Vec<PathBuf> = (view.unlisted.iter())
         .map(|dir| at(root, dir))
         .filter(|dst| dst.symlink_metadata().is_ok_and(|m| m.is_dir()))
