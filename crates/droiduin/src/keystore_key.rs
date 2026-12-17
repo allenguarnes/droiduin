@@ -94,6 +94,9 @@ pub(crate) fn get() -> Option<Key> {
 /// key left behind (no keyring now, or a locked one) opens nothing, and serves the app again
 /// if it comes back.
 pub(crate) fn forget(prefix: &Prefix, package: &str) {
+    if disabled() {
+        return;
+    }
     if let Err(e) = Keyring::open(prefix, package).and_then(|mut k| k.delete())
         && crate::run::verbose()
     {
@@ -293,6 +296,18 @@ impl Keyring {
         }
         Err(io::ErrorKind::TimedOut.into())
     }
+}
+
+/// Whether the keyring is turned off by environment (`DROIDUIN_KEYRING=file`, or
+/// `DROIDUIN_HOST=none` with no `DROIDUIN_KEYRING_BUS`).
+fn disabled() -> bool {
+    if env::var_os("DROIDUIN_KEYRING").is_some_and(|k| k == "file") {
+        return true;
+    }
+    env::var("DROIDUIN_KEYRING_BUS")
+        .ok()
+        .is_none_or(|a| a.is_empty())
+        && env::var_os("DROIDUIN_HOST").is_some_and(|v| v == "none")
 }
 
 /// The bus to look for a Secret Service on (see the module's documentation).
