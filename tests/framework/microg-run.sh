@@ -67,6 +67,15 @@
 #   microG's settings, read back from its shared preferences, and microG then tries to check
 #   in (the request reaches the fake, which has no answer for it: no device is registered);
 #   off turns the three off again;
+# - push notifications (`droiduin microg push`), off by default: on has microG register this
+#   device (the fake answers now) and connect to Google's push server (the fake's). A client
+#   registers for push messages as Google's library does and exits; microG then stays
+#   connected with no client past the background settle time (shortened here), its alarms
+#   sending heartbeats; a message starts the closed client's receiver, which acknowledges it
+#   and starts its service, and the client exits again. With microG and droiduin-system
+#   ended, the session's start (`droiduin boot-completed`) connects it again. The device
+#   check turned on and off meanwhile leaves the registration on; push off closes the
+#   connection and turns the registration off;
 # - then, its clients gone, microG and the Companion exit (background limits, idle exit).
 # Startup and binding times are printed.
 set -eu
@@ -100,6 +109,7 @@ if [ -z "${DROIDUIN_MICROG_OFFLINE:-}" ]; then
     sh tests/apks/gmsclient/build.sh > /dev/null
     sh tests/apks/lvlclient/build.sh > /dev/null
     sh tests/apks/signin/build.sh > /dev/null
+    sh tests/apks/pushclient/build.sh > /dev/null 2>&1
     sh tests/build.sh -p droiduin -p system -p wl-inject
     sh tests/build.sh -p dbus-lite --example fake_geoclue
     empty=$PWD/target/framework-tests/microg-run-empty
@@ -108,7 +118,7 @@ if [ -z "${DROIDUIN_MICROG_OFFLINE:-}" ]; then
     # add that CA (the JDK's, for the apps' Java TLS; the host bundle, for AndroidCAStore).
     fake=$PWD/target/framework-tests/microg-run-fake
     rm -rf "$fake" && mkdir -p "$fake"
-    names="android.googleapis.com play-fe.googleapis.com accounts.google.com www.googleapis.com android.clients.google.com"
+    names="android.googleapis.com play-fe.googleapis.com accounts.google.com www.googleapis.com android.clients.google.com mtalk.google.com"
     # The test DNS server's zone: each name at the loopback.
     echo "$names" | sed 's/\([^ ]*\)/\1=127.0.0.1/g; s/ /,/g' > "$fake/zone"
     openssl req -x509 -newkey rsa:2048 -nodes -keyout "$fake/ca.key" -out "$fake/ca.pem" \
@@ -202,6 +212,7 @@ fi
 # their reach).
 . tests/framework/app-server.sh
 app_server 443
+app_server 5228
 # Google's names, for the apps: the test DNS server, the prefix's custom DNS server below.
 python3 -I -u tests/framework/dns-server.py "$t/dns-ports" "$(cat "$DROIDUIN_GOOGLE_FAKE/zone")" \
     > "$t/dns.log" 2>&1 &
@@ -240,13 +251,17 @@ done
 $d install --framework "$fw" tests/apks/gmsclient/build/gmsclient.apk > /dev/null 2>&1
 $d install --framework "$fw" tests/apks/lvlclient/build/lvlclient.apk > /dev/null 2>&1
 $d install --framework "$fw" tests/apks/signin/build/signin.apk > /dev/null 2>&1
-# microG's licensing setting (off by default), in its default shared preferences.
+$d install --framework "$fw" tests/apks/pushclient/build/pushclient.apk > /dev/null 2>&1
+# microG's licensing setting (off by default), in its default shared preferences, and the
+# shortest push heartbeat (1 minute) on every network.
 prefs=$t/prefix/data/data/com.google.android.gms/shared_prefs
 mkdir -p "$prefs"
 cat > "$prefs/com.google.android.gms_preferences.xml" <<PREFS
 <?xml version='1.0' encoding='utf-8' standalone='yes' ?>
 <map>
     <boolean name="vending_licensing" value="true" />
+    <string name="gcm_network_wifi">1</string>
+    <string name="gcm_network_other">1</string>
 </map>
 PREFS
 
@@ -518,6 +533,89 @@ check "microG's settings, device check off" "checkin_enable_service false
 droidguard_enabled false
 safetynet_enabled false" "$(device_settings)"
 
+# Push notifications, on as a user would turn them on: microG checks in (the fake answers
+# now), then logs in to the push server with the device's Android ID.
+google=$DROIDUIN_GOOGLE_FAKE/requests.log
+wait_google() { # wait_google <line> <count> <seconds>: the fake's log has <line> that often
+    for _ in $(seq $(($3 * 10))); do
+        [ "$(grep -cx "$1" "$google")" -ge "$2" ] && return
+        sleep 0.1
+    done
+    echo "FAIL: the fake has no $2 x '$1' after $3 s; its log:" >&2
+    cat "$google" >&2
+    fail=1
+}
+push_settings() {
+    sed -n 's/.*<boolean name="\(checkin_enable_service\|gcm_enable_mcs_service\)" value="\([a-z]*\)".*/\1 \2/p' \
+        "$prefs/com.google.android.gms_preferences.xml" | sort
+}
+settings_toml=$t/prefix/data/system/settings.toml
+printf '[droiduin]\nfull_logs_until = "%s"\n[global]\nactivity_manager_constants = "%s"\n' \
+    $(($(date +%s) + 3600)) "background_settle_time=2000,max_empty_time_millis=3000" \
+    >> "$settings_toml"
+client_log=$t/prefix/log/com.example.pushclient.log
+client_lock=$t/prefix/data/data/com.example.pushclient/.droiduin_launch.lock
+check "push, by default" off "$($d microg push 2>&1)"
+: > "$DROIDUIN_GOOGLE_FAKE/checkin"
+check "push on" on "$(timeout 120 $d microg push on 2>&1)"
+check "push, turned on" on "$($d microg push 2>&1)"
+check "microG's settings, push on" "checkin_enable_service true
+gcm_enable_mcs_service true" "$(push_settings)"
+login="mcs login android-1234567890abcde"
+wait_google "$login" 1 60
+check "push registration" "D/PushClient: token droiduin-fake-push-token error null" \
+    "$(timeout 120 $d run --framework "$fw" -J-Ddroiduin.headless=1 com.example.pushclient 2>&1 \
+        | grep '^D/PushClient: ' || true)"
+# With no client: two heartbeats, a minute apart, on the first connection.
+wait_google "mcs ping" 2 150
+check "push connections" 1 "$(grep -cx "$login" "$google")"
+push() { # push <text>: sent to the client, which isn't running; its lines about it
+    if ! flock -n "$client_lock" true; then
+        echo "FAIL: the push client still runs before $1" >&2
+        fail=1
+    fi
+    echo "com.example.pushclient $1" > "$DROIDUIN_GOOGLE_FAKE/push"
+    for _ in $(seq 600); do
+        grep -q "PushClient: handled $1\$" "$client_log" 2> /dev/null && break
+        sleep 0.1
+    done
+    check "push message $1" "message $1 from 123456789 ordered true
+acknowledged true
+handled $1" "$(sed -n '/PushClient: message '"$1"' /,$s/.*PushClient: //p' "$client_log")"
+    for _ in $(seq 300); do
+        flock -n "$client_lock" true && break
+        sleep 0.1
+    done
+}
+push one
+wait_google "mcs ack" 1 10
+# The session ends (droiduin-system and microG's launcher, with its sandbox, go at once) and
+# starts again: BOOT_COMPLETED.
+for name in droiduin-system droiduin; do
+    for pid in $(pgrep -x "$name" || true); do
+        if { tr '\0' '\n' < "/proc/$pid/environ"; } 2> /dev/null \
+            | grep -qxF "DROIDUIN_ROOT=$t/prefix"; then
+            kill -KILL "$pid" 2> /dev/null || true
+        fi
+    done
+done
+for _ in $(seq 300); do
+    flock -n "$gms_lock" true && break
+    sleep 0.1
+done
+wait_google "mcs closed" 1 10
+$d boot-completed
+wait_google "$login" 2 90
+push two
+# The device check keeps the registration both need; push off ends the connection.
+timeout 120 $d microg device-check on > /dev/null 2>&1
+check "device check off, push on" off "$(timeout 120 $d microg device-check off 2>&1)"
+check "push, after the device check" on "$($d microg push 2>&1)"
+check "push off" off "$(timeout 120 $d microg push off 2>&1)"
+wait_google "mcs closed" 2 30
+check "microG's settings, push off" "checkin_enable_service false
+gcm_enable_mcs_service false" "$(push_settings)"
+
 # Its clients gone, microG (started in the background for them) and the Companion exit:
 # within Android's background settle time (60 s) plus the idle time, had they started
 # services of their own.
@@ -543,4 +641,4 @@ grep -h -e '^I/Launcher: Resumed' "$t/selfcheck.log" | sed 's/^/  /'
 echo "$log" | grep -e '^I/GmsClient: ' | sed 's/^/  /'
 echo "$signin" | grep -e '^I/SignIn: ' | sed 's/^/  /'
 echo "$lvl" | grep -e '^I/LvlClient: ' | sed 's/^/  /'
-echo "ok: microg-run (self-check, fused location by grant, location settings, GMS service broker round trip, Gservices provider, sign-in, Play licensing, device check switch; offline)"
+echo "ok: microg-run (self-check, fused location by grant, location settings, GMS service broker round trip, Gservices provider, sign-in, Play licensing, device check switch, push notifications; offline)"

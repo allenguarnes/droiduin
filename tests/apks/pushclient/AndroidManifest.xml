@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A push messaging client for tests/framework/microg-run.sh, declaring what Google's
+     Firebase Cloud Messaging library adds to every app using it: the RECEIVE permission, and
+     the receiver only Google Play services may send to. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.pushclient">
+    <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <application android:label="Push Client">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <receiver android:name=".PushReceiver" android:exported="true"
+            android:permission="com.google.android.c2dm.permission.SEND">
+            <intent-filter>
+                <action android:name="com.google.android.c2dm.intent.RECEIVE" />
+            </intent-filter>
+        </receiver>
+        <service android:name=".PushService" android:exported="false" />
+    </application>
+</manifest>
