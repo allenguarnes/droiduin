@@ -84,6 +84,7 @@ pub mod dmabuf;
 mod event;
 mod fold;
 mod foreign;
+mod frame_stats;
 mod hang;
 mod idle;
 pub(crate) mod import;
