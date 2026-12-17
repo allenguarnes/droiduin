@@ -86,6 +86,8 @@ public final class Services {
         boolean started;
         /** It called {@code startForeground} (and not {@code stopForeground} since). */
         boolean foreground;
+        /** Background limits leave it running until it stops ({@link #allowlisted}). */
+        boolean allowlisted;
         int lastStartId;
         final ArrayList<Binding> bindings = new ArrayList<>();
 
@@ -196,6 +198,7 @@ public final class Services {
         synchronized (sLock) {
             r = record(info);
             r.started = true;
+            r.allowlisted |= allowlisted(info, intent);
             startId = ++r.lastStartId;
         }
         // Busy now (an idle process tells the broker: AppThread).
@@ -598,6 +601,32 @@ public final class Services {
         }
     }
 
+    /**
+     * Whether background limits leave service {@code info}, started with {@code intent}, alone:
+     * microG's connection to Google's push servers, as Google Play services is on the
+     * battery-optimization allowlist of every phone that has it. Only its connecting counts,
+     * which microG asks for only while push notifications are turned on (off by default): a
+     * start for anything else (an app's upstream message) holds no process.
+     */
+    private static boolean allowlisted(ServiceInfo info, Intent intent) {
+        return "org.microg.gms.gcm.mcs.CONNECT".equals(intent.getAction())
+                && "org.microg.gms.gcm.McsService".equals(info.name)
+                && "com.google.android.gms".equals(info.packageName);
+    }
+
+    /** Whether background limits stop {@code r}; the user's own restriction spares nothing. */
+    private static boolean limited(Record r) {
+        return r.started && !r.foreground
+                && (!r.allowlisted || Processes.backgroundRestricted());
+    }
+
+    /** Whether a service runs that background limits stop ({@link #stopInBackground}). */
+    static boolean anyLimited() {
+        synchronized (sLock) {
+            return sRecords.values().stream().anyMatch(Services::limited);
+        }
+    }
+
     /** Whether a service is started (not stopped since). */
     static boolean anyStarted() {
         synchronized (sLock) {
@@ -613,12 +642,13 @@ public final class Services {
     /**
      * The app went idle in the background (see {@link AppThread}): as AOSP's
      * {@code ActiveServices.stopInBackgroundLocked}, every started service not in the
-     * foreground is stopped ({@code onDestroy} unless still bound).
+     * foreground nor allowlisted is stopped ({@code onDestroy} unless still bound); those too
+     * if {@code all}.
      */
-    static void stopInBackground() {
+    static void stopInBackground(boolean all) {
         synchronized (sLock) {
             for (Record r : sRecords.values()) {
-                if (r.started && !r.foreground) {
+                if (limited(r) || all && r.started && !r.foreground) {
                     Log.w(TAG, "Stopping service due to app idle: "
                             + r.name.flattenToShortString());
                     r.started = false;

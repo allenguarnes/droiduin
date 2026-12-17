@@ -65,7 +65,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * AOSP's {@code appRestrictedInBackgroundLOSP}), are stopped ("Stopping service due to app
  * idle") and the process exits once idle. Older targets otherwise keep their started
  * services, as Android's background check exempts them. Android also exempts apps on the battery-optimization allowlist; here that report is
- * a stand-in every app gets, so no app is exempt. A restricted app started in the background
+ * a stand-in every app gets, so no app is exempt, only microG's push connection while push
+ * notifications are turned on ({@code Services.allowlisted}). A restricted app started in the background
  * (another app's provider query or binding) can't start its own services there at all
  * ({@link #serviceStartsRefused}), so it exits once idle when its clients let go, instead of
  * a foreground service keeping it for good.
@@ -384,8 +385,8 @@ public final class AppThread extends Binder {
         long since = backgroundSince(inUse() || RemoteServices.hosting());
         boolean busy = sReceivers != 0 || AccountSessions.running();
         boolean orphaned = orphaned();
-        if (since != 0 && !busy && Services.anyStarted()
-                && (orphaned || restrictedInBackground())) {
+        if (since != 0 && !busy && (orphaned ? Services.anyStarted()
+                : Services.anyLimited() && restrictedInBackground())) {
             long left = orphaned ? 0
                     : since + constant("background_settle_time", BACKGROUND_SETTLE_MS)
                             - SystemClock.uptimeMillis();
@@ -395,7 +396,7 @@ public final class AppThread extends Binder {
                 return;
             }
             // Stopped services' onDestroy runs before the next check.
-            Services.stopInBackground();
+            Services.stopInBackground(orphaned);
             idle();
             return;
         }
