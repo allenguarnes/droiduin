@@ -2,9 +2,10 @@
 //! `/sys` are each an empty tmpfs with only what the app's processes use bound back
 //! read-only: [`ETC`] and [`VAR`] (each entry with the reason it is there), the `/opt` dirs
 //! the host's graphics drivers and loader name ([`opt`]), and in `/sys` the CPUs, memory
-//! settings, the GPUs, batteries and radio switches ([`shown`], [`finish_sys`]). The rest, which no Android app
-//! sees and which tells one machine from another (its users, ids, installed packages,
-//! services, logs, firmware and hardware serials, disks, monitors), is not there.
+//! settings, the GPUs, motion sensors, batteries and radio switches ([`shown`],
+//! [`finish_sys`]). The rest, which no Android app sees and which tells one machine from
+//! another (its users, ids, installed packages, services, logs, firmware and hardware
+//! serials, disks, monitors), is not there.
 //!
 //! The covered dirs are among those the view hides, and what they show is bound in the view's
 //! one pass by depth (`super::mounts`), so nothing shown covers a hide or the view's own
@@ -21,10 +22,11 @@
 //! app (its own processes, memory, CPUs, its network namespace's `net`), but what names the
 //! machine is covered when it is mounted ([`finish_proc`]): its disks, devices, sound cards,
 //! the kernel's command line (the root file system's UUID) and modules, the GPUs' UUIDs and
-//! the monitors' EDIDs NVIDIA's driver lists ([`PROC`]), and the boot id, which an Android
-//! app reads, has a stand-in of the run's own. `cpuinfo` is the host's, as the CPU the app's
-//! code runs on is, but for an app whose code all runs through the arm64 bridge, which reads
-//! its guest CPU's (`crate::arm64_bridge::cpuinfo`).
+//! the monitors' EDIDs NVIDIA's driver lists ([`PROC`]), the boot id, which an Android app
+//! reads, has a stand-in of the run's own, and `version` and [`OSRELEASE`] are the device's
+//! (`crate::device`). `cpuinfo` is the host's, as the CPU the app's code runs on is, but for
+//! an app whose code all runs through the arm64 bridge, which reads its guest CPU's
+//! (`crate::arm64_bridge::cpuinfo`).
 //!
 //! `/sys/fs/cgroup` is a cgroup2 mount of the app's own cgroup namespace (the caller made
 //! one), rooted at the app's cgroup, so the host's units (the user's services and running
@@ -155,6 +157,11 @@ const SYS: &[(&str, &str)] = &[
         "whether NVIDIA's kernel modules are loaded, which its EGL, Vulkan and CUDA libraries \
          check before they open the GPU",
     ),
+    (
+        "bus/iio/devices/iio:device*",
+        "accelerometers and gyroscopes (SensorManager, `crate::sensors`): links to the \
+         sensors' own dirs under /sys/devices, shown with them",
+    ),
 ];
 
 /// Classes shown as a dir per device with only these attributes (no device paths, serials or
@@ -236,6 +243,9 @@ const PROC: &[(&str, &str)] = &[
 /// stand-in of the run's own ([`boot_id`]), so apps can't tell one machine's boot, or each
 /// other, by it.
 const BOOT_ID: &str = "sys/kernel/random/boot_id";
+
+/// The kernel's release, `uname -r`'s: the view's is the device's, as `version` is.
+const OSRELEASE: &str = "sys/kernel/osrelease";
 
 /// A GPU's attributes covered with an empty file: ids of the card itself.
 const GPU_SERIALS: [&str; 2] = ["serial_number", "unique_id"];
@@ -555,7 +565,7 @@ pub(super) fn boot_id() -> io::Result<String> {
 
 /// Covers in the `/proc` just mounted at `root`'s `proc` what names the machine ([`PROC`])
 /// and binds `boot_id` ([`boot_id`]) on its [`BOOT_ID`], the device's kernel on `version`
-/// (`crate::device::proc_version`), and `cpuinfo` on its `cpuinfo` when
+/// (`crate::device::proc_version`) and [`OSRELEASE`], and `cpuinfo` on its `cpuinfo` when
 /// given (the CPU an app's code runs on is not the host's: `crate::arm64_bridge::cpuinfo`),
 /// all read-only. The files bound are staged in the view's `/tmp`, writable here, and
 /// removed from there once bound.
@@ -565,12 +575,15 @@ pub(super) fn finish_proc(root: &Path, boot_id: &str, cpuinfo: Option<&str>) -> 
     let (empty, stand_in) = (tmp.join(".proc-empty"), tmp.join(".proc-boot_id"));
     let cpus = tmp.join(".proc-cpuinfo");
     let version = tmp.join(".proc-version");
+    let osrelease = tmp.join(".proc-osrelease");
+    let files = [&empty, &stand_in, &version, &osrelease, &cpus];
     let covered = fs::write(&empty, "")
         .and_then(|()| fs::write(&stand_in, format!("{boot_id}\n")))
         .and_then(|()| fs::write(&version, crate::device::proc_version()))
+        .and_then(|()| fs::write(&osrelease, format!("{}\n", crate::device::KERNEL_RELEASE)))
         .and_then(|()| cpuinfo.map_or(Ok(()), |text| fs::write(&cpus, text)))
         .and_then(|()| {
-            for file in [&empty, &stand_in, &version, &cpus] {
+            for file in files {
                 if file.exists() {
                     fs::set_permissions(file, fs::Permissions::from_mode(0o444))?;
                 }
@@ -578,12 +591,13 @@ pub(super) fn finish_proc(root: &Path, boot_id: &str, cpuinfo: Option<&str>) -> 
             let proc = root.join("proc");
             cover_proc(&proc, &empty, &stand_in)?;
             bind_ro(&version, &proc.join("version"))?;
+            bind_ro(&osrelease, &proc.join(OSRELEASE))?;
             match cpuinfo {
                 Some(_) => bind_ro(&cpus, &proc.join("cpuinfo")),
                 None => Ok(()),
             }
         });
-    for file in [&empty, &stand_in, &version, &cpus] {
+    for file in files {
         let _ = fs::remove_file(file);
     }
     covered
@@ -676,6 +690,38 @@ mod tests {
         assert_eq!(shown("out/lib"), ["link out"]);
         assert_eq!(shown("real"), ["bind real"]);
         assert!(shown("missing/x").is_empty());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Of IIO, [`SYS`] shows each device's link and its own dir: not the device it is on, nor
+    /// other entries of the bus.
+    #[test]
+    fn iio_devices_are_shown_alone() {
+        use std::os::unix::fs::symlink;
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/test-tmp")
+            .join(format!("iio-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("bus/iio/devices")).unwrap();
+        let sys = base.canonicalize().unwrap();
+        for name in ["iio:device0", "trigger0"] {
+            let device = format!("devices/pci0/i2c-1/{name}");
+            fs::create_dir_all(sys.join(&device)).unwrap();
+            symlink(
+                Path::new("../../..").join(&device),
+                sys.join("bus/iio/devices").join(name),
+            )
+            .unwrap();
+        }
+        let mut shown = Vec::new();
+        for path in names(&sys, SYS) {
+            resolve(&sys, &path, 0, &mut shown);
+        }
+        let [Shown::Link(link), Shown::Bind(dir)] = &shown[..] else {
+            panic!("not a link and a dir");
+        };
+        assert_eq!(*link, sys.join("bus/iio/devices/iio:device0"));
+        assert_eq!(*dir, sys.join("devices/pci0/i2c-1/iio:device0"));
         fs::remove_dir_all(&base).unwrap();
     }
 }

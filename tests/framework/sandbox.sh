@@ -101,7 +101,8 @@
 #   serials; a walk of every path from inside against an allowlist), and the view's cgroup
 #   is the app's own; of /proc, what names the machine (the kernel's command line and
 #   modules, disks, devices, sound cards, the GPUs' UUIDs and the monitors' EDIDs NVIDIA's
-#   driver lists) reads empty, and the boot id is a stand-in, not the host's, that can't be
+#   driver lists) reads empty, its version and sys/kernel/osrelease (and Java's
+#   os.version) are the device's, and the boot id is a stand-in, not the host's, that can't be
 #   written; /data, /data/data, /data/user(/0), /data/app, /data/local and /data/local/tmp
 #   can't be listed (as Android's modes keep an app from it), while the app's own data dir
 #   works by both its paths and another app's can't be opened;
@@ -382,6 +383,14 @@ case $line in
 esac
 grep -qE '^D/Leaks: native mounts (0|E38) E[0-9]+$' "$t/run-leaks.log" ||
     { echo "FAIL: listmount/statmount: $(grep '^D/Leaks: native mounts' "$t/run-leaks.log")" >&2; fail=1; }
+# The kernel is the device's (crates/droiduin/src/device.rs) by every path, not the host's.
+release=$(sed -n 's/^pub(crate) const KERNEL_RELEASE: &str = "\(.*\)";$/\1/p' crates/droiduin/src/device.rs)
+for want in "raw sys/kernel/osrelease $release" "prop os.version=$release"; do
+    grep -qxF "D/Leaks: $want" "$t/run-leaks.log" ||
+        { echo "FAIL: sandboxed leak probe: no \"$want\"" >&2; fail=1; }
+done
+grep -qF "D/Leaks: raw version Linux version $release " "$t/run-leaks.log" ||
+    { echo "FAIL: /proc/version is not the device's" >&2; fail=1; }
 # The supervisor (PID 1: its command line and mounts are the host's) is not in the app's /proc.
 found=$(grep -E -e '^D/Leaks: raw 1/[a-z]+ .' -e '^D/Leaks: raw pids (.* )?1( |$)' "$t/run-leaks.log" | head -3)
 [ -z "$found" ] || { echo "FAIL: the app's /proc shows PID 1:" >&2; echo "$found" >&2; fail=1; }
@@ -563,16 +572,20 @@ found=$(sed -n 's/^D\/Sandbox: writable \(\/.*\)/\1/p' "$t/run-output.log" |
 # the machine, its users, packages, services or hardware. A path readable outside this list
 # fails, so whatever the view starts showing is added here on purpose.
 etc='ld\.so\.(cache|preload)|nsswitch\.conf|host\.conf|gai\.conf|services|protocols|passwd|group|hosts|hostname|machine-id|resolv\.conf|localtime|timezone|mtab|ssl|ca-certificates|crypto-policies|pkcs11|gnutls|java[^/]*|alternatives|fonts|xkb|vulkan|glvnd|egl|drirc|nvidia|libva\.conf|vdpau_wrapper\.cfg|pipewire|pulse|alsa|asound\.conf|mime\.types'
-# The GPUs' sysfs dirs (each /dev/dri node's device), shown with the dirs above them.
+# The GPUs' and IIO sensors' sysfs dirs (each /dev/dri node's device, what each
+# /sys/bus/iio/devices/iio:device* links to), shown with the dirs above them.
 for n in /dev/dri/*; do
     [ -c "$n" ] || continue
     readlink -f "/sys/dev/char/$((0x$(stat -c %t "$n"))):$((0x$(stat -c %T "$n")))/device"
-done | sort -u > "$t/gpus"
-gpu_path() { # gpu_path <path>: whether the path is a GPU's dir, in one or above one
+done | sort -u > "$t/devices"
+for d in /sys/bus/iio/devices/iio:device*; do
+    [ -e "$d" ] && readlink -f "$d"
+done >> "$t/devices"
+device_path() { # device_path <path>: whether the path is one of these dirs, in one or above one
     while read -r g; do
         case $g/ in "$1"/*) return 0 ;; esac
         case $1 in "$g"/*) return 0 ;; esac
-    done < "$t/gpus"
+    done < "$t/devices"
     return 1
 }
 # /sys/module: NVIDIA's EGL, Vulkan and CUDA libraries read whether its modules are loaded
@@ -590,7 +603,7 @@ ${opt:+($opt)}
 /sys/devices(/system(/(cpu|node)(/.*)?)?|/virtual(/net(/.*)?)?)?
 /sys/(kernel(/mm(/(transparent_hugepage|hugepages)(/.*)?)?)?|firmware(/acpi(/platform_profile)?)?)
 /sys/(class|class/(net|drm|power_supply|rfkill)(/.*)?|dev|dev/char(/[0-9]+:[0-9]+)?)
-/sys/(bus|bus/pci|bus/pci/devices(/.*)?|fs|fs/cgroup(/.*)?)
+/sys/(bus|bus/pci|bus/pci/devices(/.*)?|bus/iio(/devices(/iio:device[0-9]+)?)?|fs|fs/cgroup(/.*)?)
 /sys/module(/nvidia[^/]*(/initstate)?)?
 /dev/(null|zero|full|random|urandom|dri(/.*)?|nvidia.*|shm(/.*)?|fd|stdin|stdout|stderr)
 /run/(user(/[0-9]+)?|systemd(/resolve(/io\.systemd\.Resolve|/[a-z-]*resolv\.conf)?)?)
@@ -634,7 +647,7 @@ for answer in allow private; do
         { echo "FAIL: $answer: the app's cgroup names the host's:" >&2
             grep 'readable cgroup' "$t/run-readable-$answer.log" >&2; fail=1; }
     found=$(sed -n 's/^D\/Sandbox: readable \(\/.*\)/\1/p' "$t/run-readable-$answer.log" |
-        grep -vxE "$readable" | while read -r p; do gpu_path "$p" || echo "$p"; done)
+        grep -vxE "$readable" | while read -r p; do device_path "$p" || echo "$p"; done)
     [ -z "$found" ] || { echo "FAIL: $answer: the app can read outside what the view shows:" >&2
         echo "$found" | head -n 50 >&2; fail=1; }
 done

@@ -1046,6 +1046,8 @@ pub(crate) fn app_vm(
         // (HTTP-DNS clients connect to an IP and pass the domain in Host); the JDK drops them
         // unless this property is set.
         "-Dsun.net.http.allowRestrictedHeaders=true".to_owned(),
+        // The device's kernel, as uname and /proc say, not the host's.
+        format!("-Dos.version={}", crate::device::KERNEL_RELEASE),
     ];
     all.extend(VM_FLAGS.iter().map(|f| f.to_string()));
     all.extend(opts);
