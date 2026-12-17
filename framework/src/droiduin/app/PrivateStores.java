@@ -108,6 +108,8 @@ public final class PrivateStores {
 
     /** The code's classes by jar. */
     private static final HashMap<String, Class<?>> sCode = new HashMap<>();
+    /** This process only moves the app's data ({@link #move}). */
+    private static volatile boolean sMoving;
 
     private PrivateStores() {}
 
@@ -141,6 +143,20 @@ public final class PrivateStores {
         }
         ContentProvider provider = store.mProvider;
         return provider != null ? provider : open(Services.application(), store, true);
+    }
+
+    /**
+     * Notes for the hub that the app read or changed the shared calendar or contacts
+     * ({@link RemoteProviders}, once the storage answered: a refused call is no access). Not
+     * the private store's use, a single contact a picker granted an app not allowed them, nor
+     * the user's {@link #move}.
+     */
+    static void recordSharedAccess(String authority) {
+        Store store = Store.of(authority);
+        if ((store == Store.CALENDAR || store == Store.CONTACTS) && !sMoving
+                && store.requested() && Permissions.ALLOW.equals(Permissions.stored(store.group))) {
+            Permissions.recordAccess(store.group);
+        }
     }
 
     /** Whether {@code store}'s private store is open in this process. */
@@ -216,6 +232,7 @@ public final class PrivateStores {
      * nothing moved.
      */
     static String move(Context app, String group, boolean toPrivate) {
+        sMoving = true;
         Store store = Store.ofGroup(group);
         ContentProvider own = open(app, store, false);
         ContentProvider shared = RemoteProviders.get(store.authorities[0]);
