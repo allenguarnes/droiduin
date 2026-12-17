@@ -70,6 +70,7 @@ mod provider_db;
 mod redact;
 mod run;
 mod sandbox;
+mod sensors;
 mod setup;
 mod shortcuts;
 mod signers;

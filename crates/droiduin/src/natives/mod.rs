@@ -46,6 +46,7 @@ mod print;
 mod processes;
 mod renderscript;
 pub(crate) mod resources;
+mod sensors;
 mod settings;
 mod speech;
 mod sqlite;
@@ -134,6 +135,7 @@ fn bind(env: &mut JNIEnv, name: &str) -> jni::errors::Result<bool> {
         "droiduin.media.Playback" => playback::register(env)?,
         "android.print.PrintSpooler" => print::register(env)?,
         "android.renderscript.Intrinsics" => renderscript::register(env)?,
+        "android.hardware.SensorManager" => sensors::register(env)?,
         "droiduin.speech.SpeechConnection" => speech::register(env)?,
         "droiduin.display.Subsurface" => surface::register(env)?,
         "android.net.LocalSocketImpl" => local_socket::register(env)?,

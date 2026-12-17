@@ -18,16 +18,28 @@
 package android.hardware;
 
 import android.os.Handler;
+import android.os.Looper;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 /**
- * The sensor service of a machine without sensors: every list is empty, default sensors are
- * null and listeners never register, so apps take their "no sensor" path. The coordinate
- * math helpers are AOSP's.
+ * The sensor service: the machine's accelerometers and gyroscopes, from the natives (Linux
+ * IIO devices; none on most desktops, where every list is empty, default sensors are null and
+ * listeners never register, so apps take their "no sensor" path). A registered listener gets
+ * its events on its Handler (the main Looper's by default), read by the natives' poller
+ * thread at the requested rate. The legacy {@link SensorListener} API and trigger sensors
+ * stay unsupported. The coordinate math helpers are AOSP's.
  */
 public abstract class SensorManager {
+    static {
+        droiduin.Native.bind(SensorManager.class);
+    }
+
     public static final int AXIS_MINUS_X = 129;
     public static final int AXIS_MINUS_Y = 130;
     public static final int AXIS_MINUS_Z = 131;
@@ -106,7 +118,13 @@ public abstract class SensorManager {
     }
 
     public List<Sensor> getSensorList(int type) {
-        return Collections.emptyList();
+        List<Sensor> list = new ArrayList<>();
+        for (Sensor s : sensors()) {
+            if (type == Sensor.TYPE_ALL || s.getType() == type) {
+                list.add(s);
+            }
+        }
+        return Collections.unmodifiableList(list);
     }
 
     public List<Sensor> getDynamicSensorList(int type) {
@@ -114,11 +132,17 @@ public abstract class SensorManager {
     }
 
     public Sensor getDefaultSensor(int type) {
+        for (Sensor s : sensors()) {
+            if (s.getType() == type) {
+                return s;
+            }
+        }
         return null;
     }
 
     public Sensor getDefaultSensor(int type, boolean wakeUp) {
-        return null;
+        // None of the natives' sensors is a wake-up sensor.
+        return wakeUp ? null : getDefaultSensor(type);
     }
 
     public boolean isDynamicSensorDiscoverySupported() {
@@ -159,29 +183,167 @@ public abstract class SensorManager {
 
     public boolean registerListener(SensorEventListener listener, Sensor sensor,
             int samplingPeriodUs) {
-        return false;
+        return registerListener(listener, sensor, samplingPeriodUs, null);
     }
 
     public boolean registerListener(SensorEventListener listener, Sensor sensor,
             int samplingPeriodUs, int maxReportLatencyUs) {
-        return false;
+        return registerListener(listener, sensor, samplingPeriodUs, null);
     }
 
     public boolean registerListener(SensorEventListener listener, Sensor sensor,
             int samplingPeriodUs, Handler handler) {
-        return false;
+        if (listener == null || sensor == null) {
+            return false;
+        }
+        int delay = getDelay(samplingPeriodUs);
+        if (delay < 0) {
+            return false;
+        }
+        synchronized (sRegistrations) {
+            for (Registration r : sRegistrations.values()) {
+                if (r.listener == listener && r.sensor == sensor) {
+                    return false;
+                }
+            }
+            int key = sNextKey++;
+            long id = nSubscribe(sensor.getHandle() - 1, delay, key);
+            if (id == 0) {
+                return false;
+            }
+            Handler h = handler != null ? handler : new Handler(Looper.getMainLooper());
+            sRegistrations.put(key, new Registration(listener, sensor, h, id));
+        }
+        return true;
     }
 
     public boolean registerListener(SensorEventListener listener, Sensor sensor,
             int samplingPeriodUs, int maxReportLatencyUs, Handler handler) {
-        return false;
+        return registerListener(listener, sensor, samplingPeriodUs, handler);
     }
 
     public void unregisterListener(SensorEventListener listener, Sensor sensor) {
+        if (listener != null && sensor != null) {
+            unregister(listener, sensor);
+        }
     }
 
     public void unregisterListener(SensorEventListener listener) {
+        if (listener != null) {
+            unregister(listener, null);
+        }
     }
+
+    /** Ends {@code listener}'s registrations, for {@code sensor} or (null) all. */
+    private static void unregister(SensorEventListener listener, Sensor sensor) {
+        synchronized (sRegistrations) {
+            Iterator<Registration> it = sRegistrations.values().iterator();
+            while (it.hasNext()) {
+                Registration r = it.next();
+                if (r.listener == listener && (sensor == null || r.sensor == sensor)) {
+                    it.remove();
+                    nUnsubscribe(r.id);
+                }
+            }
+        }
+    }
+
+    /** A listener's registration for one sensor. */
+    private static final class Registration {
+        final SensorEventListener listener;
+        final Sensor sensor;
+        final Handler handler;
+        final long id;
+        /** Accuracy last told to the listener (AOSP starts at 0, so the first event tells). */
+        int accuracy;
+
+        Registration(SensorEventListener listener, Sensor sensor, Handler handler, long id) {
+            this.listener = listener;
+            this.sensor = sensor;
+            this.handler = handler;
+            this.id = id;
+        }
+    }
+
+    /** The registrations by the key their events come with; guards itself. */
+    private static final Map<Integer, Registration> sRegistrations = new HashMap<>();
+    private static int sNextKey = 1;
+    private static Sensor[] sSensors;
+
+    /** The natives' sensors, listed once. */
+    private static synchronized Sensor[] sensors() {
+        if (sSensors == null) {
+            int n = nCount();
+            List<Sensor> list = new ArrayList<>(n);
+            float[] info = new float[2];
+            for (int i = 0; i < n; i++) {
+                int type = nInfo(i, info);
+                if (type != 0) {
+                    list.add(new Sensor(nName(i), type, i, info[0], info[1]));
+                }
+            }
+            sSensors = list.toArray(new Sensor[0]);
+        }
+        return sSensors;
+    }
+
+    /** An event of registration {@code key}, on the natives' poller thread. */
+    private static void onEvent(int key, long timestamp, float x, float y, float z) {
+        final Registration r;
+        synchronized (sRegistrations) {
+            r = sRegistrations.get(key);
+        }
+        if (r == null) {
+            return;
+        }
+        SensorEvent event = new SensorEvent(3);
+        event.sensor = r.sensor;
+        event.timestamp = timestamp;
+        event.accuracy = SENSOR_STATUS_ACCURACY_HIGH;
+        event.values[0] = x;
+        event.values[1] = y;
+        event.values[2] = z;
+        r.handler.post(() -> {
+            synchronized (sRegistrations) {
+                if (sRegistrations.get(key) != r) {
+                    return; // Unregistered since.
+                }
+            }
+            if (r.accuracy != event.accuracy) {
+                r.accuracy = event.accuracy;
+                r.listener.onAccuracyChanged(r.sensor, event.accuracy);
+            }
+            r.listener.onSensorChanged(event);
+        });
+    }
+
+    /** A rate constant or period as microseconds (AOSP's), -1 for a bad one. */
+    private static int getDelay(int rate) {
+        switch (rate) {
+            case SENSOR_DELAY_FASTEST:
+                return 0;
+            case SENSOR_DELAY_GAME:
+                return 20000;
+            case SENSOR_DELAY_UI:
+                return 66667;
+            case SENSOR_DELAY_NORMAL:
+                return 200000;
+            default:
+                return rate;
+        }
+    }
+
+    private static native int nCount();
+
+    private static native String nName(int index);
+
+    /** The sensor's type (0 for none); {@code out} gets its maximum range and resolution. */
+    private static native int nInfo(int index, float[] out);
+
+    /** The subscription's id, or 0 when it could not start. */
+    private static native long nSubscribe(int index, int periodUs, int key);
+
+    private static native void nUnsubscribe(long id);
 
     /** False: the listener is never registered. */
     public boolean flush(SensorEventListener listener) {
