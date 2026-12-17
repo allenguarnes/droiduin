@@ -116,6 +116,7 @@ use wayland_egl::WlEglSurface;
 use super::{
     Display, NoEvents, WindowId,
     dmabuf::{self, Hold, Posted},
+    frame_stats::{self, FrameStats},
     import::frames::Frame,
     metrics::{SCALE_DENOM, px_to_logical},
     reader,
@@ -221,6 +222,8 @@ struct Io {
     /// A texture surface's latest frame while it is a decoder's picture on the GPU
     /// ([`Subsurface::post_frame`]), and whether `pixels` holds a copy of it.
     gpu: Option<(Arc<Frame>, bool)>,
+    /// Its EGL swaps' times, from the first one on ([`frame_stats::enabled`]).
+    stats: Option<Box<FrameStats>>,
 }
 
 /// The part of the buffer a clipped surface shows: set by the main thread, sent as the
@@ -428,6 +431,7 @@ impl Subsurface {
                 crop: Crop::default(),
                 alpha: OPAQUE_ALPHA,
                 gpu: None,
+                stats: None,
             }),
         };
         s.set_size(width, height);
@@ -926,9 +930,12 @@ impl Subsurface {
         let Some(wl) = &self.wl else {
             return swap();
         };
+        let measured = frame_stats::enabled();
+        let entry = measured.then(Instant::now);
+        let mut waited = Duration::ZERO;
         let (w, h) = self.size();
-        let mut io = self.lock();
-        let io = &mut *io;
+        let mut guard = self.lock();
+        let io = &mut *guard;
         if !io.events.dma.is_empty() {
             io.events.dma.leave();
         }
@@ -942,13 +949,12 @@ impl Subsurface {
         });
         if paced && !self.dead.load(Ordering::Acquire) {
             let queue = io.queue.as_mut().expect("wl subsurface has a queue");
-            if let Err(e) = wait(
-                wl,
-                queue,
-                &mut io.events,
-                self.frame_interval(FRAME_TIMEOUT),
-                |e| !e.frame_pending,
-            ) {
+            let timeout = self.frame_interval(FRAME_TIMEOUT);
+            let (r, took) = frame_stats::timed(measured, || {
+                wait(wl, queue, &mut io.events, timeout, |e| !e.frame_pending)
+            });
+            waited = took;
+            if let Err(e) = r {
                 eprintln!("W/droiduin: surface frame wait: {e}");
             }
             wl.surface.frame(&wl.qh, ());
@@ -958,9 +964,29 @@ impl Subsurface {
             io.crop.apply(wl.viewport.as_ref(), frame);
             io.crop.buffer = Some(frame);
         }
-        let r = swap();
+        let (r, driver) = frame_stats::timed(measured, swap);
         // The swap may have read the socket (a driver waiting on its own queue).
         reader::signal(&*wl.wake);
+        if let Some(entry) = entry {
+            let exit = Instant::now();
+            let line = match &mut io.stats {
+                Some(stats) => stats.record(&frame_stats::Swap {
+                    entry,
+                    exit,
+                    wait: waited,
+                    driver,
+                }),
+                None => {
+                    io.stats = Some(Box::new(FrameStats::new(exit)));
+                    None
+                }
+            };
+            // Printed outside the lock: stderr may block, and the main thread takes it too.
+            drop(guard);
+            if let Some(line) = line {
+                eprintln!("{line}");
+            }
+        }
         r
     }
 
@@ -1270,6 +1296,7 @@ impl SurfaceFactory {
                 crop: Crop::default(),
                 alpha: OPAQUE_ALPHA,
                 gpu: None,
+                stats: None,
             }),
         });
         sub.set_size(width, height);

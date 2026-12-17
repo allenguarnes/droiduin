@@ -49,7 +49,8 @@ With full logs off, Droiduin prints its warnings and errors and one-time notes s
 | `DROIDUIN_TRANSLATE_STRICT=1` | a method or class the translator can't handle fails the translation, instead of throwing `VerifyError` when used (see [Testing](../CONTRIBUTING.md#testing)) |
 | `VK_LOADER_DRIVERS_SELECT`, `__EGL_VENDOR_LIBRARY_FILENAMES` | droiduin and the Hub set them at start to the drivers of the GPUs present (`crates/gpu-driver`), unless you already steer driver choice (any of these, `VK_ICD_FILENAMES`, `VK_DRIVER_FILES`, `VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_DIRS`, PRIME offload such as `DRI_PRIME` or `__NV_PRIME_RENDER_OFFLOAD`): then they leave the loaders alone |
 | `__EGL_EXTERNAL_PLATFORM_CONFIG_FILENAMES` | on an NVIDIA GPU where both egl-wayland2 and egl-wayland are installed, droiduin sets it at an app's start to every EGL external platform manifest (`/etc/egl/egl_external_platform.d`, `/usr/share/egl/egl_external_platform.d`) but egl-wayland2's, so NVIDIA's EGL presents through egl-wayland (`crates/gpu-driver/src/wayland_platform.rs`): egl-wayland2 (1.0.2) reports a window surface asked for `EGL_GL_COLORSPACE_SRGB_KHR` as sRGB but leaves it unencoded, so games in linear color space (Unity's) look dark. With egl-wayland2 alone the app's log has `W/droiduin: NVIDIA's EGL has egl-wayland2 only, …`: install egl-wayland. Setting it or `__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS` yourself leaves the choice to you |
-| `DROIDUIN_FRAMESTATS=<file>` | write per-frame render timings to a file |
+| `DROIDUIN_FRAMESTATS=<file>` | write per-frame render timings to a file (the window renderer's frames; for a game's own, see the next one) |
+| `DROIDUIN_FRAME_STATS=1` | print frame rate, frame times and hitches of each surface an app draws with OpenGL ES, about once a second (see [Frame statistics](#frame-statistics)); any value but empty and `0` turns it on |
 | `DROIDUIN_CAPTION=always\|off` | force Droiduin's title bar on or off, over the Hub's title bar setting (`tools/wl-inject` starts apps with `off` unless set, so click coordinates don't include the bar); `off` also hides the Hub's own title bar, which it draws where the desktop leaves decorations to apps (GNOME) |
 | `DROIDUIN_CAMERA_PERF=1` | print the camera pipeline's per-stage timings and frame rates every 2 s |
 | `DROIDUIN_NO_USERNS=1` | run apps unsandboxed, as with Full access on a system without unprivileged user namespaces (tests; such a system starts only apps with Full access) |
@@ -66,6 +67,28 @@ With full logs off, Droiduin prints its warnings and errors and one-time notes s
 | `DROIDUIN_TEST_KOKORO=1` | `tests/framework/tts.sh` also speaks through Natural voices, when the component is installed in `target/kokoro-prefix` (`cargo run --release -p speech --example kokoro_say` downloads it there) |
 
 Variables for one area are described with it: `DROIDUIN_GATE_JOBS` in [The gate](testing.md#the-gate), the `DROIDUIN_ARM*`/`DROIDUIN_BRIDGE*` ones in [ARM translation](testing.md#arm-translation), and the `DROIDUIN_FIDELITY_*` ones in [Visual fidelity](testing.md#visual-fidelity).
+
+### Frame statistics
+
+With `DROIDUIN_FRAME_STATS=1`, each `SurfaceView` surface an app presents with `eglSwapBuffers` (most games) prints about one line a second to the app's log, to tell where its dropped frames come from:
+
+```
+I/droiduin: frame-stats fps=59.8 n=60 total=16.6/17.1/33.2/41.5ms (app=4.2/8.1/28.4 wait=11.8/12.4/16.2 driver=0.4/0.9/3.1) hitches(>25ms)=2 (>50ms)=0
+```
+
+| Field | Meaning |
+|---|---|
+| `fps`, `n` | frames per second since the last line, and how many frames the line covers |
+| `total` | time from the end of one swap to the end of the next: 50th, 95th and 99th percentile, and the longest |
+| `app` | from the end of a swap to the start of the next: the app's own work, translated ARM code and GL calls included (50th and 95th percentile, longest; the same for the next two) |
+| `wait` | waiting for the compositor to ask for the next frame; 0 at swap interval 0. It ends after 20 ms without an answer (1 s in a hidden window) |
+| `driver` | inside the driver's `eglSwapBuffers` |
+| `hitches` | frames whose `total` is over 25 ms, and over 50 ms (those count in both) |
+
+- The percentiles of each field are taken separately, so they don't add up to those of `total`. Time in no field is mostly waiting for the surface's lock, which the main thread holds while it moves or resizes the surface.
+- A line comes only with a swap. An app that stops drawing (paused, or drawing on demand) shows the gap as one long `app` time and a hitch.
+- Vulkan apps, headless runs and `TextureView` surfaces print nothing: their frames don't pass through this code.
+- Code: `crates/droiduin/src/display/frame_stats.rs`.
 
 ## Debug properties
 
