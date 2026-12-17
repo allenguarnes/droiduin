@@ -9,7 +9,7 @@
 //! units already (m/s² for `in_accel`, rad/s for `in_anglvel`); timestamps are
 //! `CLOCK_BOOTTIME` nanoseconds, as Android's.
 //!
-//! A sandboxed app's `/sys` does not show `/sys/bus/iio`, so there it finds no sensors.
+//! A sandboxed app's `/sys` shows only these devices (`sandbox::exposed`).
 //! The test hook [`TEST_DIR_ENV`] stands a directory of fake `iio:device*` folders in for
 //! `/sys/bus/iio/devices`.
 //!

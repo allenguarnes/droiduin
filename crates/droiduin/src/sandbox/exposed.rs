@@ -247,6 +247,9 @@ const BOOT_ID: &str = "sys/kernel/random/boot_id";
 /// The kernel's release, `uname -r`'s: the view's is the device's, as `version` is.
 const OSRELEASE: &str = "sys/kernel/osrelease";
 
+/// The kernel's version string, `uname -v`'s: the view's is the device's, as `version` is.
+const SYS_VERSION: &str = "sys/kernel/version";
+
 /// A GPU's attributes covered with an empty file: ids of the card itself.
 const GPU_SERIALS: [&str; 2] = ["serial_number", "unique_id"];
 
@@ -576,11 +579,13 @@ pub(super) fn finish_proc(root: &Path, boot_id: &str, cpuinfo: Option<&str>) -> 
     let cpus = tmp.join(".proc-cpuinfo");
     let version = tmp.join(".proc-version");
     let osrelease = tmp.join(".proc-osrelease");
-    let files = [&empty, &stand_in, &version, &osrelease, &cpus];
+    let sys_version = tmp.join(".proc-sys-version");
+    let files = [&empty, &stand_in, &version, &osrelease, &sys_version, &cpus];
     let covered = fs::write(&empty, "")
         .and_then(|()| fs::write(&stand_in, format!("{boot_id}\n")))
         .and_then(|()| fs::write(&version, crate::device::proc_version()))
         .and_then(|()| fs::write(&osrelease, format!("{}\n", crate::device::KERNEL_RELEASE)))
+        .and_then(|()| fs::write(&sys_version, format!("{}\n", crate::device::KERNEL_VERSION)))
         .and_then(|()| cpuinfo.map_or(Ok(()), |text| fs::write(&cpus, text)))
         .and_then(|()| {
             for file in files {
@@ -592,6 +597,7 @@ pub(super) fn finish_proc(root: &Path, boot_id: &str, cpuinfo: Option<&str>) -> 
             cover_proc(&proc, &empty, &stand_in)?;
             bind_ro(&version, &proc.join("version"))?;
             bind_ro(&osrelease, &proc.join(OSRELEASE))?;
+            bind_ro(&sys_version, &proc.join(SYS_VERSION))?;
             match cpuinfo {
                 Some(_) => bind_ro(&cpus, &proc.join("cpuinfo")),
                 None => Ok(()),
