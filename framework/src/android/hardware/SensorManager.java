@@ -273,7 +273,13 @@ public abstract class SensorManager {
     /** The natives' sensors, listed once. */
     private static synchronized Sensor[] sensors() {
         if (sSensors == null) {
-            int n = nCount();
+            int n;
+            try {
+                n = nCount();
+            } catch (UnsatisfiedLinkError e) {
+                sSensors = new Sensor[0];
+                return sSensors;
+            }
             List<Sensor> list = new ArrayList<>(n);
             float[] info = new float[2];
             for (int i = 0; i < n; i++) {
