@@ -1,6 +1,6 @@
 # Pinned inputs of a release build (sourced by packaging/*.sh). Bump them here only.
 # shellcheck shell=sh disable=SC2034
-DROIDUIN_VERSION=0.3.1
+DROIDUIN_VERSION=0.3.2
 # The Debian/Arch package release of this version.
 PKG_RELEASE=1
 RUST_VERSION=1.100.1

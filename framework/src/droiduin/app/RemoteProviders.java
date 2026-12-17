@@ -560,11 +560,11 @@ final class RemoteProviders {
             }
             java.io.FileDescriptor fd = android.system.Os.memfd_create("cursor",
                     android.system.OsConstants.MFD_CLOEXEC);
-            // Owns fd from here (closed with the reply).
-            ParcelFileDescriptor memfd = ParcelFileDescriptor.dup(fd);
-            p.writeOwnedFileDescriptor(memfd);
-            // Not closed: that would close the descriptor, which the reply sends first.
-            new java.io.FileOutputStream(memfd.getFileDescriptor()).write(rows.marshall());
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(fd)) {
+                // The reply's own copy, closed with it.
+                p.writeOwnedFileDescriptor(ParcelFileDescriptor.dup(fd));
+                out.write(rows.marshall());
+            }
         } finally {
             rows.recycle();
             c.close();

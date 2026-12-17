@@ -46,6 +46,16 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
                     "(Ljava/io/FileDescriptor;I)V",
                     set_fd as *mut c_void,
                 ),
+                method(
+                    "nRelease",
+                    "(Ljava/io/FileDescriptor;)I",
+                    release_fd as *mut c_void,
+                ),
+                method(
+                    "nCloseUnreachable",
+                    "(Ljava/io/FileDescriptor;)V",
+                    close_unreachable as *mut c_void,
+                ),
                 method("nDup", "(I)I", dup as *mut c_void),
                 method(
                     "nSocketFd",
@@ -160,6 +170,28 @@ extern "system" fn fd_of<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, fd: JObject<'l>
 extern "system" fn set_fd<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, target: JObject<'l>, fd: jint) {
     // A null target leaves its NullPointerException pending.
     let _ = env.set_field(&target, "fd", "I", JValue::Int(fd));
+}
+
+/// The JDK `FileDescriptor`'s number, which it gives up. Its own `set(-1)` (package-private,
+/// which JNI may call) also drops the cleaner a file the JDK opened carries: that one holds the
+/// number itself and would close it once the `FileDescriptor` is unreachable.
+extern "system" fn release_fd<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, target: JObject<'l>) -> jint {
+    let fd = fd_num(&mut env, &target);
+    // A failure leaves its exception pending.
+    let _ = env.call_method(&target, "set", "(I)V", &[JValue::Int(-1)]);
+    fd
+}
+
+/// Registers the JDK's cleaner for `fd` (package-private `FileCleanable.register`): it closes
+/// the number once the `FileDescriptor` is unreachable, unless that was closed or released.
+extern "system" fn close_unreachable<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, fd: JObject<'l>) {
+    // A failure leaves its exception pending.
+    let _ = env.call_static_method(
+        "java/io/FileCleanable",
+        "register",
+        "(Ljava/io/FileDescriptor;)V",
+        &[JValue::Object(&fd)],
+    );
 }
 
 /// The `FileDescriptor` inside a JDK `Socket` or `DatagramSocket`, or null when it has none

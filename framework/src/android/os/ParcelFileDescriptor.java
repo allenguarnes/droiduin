@@ -2,8 +2,8 @@ package android.os;
 
 /**
  * A file descriptor an app hands around: here one backed by a {@link java.io.RandomAccessFile}
- * on a file ({@link #open}), by a descriptor the app already has ({@link #dup}), or by a pipe or
- * socket pair. A {@link Parcel} carries the descriptor and its reader gets its own dup, as over
+ * on a file ({@link #open}), by a descriptor of its own ({@link #dup}, {@link #adoptFd}), or by
+ * a pipe or socket pair. A {@link Parcel} carries the descriptor and its reader gets its own dup, as over
  * binder. The "reliable" pipes and socket pairs carry a status channel (a socket pair of
  * their own, as AOSP's) on which closing reports success, an error or detaching to the other
  * end, for its {@link #checkError}. A close listener ({@link #open} with a handler,
@@ -104,28 +104,25 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         if (mClosed) {
             throw new IllegalStateException("Already closed");
         }
-        // The caller owns the descriptor now: this object no longer closes it.
-        mDetached = true;
-        int fd = nFd(mFd);
+        // The caller owns the number now: neither this object, nor a stream on its descriptor,
+        // nor the JDK's cleaner for an unreachable one may close it (by then it can be the
+        // number of an unrelated file).
+        int fd = nRelease(mFd);
         writeCommStatusAndClose(STATUS_DETACHED, null);
         mClosed = true;
         return fd;
     }
     public static android.os.ParcelFileDescriptor dup(java.io.FileDescriptor p0) throws java.io.IOException {
-        return new ParcelFileDescriptor(p0, null, null);
+        return copy(nFd(p0), null);
     }
     public android.os.ParcelFileDescriptor dup() throws java.io.IOException {
-        return new ParcelFileDescriptor(mFd, null, mFile);
+        return copy(nFd(mFd), mFile);
     }
     public static android.os.ParcelFileDescriptor fromDatagramSocket(java.net.DatagramSocket p0) {
         return fromSocketObject(p0);
     }
     public static android.os.ParcelFileDescriptor fromFd(int p0) throws java.io.IOException {
-        int copy = nDup(p0);
-        if (copy < 0) {
-            throw new java.io.IOException("dup(" + p0 + ") failed: errno " + -copy);
-        }
-        return adoptFd(copy);
+        return copy(p0, null);
     }
     public static android.os.ParcelFileDescriptor fromSocket(java.net.Socket p0) {
         return fromSocketObject(p0);
@@ -260,7 +257,7 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
     }
 
     private final java.io.FileDescriptor mFd;
-    /** Closed with this descriptor; null for a dup, whose owner closes the descriptor. */
+    /** Closed with this descriptor. */
     private final java.io.Closeable mOwner;
     /** The file behind the descriptor, for {@link #getStatSize}; null if unknown. */
     private final java.io.File mFile;
@@ -272,14 +269,28 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         mFile = file;
     }
 
+    /**
+     * A copy (dup(2)) of descriptor {@code number}, of {@code file} if known. One the app drops
+     * without closing is closed once unreachable, as AOSP's finalizer does.
+     */
+    private static ParcelFileDescriptor copy(int number, java.io.File file)
+            throws java.io.IOException {
+        int copy = nDup(number);
+        if (copy < 0) {
+            throw new java.io.IOException("dup(" + number + ") failed: errno " + -copy);
+        }
+        java.io.FileDescriptor fd = new java.io.FileDescriptor();
+        nSetFd(fd, copy);
+        nCloseUnreachable(fd);
+        return new ParcelFileDescriptor(fd, new java.io.FileInputStream(fd), file);
+    }
+
     /** A descriptor this object closes with {@link #close}. */
     static ParcelFileDescriptor owning(java.io.FileDescriptor fd) {
         // A JDK stream closes a shared descriptor once, whoever closes it first.
         return new ParcelFileDescriptor(fd, new java.io.FileInputStream(fd), null);
     }
 
-    /** Set by {@link #detachFd}: closing no longer closes the descriptor. */
-    private boolean mDetached;
     private boolean mClosed;
     /** Set by the copy constructor: the descriptor whose state this one shares. */
     private ParcelFileDescriptor mWrapped;
@@ -397,9 +408,7 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         mClosed = true;
         writeCommStatusAndClose(status, msg);
         try {
-            if (mOwner != null && !mDetached) {
-                mOwner.close();
-            }
+            mOwner.close();
         } finally {
             if (mListener != null) {
                 OnCloseListener listener = mListener;
@@ -432,6 +441,10 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
     private static native int nFd(java.io.FileDescriptor fd);
     /** A JDK descriptor for the number {@code fd}. */
     private static native void nSetFd(java.io.FileDescriptor target, int fd);
+    /** The JDK descriptor's number, which it gives up: it is closed (-1) from here. */
+    private static native int nRelease(java.io.FileDescriptor fd);
+    /** Has the JDK close {@code fd} once it is unreachable, as for a file it opened. */
+    private static native void nCloseUnreachable(java.io.FileDescriptor fd);
     /** dup(2): the copy, or minus errno. */
     private static native int nDup(int fd);
     /** The descriptor inside a JDK {@code Socket} or {@code DatagramSocket}, or null. */

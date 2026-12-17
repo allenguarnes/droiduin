@@ -1142,7 +1142,8 @@ public class MainActivity extends Activity {
                     .getFileDescriptor().valid();
             p.close();
             Log.d(TAG, "pfd distinct=" + distinct + " detachedOpen=" + stillOpen);
-        } catch (java.io.IOException e) {
+            Log.d(TAG, "pfd owners " + DescriptorOwners.check(f));
+        } catch (java.io.IOException | InterruptedException e) {
             Log.d(TAG, "pfd " + e);
         }
         tts.shutdown();

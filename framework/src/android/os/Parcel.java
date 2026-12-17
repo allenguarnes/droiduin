@@ -1019,7 +1019,7 @@ public final class Parcel {
         }
         // The reader owns its own copy, as a descriptor read from a binder parcel.
         try {
-            return ParcelFileDescriptor.fromFd(ParcelFileDescriptor.dup((FileDescriptor) o).getFd());
+            return ParcelFileDescriptor.dup((FileDescriptor) o);
         } catch (java.io.IOException e) {
             throw new BadParcelableException(e);
         }
