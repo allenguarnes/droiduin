@@ -9,25 +9,37 @@ import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.security.GeneralSecurityException;
 import java.security.Key;
+import java.security.KeyException;
 import java.security.KeyFactory;
+import java.security.SecureRandom;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
  * The app's Android Keystore: the keys and certificates it generated or imported under an
  * alias, kept in {@code <data dir>/.droiduin_keystore} (mode 0600, so clearing the app's data
  * drops them, as on Android). Android keeps such keys in secure hardware and never hands out
- * their material; here they are ordinary JCA keys, protected only by the file's mode and the
- * sandbox, and the JDK's providers run the ciphers and signatures on them. Every process of
- * the app shares the file: a change made by another process is read back at the next access.
+ * their material; here they are ordinary JCA keys, and the JDK's providers run the ciphers and
+ * signatures on them. The file is sealed with a key of the app's own in the desktop's keyring
+ * ({@link HostKey}); without a keyring only its mode and the sandbox protect it. Every process
+ * of the app shares the file: a change made by another process is read back at the next access.
  *
- * <p>File format (big-endian): magic {@code DKS1}, entry count, then per entry: alias (UTF),
+ * <p>Sealed file: magic {@code DKS2}, a random 12-byte IV, then the plain format below under
+ * AES-256-GCM (128-bit tag, the magic as associated data). A plain file is sealed when it is
+ * next written with a key at hand. A sealed file that can't be opened (no key, the wrong one, a
+ * damaged file) stays untouched: every access throws {@link java.security.ProviderException},
+ * since starting empty would overwrite keys that the right keyring still opens.
+ *
+ * <p>Plain file (big-endian): magic {@code DKS1}, entry count, then per entry: alias (UTF),
  * kind (1 private key, 2 secret key, 3 trusted certificate), creation time (ms), key
  * algorithm (UTF, empty for a certificate), key bytes (int length + PKCS#8 or raw bytes) and
  * the certificate chain (count, then each X.509 DER with its length). After the entries: magic
@@ -43,6 +55,9 @@ final class Keystore {
     static final int ANY_PURPOSE = -1;
 
     private static final int MAGIC = 0x444b5331; // "DKS1"
+    private static final byte[] SEALED_MAGIC = {'D', 'K', 'S', '2'};
+    private static final int IV_BYTES = 12;
+    private static final int TAG_BITS = 128;
     private static final int PURPOSES_MAGIC = 0x50555250; // "PURP"
 
     /**
@@ -53,14 +68,44 @@ final class Keystore {
     record Entry(int kind, long created, Key key, Certificate[] chain, int purposes) {
     }
 
+    /**
+     * The key that seals the file, from the desktop's keyring: `droiduin run` gets it outside
+     * the sandbox and the app's processes inherit it in memory (crates/droiduin/src/
+     * keystore_key.rs). A class of its own, so only apps that use the Keystore load it.
+     */
+    private static final class HostKey {
+        static {
+            droiduin.Native.bind(HostKey.class);
+        }
+
+        private static native byte[] nGet();
+
+        /** The 32-byte key, or null without a keyring (or outside Droiduin's runtime). */
+        static byte[] get() {
+            try {
+                return nGet();
+            } catch (UnsatisfiedLinkError e) {
+                return null; // plain-JVM unit tests
+            }
+        }
+    }
+
     private static Keystore sInstance;
 
     private final File mFile;
     private final LinkedHashMap<String, Entry> mEntries = new LinkedHashMap<>();
     private long mStamp = Long.MIN_VALUE;
+    private SecretKeySpec mSealingKey;
+    private boolean mSealingKeyRead;
 
     private Keystore(File file) {
         mFile = file;
+    }
+
+    /** A store sealed with {@code sealingKey} (32 bytes; null: not sealed), for tests. */
+    private Keystore(File file, byte[] sealingKey) {
+        mFile = file;
+        setSealingKey(sealingKey);
     }
 
     static synchronized void init(File dataDir) {
@@ -101,6 +146,53 @@ final class Keystore {
         return mFile.isFile() ? mFile.lastModified() * 31 + mFile.length() : -1;
     }
 
+    private void setSealingKey(byte[] key) {
+        mSealingKey = key != null ? new SecretKeySpec(key, "AES") : null;
+        mSealingKeyRead = true;
+    }
+
+    /** The key that seals the file, or null: the file is written plain. */
+    private SecretKeySpec sealingKey() {
+        if (!mSealingKeyRead) {
+            byte[] key = HostKey.get();
+            setSealingKey(key);
+            if (key != null) Arrays.fill(key, (byte) 0);
+        }
+        return mSealingKey;
+    }
+
+    private static boolean isSealed(byte[] file) {
+        return file.length >= SEALED_MAGIC.length
+                && Arrays.equals(file, 0, SEALED_MAGIC.length, SEALED_MAGIC, 0,
+                        SEALED_MAGIC.length);
+    }
+
+    /** {@code plain} as a sealed file. */
+    private static byte[] seal(SecretKeySpec key, byte[] plain) throws GeneralSecurityException {
+        byte[] iv = new byte[IV_BYTES];
+        new SecureRandom().nextBytes(iv);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, iv));
+        cipher.updateAAD(SEALED_MAGIC);
+        byte[] box = cipher.doFinal(plain);
+        byte[] file = Arrays.copyOf(SEALED_MAGIC, SEALED_MAGIC.length + IV_BYTES + box.length);
+        System.arraycopy(iv, 0, file, SEALED_MAGIC.length, IV_BYTES);
+        System.arraycopy(box, 0, file, SEALED_MAGIC.length + IV_BYTES, box.length);
+        return file;
+    }
+
+    /** The plain content of sealed {@code file}; throws when {@code key} doesn't open it. */
+    private static byte[] unseal(SecretKeySpec key, byte[] file) throws GeneralSecurityException {
+        if (key == null) throw new KeyException("its key is not available from the keyring");
+        int start = SEALED_MAGIC.length + IV_BYTES;
+        if (file.length < start + TAG_BITS / 8) throw new KeyException("the file is cut short");
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key,
+                new GCMParameterSpec(TAG_BITS, file, SEALED_MAGIC.length, IV_BYTES));
+        cipher.updateAAD(SEALED_MAGIC);
+        return cipher.doFinal(file, start, file.length - start);
+    }
+
     /** Reads the file again when another process (or nothing yet) wrote it. */
     private void refresh() {
         long stamp = stamp();
@@ -108,8 +200,16 @@ final class Keystore {
         mEntries.clear();
         mStamp = stamp;
         if (stamp == -1) return;
-        try (DataInputStream in = new DataInputStream(
-                new ByteArrayInputStream(Files.readAllBytes(mFile.toPath())))) {
+        byte[] content;
+        try {
+            content = Files.readAllBytes(mFile.toPath());
+            if (isSealed(content)) content = unseal(sealingKey(), content);
+        } catch (IOException | GeneralSecurityException e) {
+            // Not read: the next access tries again instead of finding an empty store.
+            mStamp = Long.MIN_VALUE;
+            throw new java.security.ProviderException("Cannot open " + mFile, e);
+        }
+        try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(content))) {
             if (in.readInt() != MAGIC) throw new IOException("not a keystore file");
             CertificateFactory x509 = CertificateFactory.getInstance("X.509");
             for (int n = in.readInt(); n > 0; n--) {
@@ -175,12 +275,15 @@ final class Keystore {
             out.writeInt(PURPOSES_MAGIC);
             for (Entry entry : mEntries.values()) out.writeInt(entry.purposes());
             out.flush();
+            SecretKeySpec sealing = sealingKey();
+            byte[] content = bytes.toByteArray();
+            if (sealing != null) content = seal(sealing, content);
             Files.write(tmp.toPath(), new byte[0]);
             tmp.setReadable(false, false);
             tmp.setWritable(false, false);
             tmp.setReadable(true, true);
             tmp.setWritable(true, true);
-            Files.write(tmp.toPath(), bytes.toByteArray());
+            Files.write(tmp.toPath(), content);
             Files.move(tmp.toPath(), mFile.toPath(), StandardCopyOption.REPLACE_EXISTING,
                     StandardCopyOption.ATOMIC_MOVE);
             mStamp = stamp();

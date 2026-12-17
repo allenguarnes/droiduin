@@ -728,6 +728,7 @@ pub fn uninstall(args: &[String]) -> Result<()> {
     prefix::logs::remove(&prefix.log_file(package))?;
     if !keep_data {
         remove_dir(&prefix.data_dir(package))?;
+        crate::keystore_key::forget(&prefix, package);
         // Its shared storage of its own and its dirs in the shared one (see `sandbox`), as
         // Android drops them with the app.
         remove_dir(&prefix.root.join("data/media/private").join(package))?;
@@ -923,6 +924,7 @@ pub fn clear_data(args: &[String]) -> Result<()> {
     // As Android's clearApplicationUserData: the app is force stopped first.
     crate::stop::force_stop(&prefix, package)?;
     prefix.clear_data(package)?;
+    crate::keystore_key::forget(&prefix, package);
     // Its pinned shortcuts go with its data, as Android's ShortcutService drops them.
     crate::pinned_shortcuts::remove_all(&desktop::data_home()?, package)?;
     settings::reset_app(&settings::permissions_path(&prefix.root), package)?;

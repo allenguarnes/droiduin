@@ -47,6 +47,7 @@ mod icons;
 mod inspect;
 mod install;
 mod jvm;
+mod keystore_key;
 mod launch;
 mod links;
 mod live_settings;

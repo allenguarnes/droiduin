@@ -27,6 +27,7 @@ mod gl;
 pub(crate) mod graphics;
 mod host_intents;
 mod jdk_files;
+mod keystore;
 mod local_socket;
 mod logcat;
 mod mapping;
@@ -134,6 +135,7 @@ fn bind(env: &mut JNIEnv, name: &str) -> jni::errors::Result<bool> {
         "droiduin.media.Playback" => playback::register(env)?,
         "android.print.PrintSpooler" => print::register(env)?,
         "android.renderscript.Intrinsics" => renderscript::register(env)?,
+        "droiduin.security.Keystore$HostKey" => keystore::register(env)?,
         "droiduin.speech.SpeechConnection" => speech::register(env)?,
         "droiduin.display.Subsurface" => surface::register(env)?,
         "android.net.LocalSocketImpl" => local_socket::register(env)?,

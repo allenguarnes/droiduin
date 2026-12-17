@@ -444,6 +444,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let user = android_user(uid.unwrap_or(packages::FIRST_UID - 1));
     // On the host: inside, `/etc/passwd` names the app (`sandbox`).
     let hidden = app_env::Hidden::capture(&prefix.root);
+    crate::keystore_key::fetch(&prefix, &manifest.package);
     let entered = sandbox.enter(sandbox::Setup {
         ro,
         jdk: &java_home,
@@ -467,6 +468,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         not_started(&manifest.package, why, &last_exit, logged)
     })?;
+    crate::keystore_key::settle();
     if role.index != 0 || !role.fresh {
         cds.not_recording();
     }

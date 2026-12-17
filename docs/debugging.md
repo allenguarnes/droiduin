@@ -41,7 +41,7 @@ With full logs off, Droiduin prints its warnings and errors and one-time notes s
 | `DROIDUIN_NOTIFICATIONS_BUS`, `DROIDUIN_MPRIS_BUS`, `DROIDUIN_GEOCLUE_BUS` = `<address>` | the bus for notifications, media controls (MPRIS) and location (GeoClue) instead of the desktop's (tests: a private bus with a fake service) |
 | `DROIDUIN_AUDIO=null` | silent audio sink |
 | `DROIDUIN_VIDEO_DECODE=software` | no hardware video decoding: no hardware decoder is listed to apps or opened (any other value changes nothing). Without it, the diagnostic lines of a hardware decoder say once per decoder which API decodes (`MediaCodec: h264 decodes with vaapi`) and where its frames go (to the compositor, to the renderer for a `TextureView`, or to the app's GLES for a `SurfaceTexture` it samples), that it starts in software while the GPU's decoder opens, or why it decodes in software |
-| `DROIDUIN_KEYRING=file` | account secrets in the prefix's 0600 file (`data/system_ce/0/accounts.secrets`, outside every app's view), never the desktop's Secret Service |
+| `DROIDUIN_KEYRING=file` | account secrets in the prefix's 0600 file (`data/system_ce/0/accounts.secrets`, outside every app's view) and no key for apps' Android Keystores (written unencrypted; an encrypted one can't be read), never the desktop's Secret Service |
 | `DROIDUIN_KEYRING_BUS=<address>` | the bus to look for a Secret Service on instead of the session bus (tests: a private bus with a fake one) |
 | `DROIDUIN_RENDERER=vulkan\|gl\|raster` | force a renderer |
 | `DROIDUIN_DENSITY_FACTOR=<number>` | the display size factor (density), over the app's own and the Hub's **Display size**: `1.25` makes everything in apps a quarter bigger. Values that are not a number above 0 are ignored |
