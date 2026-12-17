@@ -1,0 +1,33 @@
+Reason: A hot lite region under 10 instructions settles on the lite tier without the heavy optimizer translating it first: the optimizer declines regions under 20 instructions only after the full translation (67-87% of gear-ups in Unity games ended so, each 0.5-6 ms on a guest thread)
+
+--- a/frameworks/libs/binary_translation/runtime/arm64/translator_x86_64.cc
++++ b/frameworks/libs/binary_translation/runtime/arm64/translator_x86_64.cc
+@@ -209,6 +209,13 @@
+   return value;
+ }
+ 
++// region droiduin
++// A lite region shorter than this never gears up. The heavy optimizer declines what has fewer
++// than kDefaultGearUpMinInsns instructions, but only after translating it in full, and most hot
++// regions are that small: the lite region's size is known before, and says it without the work.
++constexpr uint32_t kGearUpMinLiteInsns = 10;
++// endregion
++
+ // Optimizing (second-gear) translation install. The heavy optimizer translates
+ // the region; if it bails on an instruction it does not yet handle, this returns
+ // {false, ...} and the caller re-lite-translates the whole region.
+@@ -298,7 +305,13 @@
+     // Hot region gearing up: try the optimizing tier; if the heavy frontend
+     // bails on an instruction it does not yet handle, re-lite so the hot region
+     // stays JIT-compiled; only then interpret.
+-    std::tie(success, host_code_piece, size, kind) = HeavyOptimizeAndInstallRegion(pc);
++    // region droiduin - a tiny lite region settles on the lite tier without the heavy translation
++    // std::tie(success, host_code_piece, size, kind) = HeavyOptimizeAndInstallRegion(pc);
++    // The locked entry still has the lite region's size, and only its locker changes it.
++    if (entry->guest_size >= kGearUpMinLiteInsns * 4) {
++      std::tie(success, host_code_piece, size, kind) = HeavyOptimizeAndInstallRegion(pc);
++    }
++    // endregion
+     if (!success) {
+       // The region is hot and settles on the lite tier for good (no
+       // self-profiling), so let a loop back to its start run in-region.

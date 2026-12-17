@@ -1,0 +1,354 @@
+Reason: Gear-up runs on a worker thread (berberis-opt) fed by a bounded queue, so the guest thread whose region crossed the threshold goes on in the lite code instead of stalling for the heavy translation; a full queue drops the request and the region asks again. Unmapping, protecting or remapping executable guest pages and forking wait for the gear-up in flight, so the worker never reads pages that are gone. BERBERIS_SYNC_GEARUP=1 translates on the guest thread as before
+
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_map_shadow.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_map_shadow.cc
+@@ -32,6 +32,9 @@
+ #include "berberis/base/tracing.h"
+ #include "berberis/guest_state/guest_addr.h"
+ #include "berberis/runtime_library/runtime_library.h"  // InvalidateGuestRange
++// region droiduin
++#include "berberis/runtime_primitives/translation_cache.h"
++// endregion
+ 
+ namespace berberis {
+ 
+@@ -208,7 +211,20 @@
+   GuestAddr end = AlignUpGuestPageSize(start + size);
+   GuestAddr pc = AlignDownGuestPageSize(start);
+   bool changed = false;
++  // region droiduin
++  // From the first executable page on: a gear-up on the worker thread is over before the pages
++  // stop being executable, and the next one begins after they are invalidated too. So it never
++  // sees a range change under it, and has read the last of these pages when this returns and
++  // the caller unmaps or protects them.
++  std::unique_lock<std::recursive_mutex> no_background_translation(
++      TranslationCache::GetInstance()->background_translation_mutex(), std::defer_lock);
++  // endregion
+   while (pc < end) {
++    // region droiduin
++    if (!no_background_translation.owns_lock() && IsExecAddr(pc)) {
++      no_background_translation.lock();
++    }
++    // endregion
+     changed |= SetExecAddr(pc, 0);
+     pc += kGuestPageSize;
+   }
+--- a/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_clone.cc
++++ b/frameworks/libs/binary_translation/guest_os_primitives/guest_thread_clone.cc
+@@ -37,6 +37,12 @@
+ #include "berberis/guest_state/guest_state_opaque.h"
+ #include "berberis/runtime/execute_guest.h"
+ #include "berberis/runtime_library/runtime_library.h"
++// region droiduin
++#include <mutex>
++#include <new>
++
++#include "berberis/runtime_primitives/translation_cache.h"
++// endregion
+ 
+ #include "guest_signal_action.h"
+ #include "guest_thread_manager_impl.h"
+@@ -172,7 +178,19 @@
+     // The child gets a copy of guest thread object.
+     // ATTENTION: Do not set new tls for the host - tls might be incompatible.
+     // TODO(b/280551726): Consider forcing new host tls to 0.
++    // region droiduin
++    // A fork by the clone system call itself, which runs no fork handlers: as in them
++    // (StartGearUpWorker), no gear-up is half done on the worker thread when the child is made.
++    // long pid = CloneSyscall(flags & ~CLONE_SETTLS, 0, parent_tid, 0, child_tid);
++    auto& background_translation = TranslationCache::GetInstance()->background_translation_mutex();
++    background_translation.lock();
+     long pid = CloneSyscall(flags & ~CLONE_SETTLS, 0, parent_tid, 0, child_tid);
++    if (pid == 0) {
++      new (&background_translation) std::recursive_mutex();
++    } else {
++      background_translation.unlock();
++    }
++    // endregion
+     if (pid == 0) {
+       // Child, reset thread table.
+       ResetCurrentGuestThreadAfterFork(thread);
+--- a/frameworks/libs/binary_translation/kernel_api/sys_mman_emulation.cc
++++ b/frameworks/libs/binary_translation/kernel_api/sys_mman_emulation.cc
+@@ -34,11 +34,32 @@
+ #include "berberis/base/tracing.h"
+ #include "berberis/guest_os_primitives/guest_map_shadow.h"
+ #include "berberis/guest_state/guest_addr.h"
++// region droiduin
++#include <mutex>
++
++#include "berberis/runtime_primitives/translation_cache.h"
++// endregion
+ 
+ namespace berberis {
+ 
+ namespace {
+ 
++// region droiduin
++// mmap over a range and mremap take the pages away before the range stops being executable
++// (the order ClearExecutable relies on is the other way round): when the range has executable
++// pages, no translation reads guest code on the worker thread from before the call until the
++// range is cleared.
++std::unique_lock<std::recursive_mutex> LockBackgroundTranslationIfExecutable(void* addr,
++                                                                             size_t length) {
++  std::unique_lock<std::recursive_mutex> lock(
++      TranslationCache::GetInstance()->background_translation_mutex(), std::defer_lock);
++  if (GuestMapShadow::GetInstance()->GetExecutable(ToGuestAddr(addr), length) != kBitUnset) {
++    lock.lock();
++  }
++  return lock;
++}
++// endregion
++
+ int ToHostProt(int guest_prot) {
+   if (guest_prot & PROT_EXEC) {
+     // Guest EXEC should _not_ be host EXEC but should be host READ!
+@@ -75,6 +96,12 @@
+     return MAP_FAILED;
+   }
+ #endif
++  // endregion
++  // region droiduin
++  std::unique_lock<std::recursive_mutex> no_background_translation;
++  if (flags & MAP_FIXED) {
++    no_background_translation = LockBackgroundTranslationIfExecutable(addr, length);
++  }
+   // endregion
+   void* result = mmap64(addr, length, ToHostProt(prot), flags, fd, offset);
+   if (result != MAP_FAILED) {
+@@ -263,6 +290,14 @@
+     }
+   }
+ 
++  // region droiduin
++  auto no_background_translation = LockBackgroundTranslationIfExecutable(old_addr, old_size);
++  std::unique_lock<std::recursive_mutex> no_background_translation_at_new_addr;
++  if (flags & MREMAP_FIXED) {
++    no_background_translation_at_new_addr =
++        LockBackgroundTranslationIfExecutable(new_addr, new_size);
++  }
++  // endregion
+   void* result = mremap(old_addr, old_size, new_size, flags, new_addr);
+ 
+   if (result != MAP_FAILED) {
+--- a/frameworks/libs/binary_translation/runtime/arm64/translator_x86_64.cc
++++ b/frameworks/libs/binary_translation/runtime/arm64/translator_x86_64.cc
+@@ -16,6 +16,15 @@
+ 
+ #include "translator.h"
+ 
++// region droiduin
++#include <pthread.h>
++#include <signal.h>
++#include <unistd.h>
++
++#include <condition_variable>
++#include <mutex>
++#include <new>
++// endregion
+ #include <cstdint>
+ #include <cstdlib>
+ #include <cstring>
+@@ -104,6 +113,83 @@
+ 
+ }  // namespace
+ 
++// region droiduin
++// Gear-up on a thread of its own. The heavy optimizer takes 0.5 to 6 ms for a region; on the
++// guest thread whose entry crossed the threshold that is a stall in the middle of a frame. The
++// guest thread leaves the region's pc here and runs on in the lite code (the translation cache
++// keeps it in place until the heavy code replaces it).
++struct GearUpQueue {
++  static constexpr size_t kSize = 512;
++
++  std::mutex mutex;
++  std::condition_variable not_empty;
++  GuestAddr pcs[kSize];
++  size_t head = 0;
++  size_t count = 0;
++  // The process whose worker thread reads the queue: a forked child has the queue's memory but
++  // no such thread (StartGearUpWorker).
++  pid_t pid = 0;
++};
++
++// Null with BERBERIS_SYNC_GEARUP=1 (berberis.sync_gearup): the guest thread translates, as it
++// did. For comparing the two, and for debugging.
++static GearUpQueue* g_gear_up_queue = nullptr;
++
++static void* RunGearUpWorker(void* arg);
++
++static void StartGearUpWorker() {
++  static ConfigStr sync("BERBERIS_SYNC_GEARUP", "berberis.sync_gearup");
++  if (g_translation_mode != TranslationMode::kTwoGear ||
++      (sync.get() != nullptr && sync.get()[0] == '1')) {
++    return;
++  }
++  auto* queue = new GearUpQueue();
++  queue->pid = getpid();
++  // The host's and the guest's signals are for their own threads: this one takes none but a
++  // fault of its own.
++  sigset_t all;
++  sigset_t old;
++  sigfillset(&all);
++  for (int fault : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP}) {
++    sigdelset(&all, fault);
++  }
++  pthread_sigmask(SIG_SETMASK, &all, &old);
++  pthread_t thread;
++  if (pthread_create(&thread, nullptr, RunGearUpWorker, queue) == 0) {
++    pthread_setname_np(thread, "berberis-opt");
++    pthread_detach(thread);
++    g_gear_up_queue = queue;
++    // A fork (the guest's goes through the host's) leaves the child without the worker: it is
++    // made between two gear-ups, or the child would have the worker's locks (the translation
++    // cache's, the code pool's) held for good. The lock itself knows its owner by a tid the
++    // child's thread no longer has, so the child starts it afresh.
++    pthread_atfork(
++        [] { TranslationCache::GetInstance()->background_translation_mutex().lock(); },
++        [] { TranslationCache::GetInstance()->background_translation_mutex().unlock(); },
++        [] {
++          new (&TranslationCache::GetInstance()->background_translation_mutex())
++              std::recursive_mutex();
++        });
++  } else {
++    delete queue;
++  }
++  pthread_sigmask(SIG_SETMASK, &old, nullptr);
++}
++
++// False when the queue is full, or another thread is at it: the guest thread never waits here.
++static bool RequestGearUp(GearUpQueue* queue, GuestAddr pc) {
++  {
++    std::unique_lock<std::mutex> lock(queue->mutex, std::try_to_lock);
++    if (!lock.owns_lock() || queue->count == GearUpQueue::kSize) {
++      return false;
++    }
++    queue->pcs[(queue->head + queue->count++) % GearUpQueue::kSize] = pc;
++  }
++  queue->not_empty.notify_one();
++  return true;
++}
++// endregion
++
+ void InitTranslatorArch() {
+   // Install Berberis's host SIGSEGV/SIGBUS handler. This used to live in
+   // runtime/berberis.cc inside `#if defined(NATIVE_BRIDGE_GUEST_ARCH_ARM64)`,
+@@ -113,6 +199,9 @@
+   // claimed for arm64 guest processes.
+   ClaimHostFaultSignals();
+   UpdateTranslationMode();
++  // region droiduin
++  StartGearUpWorker();
++  // endregion
+ }
+ 
+ // Exported for testing only.
+@@ -417,12 +506,44 @@
+   return AsHostCode(TranslationCache::GetInstance()->GetHostCodePtr(state->cpu.insn_addr)->load());
+ }
+ 
++// region droiduin
++static void* RunGearUpWorker(void* arg) {
++  auto* queue = static_cast<GearUpQueue*>(arg);
++  auto& reading_guest_code = TranslationCache::GetInstance()->background_translation_mutex();
++  for (;;) {
++    GuestAddr pc;
++    {
++      std::unique_lock<std::mutex> lock(queue->mutex);
++      queue->not_empty.wait(lock, [queue] { return queue->count != 0; });
++      pc = queue->pcs[queue->head];
++      queue->head = (queue->head + 1) % GearUpQueue::kSize;
++      --queue->count;
++    }
++    // The region may be gone since it was queued, or geared up by a second request: then
++    // LockForGearUpTranslation, under this lock, finds no lite entry and no guest code is read.
++    std::lock_guard<std::recursive_mutex> lock(reading_guest_code);
++    TranslateRegion<TranslationGear::kSecond>(pc);
++  }
++  return nullptr;
++}
++// endregion
++
+ extern "C" __attribute__((used, __visibility__("hidden"))) void
+ berberis_HandleLiteCounterThresholdReached(ThreadState* state) {
+   // Only reachable in two-gear mode: the hotness counter is only emitted when
+   // self-profiling is enabled, which the default (single-gear) mode never does.
+   CHECK(g_translation_mode == TranslationMode::kTwoGear);
+-  TranslateRegion<TranslationGear::kSecond>(state->cpu.insn_addr);
++  // region droiduin
++  // TranslateRegion<TranslationGear::kSecond>(state->cpu.insn_addr);
++  GuestAddr pc = state->cpu.insn_addr;
++  GearUpQueue* queue = g_gear_up_queue;
++  // A forked child has no worker thread and translates on its own, as does a vfork child.
++  if (queue == nullptr || queue->pid != getpid()) {
++    TranslateRegion<TranslationGear::kSecond>(pc);
++    return;
++  }
++  TranslationCache::GetInstance()->SetGearUpPending(pc, RequestGearUp(queue, pc));
++  // endregion
+ }
+ 
+ }  // namespace berberis
+--- a/frameworks/libs/binary_translation/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h
++++ b/frameworks/libs/binary_translation/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h
+@@ -147,6 +147,23 @@
+                               GuestCodeEntry::Kind kind,
+                               HostCodePiece code);
+ 
++  // region droiduin
++  // For a lite region whose gear-up waits for a translator on another thread, so runs on as it
++  // is. Pending, its counter no longer reaches the threshold; not pending (the request was
++  // dropped), it counts from zero again and the region asks once more.
++  void SetGearUpPending(GuestAddr pc, bool pending);
++
++  // Held by a translation that reads guest code on a thread the guest does not run, from
++  // locking its entry to unlocking it. Who takes guest code away (munmap, mprotect, mremap, a
++  // mapping over it) holds it while the range stops being executable and is invalidated,
++  // before the pages go: a translation that began earlier is done by then, and a later one
++  // finds no entry to lock and nothing executable to read. A fork holds it, so the child gets
++  // no translation cut in two.
++  [[nodiscard]] std::recursive_mutex& background_translation_mutex() {
++    return background_translation_mutex_;
++  }
++  // endregion
++
+   // ATTENTION: interpreter doesn't handle code that is being wrapped!
+   [[nodiscard]] GuestCodeEntry* AddAndLockForWrapping(GuestAddr pc);
+ 
+@@ -218,6 +235,11 @@
+   // ATTENTION: all GuestCodeEntry state transitions must be protected by mutex!
+   mutable std::mutex mutex_;
+ 
++  // region droiduin
++  // Recursive: mmap and mremap hold it over a ClearExecutable that locks it again.
++  std::recursive_mutex background_translation_mutex_;
++  // endregion
++
+   // Stores guest entries that are in Translating state. These will also be in guest_entries_.
+   ForeverSet<GuestCodeEntry*> translating_;
+ 
+--- a/frameworks/libs/binary_translation/runtime_primitives/translation_cache.cc
++++ b/frameworks/libs/binary_translation/runtime_primitives/translation_cache.cc
+@@ -124,6 +124,22 @@
+   return entry;
+ }
+ 
++// region droiduin
++void TranslationCache::SetGearUpPending(GuestAddr pc, bool pending) {
++  std::lock_guard<std::mutex> lock(mutex_);
++  auto* entry = LookupGuestCodeEntryUnsafe(pc);
++  if (!entry) {
++    return;
++  }
++  if (IsGearingUp(entry)) {
++    // The translator has it already.
++    SetInvocationCounter(entry, kCounterSilenced);
++  } else if (entry->kind == GuestCodeEntry::Kind::kLiteTranslated) {
++    SetInvocationCounter(entry, pending ? kCounterSilenced : 0);
++  }
++}
++// endregion
++
+ void TranslationCache::LockForTranslationUnsafe(GuestCodeEntry* entry) {
+   entry->host_code->store(kEntryTranslating);
+   entry->kind = GuestCodeEntry::Kind::kUnderProcessing;

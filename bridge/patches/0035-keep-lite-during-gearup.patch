@@ -1,0 +1,168 @@
+Reason: A region gearing up keeps its lite code in the translation cache, its counter silenced, until the heavy code replaces it: kEntryTranslating made every other guest thread that reached the region spin in the dispatcher for the whole heavy translation. An invalidation meanwhile still drops the new code; the lite code goes with it only when its own range was invalidated
+
+--- a/frameworks/libs/binary_translation/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h
++++ b/frameworks/libs/binary_translation/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h
+@@ -131,6 +131,12 @@
+ 
+   // Locks entry for the given PC for translation if it's currently in LiteTranslated state.
+   // If successful returns the locked entry, otherwise returns nullptr.
++  // region droiduin
++  // The entry keeps its lite code, which threads go on running until SetTranslatedAndUnlock
++  // replaces it, with a counter that no longer reaches its threshold. An invalidation meanwhile
++  // makes SetTranslatedAndUnlock drop the new code: the entry goes with it when the lite code
++  // was in the invalidated range, and otherwise is LiteTranslated again, its counter at zero.
++  // endregion
+   [[nodiscard]] GuestCodeEntry* LockForGearUpTranslation(GuestAddr pc);
+ 
+   // Transitions the entry for the given guest address from Translating to Translated, making it
+--- a/frameworks/libs/binary_translation/runtime_primitives/translation_cache.cc
++++ b/frameworks/libs/binary_translation/runtime_primitives/translation_cache.cc
+@@ -18,6 +18,9 @@
+ 
+ #include <atomic>
+ #include <bit>
++// region droiduin
++#include <cstdint>
++// endregion
+ #include <map>
+ #include <mutex>  // std::lock_guard, std::mutex
+ 
+@@ -66,6 +69,27 @@
+   return entry;
+ }
+ 
++// region droiduin
++namespace {
++
++// Lite code adds to its counter without a lock, so a store here can lose to one of its own.
++void SetInvocationCounter(GuestCodeEntry* entry, uint32_t value) {
++  std::bit_cast<std::atomic<uint32_t>*>(&entry->invocation_counter)->store(value);
++}
++
++// The lite code compares its counter signed: from here it stays below the threshold.
++constexpr uint32_t kCounterSilenced = static_cast<uint32_t>(INT32_MIN);
++
++// Locked by LockForGearUpTranslation: its lite code is still what runs.
++bool IsGearingUp(const GuestCodeEntry* entry) {
++  HostCodeAddr code = entry->host_code->load();
++  return entry->kind == GuestCodeEntry::Kind::kUnderProcessing && code != kEntryTranslating &&
++         code != kEntryInvalidating && code != kEntryWrapping;
++}
++
++}  // namespace
++// endregion
++
+ GuestCodeEntry* TranslationCache::LockForGearUpTranslation(GuestAddr pc) {
+   std::lock_guard<std::mutex> lock(mutex_);
+ 
+@@ -78,10 +102,25 @@
+   // This method should be called for lite-translated region, but we cannot
+   // guarantee they stay as such before we lock the mutex.
+   if (entry->kind != GuestCodeEntry::Kind::kLiteTranslated) {
++    // region droiduin - a thread whose add to the counter undid the silencing below
++    if (IsGearingUp(entry)) {
++      SetInvocationCounter(entry, kCounterSilenced);
++    }
++    // endregion
+     return nullptr;
+   }
+ 
+-  LockForTranslationUnsafe(entry);
++  // region droiduin
++  // The lite code keeps running while the region gears up: with kEntryTranslating here, every
++  // other thread that reached the region spun in the dispatcher until the heavy optimizer was
++  // done (milliseconds). Its counter is silenced, or it would send each of them back here, on
++  // every entry.
++  // LockForTranslationUnsafe(entry);
++  SetInvocationCounter(entry, kCounterSilenced);
++  entry->kind = GuestCodeEntry::Kind::kUnderProcessing;
++  bool inserted = translating_.insert(entry).second;
++  CHECK(inserted);
++  // endregion
+   return entry;
+ }
+ 
+@@ -115,8 +154,21 @@
+     return;
+   }
+ 
+-  // Must be translating
+-  CHECK_EQ(current, kEntryTranslating);
++  // region droiduin
++  // A gear-up that an invalidation elsewhere took out of translating_: the new code may have
++  // been made from the invalidated range and is dropped. The lite code was not, and stays; its
++  // counter starts again, so the region asks for the gear-up once more.
++  size_t num_erased = translating_.erase(entry);
++  if (num_erased == 0) {
++    CHECK(IsGearingUp(entry));
++    entry->kind = GuestCodeEntry::Kind::kLiteTranslated;
++    SetInvocationCounter(entry, 0);
++    return;
++  }
++
++  // Must be translating, or gearing up with its lite code still running.
++  // CHECK_EQ(current, kEntryTranslating);
++  // endregion
+   CHECK(entry->kind == GuestCodeEntry::Kind::kUnderProcessing);
+ 
+   // ATTENTION: all transitions from kEntryTranslating are protected by mutex!
+@@ -127,8 +179,10 @@
+   entry->guest_size = guest_size;
+   entry->kind = kind;
+ 
+-  size_t num_erased = translating_.erase(entry);
+-  CHECK_EQ(num_erased, 1);
++  // region droiduin - erased above
++  // size_t num_erased = translating_.erase(entry);
++  // CHECK_EQ(num_erased, 1);
++  // endregion
+ 
+   if (max_guest_size_ < guest_size) {
+     max_guest_size_ = guest_size;
+@@ -253,7 +307,15 @@
+ void TranslationCache::InvalidateEntriesBeingTranslatedUnsafe() {
+   for (GuestCodeEntry* entry : translating_) {
+     CHECK(entry->kind == GuestCodeEntry::Kind::kUnderProcessing);
+-    CHECK_EQ(entry->host_code->load(), kEntryTranslating);
++    // region droiduin
++    // A gear-up loses its place in translating_ like the others, which drops what it translates
++    // (SetTranslatedAndUnlock). Its lite code has a known range, and is invalidated only when
++    // that is in the invalidated range (InvalidateGuestRange).
++    // CHECK_EQ(entry->host_code->load(), kEntryTranslating);
++    if (entry->host_code->load() != kEntryTranslating) {
++      continue;
++    }
++    // endregion
+     entry->host_code->store(kEntryInvalidating);
+     entry->host_size = 0;  // TODO(b/232598137): set true host_size?
+     // entry->guest_size and entry->kind remain from 'translating'.
+@@ -308,6 +370,14 @@
+       entry->host_code->store(kEntryInvalidating);
+       invalidated_executable = true;
+       // Wrapping but invalidated entry is handled in SetWrappedAndUnlock.
++      // region droiduin
++    } else if (entry->kind == GuestCodeEntry::Kind::kUnderProcessing) {
++      // Gearing up (every other translation in progress is kEntryInvalidating by now), and
++      // threads may be running its lite code. Its locker still has the entry: as for a
++      // translating one, it is erased in SetTranslatedAndUnlock.
++      entry->host_code->store(kEntryInvalidating);
++      invalidated_executable = true;
++      // endregion
+     } else {
+       entry->host_code->store(kEntryNotTranslated);
+       guest_entries_.erase(curr);
+--- a/frameworks/libs/binary_translation/runtime_primitives/translation_cache_test.cc
++++ b/frameworks/libs/binary_translation/runtime_primitives/translation_cache_test.cc
+@@ -310,7 +310,11 @@
+ 
+   entry = tc.LockForGearUpTranslation(kGuestPC);
+   ASSERT_TRUE(entry);
+-  ASSERT_EQ(kEntryTranslating, tc.GetHostCodePtr(kGuestPC)->load());
++  // region droiduin - the lite code keeps running, and only one locker has the entry
++  // ASSERT_EQ(kEntryTranslating, tc.GetHostCodePtr(kGuestPC)->load());
++  ASSERT_EQ(kHostCodeStub, tc.GetHostCodePtr(kGuestPC)->load());
++  ASSERT_FALSE(tc.LockForGearUpTranslation(kGuestPC));
++  // endregion
+   ASSERT_EQ(entry->kind, GuestCodeEntry::Kind::kUnderProcessing);
+ 
+   // Unlock.
