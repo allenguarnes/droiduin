@@ -743,6 +743,16 @@ public final class ContextImpl extends Context {
 
     @Override
     public android.content.Context getApplicationContext() {
+        if (mApplication != null) {
+            return mApplication;
+        }
+        // AOSP asks the package's LoadedApk each time, so a context derived before the
+        // Application existed (Firefox's locale wrapper in attachBaseContext) gets it once it
+        // does. Another package's context keeps its own (createPackageContext sets it).
+        android.app.Application app = android.app.ActivityThread.currentApplication();
+        if (app != null && mPackageName.equals(app.getPackageName())) {
+            mApplication = app;
+        }
         return mApplication;
     }
 

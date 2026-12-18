@@ -46,7 +46,7 @@ D/Components: provider attach Data order=5 appContext=true
 D/Components: provider onCreate Data context=true
 D/Components: provider attach Files order=0 appContext=true
 D/Components: provider onCreate Files context=true
-D/Components: app onCreate inflater=true
+D/Components: app onCreate inflater=true derivedApp=true ownApp=true
 D/Components: provider insert=content://com.example.components.data/names/1 rows=1=ada 2=bob bob=1 type=vnd.android.cursor.dir/vnd.example.name changes=1 call=hi:x
 D/Components: provider async token=7 cookie=c rows=2 looper=true
 D/Components: provider unknown query=null type=null insert=IllegalArgument disabled=null
