@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The overlaid app of tests/framework/overlay.sh: an ordinary app (a plain `droiduin
+     install`) with one exported service for three actions, so the test can tell which service
+     the broker answers each bind with — com.example.overlay.MAIN, which the component's
+     droiduin.overlay meta-data claims (its own service must not answer it),
+     com.example.overlay.NONE, which no meta-data claims (its own service must), and
+     com.example.overlay.PLAIN, which the test's client app claims by meta-data of its own but
+     was not installed as a component (so its claim is ignored, and its own service,
+     test.overlay.client.PlainService, never runs). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="test.overlay.target">
+    <application android:label="Overlay Target">
+        <service android:name=".TargetService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.example.overlay.MAIN" />
+                <action android:name="com.example.overlay.NONE" />
+                <action android:name="com.example.overlay.PLAIN" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The component of tests/framework/overlay.sh: one exported service for the two actions its
+     droiduin.overlay meta-data claims — the action of an installed app's own service
+     (test.overlay.target, whose service must not answer it) and the action of a service of a
+     package that is not installed at all (com.google.android.gms, as Play Integrity's client
+     names it). Installed with `droiduin component install`, which gives it the installer both
+     rules need: the broker's service redirect and the framework's component signature rule
+     (FAKE_PACKAGE_SIGNATURE with Google's certificate as fake-signature meta-data, as tests/
+     apks/gms has it). Signed with one test key: the rule wants exactly one signer. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="test.overlay.provider">
+    <uses-permission android:name="android.permission.FAKE_PACKAGE_SIGNATURE" />
+    <application android:label="@string/label">
+        <service android:name=".OverlayService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.example.overlay.MAIN" />
+                <action android:name="com.google.android.gms.trustagent.StateApi" />
+            </intent-filter>
+        </service>
+        <meta-data android:name="droiduin.overlay"
+            android:value="test.overlay.target|com.example.overlay.MAIN;com.google.android.gms|com.google.android.gms.trustagent.StateApi" />
+        <meta-data android:name="fake-signature" android:value="@string/fake_signature" />
+    </application>
+</manifest>
