@@ -21,8 +21,11 @@ import java.util.Arrays;
  * signers are read from the APK ({@link #ofArchive}, the same format). An unsigned APK has
  * none: {@link #scheme} is 0 and the lists are empty.
  *
- * <p>microG's signature rule ({@link #microg}): its packages present Google's certificate,
- * as on a ROM with signature spoofing, but only when Droiduin Hub installed them.
+ * <p>The component signature rule ({@link #component}): a package Droiduin installed as a
+ * component may present Google's certificate, as on a ROM with signature spoofing. For
+ * microG's packages the rule is what it has always been — only with microG's real (pinned)
+ * signer; any other component (the Play Integrity component) needs only the manifest's
+ * permission and meta-data.
  */
 final class PackageSigners {
     private static final String TAG = "PackageManager";
@@ -104,26 +107,28 @@ final class PackageSigners {
 
     /** The permission a package requests to present the certificate of its meta-data. */
     static final String FAKE_PACKAGE_SIGNATURE = "android.permission.FAKE_PACKAGE_SIGNATURE";
-    /** SHA-1 of Google's certificate: the only one {@link #microg} presents. */
+    /** SHA-1 of Google's certificate: the only one {@link #component} presents. */
     private static final String GOOGLE_CERT_SHA1 = "38918a453d07199354f8b19af05ec6562ced5788";
 
     /**
      * The signers every caller (microG itself too) sees for installed package
      * {@code packageName} with manifest {@code res}: Google's certificate, from the
      * package's {@code fake-signature} meta-data, when all of these hold, else these
-     * signers. It is microG's GmsCore or Companion (com.google.android.gms,
-     * com.android.vending) that Droiduin Hub's Components page installed (the installer
-     * recorded at install); its one signer is microG's pinned certificate (the install
-     * checked it too); it requests {@code FAKE_PACKAGE_SIGNATURE}; and the meta-data is
-     * Google's certificate.
+     * signers. Droiduin installed the package as a component (the installer recorded at
+     * install); it is one of microG's packages only with its pinned certificate (the install
+     * checked it too; any other component's own certificate is good enough); it requests
+     * {@code FAKE_PACKAGE_SIGNATURE}; and the meta-data is Google's certificate.
      */
-    PackageSigners microg(String packageName, android.content.res.Resources res) {
-        if (signers.length != 1 || history.length != 0 || res == null) {
+    PackageSigners component(String packageName, android.content.res.Resources res) {
+        if (signers.length != 1 || history.length != 0 || res == null
+                || !InstalledPackages.installedByComponent(packageName)) {
             return this;
         }
         String pin = InstalledPackages.microgCertPin(packageName);
-        if (pin == null || !pin.equals(hex(digest("SHA-256", signers[0].toByteArray())))
-                || !ManifestInfo.requestedPermissions(res).contains(FAKE_PACKAGE_SIGNATURE)) {
+        if (pin != null && !pin.equals(hex(digest("SHA-256", signers[0].toByteArray())))) {
+            return this;
+        }
+        if (!ManifestInfo.requestedPermissions(res).contains(FAKE_PACKAGE_SIGNATURE)) {
             return this;
         }
         android.os.Bundle meta = ManifestInfo.applicationMetaData(res);
@@ -139,7 +144,7 @@ final class PackageSigners {
             Log.w(TAG, packageName + ": fake-signature is not Google's certificate");
             return this;
         }
-        Log.i(TAG, packageName + ": presenting Google's certificate (microG)");
+        Log.i(TAG, packageName + ": presenting Google's certificate (component)");
         return new PackageSigners(scheme, new Signature[] {google}, new Signature[0]);
     }
 

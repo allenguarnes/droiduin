@@ -59,13 +59,18 @@ public final class InstalledPackages {
         return nativeSigners(apk);
     }
 
+    /** The installer record of component installs ({@code droiduin component install}, the
+     *  hub's Components page): see crates/prefix/src/microg.rs. */
+    private static final String COMPONENT_INSTALLER = "droiduin-component";
+
     /**
      * The package that installed {@code packageName} through its PackageInstaller, or null
-     * (also for microG's packages, which Droiduin Hub's Components page installs).
+     * (also for component packages, which Droiduin itself installs: see
+     * {@link #installedByComponent}).
      */
     static String installer(String packageName) {
         String installer = nativeInstaller(packageName);
-        return "droiduin-component".equals(installer) || PREINSTALLED.equals(installer)
+        return COMPONENT_INSTALLER.equals(installer) || PREINSTALLED.equals(installer)
                 ? null : installer;
     }
 
@@ -74,13 +79,18 @@ public final class InstalledPackages {
         return PREINSTALLED.equals(nativeInstaller(packageName));
     }
 
+    /** Whether Droiduin installed {@code packageName} as a component. */
+    static boolean installedByComponent(String packageName) {
+        return COMPONENT_INSTALLER.equals(nativeInstaller(packageName));
+    }
+
     /** The installer packages.list records for them (crates/prefix/src/preinstalled.rs). */
     private static final String PREINSTALLED = "droiduin-preinstalled";
 
     /**
      * For one of microG's packages that Droiduin Hub's Components page installed, the
      * certificate SHA-256 (lowercase hex) its signer must have for its signature rule (see
-     * {@link PackageSigners#microg}); else null.
+     * {@link PackageSigners#component}); else null.
      */
     static String microgCertPin(String packageName) {
         return nativeMicrogCertPin(packageName);

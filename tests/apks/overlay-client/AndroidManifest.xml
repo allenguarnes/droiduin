@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The client of tests/framework/overlay.sh: binds services of test.overlay.target (the app
+     the component overlays) and of com.google.android.gms (not installed at all), logs which
+     component answers, and reads the component's signing certificates. Its <queries> name both
+     packages: the component's packages are system packages, but a package is only visible
+     through a declaration or a matching component, and this app targets Android 11+. Its own
+     `droiduin.overlay` meta-data claims another action of the target package — installed with a
+     plain `droiduin install`, not as a component, so the broker must ignore that claim and leave
+     com.example.overlay.PLAIN, and its own service below, to the target package. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="test.overlay.client">
+    <queries>
+        <package android:name="test.overlay.provider" />
+        <package android:name="test.overlay.target" />
+    </queries>
+    <application android:label="Overlay Client">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service android:name=".PlainService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.example.overlay.PLAIN" />
+            </intent-filter>
+        </service>
+        <meta-data android:name="droiduin.overlay"
+            android:value="test.overlay.target|com.example.overlay.PLAIN" />
+    </application>
+</manifest>

@@ -52,8 +52,12 @@ const ATTR_CUSTOM_TOKENS: u32 = 0x0101_033b;
 const ATTR_FORCE_QUERYABLE: u32 = 0x0101_0608;
 const ATTR_ISOLATED_PROCESS: u32 = 0x0101_03a9;
 const ATTR_AUTO_VERIFY: u32 = 0x0101_04ee;
+const ATTR_VALUE: u32 = 0x0101_0024;
 /// The meta-data (and intent action) of an account authenticator service.
 const AUTHENTICATOR_META_DATA: &str = "android.accounts.AccountAuthenticator";
+/// The `<application>` meta-data naming the services this component replaces:
+/// `<package>|<action>` pairs, `;`-separated (see `system::index`).
+const OVERLAY_META_DATA: &str = "droiduin.overlay";
 /// Providers stopped being exported by default at API 17.
 const PROVIDER_EXPORT_DEFAULT_BEFORE_SDK: i64 = 17;
 
@@ -308,6 +312,15 @@ fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<(Index, Vec<(usize, u32)>
                         index.force_queryable =
                             bool_attr(&p, ATTR_FORCE_QUERYABLE, "forceQueryable")? == Some(true);
                     }
+                    (3, "meta-data")
+                        if !in_queries
+                            && string_attr(&p, ATTR_NAME, "name")?.as_deref()
+                                == Some(OVERLAY_META_DATA) =>
+                    {
+                        if let Some(value) = string_attr(&p, ATTR_VALUE, "value")? {
+                            index.overlays.extend(overlay_pairs(&value));
+                        }
+                    }
                     (3, "activity" | "activity-alias" | "service" | "receiver" | "provider") => {
                         current = component(&p, &name, &package, &app)?;
                         authenticator_xml = None;
@@ -444,6 +457,21 @@ fn component(
     Ok(Some((c, bool_attr(p, ATTR_EXPORTED, "exported")?)))
 }
 
+/// The pairs of a `droiduin.overlay` meta-data value: `<package>|<action>` entries,
+/// `;`-separated. Whitespace around an entry or its two parts is trimmed; an entry without
+/// `|`, or with an empty part, says nothing and is skipped.
+fn overlay_pairs(value: &str) -> Vec<(String, String)> {
+    value
+        .split(';')
+        .filter_map(|entry| {
+            let (target, action) = entry.trim().split_once('|')?;
+            let (target, action) = (target.trim(), action.trim());
+            (!target.is_empty() && !action.is_empty())
+                .then(|| (target.to_owned(), action.to_owned()))
+        })
+        .collect()
+}
+
 /// An `<action>`, `<category>` or `<data>` element of a filter.
 fn filter_element(
     p: &XmlParser,
@@ -522,5 +550,37 @@ mod tests {
         assert_eq!(conflict(&mine, others()), Some(("shared".into(), "c.d")));
         assert_eq!(conflict(&providers(&["mine"]), others()), None);
         assert_eq!(conflict(&Index::default(), others()), None);
+    }
+
+    #[test]
+    fn overlay_meta_data_is_a_list_of_pairs() {
+        // A pair is `<package>|<action>`; several are `;`-separated, with the space around
+        // their parts dropped.
+        assert_eq!(
+            overlay_pairs("com.google.android.gms|com.google.android.gms.trustagent.StateApi"),
+            [(
+                "com.google.android.gms".to_owned(),
+                "com.google.android.gms.trustagent.StateApi".to_owned()
+            )]
+        );
+        assert_eq!(
+            overlay_pairs(" a | x ; b | y "),
+            [
+                ("a".to_owned(), "x".to_owned()),
+                ("b".to_owned(), "y".to_owned())
+            ]
+        );
+        // An empty value, an entry without `|`, and an entry with an empty part say nothing.
+        assert_eq!(overlay_pairs(""), []);
+        assert_eq!(overlay_pairs("just-a-package"), []);
+        assert_eq!(overlay_pairs("a|;|b"), []);
+        // A bad entry between two good ones skips only itself.
+        assert_eq!(
+            overlay_pairs("a|x;junk;b|y"),
+            [
+                ("a".to_owned(), "x".to_owned()),
+                ("b".to_owned(), "y".to_owned())
+            ]
+        );
     }
 }

@@ -25,11 +25,16 @@
 //! host <host> <port|-1>
 //! path <literal|prefix|glob|suffix> <path>
 //! authenticator <type> <label> <icon> <smallIcon> <preferences> <customTokens 0|1>  (service)
+//! overlay <target package> <action>    (<application><meta-data android:name="droiduin.overlay">)
 //! ```
 //!
 //! An `authenticator` line is a service's `android.accounts.AccountAuthenticator` meta-data
 //! (its `<account-authenticator>` XML, resolved at install): the account type it manages,
 //! the resource ids of its label, icons and preferences, and `android:customTokens`.
+//!
+//! An `overlay` line is one pair of the application's `droiduin.overlay` meta-data: this
+//! package (a component, installed by `droiduin component install`) replaces another
+//! package's service of that action for every app (`crate::broker`'s activity manager).
 //!
 //! `<flags>` is a sum of [`EXPORTED`], [`ENABLED`], [`GRANT_URIS`] and [`ISOLATED`]. Unknown
 //! lines are skipped (later versions may add some), so a reader never fails on a newer file.
@@ -40,14 +45,15 @@ use crate::intent::{Filter, Intent, PathKind};
 
 /// The index's file name in the app dir.
 pub const FILE: &str = "components";
-const MAGIC: &str = "droiduin-components 5";
+const MAGIC: &str = "droiduin-components 6";
 /// Older versions are read, and rewritten by `droiduin`: version 1 files lack `sdk` and
 /// `authenticator` lines, version 2 files `force-queryable`, version 3 files [`ISOLATED`],
-/// version 4 files a filter's `verify`.
+/// version 4 files a filter's `verify`, version 5 files `overlay` lines.
 const MAGIC_V1: &str = "droiduin-components 1";
 const MAGIC_V2: &str = "droiduin-components 2";
 const MAGIC_V3: &str = "droiduin-components 3";
 const MAGIC_V4: &str = "droiduin-components 4";
+const MAGIC_V5: &str = "droiduin-components 5";
 
 /// The permission guarding an autofill service, which only the system holds.
 pub const BIND_AUTOFILL_SERVICE: &str = "android.permission.BIND_AUTOFILL_SERVICE";
@@ -173,6 +179,10 @@ pub struct Index {
     pub queries: Vec<String>,
     pub query_authorities: Vec<String>,
     pub query_intents: Vec<Filter>,
+    /// The pairs of the application's `droiduin.overlay` meta-data, `<target package>
+    /// <action>`: this package's service taking that action replaces the target package's
+    /// service for other apps (a component's, `crate::broker`).
+    pub overlays: Vec<(String, String)>,
     pub components: Vec<Component>,
 }
 
@@ -318,6 +328,9 @@ impl Index {
             line(&["query-intent"]);
             filter_lines(f, &mut line);
         }
+        for (target, action) in &self.overlays {
+            line(&["overlay", target, action]);
+        }
         for c in &self.components {
             line(&[
                 c.kind.name(),
@@ -363,7 +376,7 @@ impl Index {
         let mut lines = text.lines();
         if !matches!(
             lines.next()?,
-            MAGIC | MAGIC_V4 | MAGIC_V3 | MAGIC_V2 | MAGIC_V1
+            MAGIC | MAGIC_V5 | MAGIC_V4 | MAGIC_V3 | MAGIC_V2 | MAGIC_V1
         ) {
             return None;
         }
@@ -389,6 +402,15 @@ impl Index {
                 ("query-intent", _) => {
                     in_query = true;
                     index.query_intents.push(Filter::default());
+                }
+                ("overlay", Some(target)) => {
+                    match f(2) {
+                        Some(action) if !action.is_empty() && !target.is_empty() => {
+                            index.overlays.push((target.to_owned(), action.to_owned()))
+                        }
+                        // A malformed pair (no action, no target) says nothing: ignore it.
+                        _ => {}
+                    }
                 }
                 (kind, Some(name)) if Kind::parse(kind).is_some() => {
                     in_query = false;
@@ -737,6 +759,7 @@ mod tests {
                 actions: vec!["q.ACTION".into()],
                 ..Filter::default()
             }],
+            overlays: vec![("com.other".into(), "x.Service".into())],
             components: vec![
                 Component {
                     kind: Kind::Service,
@@ -792,5 +815,37 @@ mod tests {
                 .uses,
             ["x"]
         );
+        // Version 5 files are read, without `overlay` lines.
+        assert_eq!(
+            Index::parse(&format!("{MAGIC_V5}\noverlay\tt\ta\n"))
+                .unwrap()
+                .overlays,
+            [("t".to_owned(), "a".to_owned())]
+        );
+    }
+
+    #[test]
+    fn overlay_lines_are_the_meta_data_pairs() {
+        let parse = |value: &str| {
+            Index::parse(&format!("{MAGIC}\noverlay\t{value}\n"))
+                .unwrap()
+                .overlays
+        };
+        // A pair is target and action; a line without an action, or an empty part, is none.
+        assert_eq!(parse("t\ta"), [("t".to_owned(), "a".to_owned())]);
+        assert_eq!(parse("t\t"), []);
+        assert_eq!(parse("\ta"), []);
+        assert_eq!(
+            Index::parse(&format!("{MAGIC}\noverlay\n"))
+                .unwrap()
+                .overlays,
+            []
+        );
+        // Several pairs, and a tab or newline in one of them, stay apart.
+        let index = Index {
+            overlays: vec![("a".into(), "x".into()), ("b\tc".into(), "y\nz".into())],
+            ..Index::default()
+        };
+        assert_eq!(Index::parse(&index.to_text()), Some(index));
     }
 }
