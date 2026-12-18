@@ -58,6 +58,9 @@ public abstract class ViewAccess {
 
     public abstract void dispatchOnWindowFocusChange(ViewTreeObserver observer, boolean hasFocus);
 
+    public abstract void dispatchOnWindowVisibilityChange(ViewTreeObserver observer,
+            int visibility);
+
     public abstract void dispatchOnTouchModeChanged(ViewTreeObserver observer,
             boolean inTouchMode);
 

@@ -237,8 +237,30 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"AHardwareBuffer_unlock" => unlock as *const () as usize,
         b"AHardwareBuffer_fromHardwareBuffer" => from_hardware_buffer as *const () as usize,
         b"AHardwareBuffer_toHardwareBuffer" => to_hardware_buffer as *const () as usize,
+        b"AHardwareBuffer_sendHandleToUnixSocket" => send_handle as *const () as usize,
+        b"AHardwareBuffer_recvHandleFromUnixSocket" => recv_handle as *const () as usize,
         _ => return None,
     })
+}
+
+/// `AHardwareBuffer_sendHandleToUnixSocket(buffer, fd)`: a buffer is plain memory of this
+/// process, with no handle (dma-buf) another process could map, so it can't be sent:
+/// Android's `INVALID_OPERATION` (-ENOSYS), nothing written to the socket.
+extern "C" fn send_handle(_buffer: *const Buffer, _socket: c_int) -> c_int {
+    -::libc::ENOSYS
+}
+
+/// `AHardwareBuffer_recvHandleFromUnixSocket(fd, out)`: no buffer comes from another process
+/// (see [`send_handle`]): `INVALID_OPERATION`, `*out` null.
+///
+/// # Safety
+/// `out` is null or writable.
+unsafe extern "C" fn recv_handle(_socket: c_int, out: *mut *mut Buffer) -> c_int {
+    if !out.is_null() {
+        // SAFETY: per the contract.
+        unsafe { *out = std::ptr::null_mut() };
+    }
+    -::libc::ENOSYS
 }
 
 /// # Safety
@@ -657,6 +679,20 @@ mod tests {
             format,
             usage: 0x300 | 0x33, // GPU sampled + color output, CPU read/write often
             ..Desc::default()
+        }
+    }
+
+    #[test]
+    fn buffers_do_not_cross_sockets() {
+        let mut b = std::ptr::null_mut();
+        // SAFETY: valid pointers throughout.
+        unsafe {
+            assert_eq!(allocate(&desc(1, 1, RGBA_8888), &mut b), OK);
+            assert_eq!(send_handle(b, -1), -::libc::ENOSYS);
+            let mut got = b;
+            assert_eq!(recv_handle(-1, &mut got), -::libc::ENOSYS);
+            assert!(got.is_null());
+            release(b);
         }
     }
 

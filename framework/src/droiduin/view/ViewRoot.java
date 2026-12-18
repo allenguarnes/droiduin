@@ -272,6 +272,8 @@ public final class ViewRoot extends android.view.ViewRootImpl {
             mAttachInfo.windowVisibility = visibility;
             if (mView.isAttachedToWindow()) {
                 mView.dispatchWindowVisibilityChanged(visibility);
+                ViewAccess.get().dispatchOnWindowVisibilityChange(mAttachInfo.treeObserver,
+                        visibility);
                 ViewAccess.get().dispatchVisibilityAggregated(mView, visibility == View.VISIBLE);
             }
         }
