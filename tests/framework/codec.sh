@@ -313,7 +313,7 @@ D/Codec: xhe listed=$xhe stopBeforeConfigure=ok units=22 frames=22 samples=true 
 D/Codec: seek half=true sync=true start=0 samples>40=true end=-1
 D/Codec: flush beforeFormat formatFirst=true formats=1 sine=true eos=true
 D/Codec: video mime=video/avc csd=true,true size=320x240 frames=10 planes=ok,ok,ok stride=320/160 surfaceFrames>0=true replayed=10
-D/Codec: buffers readOnly=true exact=true held=true freedOnRelease=true staleUse=true
+D/Codec: buffers roomy=true readOnly=true exact=true held=true freedOnRelease=true staleUse=true
 D/Codec: async finished=true sameFrames=true formats=1 sine=true onHandler=true
 D/Codec: mediaplayer m4a duration~1s=true completed=true paced=true opusRetriever~1s=true
 D/Codec: retriever video=yes 320x240 duration~1s=true frame=320x240 red=true scaled=160x120 frames=3 noCover=true dataSource~1s=true tags=Sine/Droiduin/null cover=true
