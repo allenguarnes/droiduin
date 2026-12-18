@@ -109,7 +109,7 @@ impl Broker {
         };
         let own = p.uid == caller.uid;
         let chosen = !own && self.am_user_chosen(intent, p, c);
-        if !chosen && !packages.sees(&caller.package, &p.name) {
+        if !chosen && !packages.bindable(&caller.package, intent, p) {
             return Err(RESULT_NOT_FOUND);
         }
         if !own

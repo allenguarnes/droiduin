@@ -458,8 +458,8 @@ impl Packages {
 
     /// The services [`Packages::overlays`] says replace `intent`'s: when it names a target
     /// package (its component's or its own) and a non-empty action, the declaring packages'
-    /// services for that pair, best filter priority first, of those `sees` allows (`None`:
-    /// the system's own calls, as in [`Packages::resolve`]).
+    /// services for that pair, best filter priority first, when `sees` can see the target
+    /// (`None`: the system's own calls, as in [`Packages::resolve`]).
     fn overlay_matches(&self, intent: &Intent, sees: Option<&str>) -> Vec<(&Package, &Component)> {
         let target = match (&intent.component, &intent.package) {
             (Some((package, _)), _) | (None, Some(package)) => package,
@@ -479,11 +479,30 @@ impl Packages {
         candidates
             .iter()
             .filter_map(|o| {
-                let p = &self.all[o.package];
-                (!sees.is_some_and(|from| !self.sees(from, &p.name)))
-                    .then(|| (p, &p.index.components[o.component]))
+                // Gate visibility on the target the intent addresses, not the declaring
+                // component: Android's signature-permission override reaches every binder to
+                // the target, and an uninstalled target is visible to everyone, having no
+                // index to hide.
+                let target_seen = |from: &str| self.get(target).is_none() || self.sees(from, target);
+                (!sees.is_some_and(|from| !target_seen(from)))
+                    .then(|| {
+                        let p = &self.all[o.package];
+                        (p, &p.index.components[o.component])
+                    })
             })
             .collect()
+    }
+
+    /// Whether `from` may bind `found` (a [`Packages::resolve`] service answer for `intent`):
+    /// when it sees the answer's package, or through the target the intent names when the
+    /// answer is one of [`Packages::overlay_matches`]'s — the gate that redirect applies, so
+    /// a caller that only knows the target's package name can bind an overlay's service.
+    pub(super) fn bindable(&self, from: &str, intent: &Intent, found: &Package) -> bool {
+        self.sees(from, &found.name)
+            || self
+                .overlay_matches(intent, Some(from))
+                .iter()
+                .any(|(p, _)| p.uid == found.uid)
     }
 
     /// The activity of `found` (a web link's matches, [`Packages::resolve`] order) that a
@@ -1023,8 +1042,25 @@ mod tests {
             names(&p, &explicit(Some(ACTION))),
             [format!("{TARGET}.StateService")]
         );
-        // A target that is not installed resolves through the overlay at all.
+        // A target that is not installed resolves through the overlay at all, even for a
+        // client that named nothing: there is no index to filter it out.
         let p = Packages::of(vec![overlay("a.overlay", 10_100, 0), client()]);
+        assert_eq!(
+            names(&p, &explicit(Some(ACTION))),
+            ["a.overlay.test.Service"]
+        );
+        let p = Packages::of(vec![
+            overlay("a.overlay", 10_100, 0),
+            Package::of(
+                "com.client",
+                10_030,
+                Index {
+                    target_sdk: 35,
+                    ..Index::default()
+                },
+                &[],
+            ),
+        ]);
         assert_eq!(
             names(&p, &explicit(Some(ACTION))),
             ["a.overlay.test.Service"]
@@ -1098,8 +1134,10 @@ mod tests {
             names(&p, &explicit(Some(ACTION))),
             [format!("{TARGET}.StateService")]
         );
-        // An overlay of no filter match is not even looked up: a client that does not see
-        // the component package (no query for it) gets the target's own service.
+        // Visibility gates on the target, not the declaring component: a client that names
+        // only the target in its <queries> (a real Play Integrity client binds through the
+        // Play Store's package name and never heard of the component) still gets the overlay,
+        // and a client that cannot see the target gets neither it nor a filtered lookup.
         let p = Packages::of(vec![
             overlay("a.overlay", 10_100, 0),
             target_own(),
@@ -1109,6 +1147,20 @@ mod tests {
                 Index {
                     target_sdk: 35,
                     queries: vec![TARGET.into()],
+                    ..Index::default()
+                },
+                &[],
+            ),
+        ]);
+        assert_eq!(names(&p, &explicit(Some(ACTION))), ["a.overlay.test.Service"]);
+        let p = Packages::of(vec![
+            overlay("a.overlay", 10_100, 0),
+            target_own(),
+            Package::of(
+                "com.client",
+                10_030,
+                Index {
+                    target_sdk: 35,
                     ..Index::default()
                 },
                 &[],
