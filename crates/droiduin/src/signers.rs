@@ -612,7 +612,7 @@ mod tests {
             check_reserved(
                 "com.example.app",
                 Some(microg::INSTALLER),
-                Some("play-integrity"),
+                Some("droiduin-integrity"),
                 apk
             )
             .is_ok()
@@ -642,7 +642,7 @@ mod tests {
         let e = check_reserved(
             calendar,
             Some(microg::INSTALLER),
-            Some("play-integrity"),
+            Some("droiduin-integrity"),
             apk,
         )
         .unwrap_err()

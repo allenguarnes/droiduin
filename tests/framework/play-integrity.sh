@@ -1,15 +1,15 @@
 #!/bin/sh
 # End-to-end proof of the Play Integrity component (tests/framework/play-integrity.sh): with
-# the external component installed (`droiduin component install play-integrity
-# $DROIDUIN_PI_ARCHIVE`, the archive target/play-integrity-component/package.sh makes), an app
+# the external component installed (`droiduin component install droiduin-integrity
+# $DROIDUIN_INTEGRITY_ARCHIVE`, the archive ~/Projects/droiduin-integrity/package.sh makes), an app
 # binds Play Integrity's express service through com.android.vending and gets a locally
 # minted token whose pinned-JWS payload reports evaluationType BASIC and the verified-boot
 # verdict true — MEETS_BASIC_INTEGRITY. tests/apks/integrity is the client: it binds twice,
 # once naming microG's service class explicitly and once with only the bind action plus
 # setPackage, to show both broker paths (crates/system Packages::resolve with
 # droiduin.overlay, H1) reach the component. Without the component no bind resolves (vending
-# and microG are not installed here); after `droiduin component remove play-integrity` the
-# same binds refuse again. Skips (exit 0) when DROIDUIN_PI_ARCHIVE is not set.
+# and microG are not installed here); after `droiduin component remove droiduin-integrity` the
+# same binds refuse again. Skips (exit 0) when DROIDUIN_INTEGRITY_ARCHIVE is not set.
 #
 # Isolation (AGENTS.md §5): own prefix (DROIDUIN_ROOT + XDG_DATA_HOME under target/), own
 # short runtime dir, a private D-Bus with no service directories (tests/hub/bus.conf), head
@@ -131,15 +131,15 @@ run first
 check "no component: both binds refuse" "$no_component" "$(cat "$t/first.client" | sort)"
 stopped com.example.integrity
 
-if [ -z "${DROIDUIN_PI_ARCHIVE:-}" ]; then
+if [ -z "${DROIDUIN_INTEGRITY_ARCHIVE:-}" ]; then
     cleanup
-    echo "skip: DROIDUIN_PI_ARCHIVE is not set (build the component archive with" \
-        "target/play-integrity-component/package.sh and re-run with it set)"
+    echo "skip: DROIDUIN_INTEGRITY_ARCHIVE is not set (build the component archive with" \
+        "~/Projects/droiduin-integrity/package.sh and re-run with it set)"
     exit 0
 fi
 
-out=$(timeout 300 $d component install play-integrity \
-    "$DROIDUIN_PI_ARCHIVE" 2> "$t/install.err") || {
+out=$(timeout 300 $d component install droiduin-integrity \
+    "$DROIDUIN_INTEGRITY_ARCHIVE" 2> "$t/install.err") || {
     echo "FAIL: component install exited nonzero:" >&2
     cat "$t/install.err" >&2
     cleanup
@@ -147,7 +147,7 @@ out=$(timeout 300 $d component install play-integrity \
 }
 check "component install" "$(printf '%s\n' \
     'Installed dev.droiduin.playintegrity 1.0 (Droiduin Play Integrity), icon: none' \
-    'Installed component play-integrity 1.0')" "$out"
+    'Installed component droiduin-integrity 1.0')" "$out"
 check "component install records the installer" "droiduin-component" \
     "$(awk -F'\t' '$1 == "dev.droiduin.playintegrity" { print $7 }' \
         "$DROIDUIN_ROOT/data/system/packages.list")"
@@ -170,7 +170,7 @@ stopped dev.droiduin.playintegrity
 cp "$DROIDUIN_ROOT"/log/dev.droiduin.playintegrity.log* "$t/" 2> /dev/null || true
 
 # Phase 3: removing the component restores the honest failure.
-out=$(timeout 300 $d component remove play-integrity 2> "$t/remove.err") || {
+out=$(timeout 300 $d component remove droiduin-integrity 2> "$t/remove.err") || {
     echo "FAIL: component remove exited nonzero:" >&2
     cat "$t/remove.err" >&2
     cleanup
@@ -178,7 +178,7 @@ out=$(timeout 300 $d component remove play-integrity 2> "$t/remove.err") || {
 }
 check "component remove" "$(printf '%s\n' \
     'Uninstalled dev.droiduin.playintegrity' \
-    'Removed component play-integrity')" "$out"
+    'Removed component droiduin-integrity')" "$out"
 if grep -q '^dev.droiduin.playintegrity	' "$DROIDUIN_ROOT/data/system/packages.list"; then
     echo "FAIL: the component's package is still installed" >&2
     fail=1
