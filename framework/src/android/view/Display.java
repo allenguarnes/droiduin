@@ -5,7 +5,7 @@ package android.view;
  * (metrics, real metrics, sizes) follow the window's metrics (live), and rotation is 0. Modes
  * and the refresh rate are the Wayland output's ({@link droiduin.display.Output}): the
  * output the window is on, 60 Hz without one. No cutout, no HDR (empty capabilities, SDR
- * ratio 1); rounded corners and shapes are not implemented.
+ * ratio 1), no product information; rounded corners and shapes are not implemented.
  */
 public final class Display {
     public static final int DEFAULT_DISPLAY = 0;
@@ -63,8 +63,9 @@ public final class Display {
     public android.view.DisplayCutout getCutout() {
         return null;
     }
+    /** Null, as for a display whose EDID gives no product information (AOSP). */
     public android.hardware.display.DeviceProductInfo getDeviceProductInfo() {
-        throw new droiduin.NotImplemented("android.view.Display#getDeviceProductInfo()");
+        return null;
     }
     public int getDisplayId() {
         return DEFAULT_DISPLAY;
