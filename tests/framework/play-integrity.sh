@@ -1,7 +1,8 @@
 #!/bin/sh
 # End-to-end proof of the Play Integrity component (tests/framework/play-integrity.sh): with
 # the external component installed (`droiduin component install droiduin-integrity
-# $DROIDUIN_INTEGRITY_ARCHIVE`, the archive ~/Projects/droiduin-integrity/package.sh makes), an app
+# $DROIDUIN_INTEGRITY_ARCHIVE`, the archive the droiduin-integrity repository's package.sh
+# makes), an app
 # binds Play Integrity's express service through com.android.vending and gets a locally
 # minted token whose pinned-JWS payload reports evaluationType BASIC and the verified-boot
 # verdict true — MEETS_BASIC_INTEGRITY. tests/apks/integrity is the client: it binds twice,
@@ -134,7 +135,7 @@ stopped com.example.integrity
 if [ -z "${DROIDUIN_INTEGRITY_ARCHIVE:-}" ]; then
     cleanup
     echo "skip: DROIDUIN_INTEGRITY_ARCHIVE is not set (build the component archive with" \
-        "~/Projects/droiduin-integrity/package.sh and re-run with it set)"
+        "the droiduin-integrity repository's package.sh and re-run with it set)"
     exit 0
 fi
 
