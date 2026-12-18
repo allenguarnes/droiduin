@@ -228,9 +228,10 @@ binaries() {
 
 # The end-to-end steps, longest first (new ones first: they may be long). app-server.sh is a
 # helper the scripts source, not a test. The solo steps have real-time limits that the other
-# steps' load breaks (camera: a 20 fps preview + analysis floor): they run one at a time
-# after the pool.
-solo="camera"
+# steps' load breaks (camera: a 20 fps preview + analysis floor; codec: its encoder-probe host
+# process SIGSEGVs when the GPU is busy, gate 2026-12-18 twice, green solo): they run one at a
+# time after the pool.
+solo="camera codec"
 scripts=$(for t in tests/framework/*.sh; do
     s=$(basename "$t" .sh)
     case $s in app-server) ;; *) echo "$s" ;; esac
