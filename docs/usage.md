@@ -18,6 +18,8 @@ droiduin accounts                     # accounts apps added; accounts remove <ty
 droiduin microg device-check          # prints on or off; device-check on|off sets it
 droiduin microg push                  # prints on or off; push on|off sets push notifications
 droiduin component build arm64-bridge # build the experimental ARM translation component
+droiduin component install <name> <archive.tar.zst> # install a component archive you downloaded
+droiduin component remove <name>                    # remove one and the apps it installed
 droiduin doctor                       # check the installation; --fix repairs what it can
 droiduin gamemode com.example.someapp # Steam Deck Game Mode; no package opens the Hub
 ```
@@ -29,6 +31,7 @@ Run `droiduin` on its own to list every command and option.
 - **`run`** takes `--log` to write the app's output to its [log file](#logs) (as the app menu does) and `--verbose` for full logs. With an app already running, it raises its window.
 - **`gamemode`** runs an app (with `run`'s intent options after the package) or, with no package or `--hub`, Droiduin Hub, fullscreen inside a nested KWin (`kwin_wayland`) on the X11 display. It is for Steam Deck Game Mode, whose gamescope session has no Wayland display for apps: add `droiduin gamemode <package>` to Steam as a non-Steam game. The app's output goes to its [log file](#logs), and Steam's **Exit Game** stops the app. KWin uses a temporary settings folder, so your KDE settings stay untouched. A plain `droiduin run` in Game Mode refuses to start and points here.
 - **`doctor`** checks your system (Java, Wayland, FFmpeg, PipeWire, libpulse, the sandbox, the keyring, the location service), the installation, the Hub's components and your apps, and says what to do about each problem. `--fix` repairs what Droiduin can rebuild by itself (menu entries, stale caches, missing folders) and removes stale source-install binaries shadowing a system package; it never deletes app data. `--json` prints the result as JSON.
+- **`component install`** unpacks a component archive you downloaded (a `.tar.zst` of one version-named directory, every file checked against its `SHA256SUMS` list before it becomes the active version) into `components/<name>`; the APKs under its `apps/` install as packages the component owns. The bridge component's archive is such an archive: the Hub's download, **Build ARM translation** and **Install from file…** all install through the same unpacking and checking, and `droiduin component install` is that entry point on the command line, for any component. **`component remove`** uninstalls exactly the packages a `component install` recorded, then removes the component's versions.
 
 ## Droiduin Hub
 

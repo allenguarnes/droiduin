@@ -165,9 +165,13 @@ droiduin list                        # installed apps
 droiduin stop com.example.someapp    # end a running app, even one that hangs
 droiduin uninstall com.example.someapp   # --keep-data keeps its data
 droiduin doctor                      # check the installation; --fix repairs what it can
+droiduin component install <name> <archive.tar.zst>   # a component you downloaded yourself
+droiduin component remove <name>     # remove one and the apps it installed
 ```
 
 **Droiduin Hub**, in your app menu, does all of this without a terminal: install apps (double-click an `.apk` or bundle), launch and stop them, manage permissions, network access, windows and other settings, watch resources, and download extra components (the WebView engine, natural voices, microG).
+
+`droiduin component install` is for components the Hub has no download of. It takes an archive you downloaded — a `.tar.zst` holding one version directory, every file checked against its `SHA256SUMS` list — and installs the APKs under its `apps/` as packages the component owns; `droiduin component remove` uninstalls exactly those again. A component can declare in its manifest that it takes over another package's services.
 
 Your apps and their data live in `~/.droiduin`, and their menu entries in `~/.local/share`.
 
