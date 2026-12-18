@@ -187,8 +187,16 @@ pub(crate) fn may_replace(installed: &str, new: &str) -> bool {
 /// Droiduin itself installs them (`installer` is [`preinstalled::INSTALLER`], see
 /// `crate::preinstalled`); microG's (`prefix::microg`) unless the hub's Components page
 /// installs them (`installer` is [`microg::INSTALLER`]) and `apk` has one signer, microG's
-/// pinned certificate; and refuses those installers for any other package.
-pub(crate) fn check_reserved(package: &str, installer: Option<&str>, apk: &Path) -> Result<()> {
+/// pinned certificate; and refuses those installers for any other package, except
+/// `microg::INSTALLER` for a package of a component being installed (`component`, the
+/// name `droiduin component install` passes with `--component`: its APKs get the same
+/// installer, so the framework sees them as component packages too).
+pub(crate) fn check_reserved(
+    package: &str,
+    installer: Option<&str>,
+    component: Option<&str>,
+    apk: &Path,
+) -> Result<()> {
     // The platform package and Droiduin's own system packages (the desktop's browser and
     // input method), which the framework answers for: an app must never pass for them.
     if package == "android" || package == "droiduin" || package.starts_with("droiduin.") {
@@ -212,14 +220,14 @@ pub(crate) fn check_reserved(package: &str, installer: Option<&str>, apk: &Path)
         (false, false) => {}
     }
     if !microg::is_reserved(package) {
-        return match installer == Some(microg::INSTALLER) {
-            true => Err(format!(
+        if installer == Some(microg::INSTALLER) && component.is_none() {
+            return Err(format!(
                 "{package}: installer {} is only for Google Play services (microG)",
                 microg::INSTALLER
             )
-            .into()),
-            false => Ok(()),
-        };
+            .into());
+        }
+        return Ok(());
     }
     if installer != Some(microg::INSTALLER) {
         return Err(format!(
@@ -563,7 +571,7 @@ mod tests {
         assert!(Overrides::default().check(true).is_ok());
         // `check_reserved` takes no overrides: an unsigned look-alike of microG is refused.
         let apk = Path::new("/nonexistent.apk");
-        assert!(check_reserved("com.google.android.gms", None, apk).is_err());
+        assert!(check_reserved("com.google.android.gms", None, None, apk).is_err());
     }
 
     #[test]
@@ -580,41 +588,65 @@ mod tests {
     fn reserves_microg_names_for_the_component() {
         let apk = Path::new("/nonexistent.apk");
         let gms = "com.google.android.gms";
-        assert!(check_reserved("com.example.app", None, apk).is_ok());
+        assert!(check_reserved("com.example.app", None, None, apk).is_ok());
         for system in ["android", "droiduin.browser", "droiduin.ime"] {
-            let e = check_reserved(system, None, apk).unwrap_err().to_string();
+            let e = check_reserved(system, None, None, apk)
+                .unwrap_err()
+                .to_string();
             assert!(e.contains("system package"), "{e}");
         }
-        assert!(check_reserved("com.example.app", Some("com.example.store"), apk).is_ok());
+        assert!(check_reserved("com.example.app", Some("com.example.store"), None, apk).is_ok());
         for installer in [None, Some("com.example.store")] {
-            let e = check_reserved(gms, installer, apk).unwrap_err().to_string();
+            let e = check_reserved(gms, installer, None, apk)
+                .unwrap_err()
+                .to_string();
             assert!(e.contains("reserved for Google Play services"), "{e}");
         }
-        let e = check_reserved("com.example.app", Some(microg::INSTALLER), apk).unwrap_err();
+        let e = check_reserved("com.example.app", Some(microg::INSTALLER), None, apk).unwrap_err();
         assert!(
             e.to_string().contains("only for Google Play services"),
             "{e}"
         );
+        // A component's own package takes the same installer, with the component named.
+        assert!(
+            check_reserved(
+                "com.example.app",
+                Some(microg::INSTALLER),
+                Some("play-integrity"),
+                apk
+            )
+            .is_ok()
+        );
         // The component's installer gets as far as reading the signer.
-        assert!(check_reserved(gms, Some(microg::INSTALLER), apk).is_err());
+        assert!(check_reserved(gms, Some(microg::INSTALLER), None, apk).is_err());
     }
 
     #[test]
     fn reserves_preinstalled_names_for_droiduin() {
         let apk = Path::new("/nonexistent.apk");
         let calendar = preinstalled::PACKAGES[0].0;
-        assert!(check_reserved(calendar, Some(preinstalled::INSTALLER), apk).is_ok());
+        assert!(check_reserved(calendar, Some(preinstalled::INSTALLER), None, apk).is_ok());
         for installer in [None, Some("com.example.store"), Some(microg::INSTALLER)] {
-            let e = check_reserved(calendar, installer, apk)
+            let e = check_reserved(calendar, installer, None, apk)
                 .unwrap_err()
                 .to_string();
             assert!(e.contains("system package"), "{e}");
         }
-        let e = check_reserved("com.example.app", Some(preinstalled::INSTALLER), apk);
+        let e = check_reserved("com.example.app", Some(preinstalled::INSTALLER), None, apk);
         assert!(
             e.unwrap_err()
                 .to_string()
                 .contains("only for Droiduin's own")
         );
+        // A component install can't pass for a system package either.
+        let e = check_reserved(
+            calendar,
+            Some(microg::INSTALLER),
+            Some("play-integrity"),
+            apk,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("system package"), "{e}");
     }
 }

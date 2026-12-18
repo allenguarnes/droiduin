@@ -24,7 +24,9 @@
 //! An APK without a launcher activity (an app's plugin or a library, such as a manga
 //! reader's source extension) is installed the same way but gets no desktop entry or icons.
 //! `--installer <pkg>` (internal: an app's `PackageInstaller` session, through the sandbox
-//! host) records the installing app in the package's `packages.list` line, which lets that app
+//! host, where it records the installing app in the package's `packages.list` line) and
+//! `droiduin component install`, which adds `--component <name>` for the component its APKs
+//! belong to): records the installer's name beside the package, which lets that app
 //! see the package (package visibility, see `crate::visibility`), and refuses to replace an
 //! installed package signed by someone else, as Android does. Installing again without it
 //! keeps the recorded installer. (Older versions wrote it to `data/app/<pkg>/installer`;
@@ -106,6 +108,12 @@ pub fn install(args: &[String]) -> Result<()> {
         [flag, pkg, rest @ ..] if flag == "--installer" => (Some(pkg.as_str()), rest),
         _ => (None, args),
     };
+    // `droiduin component install` adds `--component <name>` after `--installer`: the
+    // package belongs to that component (see [`crate::signers::check_reserved`]).
+    let (component, mut args) = match args {
+        [flag, name, rest @ ..] if flag == "--component" => (Some(name.as_str()), rest),
+        _ => (None, args),
+    };
     let mut overrides = Overrides::default();
     let mut confirm = false;
     loop {
@@ -169,7 +177,7 @@ pub fn install(args: &[String]) -> Result<()> {
     let package = &manifest.package;
     let libraries = manifest.library_jars(&framework)?;
 
-    check_reserved(package, installer, &set.base).map_err(shown)?;
+    check_reserved(package, installer, component, &set.base).map_err(shown)?;
     crate::components::check_authorities(&prefix, &framework, package, installer, &set.base)?;
     let app_dir = prefix.app_dir(package);
     // A preinstalled package's update comes from Droiduin, not an app.

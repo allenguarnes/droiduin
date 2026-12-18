@@ -30,6 +30,8 @@ pub fn install(args: &[String]) -> Result<()> {
         crate::install::install(&[
             "--installer".to_owned(),
             microg::INSTALLER.to_owned(),
+            "--component".to_owned(),
+            name.clone(),
             apk.display().to_string(),
         ])?;
         owned.push(package);

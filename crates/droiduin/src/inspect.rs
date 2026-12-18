@@ -130,7 +130,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if !protection.is_empty() {
         out.push_str(&format!("protection {}\n", protection.join(", ")));
     }
-    let refused = check_reserved(&m.package, None, &set.base).and(plan.map(|_| ()));
+    let refused = check_reserved(&m.package, None, None, &set.base).and(plan.map(|_| ()));
     if let Err(why) = refused {
         out.push_str(&format!("refused {}\n", why.to_string().replace('\n', " ")));
     }
