@@ -10,7 +10,16 @@
 # setPackage, to show both broker paths (crates/system Packages::resolve with
 # droiduin.overlay, H1) reach the component. Without the component no bind resolves (vending
 # and microG are not installed here); after `droiduin component remove droiduin-integrity` the
-# same binds refuse again. Skips (exit 0) when DROIDUIN_INTEGRITY_ARCHIVE is not set.
+# same binds refuse again.
+#
+# With $DROIDUIN_INTEGRITY_ARCHIVE_MICROG also set, a fourth phase installs real microG (its
+# release APKs, as tests/framework/microg-run.sh installs them: $DROIDUIN_MICROG_APKS, default
+# target/microg-dl) and then the coexisting flavor, which claims only com.android.vending's
+# Integrity actions: the install must succeed with microG's Play Store already installed, both
+# bind shapes must still get the component's own token, and microG's packages must be
+# untouched (the control proving microG keeps serving accounts and its own services).
+# Skips (exit 0) when DROIDUIN_INTEGRITY_ARCHIVE is not set, and the microG phase alone when
+# DROIDUIN_INTEGRITY_ARCHIVE_MICROG is not set or microG's APKs are missing.
 #
 # Isolation (AGENTS.md §5): own prefix (DROIDUIN_ROOT + XDG_DATA_HOME under target/), own
 # short runtime dir, a private D-Bus with no service directories (tests/hub/bus.conf), head
@@ -147,8 +156,8 @@ out=$(timeout 300 $d component install droiduin-integrity \
     exit 1
 }
 check "component install" "$(printf '%s\n' \
-    'Installed com.droiduin.integrity 1.0 (Droiduin Play Integrity), icon: none' \
-    'Installed component droiduin-integrity 1.0')" "$out"
+    'Installed com.droiduin.integrity 1.1 (Droiduin Play Integrity), icon: none' \
+    'Installed component droiduin-integrity 1.1')" "$out"
 check "component install records the installer" "droiduin-component" \
     "$(awk -F'\t' '$1 == "com.droiduin.integrity" { print $7 }' \
         "$DROIDUIN_ROOT/data/system/packages.list")"
@@ -188,6 +197,94 @@ run removed
 check "after remove: both binds refuse again" "$no_component" \
     "$(cat "$t/removed.client" | sort)"
 stopped com.example.integrity
+
+# Phase 4: the coexisting flavor, with microG installed. Its release APKs are installed first
+# as tests/framework/microg-run.sh installs them (`--installer droiduin-component`, microG's
+# pinned certificate). The archive carries only com.droiduin.integrity, a package name of its
+# own, so microG's occupied com.android.vending must not stop the install; its overlay claims
+# only com.android.vending's two Integrity actions, so binds through the Play Store's package
+# name land on the component while microG keeps its own packages.
+if [ -z "${DROIDUIN_INTEGRITY_ARCHIVE_MICROG:-}" ]; then
+    cleanup
+    echo "skip: DROIDUIN_INTEGRITY_ARCHIVE_MICROG is not set (the coexisting flavor's archive;" \
+        "build it with the droiduin-integrity repository's package.sh and re-run with it set)"
+    exit 0
+fi
+dl=${DROIDUIN_MICROG_APKS:-$PWD/target/microg-dl}
+gms=com.google.android.gms-252432036.apk
+vending=com.android.vending-84022636.apk
+for apk in "$gms" "$vending"; do
+    [ -f "$dl/$apk" ] || {
+        cleanup
+        echo "skip: microG's release APK $dl/$apk is missing (tests/framework/microg-run.sh" \
+            "--fetch downloads them)"
+        exit 0
+    }
+done
+for apk in "$gms" "$vending"; do
+    out=$(timeout 900 $d install --installer droiduin-component --framework target/framework \
+        "$dl/$apk" 2>&1) || {
+        echo "FAIL: installing microG's $apk exited nonzero:" >&2
+        echo "$out" >&2
+        cleanup
+        exit 1
+    }
+done
+out=$(timeout 300 $d component install droiduin-integrity \
+    "$DROIDUIN_INTEGRITY_ARCHIVE_MICROG" 2> "$t/install-microg.err") || {
+    echo "FAIL: the coexisting flavor's component install exited nonzero (microG's packages" \
+        "occupy com.android.vending and com.google.android.gms):" >&2
+    cat "$t/install-microg.err" >&2
+    cleanup
+    exit 1
+}
+check "microG flavor install" "$(printf '%s\n' \
+    'Installed com.droiduin.integrity 1.1 (Droiduin Play Integrity), icon: none' \
+    'Installed component droiduin-integrity 1.1')" "$out"
+# What the installed component claims: exactly the two Integrity actions against
+# com.android.vending, nothing against com.google.android.gms (microG's own package name) and
+# no account action, so no account bind can be redirected here.
+check "microG flavor's overlay pairs" \
+    "$(printf 'overlay\tcom.android.vending\t%s\noverlay\tcom.android.vending\t%s' \
+        com.google.android.play.core.expressintegrityservice.BIND_EXPRESS_INTEGRITY_SERVICE \
+        com.google.android.play.core.integrityservice.BIND_INTEGRITY_SERVICE)" \
+    "$(grep '^overlay' "$DROIDUIN_ROOT/data/app/com.droiduin.integrity/components")"
+
+# Both bind shapes, twice: the same client lines as phase 2, with microG's packages installed.
+basic="$(printf '%s\n' \
+    'D/IntegrityClient: PI_BIND explicit TOKEN_OK' \
+    'D/IntegrityClient: PI_BIND setpackage TOKEN_OK' \
+    'D/IntegrityClient: PLAY_INTEGRITY_REPORT MEETS_BASIC_INTEGRITY' \
+    'D/IntegrityClient: PLAY_INTEGRITY_REPORT MEETS_BASIC_INTEGRITY' \
+    | sort)"
+run microg1
+check "with microG: both binds mint a verified basic-integrity token (run 1)" "$basic" \
+    "$(cat "$t/microg1.client" | sort)"
+stopped com.example.integrity
+run microg2
+check "with microG: both binds mint a verified basic-integrity token (run 2)" "$basic" \
+    "$(cat "$t/microg2.client" | sort)"
+stopped com.example.integrity
+check "the component answered all four binds" "4" \
+    "$(logged com.droiduin.integrity 4 -e '^I/PlayIntegrity: onBind com.google' | wc -l)"
+
+# The control: microG still owns its package names and answers for them. Each package's
+# installed base.apk is the very release APK installed above (same SHA-256, so not replaced
+# by ours) with the component installer, and microG's GmsCore index still declares its two
+# account authenticators (com.google, com.google.work) — the services an account bind
+# resolves to, which our overlay pairs above cannot claim. This is what "microG keeps
+# serving accounts" means here: the package and authenticator microG installed are intact,
+# and no overlay pair of the component names an account action.
+for pair in "com.android.vending:$vending" "com.google.android.gms:$gms"; do
+    pkg=${pair%%:*} apk=${pair#*:}
+    check "$pkg is still microG's release APK, from the component installer" \
+        "$(sha256sum "$dl/$apk" | cut -d' ' -f1)	droiduin-component" \
+        "$(sha256sum "$DROIDUIN_ROOT/data/app/$pkg/base.apk" | cut -d' ' -f1)	$(awk -F'\t' \
+            -v p="$pkg" '$1 == p { print $7 }' "$DROIDUIN_ROOT/data/system/packages.list")"
+done
+check "microG's account authenticators are still installed" "$(printf '%s\n' \
+    com.google com.google.work)" "$(awk -F'\t' '$1 == "authenticator" { print $2 }' \
+        "$DROIDUIN_ROOT/data/app/com.google.android.gms/components" | sort)"
 
 cleanup
 
