@@ -211,6 +211,11 @@ impl Prefix {
         components::Component::new(self.root.join("components/arm64-bridge"))
     }
 
+    /// The component named `name`, in `components/` (`droiduin component install <name>`).
+    pub fn component(&self, name: &str) -> components::Component {
+        components::Component::new(self.root.join("components").join(name))
+    }
+
     /// The framework directory of the installation in use: framework.jar, framework-res.apk
     /// and fonts/.
     pub fn system_framework(&self) -> PathBuf {
