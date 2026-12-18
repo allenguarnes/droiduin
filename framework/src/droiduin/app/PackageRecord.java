@@ -549,7 +549,7 @@ final class PackageRecord {
             mSigners = kind == Kind.ARCHIVE ? PackageSigners.ofArchive(resources.apkPath())
                     : kind.system() ? PackageSigners.platform()
                     : PackageSigners.read(packageName, resources.apkPath())
-                            .microg(packageName, manifest());
+                            .component(packageName, manifest());
         }
         return mSigners;
     }
