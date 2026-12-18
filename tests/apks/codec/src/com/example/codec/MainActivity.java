@@ -505,6 +505,8 @@ public class MainActivity extends Activity {
         int t = track(ex, "video/");
         MediaFormat f = ex.getTrackFormat(t);
         ex.selectTrack(t);
+        // An understated max-input-size: the decoder still gives inputs a frame fits in.
+        f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 1024);
         MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
         c.configure(f, null, null, 0);
         c.start();
@@ -532,7 +534,8 @@ public class MainActivity extends Activity {
             Log.d(TAG, "buffers none");
             return;
         }
-        String shape = "readOnly=" + out.isReadOnly() + " exact="
+        String shape = "roomy=" + (in.capacity() >= 320 * 240 * 3 / 4)
+                + " readOnly=" + out.isReadOnly() + " exact="
                 + (out.capacity() == 320 * 240 * 3 / 2) + " held=" + (!zero(in) && !zero(out));
         c.release();
         boolean freed = zero(in) && zero(out);

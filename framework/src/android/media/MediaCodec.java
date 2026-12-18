@@ -279,10 +279,15 @@ public final class MediaCodec {
                     droiduin.display.Subsurface.release(shown);
                 }
             }
+            // As CCodec: the app's max-input-size, raised to what the decoder recommends (an
+            // app's size comes from the file's largest sample, which some files understate:
+            // WhatsApp's videos then never started, the larger frames not fitting).
             int size = format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0);
-            if (size <= 0) {
+            if (mVideo) {
                 // Codec2's software video decoders: a frame compresses at least 2:1.
-                size = mVideo ? Math.max(2 << 20, mWidth * mHeight * 3 / 4) : 256 * 1024;
+                size = Math.max(size, Math.max(2 << 20, mWidth * mHeight * 3 / 4));
+            } else if (size <= 0) {
+                size = 256 * 1024;
             }
             mInputCount = INPUTS;
             mInputSize = size;
