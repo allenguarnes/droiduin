@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The client of tests/framework/play-integrity.sh: binds Play Integrity's express service
+     twice against com.android.vending — by microG's explicit class name and by action with
+     setPackage — asks each bind for a token, and verifies the token's JWS against the
+     component's pinned public key (res/raw/token_pubkey.der, the public key of
+     target/play-integrity-component/keys/token-signing.p12). Its <queries> name the overlaid
+     package and the component package: a package is only visible through a declaration, and
+     the broker only redirects to a component the caller can see (tests/hub's client pattern). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.integrity">
+    <queries>
+        <package android:name="com.android.vending" />
+        <package android:name="dev.droiduin.playintegrity" />
+    </queries>
+    <application android:label="Integrity Client">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
