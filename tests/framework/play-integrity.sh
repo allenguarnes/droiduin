@@ -146,13 +146,13 @@ out=$(timeout 300 $d component install droiduin-integrity \
     exit 1
 }
 check "component install" "$(printf '%s\n' \
-    'Installed dev.droiduin.playintegrity 1.0 (Droiduin Play Integrity), icon: none' \
+    'Installed com.droiduin.integrity 1.0 (Droiduin Play Integrity), icon: none' \
     'Installed component droiduin-integrity 1.0')" "$out"
 check "component install records the installer" "droiduin-component" \
-    "$(awk -F'\t' '$1 == "dev.droiduin.playintegrity" { print $7 }' \
+    "$(awk -F'\t' '$1 == "com.droiduin.integrity" { print $7 }' \
         "$DROIDUIN_ROOT/data/system/packages.list")"
 
-# Phase 2: with the component, both bind shapes reach dev.droiduin.playintegrity's service
+# Phase 2: with the component, both bind shapes reach com.droiduin.integrity's service
 # (the broker prepends the overlay for explicit-component and setPackage binds alike) and
 # each verifies a minted token: evaluationType BASIC, verified-boot verdict true.
 run token
@@ -163,11 +163,11 @@ check "with component: both binds mint a verified basic-integrity token" "$(prin
     'D/IntegrityClient: PLAY_INTEGRITY_REPORT MEETS_BASIC_INTEGRITY' \
     | sort)" "$(cat "$t/token.client" | sort)"
 check "the component answered both binds" "2" \
-    "$(logged dev.droiduin.playintegrity 2 -e '^I/PlayIntegrity: onBind com.google' | wc -l)"
+    "$(logged com.droiduin.integrity 2 -e '^I/PlayIntegrity: onBind com.google' | wc -l)"
 stopped com.example.integrity
-stopped dev.droiduin.playintegrity
+stopped com.droiduin.integrity
 # Removing the package clears its logs, so keep the component's answer for post-mortems.
-cp "$DROIDUIN_ROOT"/log/dev.droiduin.playintegrity.log* "$t/" 2> /dev/null || true
+cp "$DROIDUIN_ROOT"/log/com.droiduin.integrity.log* "$t/" 2> /dev/null || true
 
 # Phase 3: removing the component restores the honest failure.
 out=$(timeout 300 $d component remove droiduin-integrity 2> "$t/remove.err") || {
@@ -177,9 +177,9 @@ out=$(timeout 300 $d component remove droiduin-integrity 2> "$t/remove.err") || 
     exit 1
 }
 check "component remove" "$(printf '%s\n' \
-    'Uninstalled dev.droiduin.playintegrity' \
+    'Uninstalled com.droiduin.integrity' \
     'Removed component droiduin-integrity')" "$out"
-if grep -q '^dev.droiduin.playintegrity	' "$DROIDUIN_ROOT/data/system/packages.list"; then
+if grep -q '^com.droiduin.integrity	' "$DROIDUIN_ROOT/data/system/packages.list"; then
     echo "FAIL: the component's package is still installed" >&2
     fail=1
 fi
