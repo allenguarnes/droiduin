@@ -104,7 +104,7 @@ pub(crate) const FRAMEWORK_ENV: &str = "DROIDUIN_FRAMEWORK";
 const REQUEST_INSTALL_PACKAGES: &str = "android.permission.REQUEST_INSTALL_PACKAGES";
 
 pub fn install(args: &[String]) -> Result<()> {
-    let (installer, mut args) = match args {
+    let (installer, args) = match args {
         [flag, pkg, rest @ ..] if flag == "--installer" => (Some(pkg.as_str()), rest),
         _ => (None, args),
     };
