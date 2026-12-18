@@ -31,6 +31,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public final class ViewTreeObserver {
     private CopyOnWriteArrayList<OnWindowFocusChangeListener> mOnWindowFocusListeners;
     private CopyOnWriteArrayList<OnWindowAttachListener> mOnWindowAttachListeners;
+    private CopyOnWriteArrayList<OnWindowVisibilityChangeListener> mOnWindowVisibilityListeners;
     private CopyOnWriteArrayList<OnGlobalFocusChangeListener> mOnGlobalFocusListeners;
     private CopyOnWriteArrayList<OnTouchModeChangeListener> mOnTouchModeChangeListeners;
     private CopyOnWriteArrayList<OnGlobalLayoutListener> mOnGlobalLayoutListeners;
@@ -50,6 +51,8 @@ public final class ViewTreeObserver {
                 observer.mOnWindowAttachListeners);
         mOnWindowFocusListeners = merge(mOnWindowFocusListeners,
                 observer.mOnWindowFocusListeners);
+        mOnWindowVisibilityListeners = merge(mOnWindowVisibilityListeners,
+                observer.mOnWindowVisibilityListeners);
         mOnGlobalFocusListeners = merge(mOnGlobalFocusListeners,
                 observer.mOnGlobalFocusListeners);
         mOnGlobalLayoutListeners = merge(mOnGlobalLayoutListeners,
@@ -240,6 +243,16 @@ public final class ViewTreeObserver {
         }
     }
 
+    void dispatchOnWindowVisibilityChange(int visibility) {
+        final CopyOnWriteArrayList<OnWindowVisibilityChangeListener> listeners =
+                mOnWindowVisibilityListeners;
+        if (listeners != null) {
+            for (OnWindowVisibilityChangeListener listener : listeners) {
+                listener.onWindowVisibilityChanged(visibility);
+            }
+        }
+    }
+
     void dispatchOnGlobalFocusChange(View oldFocus, View newFocus) {
         final CopyOnWriteArrayList<OnGlobalFocusChangeListener> listeners =
                 mOnGlobalFocusListeners;
@@ -307,8 +320,9 @@ public final class ViewTreeObserver {
     public void addOnSystemGestureExclusionRectsChangedListener(java.util.function.Consumer<java.util.List<android.graphics.Rect>> p0) {
         throw new droiduin.NotImplemented("android.view.ViewTreeObserver#addOnSystemGestureExclusionRectsChangedListener(java.util.function.Consumer)");
     }
-    public void addOnWindowVisibilityChangeListener(android.view.ViewTreeObserver.OnWindowVisibilityChangeListener p0) {
-        throw new droiduin.NotImplemented("android.view.ViewTreeObserver#addOnWindowVisibilityChangeListener(android.view.ViewTreeObserver.OnWindowVisibilityChangeListener)");
+    public void addOnWindowVisibilityChangeListener(OnWindowVisibilityChangeListener listener) {
+        checkIsAlive();
+        mOnWindowVisibilityListeners = add(mOnWindowVisibilityListeners, listener);
     }
     /** Runs {@code callback} once on the UI thread after the next frame is handed to the compositor. */
     public void registerFrameCommitCallback(Runnable callback) {
@@ -328,8 +342,9 @@ public final class ViewTreeObserver {
     public void removeOnSystemGestureExclusionRectsChangedListener(java.util.function.Consumer<java.util.List<android.graphics.Rect>> p0) {
         throw new droiduin.NotImplemented("android.view.ViewTreeObserver#removeOnSystemGestureExclusionRectsChangedListener(java.util.function.Consumer)");
     }
-    public void removeOnWindowVisibilityChangeListener(android.view.ViewTreeObserver.OnWindowVisibilityChangeListener p0) {
-        throw new droiduin.NotImplemented("android.view.ViewTreeObserver#removeOnWindowVisibilityChangeListener(android.view.ViewTreeObserver.OnWindowVisibilityChangeListener)");
+    public void removeOnWindowVisibilityChangeListener(OnWindowVisibilityChangeListener victim) {
+        checkIsAlive();
+        remove(mOnWindowVisibilityListeners, victim);
     }
     public boolean unregisterFrameCommitCallback(Runnable callback) {
         checkIsAlive();

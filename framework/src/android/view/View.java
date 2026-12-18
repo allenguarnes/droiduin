@@ -4832,6 +4832,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         }
 
         @Override
+        public void dispatchOnWindowVisibilityChange(ViewTreeObserver observer, int visibility) {
+            observer.dispatchOnWindowVisibilityChange(visibility);
+        }
+
+        @Override
         public void dispatchOnTouchModeChanged(ViewTreeObserver observer, boolean inTouchMode) {
             observer.dispatchOnTouchModeChanged(inTouchMode);
         }

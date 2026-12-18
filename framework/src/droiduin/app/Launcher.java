@@ -126,6 +126,13 @@ public final class Launcher {
 
     private static AppState sState;
 
+    /**
+     * {@code startActivity} calls made before {@link #sState} exists (from the application's
+     * {@code attachBaseContext} or {@code onCreate}, as Chrome's missing-splits check does):
+     * started once it does; guarded by the list.
+     */
+    private static final java.util.ArrayList<Intent[]> sEarlyStarts = new java.util.ArrayList<>();
+
     /** Later launches ({@link #onLaunch}): queued until the task runs; guarded by the class. */
     private static java.util.ArrayList<String[]> sLaunches = new java.util.ArrayList<>();
     private static Handler sLaunchHandler;
@@ -1007,6 +1014,7 @@ public final class Launcher {
         SyncManager.appStarted(mainLooper);
         sState = new AppState(access, packageName, apkPath, dataDir, loader, mainLooper,
                 resources, app, pm, activityClass, theme, label);
+        startEarlyStarts();
         if (background) {
             startLaunches(packageName, null, mainLooper);
             Processes.startInbox(new Handler(mainLooper), loader);
@@ -1166,6 +1174,13 @@ public final class Launcher {
      * anything else goes to other apps.
      */
     static void startWithoutTask(Intent[] intents) {
+        synchronized (sEarlyStarts) {
+            if (sState == null) {
+                // Android takes them from the application's own startup too.
+                sEarlyStarts.add(intents.clone());
+                return;
+            }
+        }
         final Intent last = intents[intents.length - 1];
         java.util.List<android.content.pm.ResolveInfo> found = sState.pm.queryOwn(last,
                 android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
@@ -1182,6 +1197,27 @@ public final class Launcher {
             return;
         }
         new Handler(sState.mainLooper).post(() -> startNewTask(last));
+    }
+
+    /**
+     * Main thread, once {@link #sState} is set: the activities the app started before it was.
+     * Their callers have returned, so a start that fails is logged, as Android's activity
+     * manager would refuse it after the call.
+     */
+    private static void startEarlyStarts() {
+        java.util.ArrayList<Intent[]> early;
+        synchronized (sEarlyStarts) {
+            early = new java.util.ArrayList<>(sEarlyStarts);
+            sEarlyStarts.clear();
+        }
+        for (Intent[] intents : early) {
+            try {
+                startWithoutTask(intents);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Could not start " + intents[intents.length - 1]
+                        + ", started during the application's startup", e);
+            }
+        }
     }
 
     /** Main thread: a new task for a launch's {@code intent}, or the launcher activity. */

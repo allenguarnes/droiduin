@@ -2,7 +2,8 @@
 //! framework's `android.media.MediaDrm` (a device without Widevine or ClearKey). Scheme
 //! queries answer false and making a DRM or crypto object gives null, so no object ever
 //! exists; the functions that take one answer for a missing object as the NDK does
-//! (`AMEDIA_ERROR_INVALID_OBJECT`, nothing done).
+//! (`AMEDIA_ERROR_INVALID_OBJECT`, nothing done). `AMediaCodecCryptoInfo_*`, the sample
+//! descriptions of secure input such a crypto object decrypts, are the same: `new` gives null.
 //!
 //! Spec reference: NDK `media/NdkMediaDrm.h`, `media/NdkMediaCrypto.h`, and their
 //! implementation `frameworks/av/media/ndk/NdkMediaDrm.cpp`, `NdkMediaCrypto.cpp`
@@ -19,6 +20,10 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         | b"AMediaCrypto_requiresSecureDecoderComponent" => unsupported as *const () as usize,
         b"AMediaDrm_createByUUID" | b"AMediaCrypto_new" => create as *const () as usize,
         b"AMediaDrm_release" | b"AMediaCrypto_delete" => nothing as *const () as usize,
+        // Crypto info is only for `AMediaCodec_queueSecureInputBuffer`, which needs a crypto
+        // object no call makes: none is made either, and the calls on one see it missing.
+        b"AMediaCodecCryptoInfo_new" => create as *const () as usize,
+        b"AMediaCodecCryptoInfo_setPattern" => nothing as *const () as usize,
         b"AMediaDrm_setOnEventListener"
         | b"AMediaDrm_setOnExpirationUpdateListener"
         | b"AMediaDrm_setOnKeysChangeListener"
@@ -41,7 +46,14 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         | b"AMediaDrm_encrypt"
         | b"AMediaDrm_decrypt"
         | b"AMediaDrm_sign"
-        | b"AMediaDrm_verify" => invalid as *const () as usize,
+        | b"AMediaDrm_verify"
+        | b"AMediaCodecCryptoInfo_delete"
+        | b"AMediaCodecCryptoInfo_getNumSubSamples"
+        | b"AMediaCodecCryptoInfo_getKey"
+        | b"AMediaCodecCryptoInfo_getIV"
+        | b"AMediaCodecCryptoInfo_getMode"
+        | b"AMediaCodecCryptoInfo_getClearBytes"
+        | b"AMediaCodecCryptoInfo_getEncryptedBytes" => invalid as *const () as usize,
         _ => return None,
     })
 }
@@ -97,6 +109,22 @@ mod tests {
             assert_eq!(open(ptr::null_mut(), ptr::null_mut()), ERROR_INVALID_OBJECT);
             let release: extern "C" fn(*mut c_void) = std::mem::transmute(f(b"AMediaDrm_release"));
             release(ptr::null_mut());
+            let info: extern "C" fn(
+                i32,
+                *const u8,
+                *const u8,
+                i32,
+                *const usize,
+                *const usize,
+            ) -> *mut c_void = std::mem::transmute(f(b"AMediaCodecCryptoInfo_new"));
+            let info = info(1, ptr::null(), ptr::null(), 1, ptr::null(), ptr::null());
+            assert!(info.is_null());
+            let pattern: extern "C" fn(*mut c_void, *const c_void) =
+                std::mem::transmute(f(b"AMediaCodecCryptoInfo_setPattern"));
+            pattern(info, ptr::null());
+            let delete: extern "C" fn(*mut c_void) -> Status =
+                std::mem::transmute(f(b"AMediaCodecCryptoInfo_delete"));
+            assert_eq!(delete(info), ERROR_INVALID_OBJECT);
         }
     }
 }

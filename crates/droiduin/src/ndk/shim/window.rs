@@ -50,6 +50,7 @@ const FORMAT_YV12: i32 = 0x3231_5659;
 pub(super) fn lookup(name: &[u8]) -> Option<usize> {
     Some(match name {
         b"ANativeWindow_fromSurface" => from_surface as *const () as usize,
+        b"ANativeWindow_toSurface" => to_surface as *const () as usize,
         b"ANativeWindow_acquire" => acquire as *const () as usize,
         b"ANativeWindow_release" => release as *const () as usize,
         b"ANativeWindow_getWidth" => width as *const () as usize,
@@ -135,6 +136,15 @@ pub(super) unsafe extern "C" fn from_surface(
         }
     };
     from_handle(handle)
+}
+
+/// `ANativeWindow_toSurface(env, window)`: a window doesn't keep the Java `Surface` it came
+/// from, and no `Surface` can be made around a subsurface yet, so null (as for a window
+/// with no Surface behind it, such as an `AImageReader`'s; no exception pending).
+///
+/// ponytail: an app that hands a native window back to Java this way gets no Surface.
+extern "C" fn to_surface(_env: *mut sys::JNIEnv, _window: *mut c_void) -> sys::jobject {
+    std::ptr::null_mut()
 }
 
 /// A new window (one reference) on the subsurface behind a Java `nativeHandle()` (a
