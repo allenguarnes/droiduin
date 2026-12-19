@@ -377,6 +377,21 @@ public final class ContextImpl extends Context {
         return Services.bind(p0, p4, p1, p3, p2);
     }
 
+    /**
+     * The group and importance only guide which processes the system kills first under memory
+     * pressure; nothing here kills app processes, so a bound connection's are accepted and kept
+     * nowhere.
+     */
+    @Override
+    public void updateServiceGroup(android.content.ServiceConnection p0, int p1, int p2) {
+        if (p0 == null) {
+            throw new IllegalArgumentException("connection is null");
+        }
+        if (!Services.isBound(p0)) {
+            throw new IllegalArgumentException("ServiceConnection not currently bound: " + p0);
+        }
+    }
+
     /** One user: binding as the app's own user is a plain bind; another user's is refused. */
     @Override
     public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.UserHandle p3) {

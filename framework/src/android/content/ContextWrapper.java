@@ -23,6 +23,10 @@ public class ContextWrapper extends android.content.Context {
         return mBase.bindIsolatedService(p0, p1, p2, p3, p4);
     }
     @Override
+    public void updateServiceGroup(android.content.ServiceConnection p0, int p1, int p2) {
+        mBase.updateServiceGroup(p0, p1, p2);
+    }
+    @Override
     public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.UserHandle p3) {
         return mBase.bindServiceAsUser(p0, p1, p2, p3);
     }
