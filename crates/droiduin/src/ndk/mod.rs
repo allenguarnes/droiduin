@@ -103,8 +103,8 @@ use std::{
     sync::{Mutex, MutexGuard, RwLock},
 };
 
-pub(crate) use library::Library;
 use library::Scope;
+pub(crate) use library::{Library, Reservation};
 
 /// Every library loaded, in load order. Never shrinks.
 static LIBS: RwLock<Vec<&'static Library>> = RwLock::new(Vec::new());
@@ -126,6 +126,12 @@ pub(crate) struct Loaded {
 
 /// Loads the library at `path` and its dependencies, relocates and initializes them.
 pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
+    load_in(path, None)
+}
+
+/// [`load`], the library itself (not its dependencies) into the caller's reservation `at`
+/// if any (a library loaded already stays where it is, as bionic's).
+fn load_in(path: &Path, at: Option<Reservation>) -> Result<Loaded, String> {
     let guard = LOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let extracted = in_apk(path);
     let path = extracted.as_deref().unwrap_or(path);
@@ -138,7 +144,7 @@ pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
             new: Vec::new(),
         });
     }
-    let root = Library::map(&canon).map_err(|e| format!("{}: {e}", canon.display()))?;
+    let root = Library::map_in(&canon, at).map_err(|e| format!("{}: {e}", canon.display()))?;
     finish_load(guard, root, canon.parent())
 }
 
@@ -146,12 +152,14 @@ pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
 /// (`android_dlopen_ext` with `ANDROID_DLEXT_USE_LIBRARY_FD`: Instagram's superpack and
 /// Gramophone load decompressed libraries from memfds and libraries inside APKs this way). As
 /// bionic, a library loaded under `name` or from the same file and offset is that library,
-/// unless `force` (`ANDROID_DLEXT_FORCE_LOAD`). Its directory is no search directory.
+/// unless `force` (`ANDROID_DLEXT_FORCE_LOAD`). Its directory is no search directory. It
+/// goes into the caller's reservation `at`, if any, as with [`find_or_load_in`].
 pub(crate) fn load_fd(
     name: &str,
     fd: RawFd,
     offset: u64,
     force: bool,
+    at: Option<Reservation>,
 ) -> Result<&'static Library, String> {
     if let Some(l) = find_loaded(name).filter(|_| !force) {
         return Ok(l);
@@ -168,7 +176,7 @@ pub(crate) fn load_fd(
     let path =
         std::fs::read_link(format!("/proc/self/fd/{fd}")).unwrap_or_else(|_| PathBuf::from(name));
     let base = name.rsplit('/').next().unwrap_or(name);
-    let root = Library::map_file(&file, offset, &path, base.to_owned())
+    let root = Library::map_file(&file, offset, &path, base.to_owned(), at)
         .map_err(|e| format!("{name}: {e}"))?;
     finish_load(guard, root, None).map(|l| l.root)
 }
@@ -367,11 +375,19 @@ pub(crate) fn library_at(addr: usize) -> Option<&'static Library> {
 /// extracted copy, or a name in a search directory), loaded now: what `dlopen` from native
 /// code finds.
 pub(crate) fn find_or_load(name: &str) -> Result<&'static Library, String> {
+    find_or_load_in(name, None)
+}
+
+/// [`find_or_load`], a library not loaded yet into the caller's reservation `at` if any.
+pub(crate) fn find_or_load_in(
+    name: &str,
+    at: Option<Reservation>,
+) -> Result<&'static Library, String> {
     if let Some(l) = find_loaded(name) {
         return Ok(l);
     }
     if let Some(extracted) = in_apk(Path::new(name)) {
-        return load(&extracted).map(|l| l.root);
+        return load_in(&extracted, at).map(|l| l.root);
     }
     let base = name.rsplit('/').next().unwrap_or(name);
     let path = if name.contains('/') && Path::new(name).is_file() {
@@ -379,7 +395,7 @@ pub(crate) fn find_or_load(name: &str) -> Result<&'static Library, String> {
     } else {
         find_file(base, None).ok_or_else(|| format!("library \"{name}\" not found"))?
     };
-    load(&path).map(|l| l.root)
+    load_in(&path, at).map(|l| l.root)
 }
 
 /// A loaded library by path, `DT_SONAME` or file name (`dlopen` with `RTLD_NOLOAD`).
@@ -728,7 +744,7 @@ mod tests {
 
     #[test]
     fn android_dlopen_ext_loads_from_a_descriptor_and_offset() {
-        use std::{io::Write, os::fd::AsRawFd};
+        use std::{ffi::CString, io::Write, os::fd::AsRawFd, os::unix::ffi::OsStringExt};
         let Some(dir) = build_fixtures() else { return };
         #[repr(C)]
         #[derive(Default)]
@@ -797,6 +813,68 @@ mod tests {
         // Refused as bionic refuses them: a misaligned offset, an offset without a descriptor.
         assert_eq!(ext(c"libfdbad.so", &at(100, 0x30)), 0);
         assert_eq!(ext(c"libfdbad.so", &at(4096, 0x20)), 0);
+
+        // RESERVED_ADDRESS: the library starts at the caller's reservation (Chromium's linker
+        // reads its ELF header there); too small a reservation fails, unless only a hint.
+        let size = 16 << 20;
+        // SAFETY: a fresh PROT_NONE reservation of the test's own.
+        let region = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                size,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        } as usize;
+        assert_ne!(region, libc::MAP_FAILED as usize);
+        let reserved = |flags: u64, reserved_size| Info {
+            flags: 0x10 | 0x40 | flags,
+            library_fd: memfd.as_raw_fd(),
+            reserved_addr: region,
+            reserved_size,
+            ..Info::default()
+        };
+        let h4 = ext(c"libfdreserved.so", &reserved(0x1, size));
+        assert_ne!(h4, 0);
+        // SAFETY: the library's first page, mapped readable at the reservation's start.
+        assert_eq!(unsafe { *(region as *const [u8; 4]) }, *b"\x7fELF");
+        // SAFETY: as above.
+        let value = unsafe { dlsym(h4, c"dep_value".as_ptr()) };
+        assert!(value > region && value < region + size);
+        assert_eq!(ext(c"libfdsmall.so", &reserved(0x1, 4096)), 0);
+        let h5 = ext(c"libfdhint.so", &reserved(0x2, 4096));
+        assert!(h5 != 0 && h5 != h4);
+        // SAFETY: as above.
+        let elsewhere = unsafe { dlsym(h5, c"dep_value".as_ptr()) };
+        assert!(elsewhere < region || elsewhere >= region + size);
+        assert_eq!(ext(c"libfdboth.so", &reserved(0x1 | 0x2, size)), 0);
+        // By path, without a descriptor: the same.
+        let copy = dir.join("reserved");
+        fs_create(&copy);
+        std::fs::copy(dir.join("libanydep.so"), copy.join("libbyname.so")).unwrap();
+        let path = CString::new(copy.join("libbyname.so").into_os_string().into_vec()).unwrap();
+        // SAFETY: a second PROT_NONE reservation of the test's own.
+        let second = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                size,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        } as usize;
+        let by_name = Info {
+            flags: 0x1,
+            reserved_addr: second,
+            reserved_size: size,
+            ..Info::default()
+        };
+        assert_ne!(ext(&path, &by_name), 0);
+        // SAFETY: as above.
+        assert_eq!(unsafe { *(second as *const [u8; 4]) }, *b"\x7fELF");
     }
 
     #[test]

@@ -16,10 +16,13 @@
 //!
 //! `android_dlopen_ext` loads from the descriptor (and offset) of its extended info with
 //! `ANDROID_DLEXT_USE_LIBRARY_FD` (`_OFFSET`), mapped straight from it, and honors
-//! `ANDROID_DLEXT_FORCE_LOAD`. The rest load by name as `dlopen` does: there are no linker
-//! namespaces (`USE_NAMESPACE`), a library goes wherever the kernel maps it
-//! (`RESERVED_ADDRESS` and its hint: WebView's shared-RELRO region), and RELRO sharing
-//! (`WRITE_RELRO`, `USE_RELRO`) is skipped, which only costs that memory saving.
+//! `ANDROID_DLEXT_FORCE_LOAD`. The rest load by name as `dlopen` does. A library loaded with
+//! `ANDROID_DLEXT_RESERVED_ADDRESS` goes at the start of the caller's reserved space (failing
+//! when it needs more; `_HINT`: anywhere then), as Chromium's linker and WebView's shared-RELRO
+//! region place it; its dependencies go wherever the kernel maps them
+//! (`RESERVED_ADDRESS_RECURSIVE` is not followed). There are no linker namespaces
+//! (`USE_NAMESPACE`), and RELRO sharing (`WRITE_RELRO`, `USE_RELRO`) is skipped, which only
+//! costs that memory saving.
 //!
 //! Spec references: POSIX `dlopen`/`dlsym`/`dlerror`; bionic `libc/include/dlfcn.h`,
 //! `android/dlext.h`, `link.h` (`struct dl_phdr_info`, the same 64 bytes as glibc's),
@@ -32,7 +35,7 @@ use std::{
     sync::OnceLock,
 };
 
-use crate::ndk::{self, library::Library};
+use crate::ndk::{self, Reservation, library::Library};
 
 use super::{system_lib, system_lib_at};
 
@@ -56,6 +59,8 @@ struct DlextInfo {
 }
 
 /// `ANDROID_DLEXT_*` flags.
+const RESERVED_ADDRESS: u64 = 0x1;
+const RESERVED_ADDRESS_HINT: u64 = 0x2;
 const USE_LIBRARY_FD: u64 = 0x10;
 const USE_LIBRARY_FD_OFFSET: u64 = 0x20;
 const FORCE_LOAD: u64 = 0x40;
@@ -171,6 +176,20 @@ unsafe extern "C" fn b_android_dlopen_ext(
         // SAFETY: per the contract.
         return unsafe { b_dlopen(name, flags) };
     };
+    if info.flags & RESERVED_ADDRESS != 0 && info.flags & RESERVED_ADDRESS_HINT != 0 {
+        set_error(
+            "dlopen failed: invalid extended flag combination (ANDROID_DLEXT_RESERVED_ADDRESS \
+             + ANDROID_DLEXT_RESERVED_ADDRESS_HINT)"
+                .into(),
+        );
+        return ptr::null_mut();
+    }
+    let at =
+        (info.flags & (RESERVED_ADDRESS | RESERVED_ADDRESS_HINT) != 0).then_some(Reservation {
+            addr: info.reserved_addr as usize,
+            size: info.reserved_size,
+            hint: info.flags & RESERVED_ADDRESS_HINT != 0,
+        });
     if info.flags & USE_LIBRARY_FD == 0 || name.is_null() {
         if info.flags & USE_LIBRARY_FD_OFFSET != 0 {
             set_error(
@@ -180,8 +199,17 @@ unsafe extern "C" fn b_android_dlopen_ext(
             );
             return ptr::null_mut();
         }
+        if at.is_none() || name.is_null() {
+            // SAFETY: per the contract.
+            return unsafe { b_dlopen(name, flags) };
+        }
         // SAFETY: per the contract.
-        return unsafe { b_dlopen(name, flags) };
+        let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
+        let base = name.rsplit('/').next().unwrap_or(&name);
+        if let Some(sys) = system_lib(base) {
+            return ptr::from_ref(sys) as *mut c_void;
+        }
+        return opened(ndk::find_or_load_in(&name, at), flags);
     }
     // SAFETY: per the contract.
     let name = unsafe { CStr::from_ptr(name) }.to_string_lossy();
@@ -202,7 +230,7 @@ unsafe extern "C" fn b_android_dlopen_ext(
     }
     let force = info.flags & FORCE_LOAD != 0;
     opened(
-        ndk::load_fd(&name, info.library_fd, offset as u64, force),
+        ndk::load_fd(&name, info.library_fd, offset as u64, force, at),
         flags,
     )
 }
