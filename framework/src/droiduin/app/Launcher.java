@@ -1079,9 +1079,7 @@ public final class Launcher {
                 info.name = activityClass;
                 info.theme = theme;
             }
-            intent = new Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_LAUNCHER)
-                    .setComponent(new ComponentName(packageName, info.name));
+            intent = launcherIntent(new ComponentName(packageName, info.name));
         }
         ActivityTask task = new ActivityTask(packageName, pm, window, mainLooper);
         Launcher launcher = new Launcher(access, packageName, apkPath, dataDir, loader,
@@ -1220,6 +1218,17 @@ public final class Launcher {
         }
     }
 
+    /**
+     * The intent the home screen starts {@code component} with, flags included (Launcher3's):
+     * apps check them (Chromium relaunches itself with {@code FLAG_ACTIVITY_NEW_TASK} when
+     * missing, finishing the first instance).
+     */
+    private static Intent launcherIntent(ComponentName component) {
+        return new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(component).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+    }
+
     /** Main thread: a new task for a launch's {@code intent}, or the launcher activity. */
     private static void openLaunchTask(Intent intent) {
         AppState st = sState;
@@ -1240,8 +1249,7 @@ public final class Launcher {
                 return;
             }
             info = entry.info;
-            intent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-                    .setComponent(new ComponentName(st.packageName, info.name));
+            intent = launcherIntent(new ComponentName(st.packageName, info.name));
         }
         openTask(info, intent, 0, null, null, null);
     }

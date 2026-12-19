@@ -1,7 +1,8 @@
 #!/bin/sh
 # End-to-end activity stack test: builds the activities test APK and runs it headless. The
 # app scripts itself (explicit start for a result, implicit start, singleTop, CLEAR_TOP,
-# Back) and logs each lifecycle step; the log must show Android's order. Also checks Java
+# Back) and logs each lifecycle step; the log must show Android's order (and the task root's
+# intent flags: the home screen's, or TaskStackBuilder's after navigateUpTo). Also checks Java
 # resources and ServiceLoader from the APK, and that the started-Activity count seen by
 # ActivityLifecycleCallbacks (as ProcessLifecycleOwner counts) never drops to zero midway.
 # An up phase builds a TaskStackBuilder parent stack from the manifest's parentActivityName
@@ -54,7 +55,7 @@ log=$(DROIDUIN_ROOT=$root timeout 60 target/debug/droiduin run --framework targe
 
 got=$(echo "$log" | grep '^D/Acts: ' | sed 's/^D\/Acts: //' || true)
 want='resources sql=CREATE TABLE habits (id INTEGER); service=hello manifest=activities.apk!/AndroidManifest.xml dex=null
-Main.onCreate root=true caller=null cmp=.MainActivity extra=null
+Main.onCreate root=true caller=null cmp=.MainActivity extra=null flags=10200000
 process started
 Main.onStart
 Main.onResume
@@ -128,7 +129,7 @@ up=$(DROIDUIN_ROOT=$root timeout 60 target/debug/droiduin run --framework target
     exit 1
 }
 got_up=$(echo "$up" | grep '^D/Acts: ' | sed 's/^D\/Acts: //' | grep -v '^resources ' || true)
-want='Main.onCreate root=true caller=null cmp=.MainActivity extra=null
+want='Main.onCreate root=true caller=null cmp=.MainActivity extra=null flags=10200000
 process started
 Main.onStart
 Main.onResume
@@ -161,7 +162,7 @@ UpChild.onDestroy
 UpParent.onDestroy
 UpParent.navigateUpTo missing=false
 UpParent.onPause
-Main.onCreate root=true caller=null cmp=.MainActivity extra=null
+Main.onCreate root=true caller=null cmp=.MainActivity extra=null flags=1000c000
 Main.onStart
 Main.onResume
 UpParent.onStop
@@ -309,7 +310,7 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$live/app.lo
     exit 1
 fi
 got_live=$(grep '^D/Acts: ' "$live/app.log" | sed 's/^D\/Acts: //' | grep -v '^resources ' || true)
-want='Main.onCreate root=true caller=null cmp=.MainActivity extra=null
+want='Main.onCreate root=true caller=null cmp=.MainActivity extra=null flags=10200000
 process started
 Main.onStart
 Main.onResume
