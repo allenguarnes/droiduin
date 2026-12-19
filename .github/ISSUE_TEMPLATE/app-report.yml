@@ -75,7 +75,7 @@ body:
     attributes:
       label: Droiduin version
       description: The output of `droiduin --version`, and how you installed it (.deb, Arch package, tarball, source).
-      placeholder: "droiduin 0.3.5, .deb"
+      placeholder: "droiduin 0.3.6, .deb"
     validations:
       required: true
   - type: input
