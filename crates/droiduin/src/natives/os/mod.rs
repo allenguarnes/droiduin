@@ -35,6 +35,16 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         "(IIILjava/io/FileDescriptor;Ljava/io/FileDescriptor;)V",
         socketpair as *mut c_void,
     ));
+    os.push(method(
+        "nGetsockoptInt",
+        "(Ljava/io/FileDescriptor;II)I",
+        getsockopt_int as *mut c_void,
+    ));
+    os.push(method(
+        "nSetsockoptInt",
+        "(Ljava/io/FileDescriptor;III)V",
+        setsockopt_int as *mut c_void,
+    ));
     for (class, methods) in [
         ("android/system/Os", os),
         (
@@ -270,4 +280,36 @@ extern "system" fn socketpair<'l>(
     if check(&mut env, "socketpair", rc).is_some() {
         set_pair(&mut env, sv, &fd0, &fd1);
     }
+}
+
+/// `Os.nGetsockoptInt(fd, level, option)`: getsockopt(2) of an int option.
+extern "system" fn getsockopt_int<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    fd: JObject<'l>,
+    level: jint,
+    option: jint,
+) -> jint {
+    let fd = fd_num(&mut env, &fd);
+    let mut value: libc::c_int = 0;
+    let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: getsockopt(2) into an int of the given size; a bad descriptor fails with EBADF.
+    let rc = unsafe { libc::getsockopt(fd, level, option, (&raw mut value).cast(), &mut len) };
+    check(&mut env, "getsockopt", rc).map_or(0, |_| value)
+}
+
+/// `Os.nSetsockoptInt(fd, level, option, value)`: setsockopt(2) of an int option.
+extern "system" fn setsockopt_int<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    fd: JObject<'l>,
+    level: jint,
+    option: jint,
+    value: jint,
+) {
+    let fd = fd_num(&mut env, &fd);
+    let len = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: setsockopt(2) from an int of the given size; a bad descriptor fails with EBADF.
+    let rc = unsafe { libc::setsockopt(fd, level, option, (&raw const value).cast(), len) };
+    check(&mut env, "setsockopt", rc);
 }

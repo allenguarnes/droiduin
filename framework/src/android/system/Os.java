@@ -13,7 +13,7 @@ import java.nio.file.Path;
  * ({@code Environment.hostPath}). Files owned by the host user report the app's uid and gid,
  * as an app's own files do on Android. The environment is the process's with
  * {@link #setenv}/{@link #unsetenv} applied on top; native code does not see those changes.
- * Sockets other than {@link #socketpair} and exec are not implemented.
+ * Sockets other than {@link #socketpair} and int socket options, and exec, are not implemented.
  */
 public final class Os {
     private static final int PAGE_SIZE = 4096;
@@ -182,6 +182,11 @@ public final class Os {
     }
     public static java.net.SocketAddress getsockname(java.io.FileDescriptor p0) throws android.system.ErrnoException {
         throw new droiduin.NotImplemented("android.system.Os#getsockname(java.io.FileDescriptor)");
+    }
+    /** Android's hidden counterpart of {@link #setsockoptInt}. */
+    @droiduin.Internal
+    public static int getsockoptInt(java.io.FileDescriptor fd, int level, int option) throws android.system.ErrnoException {
+        return nGetsockoptInt(fd, level, option);
     }
     public static android.system.StructTimeval getsockoptTimeval(java.io.FileDescriptor p0, int p1, int p2) throws android.system.ErrnoException {
         throw new droiduin.NotImplemented("android.system.Os#getsockoptTimeval(java.io.FileDescriptor,int,int)");
@@ -399,7 +404,7 @@ public final class Os {
         throw new droiduin.NotImplemented("android.system.Os#setsid()");
     }
     public static void setsockoptInt(java.io.FileDescriptor p0, int p1, int p2, int p3) throws android.system.ErrnoException {
-        throw new droiduin.NotImplemented("android.system.Os#setsockoptInt(java.io.FileDescriptor,int,int,int)");
+        nSetsockoptInt(p0, p1, p2, p3);
     }
     public static void setsockoptTimeval(java.io.FileDescriptor p0, int p1, int p2, android.system.StructTimeval p3) throws android.system.ErrnoException {
         throw new droiduin.NotImplemented("android.system.Os#setsockoptTimeval(java.io.FileDescriptor,int,int,android.system.StructTimeval)");
@@ -660,6 +665,10 @@ public final class Os {
             throws ErrnoException;
     private static native void nSocketpair(int domain, int type, int protocol,
             java.io.FileDescriptor fd1, java.io.FileDescriptor fd2) throws ErrnoException;
+    private static native int nGetsockoptInt(java.io.FileDescriptor fd, int level, int option)
+            throws ErrnoException;
+    private static native void nSetsockoptInt(java.io.FileDescriptor fd, int level, int option,
+            int value) throws ErrnoException;
     private static native long nMmap(long address, long length, int prot, int flags,
             java.io.FileDescriptor fd, long offset) throws ErrnoException;
     private static native void nMemory(int op, long address, long length, int flags)
