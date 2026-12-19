@@ -1,6 +1,7 @@
 //! `ASharedMemory_*` (libandroid): Android's shared memory regions are ashmem (or memfd)
 //! descriptors sized at creation; here they are memfds, which mmap, pass over sockets and
 //! report their size alike. `setProt` narrows what later maps may do through file seals.
+//! `dupFromJava` duplicates the descriptor of a Java `android.os.SharedMemory`.
 //!
 //! Spec reference: NDK `android/sharedmem.h` @ android-15.0.0_r36.
 
@@ -13,6 +14,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"ASharedMemory_create" => create as *const () as usize,
         b"ASharedMemory_getSize" => get_size as *const () as usize,
         b"ASharedMemory_setProt" => set_prot as *const () as usize,
+        b"ASharedMemory_dupFromJava" => dup_from_java as *const () as usize,
         _ => return None,
     })
 }
@@ -76,6 +78,46 @@ extern "C" fn set_prot(fd: c_int, prot: c_int) -> c_int {
     // SAFETY: fcntl(2) with an int argument.
     let rc = unsafe { ::libc::fcntl(fd, ::libc::F_ADD_SEALS, ::libc::F_SEAL_FUTURE_WRITE) };
     if rc < 0 { -1 } else { 0 }
+}
+
+/// `ASharedMemory_dupFromJava(env, sharedMemory)`: a new descriptor (close-on-exec) of an
+/// `android.os.SharedMemory`'s region, or -1 (not a `SharedMemory`, or closed).
+///
+/// # Safety
+/// JNI calling convention.
+unsafe extern "C" fn dup_from_java(env: *mut jni::sys::JNIEnv, memory: jni::sys::jobject) -> c_int {
+    // SAFETY: per the contract.
+    let Some(mut env) = (unsafe { super::android::env(env) }) else {
+        return -1;
+    };
+    if memory.is_null() {
+        return -1;
+    }
+    // SAFETY: a live reference from the caller.
+    let memory = unsafe { jni::objects::JObject::from_raw(memory) };
+    let fd = env
+        .is_instance_of(&memory, "android/os/SharedMemory")
+        .and_then(|is| {
+            if !is {
+                return Ok(-1);
+            }
+            let pfd = env
+                .get_field(&memory, "mFd", "Landroid/os/ParcelFileDescriptor;")?
+                .l()?;
+            env.call_method(&pfd, "getFd", "()I", &[])?.i()
+        });
+    let fd = match fd {
+        Ok(fd) => fd,
+        Err(_) => {
+            super::android::clear(&mut env);
+            -1
+        }
+    };
+    if fd < 0 {
+        return -1;
+    }
+    // SAFETY: duplicates a descriptor number; an invalid one fails with EBADF.
+    unsafe { ::libc::fcntl(fd, ::libc::F_DUPFD_CLOEXEC, 0) }
 }
 
 #[cfg(test)]

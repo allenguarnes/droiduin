@@ -6,6 +6,7 @@
 //! - async callbacks (`setAsyncNotifyCallback`) come from `droiduin.ndk.NativeCodecCallback`,
 //!   the Java codec's callback, on a thread of the codec's own (as the NDK's codec looper);
 //! - an encoder's input surface is the Java codec's, as an `ANativeWindow`.
+//! - parameters (`setParameters`) reach the Java codec as a `Bundle` of the format's entries.
 //!
 //! Every call runs inside its own JNI local frame, so decode loops on the app's native
 //! threads (attached once, permanently) do not pile up local references.
@@ -54,6 +55,9 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"AMediaCodec_dequeueOutputBuffer" => dequeue_output as *const () as usize,
         b"AMediaCodec_getOutputBuffer" => get_output_buffer as *const () as usize,
         b"AMediaCodec_getOutputFormat" => get_output_format as *const () as usize,
+        b"AMediaCodec_getInputFormat" => get_input_format as *const () as usize,
+        b"AMediaCodec_getBufferFormat" => get_buffer_format as *const () as usize,
+        b"AMediaCodec_setParameters" => set_parameters as *const () as usize,
         b"AMediaCodec_releaseOutputBuffer" => release_output as *const () as usize,
         b"AMediaCodec_releaseOutputBufferAtTime" => release_output_at as *const () as usize,
         b"AMediaCodec_getName" => get_name as *const () as usize,
@@ -484,6 +488,80 @@ unsafe extern "C" fn get_output_format(c: *mut c_void) -> *mut c_void {
         format::from_java(env, &java)
     })
     .map_or(ptr::null_mut(), |f| Box::into_raw(Box::new(f)).cast())
+}
+
+/// A new `AMediaFormat*` from the codec's input format; null before it is configured.
+///
+/// # Safety
+/// `c` is null or a live `AMediaCodec*`.
+unsafe extern "C" fn get_input_format(c: *mut c_void) -> *mut c_void {
+    // SAFETY: per the contract.
+    let Some(c) = (unsafe { codec(c) }) else {
+        return ptr::null_mut();
+    };
+    with_env(|env| {
+        let java = env
+            .call_method(
+                &c.codec,
+                "getInputFormat",
+                "()Landroid/media/MediaFormat;",
+                &[],
+            )?
+            .l()?;
+        format::from_java(env, &java)
+    })
+    .map_or(ptr::null_mut(), |f| Box::into_raw(Box::new(f)).cast())
+}
+
+/// `AMediaCodec_getBufferFormat(codec, index)`: a new `AMediaFormat*` of output buffer
+/// `index` (`MediaCodec.getOutputFormat(int)`); null when there is none.
+///
+/// # Safety
+/// `c` is null or a live `AMediaCodec*`.
+unsafe extern "C" fn get_buffer_format(c: *mut c_void, index: usize) -> *mut c_void {
+    // SAFETY: per the contract.
+    let Some(c) = (unsafe { codec(c) }) else {
+        return ptr::null_mut();
+    };
+    with_env(|env| {
+        let java = env
+            .call_method(
+                &c.codec,
+                "getOutputFormat",
+                "(I)Landroid/media/MediaFormat;",
+                &[JValue::Int(index as i32)],
+            )?
+            .l()?;
+        format::from_java(env, &java)
+    })
+    .map_or(ptr::null_mut(), |f| Box::into_raw(Box::new(f)).cast())
+}
+
+/// `AMediaCodec_setParameters(codec, params)`: `MediaCodec.setParameters` with the format's
+/// entries.
+///
+/// # Safety
+/// `c` is null or a live `AMediaCodec*`; `params` null or a live `AMediaFormat*`.
+unsafe extern "C" fn set_parameters(c: *mut c_void, params: *const c_void) -> Status {
+    // SAFETY: per the contract.
+    let Some(c) = (unsafe { codec(c) }) else {
+        return ERROR_INVALID_OBJECT;
+    };
+    // SAFETY: per the contract.
+    let Some(f) = (unsafe { format::format(params.cast_mut()) }) else {
+        return ERROR_INVALID_PARAMETER;
+    };
+    with_env(|env| {
+        let bundle = format::to_bundle(env, f)?;
+        env.call_method(
+            &c.codec,
+            "setParameters",
+            "(Landroid/os/Bundle;)V",
+            &[JValue::Object(&bundle)],
+        )
+        .map(|_| ())
+    })
+    .map_or(ERROR_UNKNOWN, |()| OK)
 }
 
 /// # Safety

@@ -9,6 +9,9 @@
 //!
 //! Also libandroid's `android_setsocknetwork` (`android/multinetwork.h`): the process has
 //! one network, the host's, so binding a socket to a network only checks the descriptor.
+//! The asynchronous per-network DNS queries (`android_res_nquery`/`nresult`) fail at once
+//! with `-ENOSYS`, an immediate error as the header allows: callers resolve through
+//! `getaddrinfo` instead.
 //!
 //! Spec reference: bionic `libc/include/netdb.h`, NDK `android/multinetwork.h` @
 //! android-15.0.0_r36.
@@ -25,6 +28,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"getnameinfo" => getnameinfo as *const () as usize,
         b"__get_h_errno" => h_errno_location as *const () as usize,
         b"android_setsocknetwork" => set_sock_network as *const () as usize,
+        b"android_res_nquery" | b"android_res_nresult" => no_dns_api as *const () as usize,
         _ => return None,
     })
 }
@@ -37,6 +41,12 @@ unsafe extern "C" {
 extern "C" fn set_sock_network(_network: u64, fd: c_int) -> c_int {
     // SAFETY: F_GETFD only reads the descriptor's flags (EBADF when it is not open).
     unsafe { ::libc::fcntl(fd, ::libc::F_GETFD) }.min(0)
+}
+
+/// `android_res_nquery(network, name, class, type, flags)` and `android_res_nresult(fd,
+/// rcode, answer, len)`: no query is ever started.
+extern "C" fn no_dns_api() -> c_int {
+    -::libc::ENOSYS
 }
 
 const EAI_BADFLAGS: c_int = 3;
@@ -198,6 +208,14 @@ mod tests {
     use std::ffi::CStr;
 
     use super::*;
+
+    #[test]
+    fn per_network_queries_fail_at_once() {
+        assert_eq!(no_dns_api(), -::libc::ENOSYS);
+        assert!(
+            lookup(b"android_res_nquery").is_some() && lookup(b"android_res_nresult").is_some()
+        );
+    }
 
     #[test]
     fn resolves_localhost_in_bionic_layout() {

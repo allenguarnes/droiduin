@@ -226,9 +226,7 @@ fn system_lib_at(handle: usize) -> Option<&'static SystemLib> {
 /// fail to bind (naming the symbol) instead of corrupting memory at run time.
 const UNSUPPORTED: &[&[u8]] = &[
     // posix_spawnattr_t / posix_spawn_file_actions_t are pointers on bionic, structs of 336
-    // and 80 bytes on glibc.
-    b"posix_spawn",
-    b"posix_spawnp",
+    // and 80 bytes on glibc (`posix_spawn` itself takes none: [`bionic`]).
     b"posix_spawnattr_init",
     b"posix_spawnattr_destroy",
     b"posix_spawnattr_setflags",

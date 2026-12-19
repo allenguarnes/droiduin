@@ -79,8 +79,102 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"__pthread_cleanup_pop" => cleanup_pop as *const () as usize,
         b"pthread_exit" => pthread_exit as *const () as usize,
         b"pthread_atfork" => pthread_atfork as *const () as usize,
+        b"__fe_dfl_env" => &raw const FE_DFL_ENV as usize,
+        b"posix_spawn" => posix_spawn as *const () as usize,
+        b"posix_spawnp" => posix_spawnp as *const () as usize,
         _ => return None,
     })
+}
+
+/// Bionic's x86_64 `fenv_t`: the x87 environment `fnstenv` stores, then MXCSR; glibc's has
+/// the same layout (on AArch64 both are FPCR and FPSR). Only `FE_DFL_ENV` differs: bionic's
+/// is this object's address (`&__fe_dfl_env`), which glibc's `fesetenv` loads like any saved
+/// environment, where glibc's is the marker `(fenv_t *) -1`.
+#[cfg(target_arch = "x86_64")]
+#[repr(C)]
+struct Fenv {
+    control: u32,
+    status: u32,
+    tag: u32,
+    others: [u32; 4],
+    mxcsr: u32,
+}
+
+/// Bionic's `__fe_dfl_env`: the default control word (`__INITIAL_NPXCW__`, 0x037f) and MXCSR
+/// (`__INITIAL_MXCSR__`, 0x1f80), nothing raised, every x87 register empty.
+#[cfg(target_arch = "x86_64")]
+static FE_DFL_ENV: Fenv = Fenv {
+    control: 0xffff_0000 | 0x037f,
+    status: 0xffff_0000,
+    tag: 0xffff_ffff,
+    others: [0, 0, 0, 0xffff_0000],
+    mxcsr: 0x1f80,
+};
+
+/// AArch64: FPCR and FPSR, both 0 by default.
+#[cfg(target_arch = "aarch64")]
+static FE_DFL_ENV: [u32; 2] = [0, 0];
+
+unsafe extern "C" {
+    #[link_name = "posix_spawn"]
+    fn glibc_posix_spawn(
+        pid: *mut ::libc::pid_t,
+        path: *const c_char,
+        actions: *const c_void,
+        attr: *const c_void,
+        argv: *const *mut c_char,
+        envp: *const *mut c_char,
+    ) -> c_int;
+    #[link_name = "posix_spawnp"]
+    fn glibc_posix_spawnp(
+        pid: *mut ::libc::pid_t,
+        file: *const c_char,
+        actions: *const c_void,
+        attr: *const c_void,
+        argv: *const *mut c_char,
+        envp: *const *mut c_char,
+    ) -> c_int;
+}
+
+/// `posix_spawn(pid, path, actions, attr, argv, envp)` without file actions or attributes,
+/// the only kind a library can make: bionic's are pointers to objects of its own, and the
+/// functions that make them fail to bind ([`super::UNSUPPORTED`]). Any other is refused with
+/// `EINVAL`.
+///
+/// # Safety
+/// As glibc's `posix_spawn`.
+unsafe extern "C" fn posix_spawn(
+    pid: *mut ::libc::pid_t,
+    path: *const c_char,
+    actions: *const c_void,
+    attr: *const c_void,
+    argv: *const *mut c_char,
+    envp: *const *mut c_char,
+) -> c_int {
+    if !actions.is_null() || !attr.is_null() {
+        return ::libc::EINVAL;
+    }
+    // SAFETY: per the contract, with no actions or attributes.
+    unsafe { glibc_posix_spawn(pid, path, actions, attr, argv, envp) }
+}
+
+/// `posix_spawnp`, as [`posix_spawn`].
+///
+/// # Safety
+/// As glibc's `posix_spawnp`.
+unsafe extern "C" fn posix_spawnp(
+    pid: *mut ::libc::pid_t,
+    file: *const c_char,
+    actions: *const c_void,
+    attr: *const c_void,
+    argv: *const *mut c_char,
+    envp: *const *mut c_char,
+) -> c_int {
+    if !actions.is_null() || !attr.is_null() {
+        return ::libc::EINVAL;
+    }
+    // SAFETY: per the contract, with no actions or attributes.
+    unsafe { glibc_posix_spawnp(pid, file, actions, attr, argv, envp) }
 }
 
 /// The address of bionic's global `__stack_chk_guard`: code built with a global stack
@@ -731,6 +825,59 @@ unsafe extern "C" fn system_property_read_callback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    unsafe extern "C" {
+        fn fesetenv(env: *const c_void) -> c_int;
+        fn fegetround() -> c_int;
+        fn fesetround(mode: c_int) -> c_int;
+    }
+
+    #[test]
+    fn default_fp_environment_restores_rounding() {
+        // SAFETY: rounding mode changes on this test's thread only, restored by the default
+        // environment under test.
+        unsafe {
+            let nearest = fegetround();
+            assert_eq!(fesetround(0xc00), 0); // FE_TOWARDZERO on x86_64
+            assert_ne!(fegetround(), nearest);
+            let env = lookup(b"__fe_dfl_env").unwrap() as *const c_void;
+            assert_eq!(fesetenv(env), 0);
+            assert_eq!(fegetround(), nearest);
+        }
+    }
+
+    #[test]
+    fn posix_spawn_without_attributes() {
+        let mut pid = 0;
+        let argv = [c"true".as_ptr().cast_mut(), std::ptr::null_mut()];
+        let envp = [std::ptr::null_mut()];
+        // SAFETY: valid argv/envp arrays; the child is waited for.
+        unsafe {
+            let null = std::ptr::null();
+            let r = posix_spawnp(
+                &mut pid,
+                c"true".as_ptr(),
+                null,
+                null,
+                argv.as_ptr(),
+                envp.as_ptr(),
+            );
+            assert_eq!(r, 0);
+            let mut status = 0;
+            assert_eq!(::libc::waitpid(pid, &mut status, 0), pid);
+            assert_eq!(status, 0);
+            let actions = 1u8;
+            let r = posix_spawn(
+                &mut pid,
+                c"/bin/true".as_ptr(),
+                (&raw const actions).cast(),
+                null,
+                argv.as_ptr(),
+                envp.as_ptr(),
+            );
+            assert_eq!(r, ::libc::EINVAL);
+        }
+    }
 
     #[test]
     fn pthread_atfork_handlers_run_in_the_child() {

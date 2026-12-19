@@ -29,7 +29,7 @@ const TYPE_BYTE_BUFFER: i32 = 5;
 const MEDIA_FORMAT: &str = "android/media/MediaFormat";
 
 /// The `AMEDIAFORMAT_KEY_*` data symbols and their strings.
-const KEYS: [(&[u8], &CStr); 41] = [
+const KEYS: [(&[u8], &CStr); 44] = [
     (b"AMEDIAFORMAT_KEY_AAC_PROFILE", c"aac-profile"),
     (b"AMEDIAFORMAT_KEY_BIT_RATE", c"bitrate"),
     (b"AMEDIAFORMAT_KEY_BITRATE_MODE", c"bitrate-mode"),
@@ -72,7 +72,10 @@ const KEYS: [(&[u8], &CStr); 41] = [
     (b"AMEDIAFORMAT_KEY_PROFILE", c"profile"),
     (b"AMEDIAFORMAT_KEY_ROTATION", c"rotation-degrees"),
     (b"AMEDIAFORMAT_KEY_SAMPLE_RATE", c"sample-rate"),
+    (b"AMEDIAFORMAT_KEY_SLICE_HEIGHT", c"slice-height"),
     (b"AMEDIAFORMAT_KEY_STRIDE", c"stride"),
+    (b"AMEDIAFORMAT_KEY_TEMPORAL_LAYER_ID", c"temporal-layer-id"),
+    (b"AMEDIAFORMAT_KEY_TEMPORAL_LAYERING", c"ts-schema"),
     (b"AMEDIAFORMAT_KEY_WIDTH", c"width"),
 ];
 
@@ -450,6 +453,39 @@ pub(super) fn to_java<'a>(env: &mut JNIEnv<'a>, f: &Format) -> Result<JObject<'a
         }
     }
     Ok(java)
+}
+
+/// A `Bundle` of `f`'s entries, for `MediaCodec.setParameters`: each value under its own
+/// type (sizes as longs, buffers as byte arrays), as `AMessage` parameters reach a codec.
+pub(super) fn to_bundle<'a>(env: &mut JNIEnv<'a>, f: &Format) -> Result<JObject<'a>, Error> {
+    let bundle = env.new_object("android/os/Bundle", "()V", &[])?;
+    for (k, v) in &f.entries {
+        let key = JObject::from(env.new_string(k.to_string_lossy())?);
+        let key = JValue::Object(&key);
+        let object;
+        let (method, sig, value) = match v {
+            Value::Int32(n) => ("putInt", "(Ljava/lang/String;I)V", JValue::Int(*n)),
+            Value::Int64(n) => ("putLong", "(Ljava/lang/String;J)V", JValue::Long(*n)),
+            Value::Size(n) => ("putLong", "(Ljava/lang/String;J)V", JValue::Long(*n as i64)),
+            Value::Float(n) => ("putFloat", "(Ljava/lang/String;F)V", JValue::Float(*n)),
+            Value::Double(n) => ("putDouble", "(Ljava/lang/String;D)V", JValue::Double(*n)),
+            Value::Str(s) => {
+                object = JObject::from(env.new_string(s.to_string_lossy())?);
+                let sig = "(Ljava/lang/String;Ljava/lang/String;)V";
+                ("putString", sig, JValue::Object(&object))
+            }
+            Value::Buffer(b) => {
+                object = JObject::from(env.byte_array_from_slice(b)?);
+                (
+                    "putByteArray",
+                    "(Ljava/lang/String;[B)V",
+                    JValue::Object(&object),
+                )
+            }
+        };
+        env.call_method(&bundle, method, sig, &[key, value])?;
+    }
+    Ok(bundle)
 }
 
 /// A new format holding the entries of the Java `MediaFormat` `java`.
