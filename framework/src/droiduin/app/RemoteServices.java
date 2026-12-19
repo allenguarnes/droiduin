@@ -85,6 +85,12 @@ final class RemoteServices {
     }
 
     /** {@code unbindService} of a connection bound to another app: whether it was. */
+    static boolean isBound(ServiceConnection connection) {
+        synchronized (sDispatchers) {
+            return sDispatchers.containsKey(connection);
+        }
+    }
+
     static boolean unbind(ServiceConnection connection) {
         Dispatcher d;
         synchronized (sDispatchers) {

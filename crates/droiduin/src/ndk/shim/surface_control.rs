@@ -3,7 +3,8 @@
 //! windows have no such layers yet, so `ASurfaceControl_createFromWindow` fails (null, as the
 //! NDK documents for failure) and apps keep to their `ANativeWindow`/EGL path. Transactions
 //! still work as objects with nothing to carry: `apply` reports completion at once (on a thread
-//! of its own, as Android reports it from a binder thread), with no release fences.
+//! of its own, as Android reports it from a binder thread), with no release fences and no
+//! surface controls in its stats; the per-layer setters have no layer to change.
 //!
 //! Spec reference: NDK `android/surface_control.h` @ android-15.0.0_r36.
 
@@ -23,10 +24,19 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"ASurfaceTransaction_apply" => apply as *const () as usize,
         b"ASurfaceTransaction_setOnComplete" => set_on_complete as *const () as usize,
         b"ASurfaceTransaction_setBuffer" => set_buffer as *const () as usize,
+        // Changes to a surface control's layer: no layer exists to change.
         b"ASurfaceTransaction_reparent"
         | b"ASurfaceTransaction_setBufferDataSpace"
-        | b"ASurfaceTransaction_setGeometry" => nothing as *const () as usize,
+        | b"ASurfaceTransaction_setGeometry"
+        | b"ASurfaceTransaction_setVisibility"
+        | b"ASurfaceTransaction_setZOrder"
+        | b"ASurfaceTransaction_setDamageRegion"
+        | b"ASurfaceTransaction_setDesiredPresentTime"
+        | b"ASurfaceTransaction_setBufferTransparency"
+        | b"ASurfaceTransaction_setBufferAlpha"
+        | b"ASurfaceTransactionStats_releaseASurfaceControls" => nothing as *const () as usize,
         b"ASurfaceTransactionStats_getPreviousReleaseFenceFd" => no_fence as *const () as usize,
+        b"ASurfaceTransactionStats_getASurfaceControls" => no_controls as *const () as usize,
         _ => return None,
     })
 }
@@ -101,4 +111,50 @@ unsafe extern "C" fn apply(t: *mut c_void) {
 
 extern "C" fn no_fence(_stats: *mut c_void, _sc: *mut c_void) -> c_int {
     -1
+}
+
+/// `ASurfaceTransactionStats_getASurfaceControls(stats, &controls, &count)`: no surface
+/// control took part in a transaction, so none (a null array, which
+/// `releaseASurfaceControls` takes).
+///
+/// # Safety
+/// `out` and `count` are null or writable.
+unsafe extern "C" fn no_controls(
+    _stats: *mut c_void,
+    out: *mut *mut *mut c_void,
+    count: *mut usize,
+) {
+    if !out.is_null() {
+        // SAFETY: per the contract.
+        unsafe { *out = ptr::null_mut() };
+    }
+    if !count.is_null() {
+        // SAFETY: per the contract.
+        unsafe { *count = 0 };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transactions_carry_no_layers() {
+        assert!(create(ptr::null_mut(), c"x".as_ptr()).is_null());
+        let mut controls = ptr::dangling_mut();
+        let mut count = 7;
+        // SAFETY: valid out pointers.
+        unsafe { no_controls(ptr::null_mut(), &mut controls, &mut count) };
+        assert!(controls.is_null());
+        assert_eq!(count, 0);
+        for name in [
+            &b"ASurfaceTransaction_setVisibility"[..],
+            b"ASurfaceTransaction_setZOrder",
+            b"ASurfaceTransaction_setBufferAlpha",
+            b"ASurfaceTransactionStats_getASurfaceControls",
+            b"ASurfaceTransactionStats_releaseASurfaceControls",
+        ] {
+            assert!(lookup(name).is_some());
+        }
+    }
 }

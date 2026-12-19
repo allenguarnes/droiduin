@@ -406,7 +406,7 @@ public abstract class Context {
     }
     public abstract void unregisterReceiver(android.content.BroadcastReceiver p0);
     public void updateServiceGroup(android.content.ServiceConnection p0, int p1, int p2) {
-        throw new droiduin.NotImplemented("android.content.Context#updateServiceGroup(android.content.ServiceConnection,int,int)");
+        throw new RuntimeException("Not implemented. Must override in a subclass.");
     }
     /**
      * {@code BIND_*} flags as a long. The int overloads they go to keep the low 32 bits: the

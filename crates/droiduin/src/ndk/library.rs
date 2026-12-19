@@ -41,6 +41,17 @@ pub(crate) enum Scope {
     System(&'static SystemLib),
 }
 
+/// Address space the caller reserved for a library (`android_dlopen_ext` with
+/// `ANDROID_DLEXT_RESERVED_ADDRESS`): the library is mapped at its start, and fails to load
+/// when it needs more; with `hint` (`ANDROID_DLEXT_RESERVED_ADDRESS_HINT`) it then goes
+/// wherever the kernel maps it.
+#[derive(Clone, Copy)]
+pub(crate) struct Reservation {
+    pub addr: usize,
+    pub size: usize,
+    pub hint: bool,
+}
+
 /// A shared object mapped into the process. Never unmapped (`dlclose` is a no-op, as for
 /// most libraries on Android), so `&'static` references to it stay valid.
 pub(crate) struct Library {
@@ -56,6 +67,8 @@ pub(crate) struct Library {
     pub entry: usize,
     map_start: usize,
     map_len: usize,
+    /// Mapped into a [`Reservation`] of the caller's, which stays the caller's.
+    in_reservation: bool,
     pub phdrs: Box<[Phdr]>,
     symtab: usize,
     strtab: usize,
@@ -113,19 +126,25 @@ impl Library {
     /// Maps `path` and reads its dynamic section. Relocation is a separate step
     /// ([`Library::relocate`]), once its dependencies are mapped.
     pub fn map(path: &Path) -> Result<Library, String> {
+        Self::map_in(path, None)
+    }
+
+    /// [`Library::map`], into the caller's reservation `at` if any.
+    pub fn map_in(path: &Path, at: Option<Reservation>) -> Result<Library, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        Self::map_file(&file, 0, path, name.unwrap_or_default())
+        Self::map_file(&file, 0, path, name.unwrap_or_default(), at)
     }
 
     /// Maps the ELF file at page-aligned `offset` in `file` (straight from the file, no copy),
     /// known as `path` (for `dladdr`) and `file_name` (what `DT_NEEDED` entries match besides
-    /// its `DT_SONAME`).
+    /// its `DT_SONAME`), into the caller's reservation `at` if any.
     pub fn map_file(
         file: &File,
         offset: u64,
         path: &Path,
         file_name: String,
+        at: Option<Reservation>,
     ) -> Result<Library, String> {
         if !offset.is_multiple_of(PAGE as u64) {
             return Err(format!("file offset {offset} is not page-aligned"));
@@ -162,27 +181,40 @@ impl Library {
                 .max()
                 .unwrap(),
         );
-        // SAFETY: a fresh anonymous PROT_NONE reservation; nothing else refers to it.
-        let reserve = unsafe {
-            libc::mmap(
-                ptr::null_mut(),
-                hi - lo,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-        };
-        if reserve == libc::MAP_FAILED {
-            return Err(format!("reserving {} bytes failed", hi - lo));
-        }
-        let map_start = reserve as usize;
         let map_len = hi - lo;
-        let bias = map_start - lo;
-        let unmap = || {
-            // SAFETY: the reservation made above, not yet shared.
-            unsafe { libc::munmap(map_start as *mut _, map_len) };
+        // As bionic's `ElfReader::ReserveAddressSpace`.
+        let in_reservation = match at {
+            Some(r) if map_len <= r.size => true,
+            Some(r) if !r.hint => {
+                return Err(format!(
+                    "reserved address space {} smaller than {map_len} bytes needed",
+                    r.size
+                ));
+            }
+            _ => false,
         };
+        let map_start = match at {
+            Some(r) if in_reservation => r.addr,
+            _ => {
+                // SAFETY: a fresh anonymous PROT_NONE reservation; nothing else refers to it.
+                let reserve = unsafe {
+                    libc::mmap(
+                        ptr::null_mut(),
+                        map_len,
+                        libc::PROT_NONE,
+                        libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                        -1,
+                        0,
+                    )
+                };
+                if reserve == libc::MAP_FAILED {
+                    return Err(format!("reserving {map_len} bytes failed"));
+                }
+                reserve as usize
+            }
+        };
+        let bias = map_start - lo;
+        let unmap = || release(map_start, map_len, in_reservation);
         for p in &loads {
             if let Err(e) = map_segment(file, offset, p, bias) {
                 unmap();
@@ -198,6 +230,7 @@ impl Library {
             entry: bias + eh.entry as usize,
             map_start,
             map_len,
+            in_reservation,
             phdrs: phdrs.into_boxed_slice(),
             symtab: 0,
             strtab: 0,
@@ -663,8 +696,28 @@ impl Library {
 
     /// Unmaps a library that failed to load before anything could refer to it.
     pub fn unmap(&self) {
+        release(self.map_start, self.map_len, self.in_reservation);
+    }
+}
+
+/// Unmaps a library's mapping not yet published to the registry; one inside the caller's
+/// reservation goes back to the inaccessible reserved space it was.
+fn release(start: usize, len: usize, in_reservation: bool) {
+    if in_reservation {
+        // SAFETY: MAP_FIXED over the library's own mapping, inside the caller's reservation.
+        unsafe {
+            libc::mmap(
+                start as *mut _,
+                len,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED | libc::MAP_NORESERVE,
+                -1,
+                0,
+            )
+        };
+    } else {
         // SAFETY: this library's own mapping, not yet published to the registry.
-        unsafe { libc::munmap(self.map_start as *mut _, self.map_len) };
+        unsafe { libc::munmap(start as *mut _, len) };
     }
 }
 
@@ -682,8 +735,8 @@ fn map_segment(file: &File, base: u64, p: &Phdr, bias: usize) -> Result<(), Stri
         if p.offset as usize - off != start - page {
             return Err("misaligned segment".into());
         }
-        // SAFETY: MAP_FIXED inside our own PROT_NONE reservation (the segment lies within
-        // [lo, hi) by construction).
+        // SAFETY: MAP_FIXED inside the library's PROT_NONE reservation, ours or the caller's
+        // (the segment lies within [lo, hi) by construction).
         let m = unsafe {
             libc::mmap(
                 page as *mut _,

@@ -733,10 +733,27 @@ public class MainActivity extends Activity {
             short idleEvents = in.revents;
             new java.io.FileOutputStream(a).write('!');
             int ready = android.system.Os.poll(fds, 1000);
+            // Socket options: an int one set reads back (through the hidden getsockoptInt); a
+            // closed descriptor fails.
+            android.system.Os.setsockoptInt(a, android.system.OsConstants.SOL_SOCKET,
+                    android.system.OsConstants.SO_PASSCRED, 1);
+            int passcred = (Integer) android.system.Os.class.getMethod("getsockoptInt",
+                    java.io.FileDescriptor.class, int.class, int.class).invoke(null, a,
+                    android.system.OsConstants.SOL_SOCKET, android.system.OsConstants.SO_PASSCRED);
+            String closedOpt;
+            try {
+                android.system.Os.setsockoptInt(new java.io.FileDescriptor(),
+                        android.system.OsConstants.SOL_SOCKET,
+                        android.system.OsConstants.SO_PASSCRED, 1);
+                closedOpt = "set";
+            } catch (android.system.ErrnoException e) {
+                closedOpt = android.system.OsConstants.errnoName(e.errno);
+            }
             Log.d(TAG, "os socketpair valid=" + a.valid() + "," + b.valid() + " read="
                     + new String(got, 0, n, "UTF-8") + " bad=" + badDomain + " poll=" + idle
                     + "," + idleEvents + "," + ready + ","
-                    + (in.revents == android.system.OsConstants.POLLIN));
+                    + (in.revents == android.system.OsConstants.POLLIN) + " sockopt=" + passcred
+                    + "," + closedOpt);
             // LocalServerSocket in the abstract namespace: a client connects, bytes and a
             // descriptor (the pair's end `a`) cross, the peer is the app, and the name can't be
             // bound twice.

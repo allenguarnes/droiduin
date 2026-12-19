@@ -62,7 +62,9 @@ public abstract class LoggingActivity extends Activity {
         log("onCreate root=" + isTaskRoot() + " caller="
                 + (getCallingActivity() != null ? getCallingActivity().getShortClassName()
                         : null) + " cmp=" + i.getComponent().getShortClassName()
-                + " extra=" + i.getStringExtra("q"));
+                + " extra=" + i.getStringExtra("q")
+                // The task's root has the home screen's flags (NEW_TASK, RESET_TASK_IF_NEEDED).
+                + (isTaskRoot() ? " flags=" + Integer.toHexString(i.getFlags()) : ""));
         if (LIVE) {
             android.view.View content = new android.view.View(this);
             content.setBackgroundColor(color());

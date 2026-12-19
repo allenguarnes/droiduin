@@ -69,7 +69,7 @@ D/Components: started stopSelfResult(1)=false
 D/Components: started onDestroy
 D/Components: bindService returned true
 D/Components: bound onBind com.example.components.BIND
-D/Components: bound connected .Services$Bound answer=42 main=true
+D/Components: bound connected .Services$Bound answer=42 main=true regroupUnbound=refused
 D/Components: bound onUnbind
 D/Components: bound onDestroy
 D/Components: work onHandleIntent w1 main=false

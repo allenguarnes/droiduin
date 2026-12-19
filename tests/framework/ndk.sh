@@ -31,7 +31,7 @@
 # comes out at the bottom; attaching or detaching twice refused), ELF TLS
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
 # semaphores, an ALooper native code prepared on a thread before it ran a Java Looper (its fd
-# callback, poked from a native thread, runs from Looper.loop on that thread), an A-law decode through libmediandk's AMediaCodec (an unknown type refused) and
+# callback, poked from a native thread, runs from Looper.loop on that thread), an A-law decode through libmediandk's AMediaCodec (an unknown type refused; its input and buffer formats, parameters) and
 # again in async mode (callbacks on the codec's thread; its name, the latency key), the font
 # for a Latin run through AFontMatcher and the ASystemFontIterator set, AImageDecoder on a
 # PNG (header, a full decode, a short buffer refused, scaled and cropped), bionic's
@@ -134,7 +134,7 @@ D/Ndk: net 127.0.0.1:80 family 2 canon ok
 D/Ndk: regex comp 0 nsub 2 exec 0 [4,10) [4,7) [8,10) miss 1
 D/Ndk: sem wait 0 timedwait -1 errno 110
 D/Ndk: adopted looper ran 1 on its thread 1
-D/Ndk: media configure 0 start 0 decoded 320 bytes eos 1 format 8000,1 changed 1 first 8 stop 0
+D/Ndk: media configure 0 start 0 decoded 320 bytes eos 1 format 8000,1 changed 1 first 8 stop 0 input 8000 buffer 8000 params 0
 D/Ndk: media async name 0 c2.droiduin.g711.alaw.decoder set 0 configure 0 start 0 wait 0 decoded 320 eos 1 formats 1 key latency
 D/Ndk: fonts match Roboto-Regular.ttf weight 700 italic 0 run 3 readable 1 system 1
 D/Ndk: image decoder bad -9 create 0 4x2 image/png format 1 stride 16 decode 0 112233ff 445566ff short -5 scale 0 crop 0 decode 0 445566ff animated 0

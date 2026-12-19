@@ -117,6 +117,9 @@ int AMediaCodec_queueInputBuffer(AMediaCodec *c, size_t idx, long offset, size_t
 long AMediaCodec_dequeueOutputBuffer(AMediaCodec *c, AMediaCodecBufferInfo *info, long timeoutUs);
 unsigned char *AMediaCodec_getOutputBuffer(AMediaCodec *c, size_t idx, size_t *size);
 AMediaFormat *AMediaCodec_getOutputFormat(AMediaCodec *c);
+AMediaFormat *AMediaCodec_getInputFormat(AMediaCodec *c);
+AMediaFormat *AMediaCodec_getBufferFormat(AMediaCodec *c, size_t idx);
+int AMediaCodec_setParameters(AMediaCodec *c, const AMediaFormat *params);
 int AMediaCodec_releaseOutputBuffer(AMediaCodec *c, size_t idx, bool render);
 
 // <semaphore.h>: bionic's sem_t is 16 bytes.
@@ -1011,6 +1014,17 @@ extern "C" jstring Java_com_example_ndk_MainActivity_media(JNIEnv *env, jclass) 
     int configured = AMediaCodec_configure(c, f, 0, 0, 0);
     AMediaFormat_delete(f);
     int started = AMediaCodec_start(c);
+    // The input format is the configured one; parameters reach the codec.
+    int inRate = 0, bufRate = 0;
+    AMediaFormat *inf = AMediaCodec_getInputFormat(c);
+    if (inf) {
+        AMediaFormat_getInt32(inf, AMEDIAFORMAT_KEY_SAMPLE_RATE, &inRate);
+        AMediaFormat_delete(inf);
+    }
+    AMediaFormat *params = AMediaFormat_new();
+    AMediaFormat_setInt32(params, "vendor.droiduin.test", 1);
+    int set = AMediaCodec_setParameters(c, params);
+    AMediaFormat_delete(params);
     int fed = 0, decoded = 0, eos = 0, first = 0, rate = 0, channels = 0, changed = 0;
     for (int round = 0; round < 200 && !eos; round++) {
         if (fed < 2) {
@@ -1036,6 +1050,13 @@ extern "C" jstring Java_com_example_ndk_MainActivity_media(JNIEnv *env, jclass) 
             size_t cap = 0;
             unsigned char *buf = AMediaCodec_getOutputBuffer(c, o, &cap);
             if (decoded == 0 && info.size >= 2) first = (short)(buf[info.offset] | buf[info.offset + 1] << 8);
+            if (decoded == 0) {
+                AMediaFormat *bf = AMediaCodec_getBufferFormat(c, o);
+                if (bf) {
+                    AMediaFormat_getInt32(bf, AMEDIAFORMAT_KEY_SAMPLE_RATE, &bufRate);
+                    AMediaFormat_delete(bf);
+                }
+            }
             decoded += info.size;
             eos = (info.flags & 4) != 0;
             AMediaCodec_releaseOutputBuffer(c, o, false);
@@ -1043,8 +1064,8 @@ extern "C" jstring Java_com_example_ndk_MainActivity_media(JNIEnv *env, jclass) 
     }
     int stopped = AMediaCodec_stop(c);
     AMediaCodec_delete(c);
-    snprintf(out, sizeof out, "configure %d start %d decoded %d bytes eos %d format %d,%d changed %d first %d stop %d",
-             configured, started, decoded, eos, rate, channels, changed, first, stopped);
+    snprintf(out, sizeof out, "configure %d start %d decoded %d bytes eos %d format %d,%d changed %d first %d stop %d input %d buffer %d params %d",
+             configured, started, decoded, eos, rate, channels, changed, first, stopped, inRate, bufRate, set);
     return NewStringUTF(env, out);
 }
 

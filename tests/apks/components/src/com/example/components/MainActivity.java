@@ -591,10 +591,20 @@ public class MainActivity extends Activity {
                     @Override
                     public void onServiceConnected(ComponentName name, IBinder binder) {
                         Services.Bound.Local local = (Services.Bound.Local) binder;
+                        // A bound connection's group is taken; an unbound one's is refused.
+                        updateServiceGroup(this, 1, 0);
+                        unbindService(this);
+                        String regroup;
+                        try {
+                            updateServiceGroup(this, 1, 0);
+                            regroup = "taken";
+                        } catch (IllegalArgumentException e) {
+                            regroup = "refused";
+                        }
                         Log.d(TAG, "bound connected " + name.getShortClassName() + " answer="
                                 + local.service().answer() + " main="
-                                + (Looper.myLooper() == Looper.getMainLooper()));
-                        unbindService(this);
+                                + (Looper.myLooper() == Looper.getMainLooper())
+                                + " regroupUnbound=" + regroup);
                     }
 
                     @Override

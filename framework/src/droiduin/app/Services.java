@@ -344,6 +344,22 @@ public final class Services {
         return bindAny(intent, connection, Context.BIND_AUTO_CREATE, null, null);
     }
 
+    /** Whether {@code connection} is bound to a service, of this process or another. */
+    public static boolean isBound(ServiceConnection connection) {
+        synchronized (sLock) {
+            for (Record r : sRecords.values()) {
+                for (Binding b : r.bindings) {
+                    for (Connection c : b.connections) {
+                        if (c.connection == connection) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return RemoteServices.isBound(connection);
+    }
+
     /** {@code unbindService}: drops every binding of {@code connection}. */
     public static void unbind(ServiceConnection connection) {
         boolean found = false;

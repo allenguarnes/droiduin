@@ -4,7 +4,8 @@ package android.os.health;
  * Health snapshots of the app's own uid: user and system CPU time from
  * {@code /proc/self/stat}. There is no battery stats service, so wakelocks, sensors, jobs and
  * the other timers are absent from the snapshot; other uids are refused, as without
- * BATTERY_STATS. Power monitors and headroom are not implemented.
+ * BATTERY_STATS. There are no power monitors, as on a device without the power stats HAL:
+ * none is supported and readings fail. Headroom is not implemented.
  */
 public class SystemHealthManager {
     private static final SystemHealthManager INSTANCE = new SystemHealthManager();
@@ -43,11 +44,22 @@ public class SystemHealthManager {
     public long getGpuHeadroomMinIntervalMillis() {
         throw new droiduin.NotImplemented("android.os.health.SystemHealthManager#getGpuHeadroomMinIntervalMillis()");
     }
+    /** Fails as AOSP's without the power stats service: no monitor is supported. */
     public void getPowerMonitorReadings(java.util.List<android.os.PowerMonitor> p0, java.util.concurrent.Executor p1, android.os.OutcomeReceiver<android.os.PowerMonitorReadings, java.lang.RuntimeException> p2) {
-        throw new droiduin.NotImplemented("android.os.health.SystemHealthManager#getPowerMonitorReadings(java.util.List,java.util.concurrent.Executor,android.os.OutcomeReceiver)");
+        IllegalArgumentException error = new IllegalArgumentException("Unsupported power monitor");
+        run(p1, () -> p2.onError(error));
     }
+    /** None, as AOSP's without the power stats service. */
     public void getSupportedPowerMonitors(java.util.concurrent.Executor p0, java.util.function.Consumer<java.util.List<android.os.PowerMonitor>> p1) {
-        throw new droiduin.NotImplemented("android.os.health.SystemHealthManager#getSupportedPowerMonitors(java.util.concurrent.Executor,java.util.function.Consumer)");
+        run(p0, () -> p1.accept(java.util.Collections.emptyList()));
+    }
+    /** {@code r} on {@code executor}, or on the calling thread without one (both may be null). */
+    private static void run(java.util.concurrent.Executor executor, Runnable r) {
+        if (executor != null) {
+            executor.execute(r);
+        } else {
+            r.run();
+        }
     }
     public android.os.health.HealthStats takeMyUidSnapshot() {
         return takeUidSnapshot(android.os.Process.myUid());
