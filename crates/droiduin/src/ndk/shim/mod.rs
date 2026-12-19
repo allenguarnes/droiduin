@@ -8,7 +8,8 @@
 //! [`image_decoder`], [`window`], [`activity`], [`looper`], [`input`], [`choreographer`],
 //! [`trace`], [`sensor`], [`font`], [`surface_control`]; libsync, [`sync`]; [`egl`] (with [`buffer_texture`]);
 //! [`gles`];
-//! [`vulkan`]; [`opensles`] (also libOpenMAXAL); [`aaudio`]; [`media`]; the unwinder, [`unwind`]; ICU's libraries
+//! [`vulkan`]; [`opensles`] (also libOpenMAXAL); [`aaudio`]; [`media`]; libbinder_ndk, [`binder`];
+//! the unwinder, [`unwind`]; ICU's libraries
 //! bind to the host's ICU only, [`icu`]), refuses the names
 //! whose bionic ABI differs from glibc's and that have no translation yet
 //! ([`UNSUPPORTED`]), then forwards to the host library with the same ABI (`dlsym` on its
@@ -24,6 +25,7 @@ mod aaudio;
 mod activity;
 mod android;
 mod auxv;
+mod binder;
 mod bionic;
 mod bitmap;
 mod buffer_texture;
@@ -169,7 +171,7 @@ const fn sys(name: &'static str, host: Option<&'static str>) -> SystemLib {
 }
 
 /// The NDK's stable system libraries that apps link against and we provide.
-static SYSTEM_LIBS: [SystemLib; 22] = [
+static SYSTEM_LIBS: [SystemLib; 23] = [
     sys("libc.so", Some("libc.so.6")),
     sys("libm.so", Some("libm.so.6")),
     // glibc 2.34+ has dlopen and friends in libc; ours come from the translated table.
@@ -194,6 +196,8 @@ static SYSTEM_LIBS: [SystemLib; 22] = [
     sys("libaaudio.so", None),
     sys("libmediandk.so", None),
     sys("libsync.so", None),
+    // Local binders only: no binder service is reachable ([`binder`]).
+    sys("libbinder_ndk.so", None),
     // The host's Vulkan loader; the Android WSI is translated to Wayland's.
     sys("libvulkan.so", Some("libvulkan.so.1")),
     // The platform's ICU and the NDK's libicu.so: the host's ICU, renamed ([`icu`]).
@@ -282,6 +286,7 @@ pub(crate) fn lookup(lib: &SystemLib, name: &[u8]) -> Option<usize> {
         .or_else(|| opensles::lookup(name))
         .or_else(|| aaudio::lookup(name))
         .or_else(|| media::lookup(name))
+        .or_else(|| binder::lookup(name))
     {
         return Some(a);
     }
