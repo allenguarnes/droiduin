@@ -41,6 +41,9 @@
 #   it with its split, its component index has it, and the app has a desktop entry only
 #   while that split is installed (an add-on without it); the installing app gets the split
 #   app's launch intent, and starting it launches that app;
+# - isolated splits (tests/apks/packages/isolated): a jar and a class loader per split, a child
+#   of the loader of the split it uses; split contexts, components and PathClassLoaders over
+#   a split's APK use them; an older translation is redone;
 # - bundles (.apkm, .apks, .xapk zips of the split app with ABI splits): the CLI installs the
 #   splits for this device, refuses an arm64-only one, one whose arm64-v8a split has a
 #   library its x86_64 split lacks (not installed, but read) and an encrypted one, and puts an
@@ -282,6 +285,39 @@ $d install --allow-missing-native --framework target/framework "$s/base.apk" \
 check "split files (missing native allowed)" "base.apk split_config.x86_64.apk split_native.apk " \
     "$(split_files)"
 $d uninstall "$split" > /dev/null
+
+# Isolated splits (tests/apks/packages/isolated): each split's code is translated into a jar of
+# its own and loads through a class loader of its own, the child of the loader of the split it
+# uses, else of the base's; split contexts have those loaders, the application gives its base
+# context a split's loader (as Chromium does), and a PathClassLoader over an installed split's
+# APK takes its install-time jar. An install translated before (one jar for all) is translated
+# again by the next run.
+iso=com.example.packages.isolated
+ib=$b/isolated
+$d install --framework target/framework "$ib/base.apk" "$ib/split_a.apk" "$ib/split_b.apk" \
+    > /dev/null 2>&1
+iso_jars() {
+    ls "$t/prefix/data/app/$iso" | grep '\.jar$' | tr '\n' ' '
+}
+iso_run() {
+    timeout 300 $d run --verbose --framework target/framework -J-Ddroiduin.headless=1 "$iso" \
+        > "$t/isolated.log" 2>&1 || true
+    grep -e '^D/Isolated: ' -e '^E/Isolated: ' "$t/isolated.log"
+    grep -c "dex load /data/app/$iso/split_b.jar installed" "$t/isolated.log"
+}
+iso_ran="D/Isolated: app loader replaced=true
+D/Isolated: loaders b=true a=true base=true context=true app=true cached=true path=true null=true
+D/Isolated: classes a sees Isolated base sees a=false a sees b=false
+D/Isolated: missing split NameNotFoundException
+D/Isolated: own loader over split b: loaded=true distinct=true isolated=true
+1"
+check "isolated jars" "classes.jar split_a.jar split_b.jar " "$(iso_jars)"
+check "isolated run" "$iso_ran" "$(iso_run)"
+sed -i '/^isolated$/d' "$t/prefix/data/app/$iso/classes.jar.stamp"
+rm "$t/prefix/data/app/$iso/split_a.jar" "$t/prefix/data/app/$iso/split_b.jar"
+check "isolated run (older translation)" "$iso_ran" "$(iso_run)"
+check "isolated jars (translated again)" "classes.jar split_a.jar split_b.jar " "$(iso_jars)"
+$d uninstall "$iso" > /dev/null
 
 # Bundles: an .apkm installs the split for this device's ABI (x86_64) and every other split; a
 # bundletool .apks (splits/, standalones/ skipped) the same; an .xapk with arm64-v8a code only

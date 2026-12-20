@@ -6,6 +6,10 @@ package dalvik.system;
  * app's code cache directory.
  */
 public class DexClassLoader extends BaseDexClassLoader {
+    static {
+        registerAsParallelCapable(); // per class: see BaseDexClassLoader
+    }
+
     public DexClassLoader(String dexPath, String optimizedDirectory, String librarySearchPath,
             ClassLoader parent) {
         super(dexPath, null, librarySearchPath, parent);

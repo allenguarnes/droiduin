@@ -124,6 +124,12 @@ public class ApplicationInfo extends android.content.pm.PackageItemInfo implemen
     /** AOSP's hidden flag: a privileged system app ({@code /system/priv-app}). */
     @droiduin.Internal
     public static final int PRIVATE_FLAG_PRIVILEGED = 1 << 3;
+    /**
+     * AOSP's hidden flag: {@code <manifest android:isolatedSplits>}, its feature splits load
+     * through class loaders of their own ({@code droiduin.app.SplitLoaders}).
+     */
+    @droiduin.Internal
+    public static final int PRIVATE_FLAG_ISOLATED_SPLIT_LOADING = 1 << 15;
     public String permission;
     public String processName;
     public String publicSourceDir;

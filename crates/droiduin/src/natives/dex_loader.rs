@@ -2,8 +2,8 @@
 //! `PathClassLoader`, `InMemoryDexClassLoader`, `DexFile`) translated to a jar of JVM
 //! classes in-process, with the install-time pipeline (`crate::translate`).
 //!
-//! An installed package's `base.apk` loaded alone (an app loading its plugin's code) uses
-//! the package's install-time jar when that is current and was translated with every class
+//! An installed package's `base.apk` (or isolated split) loaded alone (an app loading its
+//! plugin's code) uses the package's install-time jar when that is current and was translated with every class
 //! it uses at hand (no `classes.jar.partial`, see `crate::translate::AppJar`), or when the
 //! package is a Droiduin component (microG: see [`installed_jar`]). Otherwise the jar is
 //! cached as `<cache dir>/v<translator version>/<key>.jar`, the key a hash of the inputs'
@@ -35,7 +35,7 @@ use jni::{
 use crate::{
     Result,
     jvm::{JvmClassInfo, fnv1a},
-    translate::{AppJar, read_dexes, stamp, translate_dexes},
+    translate::{AppJar, read_dexes, split_jar, stamp, translate_dexes},
 };
 
 const DEX_TRANSLATOR: &str = "dalvik/system/DexTranslator";
@@ -241,10 +241,24 @@ fn cached_jar(
 /// org.apache.http.legacy, which the app may lack). Logged once per process, to trace a
 /// Cronet problem back here. Exact per-class retranslation would need the translator to
 /// record which classes each class's translation asked about.
+///
+/// An installed isolated split (`split_<name>.apk` beside such a `base.apk`) takes its own
+/// install-time jar (`crate::translate::split_jar`) on the same terms: Chromium makes its own
+/// loader over its `chrome` split when the split context's looks wrong (`BundleUtils`).
 fn installed_jar(apk: &Path) -> Option<PathBuf> {
-    let jar = AppJar::installed(apk).filter(|j| j.current)?;
+    let name = apk.file_name()?.to_str()?;
+    let split = name.starts_with(crate::apk_set::SPLIT_PREFIX) && name.ends_with(".apk");
+    let jar = match split {
+        true => AppJar::installed(&apk.with_file_name("base.apk"))
+            .filter(|j| j.current && j.isolated)?,
+        false => AppJar::installed(apk).filter(|j| j.current)?,
+    };
+    let path = match split {
+        true => Some(split_jar(&jar.path, apk)).filter(|j| j.is_file())?,
+        false => jar.path.clone(),
+    };
     if !jar.partial && jar.libraries.is_empty() {
-        return Some(jar.path);
+        return Some(path);
     }
     let package = apk.parent()?.file_name()?.to_str()?;
     let prefix = prefix::Prefix::from_env().ok()?;
@@ -257,10 +271,10 @@ fn installed_jar(apk: &Path) -> Option<PathBuf> {
         eprintln!(
             "I/droiduin: dex load {}: component {package}'s install-time jar, for loaders of any \
              parent (its Cronet and volley classes don't see the app's own)",
-            jar.path.display()
+            path.display()
         )
     });
-    Some(jar.path)
+    Some(path)
 }
 
 /// `dir`'s subdirectory for this translator version. The first call in a process removes

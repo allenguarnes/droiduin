@@ -134,6 +134,36 @@ javac --release 8 -Xlint:-options -cp "$jar" -d "$s/native/classes" \
 "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
     --v4-signing-enabled false --out "$out/split-native.apk" "$s/native/native.apk"
 
+# The isolated split app (isolated/): base.apk (android:isolatedSplits) with feature splits
+# split_a.apk and split_b.apk, which uses a and declares the launcher activity; each split's
+# code compiled against the code it may use. Signed with the test key, in build/isolated/.
+i=$out/isolated
+mkdir -p "$i/classes" "$i/a/classes" "$i/b/classes"
+"$bt/aapt2" link -I "$jar" --manifest isolated/AndroidManifest.xml \
+    --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 1.0 \
+    -o "$i/base.apk"
+javac --release 8 -Xlint:-options -cp "$jar" -d "$i/classes" $(find isolated/src -name '*.java')
+"$bt/d8" --lib "$jar" --min-api 26 --output "$i" $(find "$i/classes" -name '*.class')
+(cd "$i" && zip -q base.apk classes.dex)
+cp=$i/classes
+d8cp="--classpath $i/classes"
+for split in a b; do
+    "$bt/aapt2" link -I "$jar" --manifest isolated/$split/AndroidManifest.xml \
+        --min-sdk-version 26 --version-code 1 -o "$i/$split/split.apk"
+    javac --release 8 -Xlint:-options -cp "$jar:$cp" -d "$i/$split/classes" \
+        $(find isolated/$split/src -name '*.java')
+    "$bt/d8" --lib "$jar" $d8cp --min-api 26 --output "$i/$split" \
+        $(find "$i/$split/classes" -name '*.class')
+    (cd "$i/$split" && zip -q split.apk classes.dex)
+    cp=$cp:$i/$split/classes
+    d8cp="$d8cp --classpath $i/$split/classes"
+done
+for apk in base a/split b/split; do
+    case $apk in base) name=base ;; *) name=split_${apk%/split} ;; esac
+    "$bt/apksigner" sign --ks "$keys/packages-ext.p12" --ks-pass pass:droiduin \
+        --v4-signing-enabled false --out "$i/$name.apk" "$i/$apk.apk"
+done
+
 "$bt/aapt2" link -I "$jar" --manifest AndroidManifest.xml \
     --min-sdk-version 24 --target-sdk-version 35 --version-code 1 --version-name 1.0 \
     -A "$out/assets" -0 apk -o "$out/packages.apk"

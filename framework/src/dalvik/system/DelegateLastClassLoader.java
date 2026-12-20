@@ -13,6 +13,10 @@ import java.util.Enumeration;
  * leaves the parent out.
  */
 public final class DelegateLastClassLoader extends PathClassLoader {
+    static {
+        registerAsParallelCapable(); // per class: see BaseDexClassLoader
+    }
+
     private final boolean mDelegateResourceLoading;
 
     public DelegateLastClassLoader(String dexPath, ClassLoader parent) {
