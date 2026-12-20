@@ -1113,6 +1113,53 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return (mGroupFlags & FLAG_CLIP_TO_PADDING) != 0;
     }
 
+    /**
+     * As AOSP (with its {@code scrollCaptureTargetZOrderFix}): this group first, then its visible
+     * children in drawing order, each with the rect moved into its coordinates and clipped.
+     */
+    @Override
+    public void dispatchScrollCaptureSearch(android.graphics.Rect localVisibleRect,
+            android.graphics.Point windowOffset,
+            java.util.function.Consumer<ScrollCaptureTarget> targets) {
+        if (getVisibility() != View.VISIBLE) {
+            return;
+        }
+        if (getClipToPadding() && !localVisibleRect.intersect(mPaddingLeft, mPaddingTop,
+                (mRight - mLeft) - mPaddingRight, (mBottom - mTop) - mPaddingBottom)) {
+            return;
+        }
+        super.dispatchScrollCaptureSearch(localVisibleRect, windowOffset, targets);
+        final int childrenCount = mChildrenCount;
+        if (childrenCount == 0
+                || (getScrollCaptureHint() & SCROLL_CAPTURE_HINT_EXCLUDE_DESCENDANTS) != 0) {
+            return;
+        }
+        final java.util.ArrayList<View> preorderedList = buildOrderedChildList();
+        final boolean customOrder = preorderedList == null && isChildrenDrawingOrderEnabled();
+        final View[] children = mChildren;
+        final android.graphics.Rect tmpRect = new android.graphics.Rect();
+        for (int i = 0; i < childrenCount; i++) {
+            final int childIndex = getAndVerifyPreorderedIndex(childrenCount, i, customOrder);
+            final View child = getAndVerifyPreorderedView(preorderedList, children, childIndex);
+            if (child.getVisibility() != View.VISIBLE) {
+                continue;
+            }
+            tmpRect.set(localVisibleRect);
+            final int dx = child.mLeft - mScrollX;
+            final int dy = child.mTop - mScrollY;
+            tmpRect.offset(-dx, -dy);
+            final android.graphics.Point childWindowOffset =
+                    new android.graphics.Point(windowOffset.x + dx, windowOffset.y + dy);
+            if (!getClipChildren()
+                    || tmpRect.intersect(0, 0, child.getWidth(), child.getHeight())) {
+                child.dispatchScrollCaptureSearch(tmpRect, childWindowOffset, targets);
+            }
+        }
+        if (preorderedList != null) {
+            preorderedList.clear();
+        }
+    }
+
     public void setClipToPadding(boolean clipToPadding) {
         setGroupFlag(FLAG_CLIP_TO_PADDING, clipToPadding);
         invalidateInternal();

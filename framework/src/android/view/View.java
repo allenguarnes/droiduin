@@ -3790,6 +3790,7 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         OnCapturedPointerListener mOnCapturedPointerListener;
         java.util.ArrayList<OnLayoutChangeListener> mOnLayoutChangeListeners;
         java.util.ArrayList<OnAttachStateChangeListener> mOnAttachStateChangeListeners;
+        android.view.ScrollCaptureCallback mScrollCaptureCallback;
     }
 
     ListenerInfo getListenerInfo() {
@@ -5301,8 +5302,11 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             }
         }
     }
-    public void dispatchScrollCaptureSearch(android.graphics.Rect p0, android.graphics.Point p1, java.util.function.Consumer<android.view.ScrollCaptureTarget> p2) {
-        throw new droiduin.NotImplemented("android.view.View#dispatchScrollCaptureSearch(android.graphics.Rect,android.graphics.Point,java.util.function.Consumer)");
+    /** As AOSP: a view searches itself; {@link ViewGroup} also searches its children. */
+    public void dispatchScrollCaptureSearch(android.graphics.Rect localVisibleRect,
+            android.graphics.Point windowOffset,
+            java.util.function.Consumer<android.view.ScrollCaptureTarget> targets) {
+        onScrollCaptureSearch(localVisibleRect, windowOffset, targets);
     }
     /**
      * AOSP: marks the view temporarily detached (a container is moving it), then
@@ -6611,8 +6615,27 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void onScreenStateChanged(int p0) {
         throw new droiduin.NotImplemented("android.view.View#onScreenStateChanged(int)");
     }
-    public void onScrollCaptureSearch(android.graphics.Rect p0, android.graphics.Point p1, java.util.function.Consumer<android.view.ScrollCaptureTarget> p2) {
-        throw new droiduin.NotImplemented("android.view.View#onScrollCaptureSearch(android.graphics.Rect,android.graphics.Point,java.util.function.Consumer)");
+    /**
+     * As AOSP, minus the framework's own callbacks for standard scrolling containers
+     * ({@code ScrollCaptureInternal}): only a callback the app set makes this view a target.
+     * Nothing on the desktop starts a search (no long screenshots); apps may run one themselves.
+     */
+    public void onScrollCaptureSearch(android.graphics.Rect localVisibleRect,
+            android.graphics.Point windowOffset,
+            java.util.function.Consumer<android.view.ScrollCaptureTarget> targets) {
+        if ((getScrollCaptureHint() & SCROLL_CAPTURE_HINT_EXCLUDE) != 0) {
+            return;
+        }
+        if (mClipBounds != null && !localVisibleRect.intersect(mClipBounds)) {
+            return;
+        }
+        android.view.ScrollCaptureCallback callback =
+                mListenerInfo == null ? null : mListenerInfo.mScrollCaptureCallback;
+        if (callback != null) {
+            targets.accept(new android.view.ScrollCaptureTarget(this,
+                    new android.graphics.Rect(localVisibleRect),
+                    new android.graphics.Point(windowOffset.x, windowOffset.y), callback));
+        }
     }
     protected boolean onSetAlpha(int p0) {
         return false;
@@ -7415,8 +7438,9 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void setScrollBarStyle(int p0) {
         mScrollBarStyle = p0;
     }
-    public final void setScrollCaptureCallback(android.view.ScrollCaptureCallback p0) {
-        throw new droiduin.NotImplemented("android.view.View#setScrollCaptureCallback(android.view.ScrollCaptureCallback)");
+    /** Kept for {@link #onScrollCaptureSearch} (GeckoView sets one when attached, issue #5). */
+    public final void setScrollCaptureCallback(android.view.ScrollCaptureCallback callback) {
+        getListenerInfo().mScrollCaptureCallback = callback;
     }
     /** Kept for {@link ScrollCaptureTarget}; nothing captures scrolling content here. */
     public void setScrollCaptureHint(int p0) {
