@@ -20,7 +20,8 @@ public final class ContextImpl extends Context {
     private final String mPackageName;
     private final String mApkPath;
     private final File mDataDir;
-    private final ClassLoader mClassLoader;
+    /** Not final, as AOSP's: Chromium sets it by reflection ({@code BundleUtils}). */
+    private ClassLoader mClassLoader;
     private final Looper mMainLooper;
     private final SharedResources mResources;
     private Context mApplication;
@@ -526,14 +527,27 @@ public final class ContextImpl extends Context {
     }
 
     /**
-     * This context: every installed split's code is in the app's one class loader and its
-     * resources in the app's (crates/droiduin/src/translate.rs, AppResources.splitApks), as for
-     * non-isolated splits on Android, whose ContextImpl returns itself here for any name.
-     * {@code isolatedSplits} gets no loader of its own, so its splits are answered alike.
+     * A context whose class loader is split {@code p0}'s when the app's splits are isolated
+     * ({@link SplitLoaders}; the base's for {@code null}), else this context: every installed
+     * split's code is then in the app's one class loader (crates/droiduin/src/translate.rs), as
+     * for non-isolated splits on Android, whose ContextImpl returns itself here for any name.
+     * Resources are the app's, which hold every installed split's
+     * ({@code AppResources.splitApks}).
      */
     @Override
     public android.content.Context createContextForSplit(String p0) throws android.content.pm.PackageManager.NameNotFoundException {
-        return this;
+        if (!SplitLoaders.isolated(mPackageName)) {
+            return this;
+        }
+        ContextImpl c = new ContextImpl(mPackageName, mApkPath, mDataDir,
+                SplitLoaders.loader(p0), mMainLooper, mResources);
+        c.mApplication = mApplication;
+        c.mResourcesOverride = mResourcesOverride;
+        c.mWindowResources = mWindowResources;
+        c.mDeviceProtected = mDeviceProtected;
+        c.mUiContext = mUiContext;
+        c.mAttributionTag = mAttributionTag;
+        return c;
     }
 
     /**

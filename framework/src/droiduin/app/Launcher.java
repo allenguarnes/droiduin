@@ -563,8 +563,10 @@ public final class Launcher {
         if (state == null) {
             applyShape(true);
         }
-        ContextImpl activityContext = new ContextImpl(mPackageName, mApkPath, mDataDir, mLoader,
-                mMainLooper, mResources);
+        // AOSP ContextImpl.createActivityContext: an isolated split's activity has its split's
+        // class loader.
+        ContextImpl activityContext = new ContextImpl(mPackageName, mApkPath, mDataDir,
+                SplitLoaders.forComponent(mLoader, mActivityClass), mMainLooper, mResources);
         mActivityResources = mResources.forActivity();
         if (mBounds != null) {
             // An embedded Activity's Resources have its window's size from the start.
@@ -985,6 +987,8 @@ public final class Launcher {
         final ClassLoader loader = AppFactory.install(
                 resources.applicationInfo(packageName, dataDir), ownLoader);
         Thread.currentThread().setContextClassLoader(loader);
+        SplitLoaders.init(resources.applicationInfo(packageName, dataDir), resources.get(),
+                loader, new File(args[7]).getParentFile());
         ContextImpl appContext =
                 new ContextImpl(packageName, apkPath, dataDir, loader, mainLooper, resources);
         initZipPathValidatorCallback(

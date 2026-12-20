@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Depends on split a: its loader is a's child. Declares the app's launcher activity. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.packages.isolated" split="b" android:isFeatureSplit="true">
+    <uses-split android:name="a" />
+    <application android:hasCode="true">
+        <activity android:name=".b.MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

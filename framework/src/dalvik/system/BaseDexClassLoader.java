@@ -30,6 +30,12 @@ import java.util.Enumeration;
  * jar ({@link ClassJar}); the VM still needs them for an archived class (the CDS checksum).
  */
 public class BaseDexClassLoader extends ClassLoader {
+    /**
+     * Per-class locks, not the loader's: Android's loaders take no loader lock. Each subclass
+     * registers too (the JDK's registration is per class); otherwise an isolated split's
+     * loader and its parent, loading on two threads, deadlock (Chromium preloads its
+     * {@code chrome} split on a thread of its own).
+     */
     static {
         registerAsParallelCapable();
     }

@@ -17,7 +17,9 @@ import android.util.Log;
  * before any of their components load (Meta's apps install their secondary dex this way and
  * create their main activity from it), or to inject dependencies into components (androidx
  * {@code CoreComponentFactory}). Without one, or if it can't be created, components are
- * created by their no-argument constructors ({@link AppComponentFactory}).
+ * created by their no-argument constructors ({@link AppComponentFactory}). A component an
+ * isolated split declares is created through that split's class loader ({@link SplitLoaders}),
+ * as AOSP {@code ActivityThread} passes its split context's.
  *
  * <p>Spec reference: frameworks/base {@code core/java/android/app/LoadedApk.java}
  * ({@code createAppFactory}, {@code createOrUpdateClassLoaderLocked}) @ android-15.0.0_r36.
@@ -58,23 +60,26 @@ public final class AppFactory {
 
     static Activity activity(ClassLoader cl, String className, Intent intent)
             throws ReflectiveOperationException {
-        return sFactory.instantiateActivity(cl, className, intent);
+        return sFactory.instantiateActivity(SplitLoaders.forComponent(cl, className),
+                className, intent);
     }
 
     /** Public for job services, which {@code android.app.job} creates. */
     @droiduin.Internal
     public static Service service(ClassLoader cl, String className, Intent intent)
             throws ReflectiveOperationException {
-        return sFactory.instantiateService(cl, className, intent);
+        return sFactory.instantiateService(SplitLoaders.forComponent(cl, className),
+                className, intent);
     }
 
     static BroadcastReceiver receiver(ClassLoader cl, String className, Intent intent)
             throws ReflectiveOperationException {
-        return sFactory.instantiateReceiver(cl, className, intent);
+        return sFactory.instantiateReceiver(SplitLoaders.forComponent(cl, className),
+                className, intent);
     }
 
     static ContentProvider provider(ClassLoader cl, String className)
             throws ReflectiveOperationException {
-        return sFactory.instantiateProvider(cl, className);
+        return sFactory.instantiateProvider(SplitLoaders.forComponent(cl, className), className);
     }
 }

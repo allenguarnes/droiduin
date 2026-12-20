@@ -4,6 +4,10 @@ import java.io.File;
 
 /** Loads classes from dex, jar and APK files: the app's own loader is one. */
 public class PathClassLoader extends BaseDexClassLoader {
+    static {
+        registerAsParallelCapable(); // per class: see BaseDexClassLoader
+    }
+
     public PathClassLoader(String dexPath, ClassLoader parent) {
         super(dexPath, null, null, parent);
     }

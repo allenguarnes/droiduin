@@ -143,6 +143,12 @@ public final class ManifestInfo {
                     continue;
                 }
                 switch (p.getName()) {
+                    case "manifest" -> {
+                        if (isolatedSplits(p)) {
+                            info.privateFlags |=
+                                    ApplicationInfo.PRIVATE_FLAG_ISOLATED_SPLIT_LOADING;
+                        }
+                    }
                     case "uses-sdk" -> usesSdk(p, info);
                     case "application" -> cleartext = application(p, info);
                     default -> { }
@@ -158,6 +164,16 @@ public final class ManifestInfo {
         flag(info, ApplicationInfo.FLAG_USES_CLEARTEXT_TRAFFIC, cleartext != null ? cleartext
                 : info.targetSdkVersion < android.os.Build.VERSION_CODES.P);
         return info;
+    }
+
+    /** {@code <manifest android:isolatedSplits>}: its splits get class loaders of their own. */
+    private static boolean isolatedSplits(XmlResourceParser p) {
+        for (int i = 0; i < p.getAttributeCount(); i++) {
+            if (p.getAttributeNameResource(i) == android.R.attr.isolatedSplits) {
+                return p.getAttributeBooleanValue(i, false);
+            }
+        }
+        return false;
     }
 
     /**
@@ -1018,7 +1034,7 @@ public final class ManifestInfo {
     }
 
     /** A manifest class name: ".Foo" and "Foo" are relative to the package. */
-    private static String className(String pkg, String name) {
+    static String className(String pkg, String name) {
         if (name == null || name.isEmpty()) {
             return null;
         }

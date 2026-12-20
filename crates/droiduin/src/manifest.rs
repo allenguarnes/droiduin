@@ -33,6 +33,7 @@ const ATTR_ENABLED: u32 = 0x0101_000e;
 pub(crate) const ATTR_EXPORTED: u32 = 0x0101_0010;
 pub(crate) const ATTR_PROCESS: u32 = 0x0101_0011;
 const ATTR_RESOURCE: u32 = 0x0101_0025;
+const ATTR_ISOLATED_SPLITS: u32 = 0x0101_054b;
 pub(crate) const ATTR_MIME_TYPE: u32 = 0x0101_0026;
 pub(crate) const ATTR_SCHEME: u32 = 0x0101_0027;
 pub(crate) const ATTR_HOST: u32 = 0x0101_0028;
@@ -673,6 +674,24 @@ pub(crate) fn attr_string(p: &XmlParser, i: usize) -> Result<Option<String>> {
         Typed::String(idx) => Some(p.strings().get(idx)?.to_string()),
         _ => None,
     })
+}
+
+/// `<manifest android:isolatedSplits>` of base APK `apk`: whether its feature splits load
+/// their code through class loaders of their own (AOSP
+/// `ApplicationInfo.requestsIsolatedSplitLoading`), not the app's one.
+pub(crate) fn isolated_splits(apk: &Path) -> Result<bool> {
+    let mut zip = crate::apk_set::zip(apk)?;
+    let axml = read_entry(&mut zip.by_name("AndroidManifest.xml")?)?;
+    let mut p = XmlParser::new(&axml)?;
+    loop {
+        match p.next()? {
+            Event::EndDocument => return Ok(false),
+            Event::StartTag => {
+                return Ok(bool_attr(&p, ATTR_ISOLATED_SPLITS, "isolatedSplits")?.unwrap_or(false));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `android:<name>` as a literal boolean.
