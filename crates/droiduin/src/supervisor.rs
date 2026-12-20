@@ -1,6 +1,13 @@
 //! The app's processes: one per `android:process` name of its activities, services and
 //! providers (`system::index::Index::processes`, after the main process, index 0), each its
-//! own JVM; components of any name past [`MAX_PROCESSES`] run in the main process. The
+//! own JVM. An app declares any number of names (Firefox ~85: a process per tab), but at most
+//! [`MAX_PROCESSES`] run at once: each running process holds one of that many slots, taken as
+//! it starts and free again once it exited, so a later name can run in it. A process that
+//! would start while every slot is taken is not started (a `W/droiduin` line says so): the
+//! envelope it was for is lost, and droiduin-system fails the work an attach was for, as
+//! Android fails a start it can't make, rather than running it in another process, which
+//! breaks apps that keep per-process state (Gecko's tab processes). The process index
+//! (its place in the list) names a process everywhere, never its slot. The
 //! supervisor, a single-threaded process with no VM (PID 1 of a sandboxed app's PID
 //! namespace, else the `run` process itself), forks them on demand (first the one the run is
 //! for: the main process, or the process a background start names) and carries one-way
@@ -86,8 +93,8 @@
 //! An `android:isolatedProcess` service's process is not in the list: droiduin-system asks
 //! for one per instance (`run --background --isolated <uid> <name>`, a launch the main
 //! process passes on as an [`ISOLATED`] request with the uid and name, or the supervisor
-//! takes itself while no main process runs), and the supervisor starts it in a free slot
-//! past the app's processes, within [`MAX_PROCESSES`]. When the app is sandboxed it starts in
+//! takes itself while no main process runs), and the supervisor starts it at an index past
+//! the app's processes, in a free slot as any other. When the app is sandboxed it starts in
 //! PID, network and IPC namespaces of its own ([`Isolation::Namespaces`]), so it can see,
 //! trace or signal none of the app's processes, nor reach their sockets; the sandbox then
 //! takes the app's files from its view (`sandbox`). It gets no control socket and no inbox:
@@ -112,8 +119,8 @@ use std::{
 
 use prefix::instance::{Primary, Request as LaunchRequest};
 
-/// Most processes an app gets; the manifest's further process names run in the main process.
-pub(crate) const MAX_PROCESSES: usize = system::index::MAX_PROCESSES;
+/// Most processes of an app that run at once (the slots; see the module docs).
+pub(crate) const MAX_PROCESSES: usize = 16;
 /// Largest envelope: one socket message (the default socket buffer holds ~208 KiB).
 pub(crate) const MAX_ENVELOPE: usize = 200 * 1024;
 /// Header of a signal request.
@@ -559,6 +566,8 @@ fn parse(msg: &[u8], count: usize) -> Result<Request<'_>, &'static str> {
 /// A running app process.
 struct Child {
     pid: libc::pid_t,
+    /// Its slot (and its place in [`TARGETS`]).
+    slot: usize,
     pidfd: OwnedFd,
     inbox: OwnedFd,
     /// A close is pending in it: the app is stopped unless it says so again before this.
@@ -576,7 +585,7 @@ struct Child {
 }
 
 struct Supervisor<'a> {
-    /// The app's process names, then those of the isolated processes in the slots past them.
+    /// The app's process names, then those of the isolated processes at the indexes past them.
     names: Vec<String>,
     /// How many of `names` are the app's processes.
     count: usize,
@@ -602,6 +611,11 @@ struct Supervisor<'a> {
     /// When a window of the run was last open, or a process last got an activity to start:
     /// the restricted app's end counts from it. `None` while the run never had either.
     windowed: Option<Instant>,
+}
+
+/// The first slot none of the running processes' slots `held` is, if any.
+fn free_slot(held: impl Iterator<Item = usize> + Clone) -> Option<usize> {
+    (0..MAX_PROCESSES).find(|&s| !held.clone().any(|h| h == s))
 }
 
 /// When a restricted app's processes end (see the module docs), from whether its background
@@ -773,7 +787,9 @@ impl Supervisor<'_> {
             return; // an orphan
         };
         let child = self.children[i].take();
-        TARGETS[i].store(0, Ordering::Relaxed);
+        if let Some(c) = &child {
+            TARGETS[c.slot].store(0, Ordering::Relaxed);
+        }
         let exiting = child.as_ref().is_some_and(|c| c.exiting);
         self.again |= i == 0 && child.as_ref().is_some_and(|c| c.again);
         if i == 0 {
@@ -1016,18 +1032,10 @@ impl Supervisor<'_> {
         }
     }
 
-    /// Starts isolated process `isolated` in a free slot past the app's processes (see the
-    /// module docs); `Some` in the new process.
+    /// Starts isolated process `isolated` at an index past the app's processes that none
+    /// runs at (see the module docs); `Some` in the new process.
     fn start_isolated(&mut self, isolated: Isolated) -> Option<Role> {
-        let free =
-            (self.count..MAX_PROCESSES).find(|&i| self.children.get(i).is_none_or(Option::is_none));
-        let Some(index) = free else {
-            eprintln!(
-                "W/droiduin: isolated process {} not started: the app has {MAX_PROCESSES} processes",
-                isolated.name
-            );
-            return None;
-        };
+        let index = (self.count..).find(|&i| self.children.get(i).is_none_or(Option::is_none))?;
         if index >= self.names.len() {
             self.names.resize(index + 1, String::new());
             self.children.resize_with(index + 1, || None);
@@ -1041,9 +1049,16 @@ impl Supervisor<'_> {
         role
     }
 
-    /// Forks app process `index` with `envelope` in its inbox; `Some` in the new process.
+    /// Forks app process `index` with `envelope` in its inbox, in a free slot; `Some` in the
+    /// new process.
     fn start(&mut self, index: usize, start: Start, envelope: Option<&[u8]>) -> Option<Role> {
         let name = &self.names[index];
+        let Some(slot) = free_slot(self.children.iter().flatten().map(|c| c.slot)) else {
+            eprintln!(
+                "W/droiduin: process {name} not started: the app runs {MAX_PROCESSES} processes already"
+            );
+            return None;
+        };
         let made = seqpacket().and_then(|(ours, theirs)| {
             if let Some(e) = envelope {
                 send_on(&ours, e, 0)?;
@@ -1107,7 +1122,7 @@ impl Supervisor<'_> {
             eprintln!("E/droiduin: no pidfd: {}", io::Error::last_os_error());
             std::process::exit(1);
         }
-        TARGETS[index].store(pid, Ordering::Relaxed);
+        TARGETS[slot].store(pid, Ordering::Relaxed);
         // As `run` decides it for the process itself: the run's first main process.
         let recording = index == 0 && !self.started[0] && RECORDED.get().is_some();
         // Started for another app's component: the broker's start, or its attach request.
@@ -1124,6 +1139,7 @@ impl Supervisor<'_> {
         self.started[index] = true;
         self.children[index] = Some(Child {
             pid,
+            slot,
             // SAFETY: pidfd_open returned a new descriptor we own.
             pidfd: unsafe { OwnedFd::from_raw_fd(pidfd) },
             inbox: ours,
@@ -1285,8 +1301,8 @@ pub(crate) fn finish(status: i32) -> ! {
     std::process::exit(status)
 }
 
-/// Where signals go: the app processes (from the supervisor) or the supervisor (from a
-/// sandboxed app's `run`, slot 0).
+/// Where signals go, by slot: the app processes (from the supervisor) or the supervisor (from
+/// a sandboxed app's `run`, slot 0).
 static TARGETS: [AtomicI32; MAX_PROCESSES] = [const { AtomicI32::new(0) }; MAX_PROCESSES];
 
 const FORWARDED: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
@@ -1355,6 +1371,16 @@ mod tests {
             let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
             assert_eq!(flags & libc::FD_CLOEXEC != 0, cloexec);
         }
+    }
+
+    #[test]
+    fn takes_free_slots() {
+        assert_eq!(free_slot([].into_iter()), Some(0));
+        // A slot freed by a process's exit is taken again, by whichever process starts next.
+        assert_eq!(free_slot([0, 2, 1, 4].into_iter()), Some(3));
+        let all = 0..MAX_PROCESSES;
+        assert_eq!(free_slot(all.clone()), None);
+        assert_eq!(free_slot(all.filter(|&s| s != 9)), Some(9));
     }
 
     #[test]
