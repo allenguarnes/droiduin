@@ -37,7 +37,10 @@
 #   update, so the user isn't asked), and the app reads a string only its xxhdpi split
 #   has, sees its German split's locale and runs its feature split's code; the same through
 #   the CLI with splits added to an installed base, and a base alone dropping them; the
-#   installing app gets the split app's launch intent, and starting it launches that app;
+#   launcher activity is the feature split's (as Chromium's): the package manager reports
+#   it with its split, its component index has it, and the app has a desktop entry only
+#   while that split is installed (an add-on without it); the installing app gets the split
+#   app's launch intent, and starting it launches that app;
 # - bundles (.apkm, .apks, .xapk zips of the split app with ABI splits): the CLI installs the
 #   splits for this device, refuses an arm64-only one, one whose arm64-v8a split has a
 #   library its x86_64 split lacks (not installed, but read) and an encrypted one, and puts an
@@ -227,7 +230,7 @@ mv "$list.new" "$list"
 check "split session" "D/Packages: split session names=[base.apk, split_config.de.apk, split_config.xxhdpi.apk, split_feature.apk]
 D/Packages: split status 0 $split INSTALL_SUCCEEDED
 D/Packages: split installed 2.0 splits=[config.de, config.xxhdpi, feature] sources=3
-D/Packages: split launch $split/.MainActivity" \
+D/Packages: split launch $split/.feature.FeatureActivity" \
     "$(step splits)"
 check "split launched" 1 "$(grep -c "Headless: not running .* run --log $split\$" "$t/splits.log")"
 split_files() {
@@ -240,7 +243,8 @@ split_run() {
 split_ran="D/Split: density from the xxhdpi split de=true
 D/Split: feature feature code, base tag Split
 D/Split: splits [config.de, config.xxhdpi, feature] [split_config.de.apk, split_config.xxhdpi.apk, split_feature.apk] public=true info=[config.de, config.xxhdpi, feature] revisions=3
-D/Split: base manifest label=Packages Test: Split version=2"
+D/Split: base manifest label=Packages Test: Split version=2
+D/Split: activity .feature.FeatureActivity split=feature"
 all_splits="base.apk split_config.de.apk split_config.xxhdpi.apk split_feature.apk "
 check "split files (session)" "$all_splits" "$(split_files)"
 check "split run (session)" "$split_ran" "$(split_run)"
@@ -248,14 +252,23 @@ check "split run (session)" "$split_ran" "$(split_run)"
 # The CLI: a base and one split, then splits alone join them (same version code); then the
 # base alone replaces them all.
 $d uninstall "$split" > /dev/null
+split_app() { # whether the split app has a desktop entry, and its index the feature's activity
+    printf '%s %s' \
+        "$(test -f "$XDG_DATA_HOME/applications/droiduin-$split.desktop" && echo entry || echo none)" \
+        "$(grep -c "^activity	$split.feature.FeatureActivity	" \
+            "$t/prefix/data/app/$split/components")"
+}
 $d install --framework target/framework "$s/split_config.xxhdpi.apk" "$s/base.apk" > /dev/null 2>&1
 check "split files (base + 1)" "base.apk split_config.xxhdpi.apk " "$(split_files)"
+check "split app (base + 1: an add-on)" "none 0" "$(split_app)"
 $d install --framework target/framework "$s/split_feature.apk" "$s/split_config.de.apk" \
     > /dev/null 2>&1
 check "split files (splits added)" "$all_splits" "$(split_files)"
+check "split app (feature split added)" "entry 1" "$(split_app)"
 check "split run (CLI)" "$split_ran" "$(split_run)"
 $d install --framework target/framework "$s/base.apk" > /dev/null 2>&1
 check "split files (base alone)" "base.apk " "$(split_files)"
+check "split app (base alone)" "none 0" "$(split_app)"
 $d uninstall "$split" > /dev/null
 # Native code: x86_64 as complete as arm64-v8a installs; an incomplete set installs when the
 # user allows it.

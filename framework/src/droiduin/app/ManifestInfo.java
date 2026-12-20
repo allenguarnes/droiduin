@@ -35,39 +35,9 @@ public final class ManifestInfo {
     public static synchronized boolean backCallbackEnabled(android.content.Context context) {
         if (sBackCallbackActivities == null) {
             sBackCallbackActivities = new java.util.HashMap<>();
-            String pkg = context.getPackageName();
-            try (XmlResourceParser p = context.getAssets()
-                    .openXmlResourceParser("AndroidManifest.xml")) {
-                int type;
-                while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
-                    if (type != XmlPullParser.START_TAG) {
-                        continue;
-                    }
-                    boolean app = p.getName().equals("application");
-                    if (!app && !p.getName().equals("activity")) {
-                        continue;
-                    }
-                    String name = null;
-                    Boolean enabled = null;
-                    for (int i = 0; i < p.getAttributeCount(); i++) {
-                        switch (p.getAttributeNameResource(i)) {
-                            case android.R.attr.name -> name = className(pkg,
-                                    p.getAttributeValue(i));
-                            case android.R.attr.enableOnBackInvokedCallback ->
-                                    enabled = p.getAttributeBooleanValue(i, false);
-                            default -> { }
-                        }
-                    }
-                    if (enabled != null) {
-                        if (app) {
-                            sBackCallbackApp = enabled;
-                        } else if (name != null) {
-                            sBackCallbackActivities.put(name, enabled);
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "Cannot read the manifest of " + pkg + ": " + e);
+            android.content.res.AssetManager assets = context.getAssets();
+            for (Source source : sources(assets)) {
+                readBackCallbacks(context.getPackageName(), assets, source);
             }
         }
         while (context instanceof android.content.ContextWrapper w
@@ -81,6 +51,43 @@ public final class ManifestInfo {
             }
         }
         return sBackCallbackApp;
+    }
+
+    /** The {@code enableOnBackInvokedCallback}s of {@code source}: a split's activities' only. */
+    private static void readBackCallbacks(String pkg, android.content.res.AssetManager assets,
+            Source source) {
+        try (XmlResourceParser p = source.open(assets)) {
+            int type;
+            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                if (type != XmlPullParser.START_TAG) {
+                    continue;
+                }
+                boolean app = p.getName().equals("application");
+                if (!app && !p.getName().equals("activity")) {
+                    continue;
+                }
+                String name = null;
+                Boolean enabled = null;
+                for (int i = 0; i < p.getAttributeCount(); i++) {
+                    switch (p.getAttributeNameResource(i)) {
+                        case android.R.attr.name -> name = className(pkg,
+                                p.getAttributeValue(i));
+                        case android.R.attr.enableOnBackInvokedCallback ->
+                                enabled = p.getAttributeBooleanValue(i, false);
+                        default -> { }
+                    }
+                }
+                if (enabled != null) {
+                    if (app && source.split() == null) {
+                        sBackCallbackApp = enabled;
+                    } else if (!app && name != null) {
+                        sBackCallbackActivities.put(name, enabled);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Cannot read the manifest of " + pkg + source.describe() + ": " + e);
+        }
     }
 
     static ApplicationInfo read(Resources res, String packageName, String apkPath,
@@ -209,22 +216,25 @@ public final class ManifestInfo {
     /** The {@code <application>}'s {@code <meta-data>} ({@code GET_META_DATA}), or null. */
     static android.os.Bundle applicationMetaData(Resources res) {
         ApplicationInfo holder = new ApplicationInfo();
-        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
-            boolean inApplication = false;
-            int type;
-            while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
-                if (type != XmlPullParser.START_TAG) {
-                    continue;
+        for (Source source : sources(res.getAssets())) {
+            try (XmlResourceParser p = source.open(res.getAssets())) {
+                boolean inApplication = false;
+                int type;
+                while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
+                    if (type != XmlPullParser.START_TAG) {
+                        continue;
+                    }
+                    if (p.getDepth() == 2) {
+                        inApplication = p.getName().equals("application");
+                    } else if (p.getDepth() == 3 && inApplication
+                            && p.getName().equals("meta-data")) {
+                        metaData(p, res, holder);
+                    }
                 }
-                if (p.getDepth() == 2) {
-                    inApplication = p.getName().equals("application");
-                } else if (p.getDepth() == 3 && inApplication
-                        && p.getName().equals("meta-data")) {
-                    metaData(p, res, holder);
-                }
+            } catch (Exception e) {
+                Log.w(TAG, "Cannot read the application's meta-data" + source.describe() + ": "
+                        + e);
             }
-        } catch (Exception e) {
-            Log.w(TAG, "Cannot read the application's meta-data: " + e);
         }
         return holder.metaData;
     }
@@ -364,7 +374,35 @@ public final class ManifestInfo {
     private static java.util.List<ComponentEntry> parse(Resources res, ApplicationInfo app,
             String tag, java.util.List<Boolean> aliases) {
         java.util.ArrayList<ComponentEntry> out = new java.util.ArrayList<>();
-        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+        // The application's window shape attributes, the default of its activities.
+        android.content.pm.ActivityInfo appShape = new android.content.pm.ActivityInfo();
+        appShape.resizeable = app.targetSdkVersion >= 24;
+        // The application's <meta-data>, for android.max_aspect.
+        ApplicationInfo appMeta = new ApplicationInfo();
+        for (Source source : sources(res.getAssets())) {
+            parse(res, app, tag, aliases, source, out, appShape, appMeta);
+        }
+        if (aliases != null) {
+            for (ComponentEntry e : out) {
+                aspectRatios((android.content.pm.ActivityInfo) e.info, appShape,
+                        appMeta.metaData, app.targetSdkVersion);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Adds {@code source}'s {@code tag} components to {@code out}; the base's manifest also
+     * fills {@code appShape} and {@code appMeta} (a split's {@code <application>} has no say in
+     * the package's attributes). A split's components name it ({@code splitName}), as AOSP's
+     * parser gives them their split's name.
+     */
+    private static void parse(Resources res, ApplicationInfo app, String tag,
+            java.util.List<Boolean> aliases, Source source,
+            java.util.List<ComponentEntry> out, android.content.pm.ActivityInfo appShape,
+            ApplicationInfo appMeta) {
+        boolean base = source.split() == null;
+        try (XmlResourceParser p = source.open(res.getAssets())) {
             android.content.pm.ComponentInfo info = null;
             Boolean exported = null;
             java.util.ArrayList<android.content.IntentFilter> filters = new java.util.ArrayList<>();
@@ -372,17 +410,12 @@ public final class ManifestInfo {
             // Components are children of <application>; <queries> holds same-named elements
             // that only declare visibility.
             boolean inApplication = false;
-            // The application's window shape attributes, the default of its activities.
-            android.content.pm.ActivityInfo appShape = new android.content.pm.ActivityInfo();
-            appShape.resizeable = app.targetSdkVersion >= 24;
-            // The application's <meta-data>, for android.max_aspect.
-            ApplicationInfo appMeta = new ApplicationInfo();
             int type;
             while ((type = p.next()) != XmlPullParser.END_DOCUMENT) {
                 int depth = p.getDepth();
                 if (depth == 2 && type == XmlPullParser.START_TAG) {
                     inApplication = p.getName().equals("application");
-                    if (inApplication && aliases != null) {
+                    if (inApplication && aliases != null && base) {
                         for (int i = 0; i < p.getAttributeCount(); i++) {
                             shapeAttribute(p, i, appShape);
                         }
@@ -390,7 +423,7 @@ public final class ManifestInfo {
                 } else if (depth == 2 && type == XmlPullParser.END_TAG) {
                     inApplication = false;
                 } else if (depth == 3 && type == XmlPullParser.START_TAG && inApplication
-                        && aliases != null && p.getName().equals("meta-data")) {
+                        && aliases != null && base && p.getName().equals("meta-data")) {
                     metaData(p, res, appMeta);
                 }
                 if (type == XmlPullParser.END_TAG) {
@@ -417,6 +450,7 @@ public final class ManifestInfo {
                     info.applicationInfo = app;
                     info.packageName = app.packageName;
                     info.processName = app.processName;
+                    info.splitName = source.split();
                     if (aliases != null) {
                         aliases.add(alias);
                         android.content.pm.ActivityInfo a = (android.content.pm.ActivityInfo) info;
@@ -451,15 +485,43 @@ public final class ManifestInfo {
                     filterElement(p, res, name, filter);
                 }
             }
-            if (aliases != null) {
-                for (ComponentEntry e : out) {
-                    aspectRatios((android.content.pm.ActivityInfo) e.info, appShape,
-                            appMeta.metaData, app.targetSdkVersion);
-                }
-            }
         } catch (Exception e) {
-            Log.w(TAG, "Cannot read the <" + tag + "> elements of " + app.packageName + ": "
-                    + e);
+            Log.w(TAG, "Cannot read the <" + tag + "> elements of " + app.packageName
+                    + source.describe() + ": " + e);
+        }
+    }
+
+    /** One of the app's manifests: the base APK's ({@code split} null) or a split's. */
+    record Source(int cookie, String split) {
+        XmlResourceParser open(android.content.res.AssetManager assets)
+                throws java.io.IOException {
+            return assets.openXmlResourceParser(cookie, "AndroidManifest.xml");
+        }
+
+        /** Where the manifest is, for messages: nothing for the base's. */
+        String describe() {
+            return split == null ? "" : " (split " + split + ")";
+        }
+    }
+
+    /**
+     * The manifests of the app {@code assets} holds: its base APK's (the APK after framework-res)
+     * and its installed splits' ({@link droiduin.res.AppResources#load}), whose
+     * {@code <application>} children join the package's, as AOSP
+     * {@code ParsingPackageUtils.parseSplitApplication} merges them: a feature split's
+     * activities, services, receivers, providers, meta-data and properties (Chromium declares
+     * its launcher activity in its {@code chrome} split). The rest of a split's manifest is not
+     * the package's.
+     */
+    static java.util.List<Source> sources(android.content.res.AssetManager assets) {
+        String[] paths = assets.getApkPaths();
+        java.util.ArrayList<Source> out = new java.util.ArrayList<>();
+        out.add(new Source(Math.min(2, paths.length), null));
+        for (int i = 2; i < paths.length; i++) {
+            File apk = new File(paths[i]);
+            if (apk.getName().startsWith("split_")) {
+                out.add(new Source(i + 1, droiduin.res.AppResources.splitName(apk)));
+            }
         }
         return out;
     }
@@ -626,7 +688,15 @@ public final class ManifestInfo {
      */
     static java.util.List<PropertyEntry> properties(Resources res, String pkg) {
         java.util.ArrayList<PropertyEntry> out = new java.util.ArrayList<>();
-        try (XmlResourceParser p = res.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+        for (Source source : sources(res.getAssets())) {
+            properties(res, pkg, source, out);
+        }
+        return out;
+    }
+
+    private static void properties(Resources res, String pkg, Source source,
+            java.util.List<PropertyEntry> out) {
+        try (XmlResourceParser p = source.open(res.getAssets())) {
             boolean inApplication = false;
             String tag = null;
             String cls = null;
@@ -656,9 +726,9 @@ public final class ManifestInfo {
                 }
             }
         } catch (Exception e) {
-            Log.w(TAG, "Cannot read the <property> elements of " + pkg + ": " + e);
+            Log.w(TAG, "Cannot read the <property> elements of " + pkg + source.describe()
+                    + ": " + e);
         }
-        return out;
     }
 
     private static void property(XmlResourceParser p, Resources res, String pkg, String tag,
