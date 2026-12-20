@@ -44,16 +44,19 @@ public final class AssetManager implements java.lang.AutoCloseable {
      * APK in such apps.
      */
     private final android.util.SparseArray<CharSequence>[] mStrings;
+    /** The loaded APKs: cookie {@code i + 1} is {@code mApkPaths[i]}. */
+    private final String[] mApkPaths;
 
     AssetManager() {
         throw new UnsupportedOperationException("use AssetManager.openApks");
     }
 
-    private AssetManager(long object, int apkCount) {
+    private AssetManager(long object, String[] apkPaths) {
         mObject = object;
+        mApkPaths = apkPaths.clone();
         @SuppressWarnings("unchecked")
         android.util.SparseArray<CharSequence>[] strings =
-                new android.util.SparseArray[apkCount + 1];
+                new android.util.SparseArray[apkPaths.length + 1];
         mStrings = strings;
     }
 
@@ -64,7 +67,16 @@ public final class AssetManager implements java.lang.AutoCloseable {
      * @hide Droiduin loader entry point.
      */
     public static AssetManager openApks(String... apkPaths) throws IOException {
-        return new AssetManager(nativeCreate(apkPaths), apkPaths.length);
+        return new AssetManager(nativeCreate(apkPaths), apkPaths);
+    }
+
+    /**
+     * The loaded APKs, framework-res first: cookie {@code i + 1} is element {@code i} (AOSP's
+     * hidden {@code getApkPaths}).
+     */
+    @droiduin.Internal
+    public String[] getApkPaths() {
+        return mApkPaths.clone();
     }
 
     private long handle() {

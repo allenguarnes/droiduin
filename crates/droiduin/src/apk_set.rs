@@ -24,7 +24,8 @@ use crate::{
 /// the base is the installed one (of the same version code), and its other splits stay
 /// (`pm install -p`).
 pub(crate) struct ApkSet {
-    /// The base APK's manifest.
+    /// The base APK's manifest, with the splits the app has after the install merged in
+    /// ([`Manifest::merge_split`]).
     pub(crate) manifest: Manifest,
     pub(crate) base: PathBuf,
     /// Split name and APK, sorted by name.
@@ -40,7 +41,7 @@ impl ApkSet {
         for apk in args {
             let apk = PathBuf::from(apk);
             check_unique_names(&apk)?;
-            let manifest = Manifest::read(&apk)?;
+            let manifest = Manifest::read_apk(&apk)?;
             match manifest.split.clone() {
                 None if base.is_some() => {
                     return Err(format!("{}: a second base APK", apk.display()).into());
@@ -58,7 +59,7 @@ impl ApkSet {
                 if !manifest::is_valid_package(package) || !installed.is_file() {
                     return Err(format!("no base APK, and {package} is not installed").into());
                 }
-                (Manifest::read(&installed)?, installed)
+                (Manifest::read_apk(&installed)?, installed)
             }
         };
         let base_signers = signers_text(&base)?;
@@ -96,10 +97,34 @@ impl ApkSet {
                 return Err(format!("{at}: signed differently than the base APK").into());
             }
         }
+        // The splits the app has after the install: these, and the installed ones they don't
+        // replace when there is no base. By name, as `app_apks` lists them.
+        let mut merged: Vec<(String, Manifest)> = Vec::new();
+        if keep_other_splits {
+            for apk in app_apks(&base)?.iter().skip(1) {
+                let split = Manifest::read_apk(apk)?;
+                let name = split.split.clone().unwrap_or_default();
+                if !splits.iter().any(|(n, _, _)| *n == name) {
+                    merged.push((name, split));
+                }
+            }
+        }
+        let mut manifest = manifest;
+        let splits: Vec<(String, PathBuf)> = splits
+            .into_iter()
+            .map(|(n, apk, split)| {
+                merged.push((n.clone(), split));
+                (n, apk)
+            })
+            .collect();
+        merged.sort_by(|a, b| a.0.cmp(&b.0));
+        for (_, split) in merged {
+            manifest.merge_split(split);
+        }
         Ok(ApkSet {
             manifest,
             base,
-            splits: splits.into_iter().map(|(n, apk, _)| (n, apk)).collect(),
+            splits,
             keep_other_splits,
         })
     }

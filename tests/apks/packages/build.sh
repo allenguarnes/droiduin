@@ -69,7 +69,7 @@ javac --release 8 -Xlint:-options -cp "$jar:$out/source/stubs" -d "$out/source/c
 
 # The split app: base.apk with split_config.xxhdpi.apk and split_config.de.apk (aapt2
 # --split: resources only those configurations have) and split_feature.apk (a feature split
-# of code that uses the base's), all signed with the test key; the app carries them as
+# of code that uses the base's, which declares the app's launcher activity), all signed with the test key; the app carries them as
 # assets/split/. Also, for the refused cases: an unsigned German split, and a feature split of
 # another version code.
 s=$out/split

@@ -13,7 +13,8 @@ import java.util.List;
 /**
  * An app delivered as split APKs (tests/framework/packages.sh): reads a string that only its
  * xxhdpi config split has, sees its German config split's locale, runs its feature split's
- * code, and logs its splits as the package manager reports them.
+ * code, and logs its splits as the package manager reports them. It runs as its feature
+ * split's launcher activity (a subclass), which it logs with that activity's split.
  */
 public class MainActivity extends Activity {
     public static final String TAG = "Split";
@@ -39,6 +40,8 @@ public class MainActivity extends Activity {
                     + (p.splitRevisionCodes != null ? p.splitRevisionCodes.length : -1));
             Log.d(TAG, "base manifest label=" + getPackageManager().getApplicationLabel(ai)
                     + " version=" + p.versionCode);
+            Log.d(TAG, "activity " + getComponentName().getShortClassName() + " split="
+                    + getPackageManager().getActivityInfo(getComponentName(), 0).splitName);
         } catch (Throwable e) {
             Log.e(TAG, "failed", e);
         }

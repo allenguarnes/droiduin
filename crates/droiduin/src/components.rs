@@ -9,13 +9,19 @@
 //! the account authenticators its services are (`android.accounts.AccountAuthenticator`
 //! meta-data, whose XML is read from the APK).
 //!
+//! An app installed with splits gets its feature splits' components too: a split's
+//! `<application>` children join the package's (AOSP `ParsingPackageUtils.parseSplitApk` and
+//! `parseSplitApplication`), with the base's `<application>` defaults and target API. The
+//! rest of a split's manifest (`<uses-permission>`, `<queries>`, `<permission>`) is not the
+//! package's: Android ignores it (bundletool merges it into the base's manifest).
+//!
 //! Android's defaults apply: `exported` is true for a component with intent filters (false
 //! without), and for a provider of an app targeting API < 17; a component's `permission`
 //! defaults to the application's, a provider's read and write permissions to its
 //! `permission`; the process to the application's, else the package. Spec: AOSP
 //! `ParsingPackageUtils` and `ComponentParseUtils`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use apk::{Event, ResourceTable, Typed, XmlParser};
 use system::{
@@ -61,15 +67,17 @@ const OVERLAY_META_DATA: &str = "droiduin.overlay";
 /// Providers stopped being exported by default at API 17.
 const PROVIDER_EXPORT_DEFAULT_BEFORE_SDK: i64 = 17;
 
-/// Writes `apk`'s component index to `app_dir`.
+/// Writes the component index of `apk` and its installed splits
+/// ([`crate::apk_set::app_apks`]) to `app_dir`.
 pub(crate) fn store(apk: &Path, app_dir: &Path) -> Result<()> {
-    read(apk)?.write(app_dir)?;
+    read(&crate::apk_set::app_apks(apk)?)?.write(app_dir)?;
     Ok(())
 }
 
 /// Writes the index of an app installed before indexes (or their current version) existed
-/// (`run` and `setup` call this), and its App Link domains, unchecked, when it has none
-/// (`crate::app_links` checks them at install).
+/// (`run` and `setup` call this), and adds the App Link domains it declares that its
+/// `domains` file lacks, unchecked (`crate::app_links` checks them at install, else when a
+/// link first finds the app): an older index may have missed some (a feature split's).
 pub(crate) fn ensure(apk: &Path, app_dir: &Path) {
     if Index::current(app_dir) {
         return;
@@ -78,11 +86,19 @@ pub(crate) fn ensure(apk: &Path, app_dir: &Path) {
         eprintln!("W/droiduin: {}: no component index: {e}", apk.display());
         return;
     }
-    // Its App Link domains, checked when a link first finds the app.
-    if !app_dir.join(system::domains::FILE).exists()
-        && let Err(e) =
-            system::domains::Domains::new(system::domains::declared(&Index::read(app_dir)))
-                .write(app_dir)
+    let declared = system::domains::declared(&Index::read(app_dir));
+    let mut domains = system::domains::Domains::read(app_dir);
+    let known = domains.entries.len();
+    let missing: Vec<String> = declared
+        .into_iter()
+        .filter(|h| !domains.entries.iter().any(|e| e.host == *h))
+        .collect();
+    domains
+        .entries
+        .extend(system::domains::Domains::new(missing).entries);
+    let exists = app_dir.join(system::domains::FILE).exists();
+    if (!exists || domains.entries.len() > known)
+        && let Err(e) = domains.write(app_dir)
     {
         eprintln!(
             "W/droiduin: {}: no App Link domains: {e}",
@@ -104,14 +120,14 @@ pub(crate) fn check_authorities(
     framework: &Path,
     package: &str,
     installer: Option<&str>,
-    apk: &Path,
+    apks: &[PathBuf],
 ) -> Result<()> {
     if installer == Some(prefix::microg::INSTALLER)
         || installer == Some(prefix::preinstalled::INSTALLER)
     {
         return Ok(());
     }
-    let mine = read(apk)?;
+    let mine = read(apks)?;
     if authorities(&mine).next().is_none() {
         return Ok(());
     }
@@ -122,7 +138,7 @@ pub(crate) fn check_authorities(
         .map(|p| (p.name.as_str(), Index::read(&prefix.app_dir(&p.name))));
     let reserved = prefix::preinstalled::PACKAGES
         .iter()
-        .filter_map(|(name, apk)| Some((*name, read(&framework.join(apk)).ok()?)));
+        .filter_map(|(name, apk)| Some((*name, read(&[framework.join(apk)]).ok()?)));
     match conflict(&mine, others.chain(reserved)) {
         Some((authority, owner)) => Err(format!(
             "{package}: provider authority {authority} belongs to {owner}, installed already"
@@ -154,30 +170,105 @@ fn conflict<'a>(
     None
 }
 
-/// `apk`'s component index.
-pub(crate) fn read(apk: &Path) -> Result<Index> {
-    let mut zip = crate::apk_set::zip(apk)?;
-    let axml = read_entry(&mut zip.by_name("AndroidManifest.xml")?)?;
-    let (mut index, authenticators) = parse(&axml, &mut crate::manifest::string_resolver(&mut zip))
-        .map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()))?;
-    if !authenticators.is_empty() {
-        let arsc = match zip.by_name("resources.arsc") {
-            Ok(mut e) => read_entry(&mut e)?,
-            Err(_) => Vec::new(),
-        };
-        let table = ResourceTable::new(&[&arsc])?;
-        for (i, id) in authenticators {
-            match authenticator(&mut zip, &table, id) {
-                Ok(a) => index.components[i].authenticator = a,
-                Err(e) => eprintln!(
-                    "W/droiduin: {}: authenticator {}: {e}",
-                    apk.display(),
-                    index.components[i].name
-                ),
-            }
-        }
+/// The component index of `apks`: a base APK and its splits, whose components join the
+/// base's (see the module docs).
+pub(crate) fn read(apks: &[PathBuf]) -> Result<Index> {
+    let (base_apk, splits) = apks.split_first().ok_or("no APK")?;
+    let mut index = Index::default();
+    let mut base = Base::default();
+    let mut base_zip = crate::apk_set::zip(base_apk)?;
+    // Read when an authenticator needs it.
+    let mut base_arsc = None;
+    read_one(
+        base_apk,
+        &mut base_zip,
+        None,
+        &mut base_arsc,
+        &mut base,
+        &mut index,
+    )?;
+    for split in splits {
+        let mut zip = crate::apk_set::zip(split)?;
+        read_one(
+            split,
+            &mut zip,
+            Some(&mut base_zip),
+            &mut base_arsc,
+            &mut base,
+            &mut index,
+        )?;
     }
     Ok(index)
+}
+
+/// Adds `apk`'s components to `index`: a base APK's (`base_zip` `None`, which fills `base`),
+/// else a split's, with `base`'s defaults. An authenticator's XML is the split's, else the
+/// base's, as are its resources.
+fn read_one(
+    apk: &Path,
+    zip: &mut crate::apk_set::Zip,
+    mut base_zip: Option<&mut crate::apk_set::Zip>,
+    base_arsc: &mut Option<Vec<u8>>,
+    base: &mut Base,
+    index: &mut Index,
+) -> Result<()> {
+    let axml = read_entry(&mut zip.by_name("AndroidManifest.xml")?)?;
+    let split = base_zip.is_some();
+    // A split's filters name the base's string resources.
+    let strings = match base_zip.as_deref_mut() {
+        Some(b) => b,
+        None => &mut *zip,
+    };
+    let authenticators = parse(
+        &axml,
+        &mut crate::manifest::string_resolver(strings),
+        base,
+        split,
+        index,
+    )
+    .map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()))?;
+    if authenticators.is_empty() {
+        return Ok(());
+    }
+    let arsc = |zip: &mut crate::apk_set::Zip| -> Result<Vec<u8>> {
+        match zip.by_name("resources.arsc") {
+            Ok(mut e) => Ok(read_entry(&mut e)?),
+            Err(_) => Ok(Vec::new()),
+        }
+    };
+    if base_arsc.is_none() {
+        let bytes = match base_zip.as_deref_mut() {
+            Some(b) => arsc(b)?,
+            None => arsc(zip)?,
+        };
+        *base_arsc = Some(bytes);
+    }
+    let own_arsc = match split {
+        true => Some(arsc(zip)?),
+        false => None,
+    };
+    let tables: Vec<&[u8]> = base_arsc
+        .as_deref()
+        .into_iter()
+        .chain(own_arsc.as_deref())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let table = ResourceTable::new(&tables)?;
+    for (i, id) in authenticators {
+        let found = authenticator(zip, &table, id).or_else(|e| match base_zip.as_deref_mut() {
+            Some(base) => authenticator(base, &table, id),
+            None => Err(e),
+        });
+        match found {
+            Ok(a) => index.components[i].authenticator = a,
+            Err(e) => eprintln!(
+                "W/droiduin: {}: authenticator {}: {e}",
+                apk.display(),
+                index.components[i].name
+            ),
+        }
+    }
+    Ok(())
 }
 
 /// The `<account-authenticator>` of XML resource `id`; `None` without an account type.
@@ -237,17 +328,41 @@ struct App {
     process: Option<String>,
 }
 
-/// The manifest's index, and the authenticator meta-data resources of its services (index in
-/// `components`, XML resource id).
+/// What a split's components take from the base APK's manifest.
+struct Base {
+    package: String,
+    target_sdk: i64,
+    app: App,
+}
+
+impl Default for Base {
+    fn default() -> Base {
+        Base {
+            package: String::new(),
+            // As Android reads a manifest without `<uses-sdk>`.
+            target_sdk: 1,
+            app: App::default(),
+        }
+    }
+}
+
+/// Adds the manifest's components to `index`, and returns the authenticator meta-data
+/// resources of its services (index in `components`, XML resource id). A base APK's
+/// manifest (`split` false) also gives the package's own entries and fills `base`; a split's
+/// gives only its `<application>`'s components and overlays, with `base`'s defaults.
 /// `resolve` gives the string resource a filter's `<data>` attribute names.
-fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<(Index, Vec<(usize, u32)>)> {
+fn parse(
+    axml: &[u8],
+    resolve: &mut Resolve,
+    base: &mut Base,
+    split: bool,
+    index: &mut Index,
+) -> Result<Vec<(usize, u32)>> {
     let mut p = XmlParser::new(axml)?;
-    let mut index = Index::default();
     let mut authenticators = Vec::new();
     let mut authenticator_xml = None;
-    let mut package = String::new();
-    let mut target_sdk = 1;
-    let mut app = App::default();
+    // Inside `<application>`.
+    let mut in_app = false;
     // The component being read, and whether its exported state was explicit.
     let mut current: Option<(Component, Option<bool>)> = None;
     let mut in_queries = false;
@@ -256,9 +371,16 @@ fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<(Index, Vec<(usize, u32)>
             Event::EndDocument => break,
             Event::StartTag => {
                 let name = p.name()?.map(|n| n.to_string()).unwrap_or_default();
+                if p.depth() == 2 {
+                    in_app = name == "application";
+                }
+                // A split adds its `<application>`'s children alone.
+                if split && (p.depth() < 3 || !in_app) {
+                    continue;
+                }
                 match (p.depth(), name.as_str()) {
                     (1, "manifest") => {
-                        package = p
+                        base.package = p
                             .find_attribute(None, "package")?
                             .map(|i| crate::manifest::attr_string(&p, i))
                             .transpose()?
@@ -268,7 +390,7 @@ fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<(Index, Vec<(usize, u32)>
                     (2, "uses-sdk") => {
                         if let Some(t) = int_attr(&p, ATTR_TARGET_SDK_VERSION, "targetSdkVersion")?
                         {
-                            target_sdk = t;
+                            base.target_sdk = t;
                         }
                     }
                     (2, "permission") => {
@@ -304,7 +426,7 @@ fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<(Index, Vec<(usize, u32)>
                         }
                     }
                     (2, "application") => {
-                        app = App {
+                        base.app = App {
                             enabled: enabled(&p)?,
                             permission: string_attr(&p, ATTR_PERMISSION, "permission")?,
                             process: string_attr(&p, ATTR_PROCESS, "process")?,
@@ -313,7 +435,7 @@ fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<(Index, Vec<(usize, u32)>
                             bool_attr(&p, ATTR_FORCE_QUERYABLE, "forceQueryable")? == Some(true);
                     }
                     (3, "meta-data")
-                        if !in_queries
+                        if in_app
                             && string_attr(&p, ATTR_NAME, "name")?.as_deref()
                                 == Some(OVERLAY_META_DATA) =>
                     {
@@ -321,8 +443,10 @@ fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<(Index, Vec<(usize, u32)>
                             index.overlays.extend(overlay_pairs(&value));
                         }
                     }
-                    (3, "activity" | "activity-alias" | "service" | "receiver" | "provider") => {
-                        current = component(&p, &name, &package, &app)?;
+                    (3, "activity" | "activity-alias" | "service" | "receiver" | "provider")
+                        if in_app =>
+                    {
+                        current = component(&p, &name, &base.package, &base.app)?;
                         authenticator_xml = None;
                     }
                     (4, "intent-filter") => {
@@ -359,12 +483,15 @@ fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<(Index, Vec<(usize, u32)>
                 if p.depth() == 2 && p.name()?.is_some_and(|n| n == "queries") {
                     in_queries = false;
                 }
+                if p.depth() == 2 {
+                    in_app = false;
+                }
                 if p.depth() == 3
                     && !in_queries
                     && let Some((mut c, exported)) = current.take()
                 {
                     let default = match c.kind {
-                        Kind::Provider => target_sdk < PROVIDER_EXPORT_DEFAULT_BEFORE_SDK,
+                        Kind::Provider => base.target_sdk < PROVIDER_EXPORT_DEFAULT_BEFORE_SDK,
                         _ => !c.filters.is_empty(),
                     };
                     if exported.unwrap_or(default) {
@@ -384,8 +511,10 @@ fn parse(axml: &[u8], resolve: &mut Resolve) -> Result<(Index, Vec<(usize, u32)>
             _ => {}
         }
     }
-    index.target_sdk = u32::try_from(target_sdk).unwrap_or(0);
-    Ok((index, authenticators))
+    if !split {
+        index.target_sdk = u32::try_from(base.target_sdk).unwrap_or(0);
+    }
+    Ok(authenticators)
 }
 
 /// The component an element at depth 3 starts, with its explicit `exported` value.

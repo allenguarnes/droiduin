@@ -4,6 +4,13 @@
 //! permissions it requests, the shared libraries it
 //! uses (see [`Manifest::library_jars`]), and its `android:localeConfig` resource.
 //!
+//! An installed app's manifest ([`Manifest::read`] of its `base.apk`, or [`Manifest::read_set`]
+//! of a base and its splits) has its feature splits' activities too, as Android merges a
+//! split's `<application>` children into the package (AOSP
+//! `ParsingPackageUtils.parseSplitApplication`): the launcher activity (Chromium's is in its
+//! `chrome` split), the handlers and links of their filters, their processes and the
+//! `<uses-library>` a split adds. The rest of a split's manifest is not the package's.
+//!
 //! Attribute ids are from AOSP `frameworks/base/core/res/res/values/public.xml`; an
 //! attribute is found by id first, then by name in the android namespace.
 
@@ -134,6 +141,10 @@ pub struct Manifest {
     /// `<application android:localeConfig>`: the XML resource listing the languages the app
     /// supports, 0 if none.
     pub locale_config: u32,
+    /// The application's looks, the default of the launcher activity's.
+    app_looks: Looks,
+    /// The launcher activity's own looks (none without one).
+    activity_looks: Looks,
 }
 
 /// The `<activity>` or `<activity-alias>` being read.
@@ -161,7 +172,7 @@ struct Filter {
 }
 
 /// `android:theme`, `android:label` and the icons of an `<application>` or `<activity>`.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Looks {
     theme: Option<u32>,
     label: Option<String>,
@@ -198,15 +209,78 @@ impl Looks {
 }
 
 impl Manifest {
+    /// The manifest of `apk` and, when it is an installed app's `base.apk`, of its installed
+    /// splits ([`crate::apk_set::app_apks`]), merged as [`Manifest::read_set`] does.
     pub fn read(apk: &Path) -> Result<Manifest> {
-        let mut zip = crate::apk_set::zip(apk)?;
+        Manifest::read_set(&crate::apk_set::app_apks(apk)?)
+    }
+
+    /// The manifest of base APK `apks[0]` with its splits `apks[1..]` merged in (see the
+    /// module docs), in that order: the launcher activity is the first one of the base, else
+    /// of the splits.
+    pub(crate) fn read_set(apks: &[PathBuf]) -> Result<Manifest> {
+        let (base, splits) = apks.split_first().ok_or("no APK")?;
+        let mut zip = crate::apk_set::zip(base)?;
+        let mut manifest = Manifest::read_zip(base, &mut zip, None)?;
+        for split in splits {
+            let mut split_zip = crate::apk_set::zip(split)?;
+            manifest.merge_split(Manifest::read_zip(split, &mut split_zip, Some(&mut zip))?);
+        }
+        Ok(manifest)
+    }
+
+    /// The manifest of `apk` alone.
+    pub fn read_apk(apk: &Path) -> Result<Manifest> {
+        Manifest::read_zip(apk, &mut crate::apk_set::zip(apk)?, None)
+    }
+
+    /// The manifest in `zip` (of `apk`); a split's names resources of its base's `base_zip`.
+    fn read_zip(
+        apk: &Path,
+        zip: &mut crate::apk_set::Zip,
+        base_zip: Option<&mut crate::apk_set::Zip>,
+    ) -> Result<Manifest> {
         let mut entry = zip
             .by_name("AndroidManifest.xml")
             .map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()))?;
         let axml = read_entry(&mut entry)?;
         drop(entry);
-        Manifest::parse(&axml, &mut string_resolver(&mut zip))
+        Manifest::parse(&axml, &mut string_resolver(base_zip.unwrap_or(zip)))
             .map_err(|e| format!("{}: AndroidManifest.xml: {e}", apk.display()).into())
+    }
+
+    /// Adds what a split's manifest gives the package (see the module docs): its activities'
+    /// launcher (when the package has none yet), handlers, links and processes, and its
+    /// `<uses-library>`.
+    pub(crate) fn merge_split(&mut self, split: Manifest) {
+        if self.activity.is_none() && split.activity.is_some() {
+            self.activity = split.activity;
+            self.shortcuts = split.shortcuts;
+            self.activity_looks = split.activity_looks;
+            let looks = self.activity_looks.clone().or(self.app_looks.clone());
+            self.theme = looks.theme.unwrap_or(0);
+            self.label = looks.label.unwrap_or_default();
+            self.icon = looks.icon.unwrap_or(0);
+            self.round_icon = looks.round_icon.unwrap_or(0);
+        }
+        self.handlers.extend(split.handlers);
+        self.skipped_handlers.extend(split.skipped_handlers);
+        for list in [&mut self.handlers, &mut self.skipped_handlers] {
+            list.sort();
+            list.dedup();
+        }
+        self.links.extend(split.links);
+        for process in split.processes {
+            if process != self.package && !self.processes.contains(&process) {
+                self.processes.push(process);
+            }
+        }
+        for (name, required) in split.libraries {
+            match self.libraries.iter_mut().find(|(n, _)| *n == name) {
+                Some(known) => known.1 |= required,
+                None => self.libraries.push((name, required)),
+            }
+        }
     }
 
     /// `resolve` gives the string resource an intent filter's `<data>` attribute names.
@@ -373,11 +447,11 @@ impl Manifest {
         if !is_valid_package(&package) {
             return Err(format!("invalid package name {package:?}").into());
         }
-        let (activity, looks, shortcuts) = match activity {
+        let (activity, activity_looks, shortcuts) = match activity {
             Some((a, looks, shortcuts)) => (Some(a), looks, shortcuts),
             None => (None, Looks::default(), 0),
         };
-        let looks = looks.or(app_looks);
+        let looks = activity_looks.clone().or(app_looks.clone());
         Ok(Manifest {
             split,
             version_code,
@@ -399,6 +473,8 @@ impl Manifest {
             libraries,
             locale_config,
             package,
+            app_looks,
+            activity_looks,
         })
     }
 
@@ -690,6 +766,69 @@ mod tests {
         );
         assert_eq!(handlers(&["a;b", "c\nd", "e f"], &[]).0, none);
         assert_eq!(handlers(&[], &["text/plain;x", "a/b/c"]).0, none);
+    }
+
+    /// A manifest of `split` (`None`: a base) with launcher activity `activity`.
+    fn manifest(split: Option<&str>, activity: Option<&str>) -> Manifest {
+        let looks = |label: &str| Looks {
+            label: Some(label.to_owned()),
+            icon: Some(1),
+            ..Looks::default()
+        };
+        Manifest {
+            package: "com.ex".into(),
+            split: split.map(str::to_owned),
+            version_code: 1,
+            version_name: String::new(),
+            application: None,
+            activity: activity.map(str::to_owned),
+            theme: 0,
+            label: "App".into(),
+            icon: 1,
+            round_icon: 0,
+            category: None,
+            handlers: vec!["x-scheme-handler/b".into()],
+            skipped_handlers: Vec::new(),
+            links: Vec::new(),
+            shortcuts: 0,
+            permissions: vec![format!("{split:?}")],
+            processes: vec![format!("com.ex:{}", split.unwrap_or("base"))],
+            target_sdk: 35,
+            libraries: vec![("lib.a".into(), false)],
+            locale_config: 0,
+            app_looks: looks("App"),
+            activity_looks: activity.map_or_else(Looks::default, |_| Looks {
+                theme: Some(7),
+                ..looks("Activity")
+            }),
+        }
+    }
+
+    #[test]
+    fn a_feature_split_adds_its_activities() {
+        let mut base = manifest(None, None);
+        let mut split = manifest(Some("chrome"), Some("com.ex.Main"));
+        split.shortcuts = 9;
+        split.handlers = vec!["x-scheme-handler/a".into(), "x-scheme-handler/b".into()];
+        split.libraries = vec![("lib.a".into(), true), ("lib.b".into(), false)];
+        base.merge_split(split);
+        // Its launcher, with its looks over the application's, and its shortcuts.
+        assert_eq!(base.activity.as_deref(), Some("com.ex.Main"));
+        assert_eq!(
+            (base.label.as_str(), base.theme, base.icon, base.shortcuts),
+            ("Activity", 7, 1, 9)
+        );
+        assert_eq!(base.handlers, ["x-scheme-handler/a", "x-scheme-handler/b"]);
+        assert_eq!(base.processes, ["com.ex:base", "com.ex:chrome"]);
+        assert_eq!(
+            base.libraries,
+            [("lib.a".to_owned(), true), ("lib.b".to_owned(), false)]
+        );
+        // Its permissions are not the package's (Android ignores them), nor is its target API.
+        assert_eq!(base.permissions, ["None"]);
+        // The base's launcher comes first; a later split's doesn't replace it.
+        base.merge_split(manifest(Some("other"), Some("com.ex.Other")));
+        assert_eq!(base.activity.as_deref(), Some("com.ex.Main"));
     }
 
     #[test]
