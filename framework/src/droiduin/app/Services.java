@@ -51,6 +51,13 @@ public final class Services {
     /** Guards every record and binding below. */
     private static final Object sLock = new Object();
     private static final HashMap<String, Record> sRecords = new HashMap<>();
+    /**
+     * Connections whose bind returned false. AOSP registers a connection's dispatcher before
+     * asking the system and keeps it when the bind fails, so one {@code unbindService} of it
+     * is quiet (Chrome's RegionalCapabilities client unbinds after a failed bind).
+     */
+    private static final java.util.Set<ServiceConnection> sFailed =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
 
     private Services() {}
 
@@ -273,7 +280,13 @@ public final class Services {
         if (Processes.isIsolated()) {
             throw new SecurityException("Isolated process not allowed to call bindService");
         }
-        return bindAny(intent, connection, flags, executor, instanceName);
+        boolean bound = bindAny(intent, connection, flags, executor, instanceName);
+        if (!bound) {
+            synchronized (sLock) {
+                sFailed.add(connection);
+            }
+        }
+        return bound;
     }
 
     private static boolean bindAny(Intent intent, ServiceConnection connection, int flags,
@@ -364,6 +377,7 @@ public final class Services {
     public static void unbind(ServiceConnection connection) {
         boolean found = false;
         synchronized (sLock) {
+            found = sFailed.remove(connection);
             for (Record r : sRecords.values()) {
                 boolean bound = false;
                 for (final Binding b : r.bindings) {

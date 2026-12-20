@@ -67,7 +67,7 @@ D/Components: started onStartCommand id=1 n=1
 D/Components: started onStartCommand id=2 n=2
 D/Components: started stopSelfResult(1)=false
 D/Components: started onDestroy
-D/Components: bindService returned true
+D/Components: bindService returned true missing=false unbind=quiet,threw
 D/Components: bound onBind com.example.components.BIND
 D/Components: bound connected .Services$Bound answer=42 main=true regroupUnbound=refused
 D/Components: bound onUnbind
