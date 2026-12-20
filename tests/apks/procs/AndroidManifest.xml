@@ -18,6 +18,23 @@
         <activity android:name=".IsolatedActivity" />
         <activity android:name=".ChannelActivity" />
         <service android:name=".ChannelService" android:process=":channel" />
+        <!-- Process names 7 to 19 (never started), then :far, the 20th, past the 16 processes
+             an app runs at once: FarActivity binds its service. -->
+        <service android:name=".Spare1" android:process=":spare1" />
+        <service android:name=".Spare2" android:process=":spare2" />
+        <service android:name=".Spare3" android:process=":spare3" />
+        <service android:name=".Spare4" android:process=":spare4" />
+        <service android:name=".Spare5" android:process=":spare5" />
+        <service android:name=".Spare6" android:process=":spare6" />
+        <service android:name=".Spare7" android:process=":spare7" />
+        <service android:name=".Spare8" android:process=":spare8" />
+        <service android:name=".Spare9" android:process=":spare9" />
+        <service android:name=".Spare10" android:process=":spare10" />
+        <service android:name=".Spare11" android:process=":spare11" />
+        <service android:name=".Spare12" android:process=":spare12" />
+        <service android:name=".Spare13" android:process=":spare13" />
+        <activity android:name=".FarActivity" />
+        <service android:name=".FarService" android:process=":far" />
         <service android:name=".IsolatedService" android:process=":sandboxed"
             android:isolatedProcess="true" />
         <receiver android:name=".HelloReceiver" android:process=":pong"

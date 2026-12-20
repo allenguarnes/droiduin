@@ -7,7 +7,8 @@
 # receivers in both for its answer. An android:isolatedProcess service (in :sandboxed), bound
 # three times from IsolatedActivity. ChannelActivity starts a sticky service with a thread of
 # its own in :channel (as a push channel's process), and with exit=kill ends its own process
-# while that service runs. Unsigned.
+# while that service runs. Thirteen more process names (:spare1..13, never started), then
+# :far, the app's 20th, whose service FarActivity binds. Unsigned.
 set -eu
 cd "$(dirname "$0")"
 . ../once.sh
