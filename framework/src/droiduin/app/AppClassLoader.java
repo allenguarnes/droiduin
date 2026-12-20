@@ -19,6 +19,10 @@ import java.io.File;
  * the {@code droiduin.native_lib_dir} system property.
  */
 public final class AppClassLoader extends dalvik.system.PathClassLoader {
+    static {
+        registerAsParallelCapable(); // per class: see BaseDexClassLoader
+    }
+
     public AppClassLoader(String packageName, File jar, File apk, ClassLoader parent) {
         this(packageName, jar, apk, System.getProperty("droiduin.native_lib_dir"), parent);
     }

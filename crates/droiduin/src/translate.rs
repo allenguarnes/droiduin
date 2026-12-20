@@ -52,9 +52,14 @@ pub fn run(args: &[String]) -> Result<()> {
 /// An app's translated `classes.jar` in its app dir, and whether it is current: its stamp
 /// (translator version, the shared libraries the translation saw (`Manifest::library_jars`),
 /// plus the size and CRC-32 of every `classes*.dex`, read from the zip directory) matches the
-/// APK and its installed splits (`apk_set::app_apks`), whose dex
-/// (feature splits) joins the same jar: splits share one class loader, as non-isolated
-/// splits do on Android (`isolatedSplits` gets no loader of its own).
+/// APK and its installed splits (`apk_set::app_apks`). The feature splits' dex joins the same
+/// jar: splits share one class loader, as non-isolated splits do on Android. With
+/// `android:isolatedSplits` (`isolated` in the stamp) each split with code gets a jar of its
+/// own instead, `split_<name>.jar` beside `classes.jar` ([`split_jar`]), which the framework
+/// loads through the split's own class loader (`droiduin.app.SplitLoaders`), as AOSP
+/// `LoadedApk` gives each isolated split one. All of them translate together, so a class of
+/// the base gets the constructors a split's code calls (`dex2class` `codegen::init`), and are
+/// current together.
 /// `classes.jar.partial` marks a translation that used classes it could not see, and
 /// `classes.jar.lock` is held while one is made. APKs without dex get an empty jar.
 pub(crate) struct AppJar {
@@ -62,6 +67,7 @@ pub(crate) struct AppJar {
     pub current: bool,
     stamp: String,
     apks: Vec<PathBuf>,
+    isolated: bool,
 }
 
 impl AppJar {
@@ -73,21 +79,27 @@ impl AppJar {
             let name = jar.file_name().unwrap_or_default();
             let _ = writeln!(stamp, "library={}", name.display());
         }
+        let isolated = apks.len() > 1 && crate::manifest::isolated_splits(apk)?;
+        if isolated {
+            stamp.push_str(ISOLATED);
+        }
+        let mut current = path.is_file();
         for split in &apks[1..] {
             let _ = writeln!(
                 stamp,
                 "[{}]",
                 split.file_name().unwrap_or_default().display()
             );
-            dex_stamp(split, &mut stamp)?;
+            let dexes = dex_stamp(split, &mut stamp)?;
+            current &= !isolated || dexes == 0 || split_jar(&path, split).is_file();
         }
-        let current = path.is_file()
-            && fs::read_to_string(path.with_extension("jar.stamp")).is_ok_and(|s| s == stamp);
+        current &= fs::read_to_string(path.with_extension("jar.stamp")).is_ok_and(|s| s == stamp);
         Ok(AppJar {
             path,
             current,
             stamp,
             apks,
+            isolated,
         })
     }
 
@@ -114,6 +126,7 @@ impl AppJar {
             current: jar.current,
             libraries,
             partial,
+            isolated: jar.isolated,
         })
     }
 
@@ -140,27 +153,45 @@ impl AppJar {
             self.current = true;
             return Ok(());
         }
-        // Write under a temporary name so an interrupted run never leaves a jar
-        // that looks complete; the stamp is written last.
+        // Write under temporary names so an interrupted run never leaves a jar that looks
+        // complete; the stamp is written last.
         let _ = fs::remove_file(&stamp_path);
         let tmp = self.path.with_extension("jar.tmp");
         let apk = &self.apks[0];
+        // Each jar, its temporary name, and how many of the dex files (in order) go to it:
+        // the base's (with the splits' unless isolated), then each isolated split's.
+        let mut jars: Vec<(PathBuf, PathBuf, usize)> = vec![(self.path.clone(), tmp, 0)];
         let result = (|| {
             let mut dexes = Vec::new();
-            for apk in &self.apks {
-                dexes.extend(read_dexes(apk)?);
+            for (i, apk) in self.apks.iter().enumerate() {
+                let own = read_dexes(apk)?;
+                if self.isolated && i > 0 && !own.is_empty() {
+                    let jar = split_jar(&self.path, apk);
+                    let tmp = jar.with_extension("jar.tmp");
+                    jars.push((jar, tmp, own.len()));
+                } else {
+                    jars[0].2 += own.len();
+                }
+                dexes.extend(own);
             }
             if dexes.is_empty() {
                 // No code (`android:hasCode="false"`, or a package of resources only): an
                 // empty jar, so the class path, the AOT cache and other apps' class loaders
                 // need no special case.
-                ZipWriter::new(File::create(&tmp)?).finish()?;
+                ZipWriter::new(File::create(&jars[0].1)?).finish()?;
                 return Ok(());
             }
-            translate_dexes(&dexes, &tmp, host)
+            let outputs: Vec<(&Path, usize)> =
+                jars.iter().map(|(_, tmp, n)| (tmp.as_path(), *n)).collect();
+            translate_into(&dexes, &outputs, host)
         })();
         host.save();
-        result.map_err(|e| format!("translating {}: {e}", apk.display()))?;
+        if let Err(e) = result {
+            for (_, tmp, _) in &jars {
+                let _ = fs::remove_file(tmp);
+            }
+            return Err(format!("translating {}: {e}", apk.display()).into());
+        }
         // Code that used classes the translation could not see (a plugin's host app's)
         // throws there; `crate::natives::dex_loader` then translates it again for its loader.
         let partial = self.path.with_extension("jar.partial");
@@ -170,10 +201,43 @@ impl AppJar {
                 let _ = fs::remove_file(&partial);
             }
         }
-        fs::rename(&tmp, &self.path)?;
+        // The splits' first: `classes.jar` names the AOT cache (`crate::cds`).
+        for (jar, tmp, _) in jars.iter().rev() {
+            fs::rename(tmp, jar)?;
+        }
+        remove_stale_split_jars(&self.path, &jars);
         fs::write(&stamp_path, &self.stamp)?;
         self.current = true;
         Ok(())
+    }
+}
+
+/// The stamp line of a translation with a jar per isolated split.
+const ISOLATED: &str = "isolated\n";
+
+/// The jar of installed isolated split `split` (`split_<name>.apk`) beside app jar `jar`:
+/// `split_<name>.jar`.
+pub(crate) fn split_jar(jar: &Path, split: &Path) -> PathBuf {
+    let mut name = split.file_stem().unwrap_or_default().to_owned();
+    name.push(".jar");
+    jar.with_file_name(name)
+}
+
+/// Removes the split jars beside `jar` that are not among `jars`: of splits since removed, or
+/// of a translation that was isolated.
+fn remove_stale_split_jars(jar: &Path, jars: &[(PathBuf, PathBuf, usize)]) {
+    let Some(dir) = jar.parent() else {
+        return;
+    };
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let is_split_jar = name
+            .to_str()
+            .is_some_and(|n| n.starts_with(crate::apk_set::SPLIT_PREFIX) && n.ends_with(".jar"));
+        let path = entry.path();
+        if is_split_jar && !jars.iter().any(|(j, _, _)| *j == path) {
+            let _ = fs::remove_file(path);
+        }
     }
 }
 
@@ -188,6 +252,8 @@ pub(crate) struct InstalledJar {
     /// Whether it used classes it could not see (`classes.jar.partial`). A loader that sees
     /// what the translation saw (the framework and `libraries`) can use it all the same.
     pub partial: bool,
+    /// Whether its isolated splits have jars of their own ([`split_jar`]).
+    pub isolated: bool,
 }
 
 /// The cache stamp of `apk`'s translation.
@@ -197,12 +263,14 @@ pub(crate) fn stamp(apk: &Path) -> Result<String> {
     Ok(stamp)
 }
 
-/// Appends a line per `classes*.dex` of `apk` to `stamp`: its size and CRC-32.
-fn dex_stamp(apk: &Path, stamp: &mut String) -> Result<()> {
+/// Appends a line per `classes*.dex` of `apk` to `stamp`: its size and CRC-32. Returns how
+/// many there are.
+fn dex_stamp(apk: &Path, stamp: &mut String) -> Result<usize> {
     let mut zip = crate::apk_set::zip(apk)?;
-    for name in dex_names(&zip) {
+    let names = dex_names(&zip);
+    for name in &names {
         // Raw: the directory's size and CRC, without decompressing.
-        let i = zip.index_for_name(&name).ok_or("dex entry vanished")?;
+        let i = zip.index_for_name(name).ok_or("dex entry vanished")?;
         let entry = zip.by_index_raw(i)?;
         let _ = writeln!(
             stamp,
@@ -211,7 +279,7 @@ fn dex_stamp(apk: &Path, stamp: &mut String) -> Result<()> {
             entry.crc32()
         );
     }
-    Ok(())
+    Ok(names.len())
 }
 
 /// Translates `input` to the jar `output` with `host` answering for non-app classes.
@@ -226,7 +294,22 @@ fn translate(input: &Path, output: &Path, host: &JvmClassInfo) -> Result<()> {
 /// Translates `dexes`, which call each other, to the jar `output` with `host` answering
 /// for classes they do not define.
 pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo) -> Result<()> {
-    let mut jar = ZipWriter::new(JarOut::new(File::create(output)?));
+    translate_into(dexes, &[(output, dexes.len())], host)
+}
+
+/// [`translate_dexes`] to several jars: each of `outputs` takes the classes of the next `n`
+/// dex files, in order (an app's base, then its isolated splits: see [`AppJar`]).
+fn translate_into(dexes: &[Dex], outputs: &[(&Path, usize)], host: &JvmClassInfo) -> Result<()> {
+    let mut jars = Vec::with_capacity(outputs.len());
+    // The jar of each dex file.
+    let mut jar_of = Vec::with_capacity(dexes.len());
+    for (i, (path, n)) in outputs.iter().enumerate() {
+        jars.push(ZipWriter::new(JarOut::new(File::create(path)?)));
+        jar_of.extend(std::iter::repeat_n(i, *n));
+    }
+    if jar_of.len() != dexes.len() {
+        return Err("translate: outputs do not cover the dex files".into());
+    }
     // Stored, not deflated: the app class loader then skips inflating every class at
     // start (~5 ms on a mid-size app, measured), for ~2-3x the jar size on disk.
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
@@ -236,9 +319,10 @@ pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo)
     let sizes: Vec<usize> = dexes.iter().map(|d| d.classes.len()).collect();
     let mut failed = 0usize;
     let mut fallbacks = Vec::new();
-    translate_all(&translators, &sizes, strict(), |result| {
+    translate_all(&translators, &sizes, strict(), |d, result| {
         match result {
             Ok(class) => {
+                let jar = &mut jars[jar_of[d]];
                 jar.start_file(format!("{}.class", class.name), opts)?;
                 jar.write_all(&class.bytes)?;
                 fallbacks.extend(class.fallbacks);
@@ -250,7 +334,9 @@ pub(crate) fn translate_dexes(dexes: &[Dex], output: &Path, host: &JvmClassInfo)
         }
         Ok(())
     })?;
-    jar.finish()?.flush()?;
+    for jar in jars {
+        jar.finish()?.flush()?;
+    }
     warn(&fallbacks);
     match failed {
         0 => Ok(()),
@@ -524,14 +610,14 @@ pub(crate) fn dex_names(zip: &crate::apk_set::Zip) -> Vec<String> {
 }
 
 /// Translates every class of every dex (`sizes[d]` classes for `translators[d]`; `strict`:
-/// see [`strict`]) across all cores, and hands the results to `sink` on this thread in dex
-/// and class order, each as soon as it and those before it are done: the jar is written
-/// while classes translate.
+/// see [`strict`]) across all cores, and hands the results, with their dex's index, to `sink`
+/// on this thread in dex and class order, each as soon as it and those before it are done:
+/// the jar is written while classes translate.
 fn translate_all(
     translators: &[Translator],
     sizes: &[usize],
     strict: bool,
-    mut sink: impl FnMut(dex2class::Result<Translated>) -> Result<()>,
+    mut sink: impl FnMut(usize, dex2class::Result<Translated>) -> Result<()>,
 ) -> Result<()> {
     // The first class number of each dex.
     let starts: Vec<usize> = sizes
@@ -577,7 +663,7 @@ fn translate_all(
         for (i, result) in rx {
             early.insert(i, result);
             while let Some(result) = early.remove(&want) {
-                sink(result)?;
+                sink(starts.partition_point(|&b| b <= want) - 1, result)?;
                 want += 1;
             }
         }
@@ -599,6 +685,15 @@ mod tests {
             let data: Vec<u8> = (0..size).map(|b| (b * 7 + i) as u8).collect();
             w.write_all(&data).unwrap();
         }
+    }
+
+    #[test]
+    fn split_jar_keeps_dotted_names() {
+        let jar = Path::new("/data/app/p/classes.jar");
+        assert_eq!(
+            split_jar(jar, Path::new("/data/app/p/split_feature.v2.apk")),
+            Path::new("/data/app/p/split_feature.v2.jar")
+        );
     }
 
     /// A jar written through [`JarOut`] is byte for byte the one a `BufWriter` writes, with
