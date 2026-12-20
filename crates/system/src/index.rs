@@ -70,9 +70,6 @@ pub const CREDENTIAL_PROVIDER_ACTION: &str =
 pub const SYSTEM_CREDENTIAL_PROVIDER_ACTION: &str =
     "android.service.credentials.system.CredentialProviderService";
 
-/// Most processes an app gets: the main one and [`Index::processes`].
-pub const MAX_PROCESSES: usize = 16;
-
 /// `android:exported` (with Android's default: true when the component has filters).
 pub const EXPORTED: u32 = 1;
 /// `android:enabled` (and the application's).
@@ -262,10 +259,10 @@ impl Index {
     }
 
     /// The app's processes besides the main one: the `android:process` names of its
-    /// activities, services and providers, without repeats, in index order, at most
-    /// [`MAX_PROCESSES`]` - 1`. Components of any further name, and receivers of a name
-    /// nothing else has, run in the main process; isolated services name no process (each
-    /// instance gets one of its own). The main process has the package's name;
+    /// activities, services and providers, without repeats, in index order, all of them (how
+    /// many run at once is the app's supervisor's limit). Receivers of a name nothing else
+    /// has run in the main process; isolated services name no process (each instance gets
+    /// one of its own). The main process has the package's name;
     /// when nothing runs under that name (`<application android:process>` renamed it), it is
     /// the process most components name.
     pub fn processes(&self, package: &str) -> Vec<&str> {
@@ -290,7 +287,6 @@ impl Index {
             .iter()
             .map(|(n, _)| *n)
             .filter(|n| *n != main)
-            .take(MAX_PROCESSES - 1)
             .collect()
     }
 
@@ -735,7 +731,10 @@ mod tests {
             .map(|i| in_process(Kind::Service, &format!("p:{i}")))
             .collect();
         index.components.push(in_process(Kind::Activity, "p"));
-        assert_eq!(index.processes("p").len(), MAX_PROCESSES - 1);
+        // Every name, past the 16 processes an app runs at once (Firefox declares ~85).
+        let names = index.processes("p");
+        assert_eq!(names.len(), 40);
+        assert_eq!(names[39], "p:39");
         // An isolated service's process name is no process of the app's.
         let mut isolated = in_process(Kind::Service, "p:sandboxed");
         isolated.flags |= ISOLATED;

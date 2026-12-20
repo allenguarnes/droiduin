@@ -436,7 +436,6 @@ pub fn run(args: &[String]) -> Result<()> {
             processes.extend(names.into_iter().map(str::to_owned));
         }
     }
-    processes.truncate(supervisor::MAX_PROCESSES);
     // A background start for another process than the main one starts that process, not the
     // main one to pass the work on. (A running app gets the start as a launch message.)
     let named = process.filter(|_| background);

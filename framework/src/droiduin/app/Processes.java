@@ -16,10 +16,11 @@ import java.nio.charset.StandardCharsets;
 /**
  * The app's processes. A process name ({@code android:process}) of an activity, a service or
  * a provider is a real process, with its own VM, Application and main thread, started by the
- * supervisor of {@code droiduin run} when something of it is first needed; components of any
- * name past the supervisor's limit run in the main process. The launcher names them all
- * ({@code -Ddroiduin.processes}, main first) and this process's index
- * ({@code -Ddroiduin.process}).
+ * supervisor of {@code droiduin run} when something of it is first needed. Every declared name
+ * is one, however many; the supervisor runs at most 16 of them at once, and refuses to start
+ * another while that many run (what it was started for fails) rather than run its components
+ * somewhere else. The launcher names them all ({@code -Ddroiduin.processes}, main first) and
+ * this process's index ({@code -Ddroiduin.process}), which names a process everywhere.
  *
  * <p>A service or provider of another process is reached as another app's is, through
  * droiduin-system ({@link RemoteServices}, {@link RemoteProviders}): Binder calls, the
@@ -119,7 +120,10 @@ public final class Processes {
         return sIsolated != null ? sIsolated : sNames[sIndex];
     }
 
-    /** The process that components of process {@code name} run in: its own, else the main one. */
+    /**
+     * The process that components of process {@code name} run in: its own, else (a name the
+     * app does not declare) the main one.
+     */
     static int indexOf(String name) {
         for (int i = 1; i < sNames.length; i++) {
             if (sNames[i].equals(name)) {

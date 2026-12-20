@@ -40,7 +40,7 @@ import android.widget.TextView;
  * doesn't declare supportsRtl: explicit left/right padding beats start/end), and accessibility
  * node bounds clipped to the ancestors, with a view they hide entirely not visible to the user
  * (and one inside an empty group whose parent doesn't clip its children, as Compose's
- * AndroidView holders are, visible), and a TextView's node text as displayed (all caps).
+ * AndroidView holders are, visible), and a TextView's node text as displayed (all caps), and a scroll capture search.
  * One log line each.
  */
 final class ViewMembersCheck {
@@ -78,6 +78,79 @@ final class ViewMembersCheck {
         clippedNodes(a);
         transformedNodeText(a);
         transformedLocation(a);
+        scrollCapture(a);
+    }
+
+    private static final android.view.ScrollCaptureCallback CAPTURE =
+            new android.view.ScrollCaptureCallback() {
+                @Override
+                public void onScrollCaptureSearch(android.os.CancellationSignal signal,
+                        java.util.function.Consumer<android.graphics.Rect> onReady) {
+                }
+
+                @Override
+                public void onScrollCaptureStart(android.view.ScrollCaptureSession session,
+                        android.os.CancellationSignal signal, Runnable onReady) {
+                }
+
+                @Override
+                public void onScrollCaptureImageRequest(android.view.ScrollCaptureSession session,
+                        android.os.CancellationSignal signal, android.graphics.Rect area,
+                        java.util.function.Consumer<android.graphics.Rect> onComplete) {
+                }
+
+                @Override
+                public void onScrollCaptureEnd(Runnable onReady) {
+                }
+            };
+
+    /**
+     * Scroll capture search as AOSP (GeckoView sets a callback when attached, issue #5): only a
+     * view with a callback is a target, at its offset with its visible rect; hints and
+     * visibility leave it out.
+     */
+    private static void scrollCapture(MainActivity a) {
+        FrameLayout root = new FrameLayout(a);
+        View plain = new View(a);
+        View page = new View(a);
+        root.addView(plain);
+        root.addView(page);
+        root.layout(0, 0, 200, 300);
+        plain.layout(0, 0, 200, 40);
+        page.layout(0, 40, 200, 300);
+        StringBuilder sb = new StringBuilder("scrollCapture none=" + captureSearch(root));
+        page.setScrollCaptureCallback(CAPTURE);
+        sb.append(" page=").append(captureSearch(root));
+        page.setScrollCaptureHint(View.SCROLL_CAPTURE_HINT_EXCLUDE);
+        sb.append(" excluded=").append(captureSearch(root));
+        page.setScrollCaptureHint(View.SCROLL_CAPTURE_HINT_AUTO);
+        root.setScrollCaptureHint(View.SCROLL_CAPTURE_HINT_EXCLUDE_DESCENDANTS);
+        sb.append(" descendants=").append(captureSearch(root));
+        root.setScrollCaptureHint(View.SCROLL_CAPTURE_HINT_AUTO);
+        page.setVisibility(View.GONE);
+        sb.append(" gone=").append(captureSearch(root));
+        page.setVisibility(View.VISIBLE);
+        page.setScrollCaptureCallback(null);
+        sb.append(" cleared=").append(captureSearch(root));
+        Log.d(TAG, sb.toString());
+    }
+
+    /** The targets a search from {@code root} finds, as "view@offset:rect" or "-". */
+    private static String captureSearch(View root) {
+        StringBuilder sb = new StringBuilder();
+        root.dispatchScrollCaptureSearch(
+                new android.graphics.Rect(0, 0, root.getWidth(), root.getHeight()),
+                new android.graphics.Point(0, 0), t -> {
+                    if (sb.length() > 0) {
+                        sb.append(';');
+                    }
+                    sb.append(t.getContainingView() == root ? "root" : "child")
+                            .append(t.getCallback() == CAPTURE ? "" : "?")
+                            .append('@').append(t.getPositionInWindow().x).append(',')
+                            .append(t.getPositionInWindow().y).append(':')
+                            .append(t.getLocalVisibleRect().toShortString());
+                });
+        return sb.length() == 0 ? "-" : sb.toString();
     }
 
     /**

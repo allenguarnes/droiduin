@@ -29,6 +29,9 @@
 # The AOT cache: a process other than the main one never records it (the :worker run leaves
 # no training data and no cache); in a run that began with :worker, the main process a later
 # launch starts does, and the cache is created once the run has ended.
+# The app declares 20 process names besides the main one: FarActivity binds the service of the
+# 20th (:far), past the 16 processes an app runs at once, which still starts in a process of
+# its own (a slot is taken as a process starts, not per name) and exits idle once unbound.
 # Last, an android:isolatedProcess service (IsolatedActivity), sandboxed and not: bound with
 # bindService and as two bindIsolatedService instances, it runs in three processes of its own,
 # each with its own isolated uid (Process.isIsolated, a callback's Binder.getCallingUid), that
@@ -341,6 +344,20 @@ done
 flock "$app/aot.lock" true
 check aot "one AOT cache, from the main process's run" 1 \
     "$(find "$app" -name 'aot-*.aot' | wc -l | tr -d ' ')"
+# :far, the app's 20th process name, with the short idle time.
+log=$t/far.log
+status=0
+DROIDUIN_ROOT="$root" timeout 90 "$d" run --framework "$fw" -J-Ddroiduin.headless=1 "$pkg" \
+    --component .FarActivity > "$log" 2>&1 || status=$?
+check far "exit status" 0 "$status"
+check far ":far started in a process of its own" "$pkg
+$pkg:far" "$(grep 'D/Procs: app onCreate' "$log" | sed 's/.*process=\([^ ]*\) .*/\1/')"
+check far "its service answers from that process" "D/Procs: far bound pid=$(grep \
+    "^\[$pkg:far\] D/Procs: app onCreate" "$log" | sed 's/.* pid=\([0-9]*\).*/\1/') own=false" \
+    "$(grep 'D/Procs: far ' "$log")"
+check far "both exited, :far idle" "I/droiduin: process $pkg exited with 0
+I/droiduin: process $pkg:far exited with 0" \
+    "$(grep 'I/droiduin: process .* exited' "$log" | sed 's/ (pid [0-9]*)//' | sort)"
 isolated sandbox
 isolated host DROIDUIN_NO_USERNS=1
 if [ "$fail" != 0 ]; then
