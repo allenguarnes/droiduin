@@ -129,6 +129,7 @@ pub fn run(args: &[String]) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     tune_malloc();
+    crate::rseq::stop();
     let (mut log, mut detailed, mut background, mut args) = (false, false, false, args);
     let mut process = None;
     let mut isolated = None;
