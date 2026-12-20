@@ -58,8 +58,10 @@
 //! caller's signers from its APK.
 //!
 //! `droiduin desktop-entry <pkg>` (internal: the framework runs it when the app's dynamic
-//! shortcuts change) rewrites an installed app's desktop entry, if it has one, and the
-//! entries of its pinned shortcuts (`crate::pinned_shortcuts`).
+//! shortcuts change; `setup` for every app) rewrites an installed app's desktop entry, if it
+//! has one, and the entries of its pinned shortcuts (`crate::pinned_shortcuts`); an app whose
+//! launcher activity is a feature split's, installed as an add-on by an older version, gets
+//! its entry then.
 //!
 //! `droiduin open-files <pkg> [on|off]` (internal: the hub) shows or sets whether the app's
 //! desktop entry lists the file types it opens (`desktop::opens_files`).
@@ -170,7 +172,10 @@ pub fn install(args: &[String]) -> Result<()> {
     let libraries = manifest.library_jars(&framework)?;
 
     check_reserved(package, installer, &set.base).map_err(shown)?;
-    crate::components::check_authorities(&prefix, &framework, package, installer, &set.base)?;
+    let apks: Vec<PathBuf> = std::iter::once(set.base.clone())
+        .chain(set.splits.iter().map(|(_, apk)| apk.clone()))
+        .collect();
+    crate::components::check_authorities(&prefix, &framework, package, installer, &apks)?;
     let app_dir = prefix.app_dir(package);
     // A preinstalled package's update comes from Droiduin, not an app.
     let by_app = installer.is_some_and(|i| i != prefix::preinstalled::INSTALLER);
@@ -478,7 +483,8 @@ fn entry_text(
 }
 
 /// `droiduin desktop-entry <pkg>`: rewrites the desktop entry of an installed app that has
-/// one (its shortcuts changed); nothing for apps run from an APK or without an entry.
+/// one (its shortcuts changed); nothing for apps run from an APK or without an entry, but
+/// for one whose launcher activity is a feature split's ([`restore_entry`]).
 pub fn desktop_entry(args: &[String]) -> Result<()> {
     let [package] = args else {
         return Err(USAGE.into());
@@ -496,16 +502,51 @@ pub fn desktop_entry(args: &[String]) -> Result<()> {
     let installed = packages::read(&prefix.packages_list())?
         .into_iter()
         .find(|p| &p.name == package);
-    let (Some(installed), true) = (installed, path.is_file()) else {
+    let Some(installed) = installed else {
         return Ok(());
     };
     let base = PathBuf::from(&installed.apk);
     let manifest = Manifest::read(&base)?;
+    let restored = !path.is_file();
+    if restored && !restore_entry(&prefix, &data_home, &manifest, &base)? {
+        return Ok(());
+    }
     let text = entry_text(&prefix, &data_home, &manifest, &installed.label, &base)?;
     if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
         desktop::write_entry(&path, &text)?;
     }
+    if restored {
+        desktop::refresh(&data_home);
+    }
     crate::pinned_shortcuts::sync(&data_home, package, &prefix.data_dir(package))
+}
+
+/// Whether the installed app of `manifest` (merged with its splits') and `base` gets the entry
+/// it lacks, its icons drawn now: when its launcher activity is a feature split's, which
+/// versions before split manifests were merged missed (it was installed as an add-on, with no
+/// entry and no icons). Another app without an entry has none to get (an add-on), or lost it
+/// (`droiduin doctor` reports it).
+fn restore_entry(
+    prefix: &Prefix,
+    data_home: &Path,
+    manifest: &Manifest,
+    base: &Path,
+) -> Result<bool> {
+    if manifest.activity.is_none() || Manifest::read_apk(base)?.activity.is_some() {
+        return Ok(false);
+    }
+    let framework = prefix.framework_dir(None)?;
+    crate::icons::render(
+        &framework,
+        &prefix.app_dir(&manifest.package),
+        manifest,
+        data_home,
+    )?;
+    println!(
+        "{}: its launcher activity is in a split: added to the app menu",
+        manifest.package
+    );
+    Ok(true)
 }
 
 /// `droiduin open-files <pkg> [on|off]` (internal: the hub's "Open supported files"): prints

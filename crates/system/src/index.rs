@@ -1,6 +1,6 @@
 //! A package's component index, `data/app/<pkg>/components`: what the broker's activity
 //! manager needs from its manifest to reach it from other apps, written at install
-//! (`droiduin install`, from the binary manifest) and read by the broker and by package
+//! (`droiduin install`, from the binary manifests of its base APK and feature splits) and read by the broker and by package
 //! visibility (`crate::visibility`). Its target API, `<queries>` and whether it is
 //! force-queryable, the permissions it defines and requests, and its activities, services, receivers and providers with
 //! their `exported`, `enabled`, `permission` and process, intent filters and, for
@@ -40,14 +40,18 @@ use crate::intent::{Filter, Intent, PathKind};
 
 /// The index's file name in the app dir.
 pub const FILE: &str = "components";
-const MAGIC: &str = "droiduin-components 5";
+const MAGIC: &str = "droiduin-components 7";
 /// Older versions are read, and rewritten by `droiduin`: version 1 files lack `sdk` and
 /// `authenticator` lines, version 2 files `force-queryable`, version 3 files [`ISOLATED`],
-/// version 4 files a filter's `verify`.
+/// version 4 files a filter's `verify`, version 5 files (and 6, never released) the
+/// components of feature splits (`split_<name>.apk`, whose `<application>` children join the
+/// package's, as AOSP `ParsingPackageUtils.parseSplitApplication` merges them).
 const MAGIC_V1: &str = "droiduin-components 1";
 const MAGIC_V2: &str = "droiduin-components 2";
 const MAGIC_V3: &str = "droiduin-components 3";
 const MAGIC_V4: &str = "droiduin-components 4";
+const MAGIC_V5: &str = "droiduin-components 5";
+const MAGIC_V6: &str = "droiduin-components 6";
 
 /// The permission guarding an autofill service, which only the system holds.
 pub const BIND_AUTOFILL_SERVICE: &str = "android.permission.BIND_AUTOFILL_SERVICE";
@@ -359,7 +363,7 @@ impl Index {
         let mut lines = text.lines();
         if !matches!(
             lines.next()?,
-            MAGIC | MAGIC_V4 | MAGIC_V3 | MAGIC_V2 | MAGIC_V1
+            MAGIC | MAGIC_V6 | MAGIC_V5 | MAGIC_V4 | MAGIC_V3 | MAGIC_V2 | MAGIC_V1
         ) {
             return None;
         }
