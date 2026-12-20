@@ -612,7 +612,30 @@ public class MainActivity extends Activity {
                         Log.d(TAG, "bound disconnected");
                     }
                 }, Context.BIND_AUTO_CREATE);
-                Log.d(TAG, "bindService returned " + ok);
+                // AOSP keeps a failed bind's connection: one unbind of it is quiet, a second
+                // one throws (Chrome unbinds after a failed bind).
+                ServiceConnection missing = new ServiceConnection() {
+                    @Override
+                    public void onServiceConnected(ComponentName name, IBinder binder) {
+                    }
+
+                    @Override
+                    public void onServiceDisconnected(ComponentName name) {
+                    }
+                };
+                boolean missingBound = bindService(new Intent("com.example.NONE")
+                        .setPackage(getPackageName()), missing, Context.BIND_AUTO_CREATE);
+                StringBuilder unbinds = new StringBuilder();
+                for (int i = 0; i < 2; i++) {
+                    try {
+                        unbindService(missing);
+                        unbinds.append(i == 0 ? "quiet" : ",quiet");
+                    } catch (IllegalArgumentException e) {
+                        unbinds.append(i == 0 ? "threw" : ",threw");
+                    }
+                }
+                Log.d(TAG, "bindService returned " + ok + " missing=" + missingBound
+                        + " unbind=" + unbinds);
                 break;
             case 2:
                 startService(new Intent(this, Services.Work.class).putExtra("item", "w1"));
