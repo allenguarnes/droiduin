@@ -123,6 +123,12 @@ const BASE: &[(&str, &str)] = &[
     ("ro.vendor.api_level", "35"),
 ];
 
+/// `ro.hardware.egl`, the name of the device's EGL driver: as on Android's emulator, EGL
+/// calls go to the host's GPU driver. Chromium reads this name to learn that it can't show
+/// its frames through `ASurfaceControl` (`ndk/shim/surface_control.rs` has none to give) and
+/// must draw into its window with EGL. Unset under a profile, whose phone has another driver.
+const EGL_DRIVER: (&str, &str) = ("ro.hardware.egl", "emulation");
+
 /// Properties [`Device::derived`] from others.
 const DERIVED: [&str; 1] = ["ro.build.date.utc"];
 
@@ -208,6 +214,7 @@ impl Device {
         self.profile
             .and_then(|p| p.property(name))
             .or_else(|| BASE.iter().find(|(k, _)| *k == name).map(|&(_, v)| v))
+            .or_else(|| (self.profile.is_none() && name == EGL_DRIVER.0).then_some(EGL_DRIVER.1))
             .or_else(|| self.derived(name))
     }
 
@@ -384,9 +391,12 @@ fn plain(name: &str) -> Option<&str> {
     })
 }
 
-/// The names [`BASE`] and [`Device::derived`] answer.
+/// The names [`BASE`], [`Device::derived`] and [`EGL_DRIVER`] answer.
 fn keys() -> impl Iterator<Item = &'static str> {
-    BASE.iter().map(|(k, _)| *k).chain(DERIVED)
+    BASE.iter()
+        .map(|(k, _)| *k)
+        .chain(DERIVED)
+        .chain([EGL_DRIVER.0])
 }
 
 #[cfg(test)]
@@ -471,9 +481,11 @@ mod tests {
         let patch = get(pixel, "ro.build.version.security_patch").unwrap();
         let date = epoch_seconds(patch).unwrap().to_string();
         assert_eq!(get(pixel, "ro.build.date.utc"), Some(date.as_str()));
+        assert_eq!(get(pixel, "ro.hardware.egl"), None);
         let own = Device::new(Identity::Droiduin, false);
         assert_eq!(get(own, "ro.product.model"), Some("Droiduin"));
         assert_eq!(get(own, "ro.build.date.utc"), Some("1793491200"));
+        assert_eq!(get(own, "ro.hardware.egl"), Some("emulation"));
         for name in FROM_VM {
             assert_eq!(get(own, name), None, "{name}");
         }

@@ -231,6 +231,7 @@ D/Views: scrollCapture none=- page=child@0,40:[0,0][200,260] excluded=- descenda
 D/Views: textAppearance button weight=500 bold=false caps=true shown=OK boldCaps weight=700 bold=true caps=true direct weight=400 bold=false caps=false
 D/Views: textMaxLines lines=4,4 height=true,true maxLines=2 maxHeight=-1
 D/Views: textHint taller=true height=true lines=1
+D/Views: textHint cleared=true text=ab
 D/Views: stateListAnimator animator=true restingZ=4.0 pressedZ=12.0 releasedZ=4.0
 D/Views: scrollBars vertical=true width=8 before=ffffffff after=true beside=ffffffff fade=400+250
 D/Views: projected inside=ff00ff00 pastClip=ff00ff00 outside=ffffffff

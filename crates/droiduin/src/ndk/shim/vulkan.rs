@@ -2,6 +2,9 @@
 //! Android's window system integration translated to Wayland's:
 //! - `VK_KHR_android_surface` is listed as an instance extension when the host has
 //!   `VK_KHR_wayland_surface`, and enabling it enables that instead.
+//!   A headless process (an app's background process: a browser's GPU process, which draws into
+//!   a window of another process) can't make such a surface, so there the extension is neither
+//!   listed nor enabled, and apps turn to EGL, which draws into those windows.
 //! - `vkCreateAndroidSurfaceKHR` on our `ANativeWindow` ([`super::window`]) makes a Wayland
 //!   surface on its subsurface's `wl_surface` and our `wl_display` (no surface headless).
 //! - Surface capabilities report the window's size as the current extent (Wayland leaves it
@@ -58,6 +61,11 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"vkCreateSwapchainKHR" => create_swapchain as *const () as usize,
         _ => return None,
     })
+}
+
+/// Whether this process can present with Vulkan: it is connected to the compositor.
+fn presents() -> bool {
+    platform().is_some_and(|p| (p.wl_display)() != 0)
 }
 
 fn vulkan_lib() -> &'static SystemLib {
@@ -131,6 +139,7 @@ unsafe extern "system" fn create_instance(
     }
     // SAFETY: per the contract: `info` and its extension names are valid.
     let mut copy = unsafe { *info };
+    let mut android = false;
     let names: Vec<*const c_char> = if copy.enabled_extension_count == 0 {
         Vec::new()
     } else {
@@ -145,6 +154,7 @@ unsafe extern "system" fn create_instance(
         .map(|&n| {
             // SAFETY: per the contract.
             if unsafe { CStr::from_ptr(n) } == ANDROID_SURFACE {
+                android = true;
                 WAYLAND_SURFACE.as_ptr()
             } else {
                 n
@@ -152,6 +162,9 @@ unsafe extern "system" fn create_instance(
         })
         .collect()
     };
+    if android && !presents() {
+        return vk::Result::ERROR_EXTENSION_NOT_PRESENT;
+    }
     if !names.is_empty() {
         copy.pp_enabled_extension_names = names.as_ptr();
     }
@@ -254,6 +267,7 @@ unsafe extern "system" fn enumerate_instance_extensions(
     if let Some(wl) = host_props
         .iter()
         .find(|p| p.extension_name_as_c_str() == Ok(WAYLAND_SURFACE))
+        .filter(|_| presents())
     {
         let mut android = vk::ExtensionProperties {
             spec_version: wl.spec_version.min(6),

@@ -99,6 +99,8 @@ pub(crate) struct Platform {
     /// subsurfaces, swaps, swap interval, terminate and pending errors.
     pub egl_default_display: fn() -> usize,
     pub egl_config_attribs: fn(usize, &mut Vec<i32>),
+    /// A display's value of a config attribute, from the host's.
+    pub egl_config_value: fn(usize, i32, i32) -> i32,
     pub egl_window_surface: fn(usize, usize, Arc<Subsurface>, &[i32]) -> usize,
     pub egl_destroy_surface: fn(usize, usize) -> u32,
     pub egl_swap: fn(&mut JNIEnv, usize, usize) -> u32,

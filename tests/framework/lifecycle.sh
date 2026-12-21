@@ -42,9 +42,11 @@ D/Lifecycle: onStart
 D/Lifecycle: onPostCreate
 D/Lifecycle: onResume
 D/Lifecycle: onPostResume
+D/Lifecycle: onTopResumedActivityChanged true
 D/Lifecycle: same-frame layout postOnAnimation=true,20 frameCallback=true,30
 D/Lifecycle: postDelayed fired, finishing
 D/Lifecycle: finish() returned, isFinishing=true
+D/Lifecycle: onTopResumedActivityChanged false
 D/Lifecycle: onPause isFinishing=true front=MainActivity/1
 D/Lifecycle: onStop
 D/Lifecycle: onDestroy isDestroyed=true

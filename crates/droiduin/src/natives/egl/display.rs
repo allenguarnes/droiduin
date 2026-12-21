@@ -340,6 +340,25 @@ pub(in crate::natives) fn config_attribs(dpy: usize, attrs: &mut Vec<i32>) {
     }
 }
 
+/// What `eglGetConfigAttrib` of `dpy` answers for `attr`, given the host's `value`: headless,
+/// a pbuffer config takes windows too (as [`config_attribs`] finds it for one), which code
+/// that reads every config itself needs to see (ANGLE, in Chromium). For the NDK shim too.
+pub(in crate::natives) fn config_value(dpy: usize, attr: i32, value: i32) -> i32 {
+    if attr == SURFACE_TYPE && kind_of(dpy as Dpy) == Some(Kind::Headless) {
+        window_type(value)
+    } else {
+        value
+    }
+}
+
+fn window_type(surface_type: i32) -> i32 {
+    if surface_type & PBUFFER_BIT != 0 {
+        surface_type | WINDOW_BIT
+    } else {
+        surface_type
+    }
+}
+
 /// Drops `EGL_RECORDABLE_ANDROID`, which desktop drivers reject: every config can feed a
 /// MediaCodec input Surface here, since its frames are read back.
 fn drop_recordable(attrs: &mut Vec<i32>) {
@@ -388,6 +407,11 @@ mod tests {
         let mut a = vec![0x3024, 8, NONE];
         pbuffer_configs(&mut a);
         assert_eq!(a, [0x3024, 8, SURFACE_TYPE, PBUFFER_BIT, NONE]);
+        assert_eq!(
+            window_type(PBUFFER_BIT | 0x400),
+            PBUFFER_BIT | WINDOW_BIT | 0x400
+        );
+        assert_eq!(window_type(0x400), 0x400);
         let mut a = vec![SURFACE_TYPE, WINDOW_BIT | 0x400, NONE];
         pbuffer_configs(&mut a);
         assert_eq!(a, [SURFACE_TYPE, PBUFFER_BIT | 0x400, NONE]);

@@ -110,7 +110,8 @@ impl Chunk {
     pub fn serialize(&self) -> Vec<u8> {
         let (nx, ny) = (self.x_divs.len(), self.y_divs.len());
         let mut out = Vec::with_capacity(HEADER + 4 * (nx + ny + self.colors.len()));
-        out.extend([0, nx as u8, ny as u8, self.colors.len() as u8]);
+        // Deserialized, as AOSP's decoder leaves it: Chromium takes no chunk that isn't.
+        out.extend([1, nx as u8, ny as u8, self.colors.len() as u8]);
         let x_off = HEADER as u32;
         let y_off = x_off + 4 * nx as u32;
         let c_off = y_off + 4 * ny as u32;
@@ -175,7 +176,7 @@ mod tests {
         assert_eq!(c.y_divs, [1, 2], "divs stay strictly increasing");
         let s = c.serialize();
         assert_eq!(s.len(), 32 + 4 * 5);
-        assert_eq!(&s[..4], &[0, 2, 2, 1]);
+        assert_eq!(&s[..4], &[1, 2, 2, 1]);
         assert_eq!(i32::from_le_bytes(s[12..16].try_into().unwrap()), 2);
         assert_eq!(i32::from_le_bytes(s[32..36].try_into().unwrap()), 4);
     }
