@@ -1317,8 +1317,8 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
     }
 
     @Override
-    public boolean isPermissionRevokedByPolicy(String p0, String p1) {
-        throw new droiduin.NotImplemented("android.content.pm.PackageManager#isPermissionRevokedByPolicy(java.lang.String,java.lang.String)");
+    public boolean isPermissionRevokedByPolicy(String permName, String packageName) {
+        return false; // no device policy revokes permissions, as on an unmanaged device
     }
 
     @Override
