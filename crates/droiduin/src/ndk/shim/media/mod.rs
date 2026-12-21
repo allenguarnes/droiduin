@@ -3,8 +3,8 @@
 //! so the same FFmpeg codecs, buffers and states as from Java), and `AMediaExtractor_*` /
 //! `AMediaMuxer_*` ([`extractor`], [`muxer`]: straight over the FFmpeg demuxer and muxer
 //! Java's `MediaExtractor` and `MediaMuxer` use, no JNI). No DRM scheme is supported
-//! ([`drm`]: `AMediaDrm_*` / `AMediaCrypto_*`), and the image reader refuses to be made
-//! ([`image_reader`]).
+//! ([`drm`]: `AMediaDrm_*` / `AMediaCrypto_*`). `AImageReader_*` / `AImage_*` give frames of
+//! any producer as `AHardwareBuffer`s ([`image_reader`]).
 //!
 //! Spec reference: NDK `media/NdkMediaError.h` @ android-15.0.0_r36.
 

@@ -36,8 +36,13 @@ use std::{
     },
 };
 
-use jni::{objects::JObject, sys};
-use skia_safe::{AlphaType, ColorType, Data, ImageInfo, Paint, PictureRecorder, Rect, images};
+use jni::{
+    objects::{GlobalRef, JObject, JValue},
+    sys,
+};
+use skia_safe::{
+    AlphaType, ColorType, Data, Image, ImageInfo, Paint, PictureRecorder, Rect, images,
+};
 
 use super::{
     android::{VM, clear, env},
@@ -85,6 +90,8 @@ pub(super) struct NativeWindow {
     /// `NATIVE_WINDOW_GET_NEXT_FRAME_ID`: 1, then one more per software frame posted.
     next_frame: AtomicU64,
     pub sub: Arc<Subsurface>,
+    /// An `AImageReader`'s window: the Java SurfaceTexture owning `sub`.
+    texture: Option<GlobalRef>,
     state: Mutex<State>,
 }
 
@@ -143,32 +150,65 @@ pub(super) unsafe extern "C" fn from_surface(
     from_handle(handle)
 }
 
-/// `ANativeWindow_toSurface(env, window)`: a window doesn't keep the Java `Surface` it came
-/// from, and no `Surface` can be made around a subsurface yet, so null (as for a window
-/// with no Surface behind it, such as an `AImageReader`'s; no exception pending).
+/// `ANativeWindow_toSurface(env, window)`: a new Java `Surface` producing for the window's
+/// surface, as a local reference; null for a null window.
 ///
-/// ponytail: an app that hands a native window back to Java this way gets no Surface.
-extern "C" fn to_surface(_env: *mut sys::JNIEnv, _window: *mut c_void) -> sys::jobject {
-    std::ptr::null_mut()
+/// # Safety
+/// JNI calling convention; `w` is null or a live window.
+unsafe extern "C" fn to_surface(env: *mut sys::JNIEnv, w: *mut c_void) -> sys::jobject {
+    // SAFETY: per the contract.
+    let (Some(mut env), false) = (unsafe { self::env(env) }, w.is_null()) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: per the contract.
+    let w = unsafe { window(w) };
+    let (width, height) = w.sub.size();
+    let null = JObject::null();
+    let made = env.call_static_method(
+        "android/view/Surface",
+        "forWindow",
+        "(JLandroid/graphics/SurfaceTexture;II)Landroid/view/Surface;",
+        &[
+            // Borrowed: the Surface takes its own reference.
+            JValue::Long(Arc::as_ptr(&w.sub) as i64),
+            JValue::Object(w.texture.as_ref().map_or(&null, |t| t.as_obj())),
+            JValue::Int(width as i32),
+            JValue::Int(height as i32),
+        ],
+    );
+    match made.and_then(|v| v.l()) {
+        Ok(surface) => surface.into_raw(),
+        Err(_) => {
+            clear(&mut env);
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// A new window (one reference) on the subsurface behind a Java `nativeHandle()` (a
 /// Surface's or a SurfaceTexture's); null for 0 or without the platform.
 pub(super) fn from_handle(handle: i64) -> *mut c_void {
     match platform().and_then(|p| (p.subsurface)(handle)) {
-        Some(sub) => new(sub),
+        Some(sub) => new(sub, None),
         None => std::ptr::null_mut(),
     }
 }
 
+/// A new window (one reference) on `sub`, the surface of an `AImageReader` whose Java
+/// SurfaceTexture is `texture`. Software frames reach it at the size of their buffer.
+pub(super) fn for_reader(sub: Arc<Subsurface>, texture: Option<GlobalRef>) -> *mut c_void {
+    new(sub, texture)
+}
+
 /// A new window (one reference) on `sub`.
-fn new(sub: Arc<Subsurface>) -> *mut c_void {
+fn new(sub: Arc<Subsurface>, texture: Option<GlobalRef>) -> *mut c_void {
     Box::into_raw(Box::new(NativeWindow {
         header: Header::new(),
         refs: AtomicUsize::new(1),
         dataspace: AtomicI32::new(0),
         next_frame: AtomicU64::new(1),
         sub,
+        texture,
         state: Mutex::new(State {
             width: 0,
             height: 0,
@@ -378,19 +418,24 @@ unsafe extern "C" fn unlock_and_post(w: *mut c_void) -> c_int {
     let Some(image) = image else {
         return -::libc::ENOMEM;
     };
-    let (sw, sh) = w.sub.size();
-    let bounds = Rect::from_wh(sw as f32, sh as f32);
-    let mut recorder = PictureRecorder::new();
-    recorder.begin_recording(bounds, false).draw_image_rect(
-        &image,
-        None,
-        bounds,
-        &Paint::default(),
-    );
-    let Some(picture) = recorder.finish_recording_as_picture(None) else {
-        return -::libc::ENOMEM;
+    let posted = if w.texture.is_some() {
+        Ok(store(&w.sub, &image))
+    } else {
+        let (sw, sh) = w.sub.size();
+        let bounds = Rect::from_wh(sw as f32, sh as f32);
+        let mut recorder = PictureRecorder::new();
+        recorder.begin_recording(bounds, false).draw_image_rect(
+            &image,
+            None,
+            bounds,
+            &Paint::default(),
+        );
+        let Some(picture) = recorder.finish_recording_as_picture(None) else {
+            return -::libc::ENOMEM;
+        };
+        w.sub.post(&picture, None)
     };
-    match w.sub.post(&picture, None) {
+    match posted {
         Ok(shown) => {
             w.next_frame.fetch_add(1, Ordering::Relaxed);
             if let (true, Some(p), Some(vm)) = (shown, platform(), VM.get())
@@ -405,6 +450,26 @@ unsafe extern "C" fn unlock_and_post(w: *mut c_void) -> c_int {
             -::libc::EIO
         }
     }
+}
+
+/// Makes `image` the latest frame of the headless surface `sub`, at its own size.
+fn store(sub: &Subsurface, image: &Image) -> bool {
+    let (w, h) = (image.width(), image.height());
+    let info = ImageInfo::new((w, h), ColorType::BGRA8888, AlphaType::Premul, None);
+    let mut stored = false;
+    if !sub.is_destroyed() {
+        sub.store_frame(w, h, |rows| {
+            stored = image.read_pixels(
+                &info,
+                rows,
+                w as usize * 4,
+                (0, 0),
+                skia_safe::image::CachingHint::Disallow,
+            );
+            stored
+        });
+    }
+    stored
 }
 
 extern "C" fn accept() -> c_int {
@@ -799,7 +864,7 @@ mod tests {
 
     /// A window on a headless 320 x 200 surface, and its header as C code sees it.
     fn test_window() -> (*mut c_void, &'static Header) {
-        let w = new(Subsurface::headless(320, 200));
+        let w = new(Subsurface::headless(320, 200), None);
         // SAFETY: the header starts the window, which lives until the test releases it.
         (w, unsafe { &*(w as *const Header) })
     }

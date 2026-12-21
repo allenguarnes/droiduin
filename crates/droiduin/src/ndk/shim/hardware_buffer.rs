@@ -223,6 +223,83 @@ unsafe fn release_ref(b: *mut Buffer) {
     }
 }
 
+/// A reference to a buffer, for the shim's own producers ([`super::media`]'s image reader).
+pub(super) struct BufferRef(*mut Buffer);
+
+// SAFETY: buffers are shared between threads as the NDK's are: the count is atomic, the
+// texture behind a lock, and who may touch the memory when is up to the holders.
+unsafe impl Send for BufferRef {}
+// SAFETY: as above.
+unsafe impl Sync for BufferRef {}
+
+impl BufferRef {
+    /// Whether [`BufferRef::allocate`] makes buffers of `format` with `usage`.
+    pub(super) fn supported(format: u32, usage: u64) -> bool {
+        layer_bytes(&Self::desc((1, 1), format, usage)).is_some()
+    }
+
+    /// A new one-layer buffer, or `None` if it can't be allocated.
+    pub(super) fn allocate(size: (u32, u32), format: u32, usage: u64) -> Option<BufferRef> {
+        new_buffer(&Self::desc(size, format, usage)).map(BufferRef)
+    }
+
+    fn desc((width, height): (u32, u32), format: u32, usage: u64) -> Desc {
+        Desc {
+            width,
+            height,
+            layers: 1,
+            format,
+            usage,
+            ..Desc::default()
+        }
+    }
+
+    fn buffer(&self) -> &Buffer {
+        // SAFETY: live while this reference is held.
+        unsafe { &*self.0 }
+    }
+
+    /// The `AHardwareBuffer*`, without a reference of its own.
+    pub(super) fn as_ptr(&self) -> *mut c_void {
+        self.0.cast()
+    }
+
+    pub(super) fn size(&self) -> (u32, u32) {
+        (self.buffer().desc.width, self.buffer().desc.height)
+    }
+
+    /// Whether anyone else (the app, an `EGLImage`) holds a reference.
+    pub(super) fn is_shared(&self) -> bool {
+        self.buffer().refs.load(Ordering::Acquire) > 1
+    }
+
+    /// The memory, ready for the CPU to read.
+    pub(super) fn lock_read(&self) -> *mut u8 {
+        self.buffer().begin_cpu(USAGE_CPU_READ_MASK);
+        self.buffer().ptr()
+    }
+
+    /// Has `fill` write the first layer, then updates the buffer's texture if it has one. The
+    /// caller makes sure nobody reads the buffer meanwhile.
+    pub(super) fn write(&self, fill: impl FnOnce(&mut [u8])) {
+        let b = self.buffer();
+        let mirror = b.mirror();
+        // SAFETY: the mirror lock serializes our own access.
+        let data = unsafe { b.layer0() };
+        fill(data);
+        if let Some(m) = &*mirror {
+            m.upload(data);
+        }
+    }
+}
+
+impl Drop for BufferRef {
+    fn drop(&mut self) {
+        // SAFETY: this reference, given up once.
+        unsafe { release_ref(self.0) };
+    }
+}
+
 pub(super) fn lookup(name: &[u8]) -> Option<usize> {
     Some(match name {
         b"AHardwareBuffer_allocate" => allocate as *const () as usize,
@@ -322,7 +399,7 @@ unsafe extern "C" fn get_id(b: *const Buffer, out: *mut u64) -> c_int {
 }
 
 /// Waits for an acquire fence (a sync file, readable once signaled) and closes it.
-fn wait_fence(fence: i32) {
+pub(super) fn wait_fence(fence: i32) {
     if fence < 0 {
         return;
     }
