@@ -263,6 +263,12 @@ public class MainActivity extends Activity {
     /** Runs of libonloaddep.so's JNI_OnLoad (libonloadroot.so has no JNI_OnLoad of its own). */
     static native int onLoads();
 
+    /** Whether native code's {@code dlopen} of {@code name} succeeds (ndktest.cpp). */
+    static native boolean dlopenNative(String name);
+
+    /** libdlopendep.so's, which libdlopenroot.so needs. */
+    static native int dlopened();
+
     int pending = 2;
 
     /**
@@ -463,6 +469,15 @@ public class MainActivity extends Activity {
         int dep = onLoads();
         System.loadLibrary("onloaddep");
         Log.d(TAG, "dependency JNI_OnLoad " + first + " " + again + " " + dep + " " + onLoads());
+        boolean opened = dlopenNative("libdlopenroot.so");
+        String before;
+        try {
+            before = "bound " + dlopened();
+        } catch (UnsatisfiedLinkError e) {
+            before = "unbound";
+        }
+        System.loadLibrary("dlopendep");
+        Log.d(TAG, "dlopened first " + opened + " " + before + " then " + dlopened());
         try {
             System.loadLibrary("doesnotexist");
         } catch (UnsatisfiedLinkError e) {

@@ -1708,6 +1708,13 @@ static void *small_stack_thread(void *arg) {
     return 0;
 }
 
+extern "C" unsigned char Java_com_example_ndk_MainActivity_dlopenNative(JNIEnv *env, jclass, jstring name) {
+    const char *n = GetStringUTFChars(env, name);
+    void *h = dlopen(n, 0x101); // RTLD_LAZY | RTLD_GLOBAL, as JNA's
+    ReleaseStringUTFChars(env, name, n);
+    return h != 0;
+}
+
 extern "C" jint Java_com_example_ndk_MainActivity_smallStackAttach(JNIEnv *, jclass) {
     BionicAttr attr;
     pthread_attr_init(&attr);
