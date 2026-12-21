@@ -1,0 +1,7 @@
+-dontoptimize
+-keepattributes RuntimeVisibleAnnotations
+-keep enum Event { public static final Event *; }
+-keep enum Empty
+-keep enum Kept { *; }
+-keep @interface On { *; }
+-keep class Observer { *; }
