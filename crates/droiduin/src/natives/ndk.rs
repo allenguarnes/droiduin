@@ -41,6 +41,9 @@ const NATIVE_ACTIVITY: &str = "android/app/NativeActivity";
 /// mapped as another's dependency included.
 static ON_LOADED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
+/// Libraries whose `Java_` functions [`bind`] bound (their addresses).
+static BOUND: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
 /// Binds the natives; skipped on a class path without the framework (launcher smoke test).
 pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     match env.find_class(NATIVE_LOADER) {
@@ -190,8 +193,8 @@ pub(super) fn art_jni(env: &JNIEnv) -> bool {
     })
 }
 
-/// `NativeLoader.nLoad`: loads `path`, binds the `Java_` functions of every library it
-/// mapped, and returns the `JNI_OnLoad` `dlsym(root, ...)` finds (the root's, else the first
+/// `NativeLoader.nLoad`: loads `path`, binds its and its dependencies' `Java_` functions
+/// ([`bind`]), and returns the `JNI_OnLoad` `dlsym(root, ...)` finds (the root's, else the first
 /// in its dependency tree, breadth-first) on the root's first load (else 0).
 extern "system" fn load<'l>(
     mut env: JNIEnv<'l>,
@@ -216,7 +219,7 @@ extern "system" fn load<'l>(
         }
     };
     let took = t0.elapsed();
-    if let Err(e) = bind(&mut env, &loader, &loaded.new) {
+    if let Err(e) = bind(&mut env, &loader, loaded.root) {
         if !env.exception_check().unwrap_or(false) {
             throw_link_error(&mut env, &format!("binding natives of {path} failed: {e}"));
         }
@@ -269,8 +272,8 @@ fn load_arm64(env: &mut JNIEnv, path: &Path, loader: &JObject) -> jlong {
     loaded.on_load as jlong
 }
 
-/// `NativeActivity.nLoad`: loads `path` and binds the `Java_` functions of every library it
-/// mapped (its `JNI_OnLoad` is left for a `System.loadLibrary` of it); returns the root
+/// `NativeActivity.nLoad`: loads `path` and binds its and its dependencies' `Java_`
+/// functions (its `JNI_OnLoad` is left for a `System.loadLibrary` of it); returns the root
 /// library for `nCreate`, or 0 with `UnsatisfiedLinkError` thrown.
 extern "system" fn activity_load<'l>(
     mut env: JNIEnv<'l>,
@@ -293,7 +296,7 @@ extern "system" fn activity_load<'l>(
             return 0;
         }
     };
-    if let Err(e) = bind(&mut env, &loader, &loaded.new) {
+    if let Err(e) = bind(&mut env, &loader, loaded.root) {
         if !env.exception_check().unwrap_or(false) {
             throw_link_error(&mut env, &format!("binding natives of {path} failed: {e}"));
         }
@@ -331,14 +334,23 @@ fn activity_load_arm64(env: &mut JNIEnv, path: &Path, loader: &JObject) -> jlong
     handle
 }
 
-/// Calls `NativeLoader.bind` with the decoded `Java_` exports of `libs`.
+/// Binds the `Java_*` functions of `root` and the libraries it needs, those bound before left
+/// out. Not only of the ones a load just mapped: ART looks a native method up when it is first
+/// called, in every library Java loaded, however it came into the process. Firefox's crash
+/// reporter `dlopen`s libxul.so through JNA, which maps libmozglue.so, before GeckoLoader's
+/// `System.loadLibrary("mozglue")`.
 fn bind(
     env: &mut JNIEnv,
     loader: &JObject,
-    libs: &[&'static ndk::Library],
+    root: &'static ndk::Library,
 ) -> jni::errors::Result<()> {
+    let mut libs = ndk::with_dependencies(root);
+    {
+        let bound = BOUND.lock().unwrap_or_else(|e| e.into_inner());
+        libs.retain(|&l| !bound.contains(&(ptr::from_ref(l) as usize)));
+    }
     let mut found = Vec::new();
-    for lib in libs {
+    for lib in &libs {
         for (name, addr) in lib.exports() {
             if !name.starts_with(b"Java_") {
                 continue;
@@ -352,7 +364,10 @@ fn bind(
             found.push((n, addr));
         }
     }
-    bind_found(env, loader, found)
+    bind_found(env, loader, found)?;
+    let mut bound = BOUND.lock().unwrap_or_else(|e| e.into_inner());
+    bound.extend(libs.into_iter().map(|l| ptr::from_ref(l) as usize));
+    Ok(())
 }
 
 /// Calls `NativeLoader.bind` with decoded `Java_` function names and their addresses.

@@ -59,6 +59,9 @@ $cc -O1 -o "$out/apk/lib/x86_64/libunwindtest.so" jni/unwind.c -L"$out/stubs" -l
 # JNI_OnLoad in a dependency only (RingRTC's libringrtc.so and libringrtc_rffi.so).
 $cc -O1 -DONLOAD_DEP -Wl,-soname,libonloaddep.so -o "$out/apk/lib/x86_64/libonloaddep.so" jni/onload.c
 $cc -O1 -o "$out/apk/lib/x86_64/libonloadroot.so" jni/onload.c "$out/apk/lib/x86_64/libonloaddep.so"
+# A library whose dependency Java loads after native code dlopened it (Firefox's libxul.so).
+$cc -O1 -DDLOPEN_DEP -Wl,-soname,libdlopendep.so -o "$out/apk/lib/x86_64/libdlopendep.so" jni/dlopened.c
+$cc -O1 -o "$out/apk/lib/x86_64/libdlopenroot.so" jni/dlopened.c "$out/apk/lib/x86_64/libdlopendep.so"
 $cc -O1 -o "$out/apk/lib/x86_64/libnativeactivity.so" jni/native_app.c jni/gles_app.c \
     -L"$out/stubs" -lc -llog -landroid -lEGL -lGLESv2
 vkinc=${VULKAN_INCLUDE:-/usr/include}

@@ -72,7 +72,8 @@
 //! app's `System.loadLibrary`/`System.load`/`Runtime.load*` calls to `NativeLoader`, which
 //! finds the file through the caller's class loader (`BaseDexClassLoader.findLibrary`) and
 //! loads it here. HotSpot's own loader would `dlopen` the file. The exported `Java_*`
-//! functions of every newly loaded library are bound with `RegisterNatives` (decoded by
+//! functions of the library and its dependencies are bound with `RegisterNatives`, once each
+//! and also when native code `dlopen`ed them before (decoded by
 //! [`jni_names`]; a short name binds every native overload of that name), then the root's
 //! `JNI_OnLoad` runs with the real `JavaVM*`. It runs from a native method of a trampoline
 //! class defined into the app's class loader, so `FindClass` in `JNI_OnLoad` sees the app's
@@ -118,7 +119,7 @@ static SEARCH: RwLock<Vec<PathBuf>> = RwLock::new(Vec::new());
 static GLOBAL: RwLock<Vec<&'static Library>> = RwLock::new(Vec::new());
 
 /// A library loaded by [`load`]: the one asked for, and every one this call mapped (the
-/// root first), for binding their JNI functions.
+/// root first; none when it was loaded already).
 pub(crate) struct Loaded {
     pub root: &'static Library,
     pub new: Vec<&'static Library>,
@@ -408,13 +409,22 @@ pub(crate) fn find_loaded(name: &str) -> Option<&'static Library> {
 /// libraries loaded later bind to their symbols first.
 pub(crate) fn make_global(lib: &'static Library) {
     let mut global = GLOBAL.write().unwrap_or_else(|e| e.into_inner());
-    for s in local_group(lib) {
-        if let Scope::Lib(l) = s
-            && !global.iter().any(|&g| std::ptr::eq(g, l))
-        {
+    for l in with_dependencies(lib) {
+        if !global.iter().any(|&g| std::ptr::eq(g, l)) {
             global.push(l);
         }
     }
+}
+
+/// `root` and the app libraries in its dependency tree, breadth-first, each once.
+pub(crate) fn with_dependencies(root: &'static Library) -> Vec<&'static Library> {
+    local_group(root)
+        .into_iter()
+        .filter_map(|s| match s {
+            Scope::Lib(l) => Some(l),
+            Scope::System(_) => None,
+        })
+        .collect()
 }
 
 /// The local group of `root`: itself, then its dependency tree breadth-first, each library

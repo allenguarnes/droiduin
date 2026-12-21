@@ -58,8 +58,9 @@
 # libc's unwinder (_Unwind_*, the host's libgcc_s: a backtrace through its own frames, an
 # exception raised with no handler), a JNI_OnLoad only in a library's dependency (ART's
 # dlsym on the library searches its dependencies: loading the library runs it, a first
-# loadLibrary of the dependency runs it again, a second load of either does not), the error
-# for a missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
+# loadLibrary of the dependency runs it again, a second load of either does not), a library
+# Java loads after native code dlopened one that needs it (its natives are bound by the
+# loadLibrary, not before), the error for a missing library, JNI 21's IsVirtualThread, a native exit handler (run on an attached thread at System.exit, not after
 # SIGTERM), a native fault in the JVM's code reported by the JVM (summary in the log, error file), one in the
 # app's library (the report names it and its function, and is kept in the logs); then, installed
 # in a prefix of its own with droiduin-system, a service in a process of its own (:crashy) whose
@@ -157,6 +158,7 @@ D/Ndk: stderr pipe got [stderr text]
 D/Ndk: go tls found 1 thread 1
 D/Ndk: unwind backtrace level3 level2 level1 raise 5 cleanup 1
 D/Ndk: dependency JNI_OnLoad 1 1 2 2
+D/Ndk: dlopened first true unbound then 7
 D/Ndk: missing true
 D/Ndk: process exec argc 3 pb args init 1 env pb dep found ld unset execfn argv0 status 7'
 window='D/Ndk: window 300x200 posted 3 yv12 stride 160 center #c2185b'
