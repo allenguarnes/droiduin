@@ -4,6 +4,7 @@ import android.graphics.Canvas;
 import android.graphics.Rect;
 
 import droiduin.Internal;
+import droiduin.display.RemoteSurface;
 import droiduin.display.Subsurface;
 import droiduin.graphics.DisplayList;
 
@@ -16,6 +17,11 @@ import droiduin.graphics.DisplayList;
  * surfaces use the same native surface. Any thread may draw; the SurfaceView swaps the native
  * surface in and out on the main thread without waiting for a draw in progress (that draw
  * holds its own reference and lands on an unmapped surface).
+ *
+ * <p>A Surface parcels as its producer, a binder. Read in the same process it is the same
+ * native surface; read in another process ({@code droiduin.display.RemoteSurface}) it is a
+ * native surface of that process whose frames (canvases, {@code ANativeWindow}s, EGL window
+ * surfaces) go over the binder to this one's, at its size, until it is destroyed.
  */
 public class Surface implements android.os.Parcelable {
     public static final int CHANGE_FRAME_RATE_ALWAYS = 1;
@@ -63,6 +69,8 @@ public class Surface implements android.os.Parcelable {
     /** The in-process consumer (an ImageReader) this surface feeds, else null. */
     private Object mConsumer;
     private boolean mReleased;
+    /** The producer binder of the Surface in another process this one draws to, else null. */
+    private android.os.IBinder mRemote;
 
     /** An invalid surface; its SurfaceView gives it a native surface when it is created. */
     Surface() {
@@ -229,7 +237,14 @@ public class Surface implements android.os.Parcelable {
             if (mLockedCanvas != null) {
                 throw new IllegalArgumentException("Surface was already locked");
             }
-            if (mTexture != null) {
+            if (mRemote != null) {
+                long size = RemoteSurface.refresh(mNative);
+                if (size == 0) {
+                    throw new IllegalArgumentException("Surface was abandoned");
+                }
+                mWidth = (int) (size >>> 32);
+                mHeight = (int) size;
+            } else if (mTexture != null) {
                 mWidth = Math.max(1, mTexture.bufferWidth());
                 mHeight = Math.max(1, mTexture.bufferHeight());
             } else if (mLayer != null) {
@@ -256,9 +271,9 @@ public class Surface implements android.os.Parcelable {
     }
     /**
      * Becomes a producer for the surface {@link #writeToParcel} wrote, as AOSP's surface
-     * takes the parceled buffer producer: the same native surface, buffer size and consumer.
-     * A surface from another process (its producer a remote binder) can't be drawn into here
-     * and reads as invalid.
+     * takes the parceled buffer producer: in the same process the same native surface, buffer
+     * size and consumer; in another process a native surface that sends its frames to that
+     * one ({@code RemoteSurface}).
      */
     public void readFromParcel(android.os.Parcel p0) {
         if (p0 == null) {
@@ -266,10 +281,12 @@ public class Surface implements android.os.Parcelable {
         }
         p0.readString(); // name
         p0.readInt(); // single-buffered
-        Surface from = p0.readStrongBinder() instanceof Producer p ? p.mSurface : null;
+        android.os.IBinder producer = p0.readStrongBinder();
+        Surface from = producer instanceof Producer p ? p.mSurface : null;
         long handle = 0;
         int width = 1;
         int height = 1;
+        android.os.IBinder remote = null;
         if (from != null) {
             synchronized (from.mLock) {
                 handle = from.mNative != 0 ? Subsurface.retain(from.mNative) : 0;
@@ -279,22 +296,52 @@ public class Surface implements android.os.Parcelable {
                 mLayer = from.mLayer;
                 mConsumer = from.mConsumer;
                 mReleased = from.mReleased;
+                remote = from.mRemote;
             }
+        } else if (producer != null) {
+            remote = producer;
+            handle = RemoteSurface.connect(producer);
+            long size = RemoteSurface.refresh(handle);
+            width = (int) (size >>> 32);
+            height = (int) size;
+        }
+        synchronized (mLock) {
+            mRemote = remote;
         }
         setNative(handle, width, height);
     }
 
-    /** What a parcel carries for a surface: its producer, a binder (AOSP's IGraphicBufferProducer). */
+    /**
+     * What a parcel carries for a surface: its producer, a binder (AOSP's
+     * IGraphicBufferProducer). Another process's surface posts its frames through it.
+     */
     private static final class Producer extends android.os.Binder {
         final Surface mSurface;
+        private final RemoteSurface.Consumer mConsumer = new RemoteSurface.Consumer();
 
         Producer(Surface surface) {
             mSurface = surface;
+        }
+
+        @Override
+        protected boolean onTransact(int code, android.os.Parcel data, android.os.Parcel reply,
+                int flags) throws android.os.RemoteException {
+            // The Surface's native surface as it is now, held for the call.
+            long handle = mSurface.retainNative();
+            try {
+                if (mConsumer.onTransact(code, data, reply, handle)) {
+                    return true;
+                }
+            } finally {
+                Subsurface.release(handle);
+            }
+            return super.onTransact(code, data, reply, flags);
         }
     }
     public void release() {
         synchronized (mLock) {
             mReleased = true;
+            mRemote = null;
         }
         setNative(0, mWidth, mHeight);
     }
@@ -347,7 +394,12 @@ public class Surface implements android.os.Parcelable {
         }
         p0.writeString(null);
         p0.writeInt(0);
-        p0.writeStrongBinder(new Producer(this));
+        // A surface of another process stays that one's: its producer is passed on.
+        android.os.IBinder remote;
+        synchronized (mLock) {
+            remote = mRemote;
+        }
+        p0.writeStrongBinder(remote != null ? remote : new Producer(this));
         if ((p1 & android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE) != 0) {
             release();
         }

@@ -9,6 +9,10 @@
 //! translate in the `EGL14` calls that take or return surfaces. The first pbuffer stays
 //! alive (unused) until the app destroys the surface, so the driver can't hand its handle
 //! out again.
+//!
+//! A window surface on a Surface whose consumer is another process is a pbuffer too: each
+//! swap hands its frame to the consumer, as a dmabuf where that works ([`remote::Ring`]),
+//! else read back into the memory both share. The consumer paces those swaps.
 
 use std::{
     cell::Cell,
@@ -22,9 +26,10 @@ use jni::{JNIEnv, sys::jlong};
 use super::{
     B, BAD_NATIVE_WINDOW, BAD_SURFACE, DRAW, Dpy, HEIGHT, Handle, NONE, NOT_INITIALIZED, READ,
     SUCCESS, WIDTH,
-    display::{Kind, fns, kind_of},
+    display::{Kind, fns, has_extension, kind_of},
     p,
     readback::{notify_frame, read_back},
+    remote::Ring,
 };
 use crate::display::Subsurface;
 
@@ -46,6 +51,8 @@ struct Window {
     resize: Option<(usize, usize)>,
     /// The driver surface drawn now: the app's handle, or the pbuffer that replaced it.
     real: usize,
+    /// The dmabuf frames of a surface whose consumer is another process.
+    ring: Option<Arc<Mutex<Ring>>>,
 }
 
 /// The driver surface behind the app's `surface` handle (itself unless it was replaced).
@@ -106,18 +113,6 @@ pub(in crate::natives) fn take_error() -> i32 {
 /// `EGL_PRESENT_OPAQUE_EXT` (EGL_EXT_present_opaque).
 const PRESENT_OPAQUE: i32 = 0x31DF;
 
-/// `dpy` offers EGL_EXT_present_opaque.
-fn present_opaque(f: &super::display::Fns, dpy: Dpy) -> bool {
-    // SAFETY: an initialized display's extension string.
-    let ext = unsafe { (f.eglQueryString)(dpy, super::EXTENSIONS) };
-    // SAFETY: a NUL-terminated string owned by libEGL.
-    !ext.is_null()
-        && unsafe { std::ffi::CStr::from_ptr(ext) }
-            .to_bytes()
-            .split(|&b| b == b' ')
-            .any(|e| e == b"EGL_EXT_present_opaque")
-}
-
 /// `attrs` (NONE-terminated) with `EGL_PRESENT_OPAQUE_EXT` true, unless the app set it.
 fn with_present_opaque(attrs: &[i32]) -> Vec<i32> {
     let mut out = Vec::with_capacity(attrs.len() + 2);
@@ -147,6 +142,8 @@ pub(in crate::natives) fn window_surface(
     };
     let (dpy, config) = (dpy as Dpy, config as Handle);
     let wayland = matches!(kind_of(dpy), Some(Kind::Wayland { .. }));
+    // The pbuffer of a remote Surface has its consumer's size now.
+    sub.refresh();
     let native = if wayland {
         match sub.egl_window() {
             Ok(w) => w,
@@ -162,7 +159,10 @@ pub(in crate::natives) fn window_surface(
     // leaves in its pixels, as SurfaceFlinger shows it; the subsurface's opaque region covers
     // compositors that would still blend.
     let opaque;
-    let attrs = if native.is_some() && sub.is_opaque() && present_opaque(f, dpy) {
+    let attrs = if native.is_some()
+        && sub.is_opaque()
+        && has_extension(f, dpy, b"EGL_EXT_present_opaque")
+    {
         eprintln!("I/droiduin: EGL window surface presented opaque");
         opaque = with_present_opaque(attrs);
         &opaque[..]
@@ -181,6 +181,7 @@ pub(in crate::natives) fn window_surface(
     };
     if !made.is_null() {
         let texture = sub.is_texture();
+        let ring = sub.is_remote().then(Arc::default);
         windows().insert(
             made as usize,
             Window {
@@ -192,6 +193,7 @@ pub(in crate::natives) fn window_surface(
                 last_swap: None,
                 resize: None,
                 real: made as usize,
+                ring,
             },
         );
     }
@@ -213,6 +215,9 @@ pub(in crate::natives) fn destroy_window(dpy: usize, surface: usize) -> B {
         {
             // SAFETY: our replacement pbuffer, no longer reachable by the app.
             unsafe { (f.eglDestroySurface)(dpy as Dpy, w.real as Handle) };
+        }
+        if let Some(ring) = gone.as_ref().and_then(|w| w.ring.as_ref()) {
+            ring.lock().unwrap_or_else(|e| e.into_inner()).release();
         }
         drop(gone);
     }
@@ -253,6 +258,7 @@ struct SwapPlan {
     last_swap: Option<Instant>,
     resize: Option<(usize, usize)>,
     real: usize,
+    ring: Option<Arc<Mutex<Ring>>>,
 }
 
 /// `eglSwapBuffers` with our pacing and SurfaceTexture read back. For the NDK shim too.
@@ -271,6 +277,7 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
             last_swap: w.last_swap,
             resize: w.resize,
             real: w.real,
+            ring: w.ring.clone(),
         };
         w.driver_interval_zeroed |= plan.zero_driver;
         w.last_swap = Some(Instant::now());
@@ -294,6 +301,24 @@ pub(in crate::natives) fn swap(env: &mut JNIEnv, dpy: usize, surface: usize) -> 
     if plan.zero_driver {
         // SAFETY: plain EGL call; applies to the current draw surface, which a swap needs.
         unsafe { (f.eglSwapInterval)(p(dpy), 0) };
+    }
+    if let Some(ring) = &plan.ring {
+        // Another process shows the frame, and paces the swap.
+        let paced = plan.interval > 0;
+        let mut ring = ring.lock().unwrap_or_else(|e| e.into_inner());
+        if !ring.present(f, p(dpy), p(surface), &plan.sub, paced) {
+            let (mut w, mut h) = (0, 0);
+            // SAFETY: plain EGL queries of the app's live surface.
+            unsafe {
+                (f.eglQuerySurface)(p(dpy), p(surface), WIDTH, &mut w);
+                (f.eglQuerySurface)(p(dpy), p(surface), HEIGHT, &mut h);
+            }
+            plan.sub.post_remote((w, h), paced, |buf| {
+                read_back(buf, w as usize, h as usize);
+            });
+        }
+        // SAFETY: the driver validates the handles.
+        return unsafe { (f.eglSwapBuffers)(p(dpy), p(surface)) };
     }
     // Headless frames are kept too, for window snapshots.
     if plan.texture || plan.pbuffer {

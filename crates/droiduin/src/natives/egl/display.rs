@@ -183,35 +183,125 @@ fn open_display(f: &Fns) -> Option<AppDisplay> {
         dpy,
         kind: Kind::Headless,
     };
-    if has("EGL_MESA_platform_surfaceless")
-        && let Some(dpy) = platform(
-            PLATFORM_SURFACELESS_MESA,
-            std::ptr::null_mut(),
-            &[NONE as isize],
-        )
-    {
-        return Some(headless(dpy));
-    }
-    if has("EGL_EXT_platform_device") {
-        type QueryDevices = unsafe extern "C" fn(i32, *mut *mut c_void, *mut i32) -> B;
-        let q = proc_address(c"eglQueryDevicesEXT");
-        if !q.is_null() {
-            // SAFETY: `eglQueryDevicesEXT` has this signature (EGL_EXT_device_enumeration).
-            let q: QueryDevices = unsafe { std::mem::transmute(q) };
-            let mut dev = std::ptr::null_mut();
-            let mut n = 0;
-            // SAFETY: room for one device.
-            if unsafe { q(1, &mut dev, &mut n) } != 0
-                && n > 0
-                && let Some(dpy) = platform(PLATFORM_DEVICE_EXT, dev, &[NONE as isize])
+    let surfaceless = has("EGL_MESA_platform_surfaceless")
+        .then(|| {
+            platform(
+                PLATFORM_SURFACELESS_MESA,
+                std::ptr::null_mut(),
+                &[NONE as isize],
+            )
+        })
+        .flatten();
+    let devices = if has("EGL_EXT_platform_device") {
+        devices()
+    } else {
+        Vec::new()
+    };
+    // Mesa's surfaceless display is the GPU where Mesa drives it. Beside another vendor's GPU
+    // it renders in software: a device of that GPU is the display then, so a process that
+    // only draws for another one (a browser's GPU process) is accelerated too.
+    if let Some(dpy) = surfaceless {
+        let keep = std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_some()
+            || !initialized_software(f, dpy as Dpy);
+        if keep {
+            return Some(headless(dpy));
+        }
+        for &device in devices.iter().filter(|&&d| !software_device(d)) {
+            if let Some(dpy) = platform(PLATFORM_DEVICE_EXT, device, &[NONE as isize])
+                // SAFETY: a display just made; the versions are not wanted.
+                && unsafe {
+                    (f.eglInitialize)(dpy as Dpy, std::ptr::null_mut(), std::ptr::null_mut())
+                } != 0
             {
+                // SAFETY: the surfaceless display is used by nothing.
+                unsafe { (f.eglTerminate)(surfaceless.unwrap_or(0) as Dpy) };
                 return Some(headless(dpy));
             }
         }
+        return Some(headless(dpy));
+    }
+    if let Some(&device) = devices.first()
+        && let Some(dpy) = platform(PLATFORM_DEVICE_EXT, device, &[NONE as isize])
+    {
+        return Some(headless(dpy));
     }
     // SAFETY: EGL_DEFAULT_DISPLAY.
     let d = unsafe { (f.eglGetDisplay)(std::ptr::null_mut()) };
     (!d.is_null()).then(|| headless(d as usize))
+}
+
+/// The EGL devices (EGL_EXT_device_enumeration), none without the extension.
+fn devices() -> Vec<*mut c_void> {
+    type QueryDevices = unsafe extern "C" fn(i32, *mut *mut c_void, *mut i32) -> B;
+    let q = proc_address(c"eglQueryDevicesEXT");
+    if q.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: `eglQueryDevicesEXT` has this signature.
+    let q: QueryDevices = unsafe { std::mem::transmute(q) };
+    let mut devices = vec![std::ptr::null_mut(); 16];
+    let mut n = 0;
+    // SAFETY: room for `devices.len()` devices.
+    if unsafe { q(devices.len() as i32, devices.as_mut_ptr(), &mut n) } == 0 {
+        n = 0;
+    }
+    devices.truncate(n.clamp(0, devices.len() as i32) as usize);
+    devices
+}
+
+/// `EGL_DEVICE_EXT` (EGL_EXT_device_query).
+const DEVICE_EXT: i32 = 0x322C;
+
+/// Whether EGL device `device` renders in software (`EGL_MESA_device_software`).
+fn software_device(device: *mut c_void) -> bool {
+    type QueryDevice = unsafe extern "C" fn(*mut c_void, i32) -> *const c_char;
+    let q = proc_address(c"eglQueryDeviceStringEXT");
+    if q.is_null() || device.is_null() {
+        return false;
+    }
+    // SAFETY: `eglQueryDeviceStringEXT` has this signature; the device is the driver's.
+    let ext = unsafe { std::mem::transmute::<*mut c_void, QueryDevice>(q)(device, EXTENSIONS) };
+    listed(ext, b"EGL_MESA_device_software")
+}
+
+/// Initializes `dpy` and says whether it renders in software; false when that can't be told.
+fn initialized_software(f: &Fns, dpy: Dpy) -> bool {
+    type QueryDisplay = unsafe extern "C" fn(Dpy, i32, *mut usize) -> B;
+    let q = proc_address(c"eglQueryDisplayAttribEXT");
+    if q.is_null() {
+        return false;
+    }
+    let mut device = 0;
+    // SAFETY: `eglQueryDisplayAttribEXT` has this signature; `device` is writable, and an
+    // app's own `eglInitialize` of the display finds it initialized.
+    let known = unsafe {
+        (f.eglInitialize)(dpy, std::ptr::null_mut(), std::ptr::null_mut()) != 0
+            && std::mem::transmute::<*mut c_void, QueryDisplay>(q)(dpy, DEVICE_EXT, &mut device)
+                != 0
+    };
+    if !known {
+        // Clears the driver's error, which the app didn't cause.
+        // SAFETY: no preconditions.
+        unsafe { (f.eglGetError)() };
+        return false;
+    }
+    software_device(device as *mut c_void)
+}
+
+/// Whether the space-separated extension string `list` (null: empty) names `ext`.
+fn listed(list: *const c_char, ext: &[u8]) -> bool {
+    // SAFETY: a NUL-terminated string owned by libEGL.
+    !list.is_null()
+        && unsafe { CStr::from_ptr(list) }
+            .to_bytes()
+            .split(|&b| b == b' ')
+            .any(|e| e == ext)
+}
+
+/// Whether initialized display `dpy` offers EGL extension `ext`.
+pub(super) fn has_extension(f: &Fns, dpy: Dpy, ext: &[u8]) -> bool {
+    // SAFETY: an initialized display's extension string.
+    listed(unsafe { (f.eglQueryString)(dpy, EXTENSIONS) }, ext)
 }
 
 pub(super) fn kind_of(dpy: Dpy) -> Option<Kind> {

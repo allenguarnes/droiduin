@@ -6,8 +6,11 @@
 //!    can live on SurfaceView subsurfaces of the same client. With `EGL_KHR_display_reference`
 //!    it is a reference-tracked display of its own, separate from the UI renderer's; without
 //!    it, the driver may hand back the renderer's display, so `eglTerminate` becomes a no-op.
-//! 2. headless (no display connection): `EGL_PLATFORM_SURFACELESS_MESA`, then the first
-//!    `EGL_PLATFORM_DEVICE_EXT` device, then the driver's default display. There, configs are
+//! 2. headless (no display connection, as in a process of the app that opens no window):
+//!    `EGL_PLATFORM_SURFACELESS_MESA` if that is a GPU, else the first `EGL_PLATFORM_DEVICE_EXT`
+//!    device that is one (where Mesa's surfaceless display would render in software beside
+//!    another vendor's GPU), else whichever of the two there is, then the driver's default
+//!    display. `LIBGL_ALWAYS_SOFTWARE` keeps the surfaceless display. There, configs are
 //!    chosen for pbuffers instead of windows, and a window surface is a pbuffer of the
 //!    Surface's size, so apps that render to a SurfaceView run unchanged and can read their
 //!    pixels back.
@@ -24,6 +27,9 @@
 //! goes through the CPU: the UI renderer has its own GPU context (often Vulkan), and sharing
 //! the texture (dmabuf export/import) is not done. A headless SurfaceView's pbuffer swaps are
 //! read back the same way (without the callback), for window snapshots.
+//!
+//! A Surface parceled from another process (a browser's GPU process draws for its window
+//! process) is headless here as well; its swaps hand each frame to that process ([`remote`]).
 //!
 //! Native code's `libEGL` (the NDK shim, `crate::ndk`) reaches the same display, window
 //! surfaces, swap pacing and errors through the plain functions marked "for the NDK shim".
@@ -44,6 +50,7 @@
 
 mod display;
 mod readback;
+mod remote;
 mod texture;
 mod window;
 

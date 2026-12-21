@@ -45,6 +45,7 @@ mod pinned_shortcuts;
 mod playback;
 mod print;
 mod processes;
+mod remote_surface;
 mod renderscript;
 pub(crate) mod resources;
 mod sensors;
@@ -139,6 +140,7 @@ fn bind(env: &mut JNIEnv, name: &str) -> jni::errors::Result<bool> {
         "droiduin.security.Keystore$HostKey" => keystore::register(env)?,
         "android.hardware.SensorManager" => sensors::register(env)?,
         "droiduin.speech.SpeechConnection" => speech::register(env)?,
+        "droiduin.display.RemoteSurface" => remote_surface::register(env)?,
         "droiduin.display.Subsurface" => surface::register(env)?,
         "android.net.LocalSocketImpl" => local_socket::register(env)?,
         "android.net.VpnService" => vpn::register(env)?,

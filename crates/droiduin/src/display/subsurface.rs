@@ -66,14 +66,17 @@
 //! framework stacks a window's subsurfaces in its layer order around the window surface
 //! ([`Display::restack_subsurfaces`]).
 //!
+//! A Surface whose consumer is another process ([`Subsurface::remote`], `remote.rs`) is
+//! headless here too, with nothing kept: each frame goes to the consumer, whose own
+//! subsurface shows it ([`Subsurface::post_shared`], [`Subsurface::post_dmabuf_paced`]).
+//!
 //! Spec: wayland.xml (`wl_subcompositor`, `wl_subsurface`, `wl_shm`), viewporter.xml,
 //! alpha-modifier-v1.xml, linux-dmabuf-v1.xml, color-representation-v1.xml.
 
 use std::{
     ffi::c_void,
     io,
-    os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
-    ptr::NonNull,
+    os::fd::{AsFd, AsRawFd, OwnedFd},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering},
@@ -81,7 +84,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use skia_safe::{AlphaType, ColorType, Contains, IRect, ISize, ImageInfo, Picture, surfaces};
+use skia_safe::{
+    AlphaType, ColorType, Contains, Data, FilterMode, IRect, ISize, ImageInfo, Paint, Picture,
+    Rect, SamplingOptions, images, surfaces,
+};
 
 use crate::natives::graphics::surface_props;
 use smithay_client_toolkit::{
@@ -120,6 +126,7 @@ use super::{
     import::frames::Frame,
     metrics::{SCALE_DENOM, px_to_logical},
     reader,
+    remote::{Mapping, Remote, State, Status},
     window::px_to_logical_signed,
 };
 
@@ -193,6 +200,8 @@ pub struct Subsurface {
     timestamp: AtomicI64,
     /// Headless: where the view put it, until unmapped.
     placed: Mutex<Option<SubPlacement>>,
+    /// Its consumer is another process: frames go there (`remote.rs`).
+    remote: Option<Remote>,
     io: Mutex<Io>,
 }
 
@@ -298,8 +307,7 @@ enum Pixels {
 struct ShmBuffers {
     pool: WlShmPool,
     buffers: [WlBuffer; BUFFERS],
-    map: NonNull<u8>,
-    len: usize,
+    map: Mapping,
     size: (i32, i32),
     /// XRGB (opaque surface) rather than ARGB.
     opaque: bool,
@@ -307,17 +315,12 @@ struct ShmBuffers {
     front: Option<usize>,
 }
 
-// SAFETY: `map` is a private shared mapping only touched under the subsurface's lock.
-unsafe impl Send for ShmBuffers {}
-
 impl Drop for ShmBuffers {
     fn drop(&mut self) {
         for b in &self.buffers {
             b.destroy();
         }
         self.pool.destroy();
-        // SAFETY: `map` is the live mapping of `len` bytes made in `ShmBuffers::new`.
-        unsafe { libc::munmap(self.map.as_ptr().cast(), self.len) };
     }
 }
 
@@ -336,29 +339,7 @@ impl ShmBuffers {
         let stride = size.0 as usize * 4;
         let one = stride * size.1 as usize;
         let len = one * BUFFERS;
-        // SAFETY: plain syscalls on a fd we own; the mapping is checked before use.
-        let (fd, map) = unsafe {
-            let raw = libc::memfd_create(c"droiduin-surface".as_ptr(), libc::MFD_CLOEXEC);
-            if raw < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let fd = OwnedFd::from_raw_fd(raw);
-            if libc::ftruncate(raw, len as libc::off_t) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let map = libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                raw,
-                0,
-            );
-            if map == libc::MAP_FAILED {
-                return Err(io::Error::last_os_error());
-            }
-            (fd, NonNull::new_unchecked(map.cast::<u8>()))
-        };
+        let (fd, map) = Mapping::create(c"droiduin-surface", len)?;
         let pool = shm.create_pool(fd.as_fd(), len as i32, qh, ());
         let buffers = std::array::from_fn(|i| {
             pool.create_buffer(
@@ -375,7 +356,6 @@ impl ShmBuffers {
             pool,
             buffers,
             map,
-            len,
             size,
             opaque,
             front: None,
@@ -383,10 +363,8 @@ impl ShmBuffers {
     }
 
     fn pixels(&mut self, i: usize) -> &mut [u8] {
-        let one = self.len / BUFFERS;
-        // SAFETY: buffer `i` is bytes `[i * one, (i + 1) * one)` of the live mapping, and
-        // `&mut self` makes this the only reference.
-        unsafe { std::slice::from_raw_parts_mut(self.map.as_ptr().add(i * one), one) }
+        let one = self.map.len() / BUFFERS;
+        &mut self.map.bytes_mut()[i * one..(i + 1) * one]
     }
 }
 
@@ -398,15 +376,28 @@ impl Subsurface {
 
     /// A surface with nothing on screen: software frames go to memory and EGL uses pbuffers.
     pub fn headless(width: u32, height: u32) -> Arc<Subsurface> {
-        Self::offscreen(width, height, false)
+        Self::offscreen(width, height, false, None)
+    }
+
+    /// The producer's end of a Surface whose consumer is another process, reached through
+    /// `remote`: headless, its frames go there, and it has the consumer's size.
+    pub fn remote(remote: Remote) -> Arc<Subsurface> {
+        let sub = Self::offscreen(1, 1, false, Some(remote));
+        sub.refresh();
+        sub
     }
 
     /// A SurfaceTexture's surface: headless, its frames read by a consumer.
     pub fn texture(width: u32, height: u32) -> Arc<Subsurface> {
-        Self::offscreen(width, height, true)
+        Self::offscreen(width, height, true, None)
     }
 
-    fn offscreen(width: u32, height: u32, texture: bool) -> Arc<Subsurface> {
+    fn offscreen(
+        width: u32,
+        height: u32,
+        texture: bool,
+        remote: Option<Remote>,
+    ) -> Arc<Subsurface> {
         let s = Subsurface {
             wl: None,
             size: AtomicU64::new(0),
@@ -423,6 +414,7 @@ impl Subsurface {
             latched: AtomicBool::new(false),
             timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
+            remote,
             io: Mutex::new(Io {
                 queue: None,
                 events: Events::default(),
@@ -445,6 +437,68 @@ impl Subsurface {
 
     pub fn is_headless(&self) -> bool {
         self.wl.is_none()
+    }
+
+    /// Whether the surface's consumer is another process ([`Subsurface::remote`]).
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// Takes in a remote consumer's answer: its surface's size is this one's, and once that
+    /// surface is destroyed, or the consumer can't be reached, this one is destroyed too.
+    fn follow(&self, state: Option<State>) -> Option<State> {
+        match state {
+            Some(s) if s.alive => self.set_size(s.size.0, s.size.1),
+            _ => self.dead.store(true, Ordering::Release),
+        }
+        state
+    }
+
+    /// Asks a remote consumer for its surface's state now, which this surface follows; with
+    /// `wait`, once a dmabuf slot is free there or a frame time has passed. `None` for any
+    /// other surface, or when the consumer can't be reached.
+    pub fn remote_state(&self, wait: bool) -> Option<State> {
+        let remote = self.remote.as_ref()?;
+        self.follow(remote.query(wait))
+    }
+
+    /// Brings a remote surface's size up to date with its consumer's; nothing for others.
+    pub fn refresh(&self) {
+        self.remote_state(false);
+    }
+
+    /// Posts a frame of `size` px to a remote consumer: `fill` writes it as BGRA
+    /// premultiplied rows, top first (an EGL frame read back, of its EGL surface's size).
+    /// False if it wasn't shown.
+    pub fn post_remote(&self, size: (i32, i32), paced: bool, fill: impl FnOnce(&mut [u8])) -> bool {
+        let Some(remote) = &self.remote else {
+            return false;
+        };
+        if self.dead.load(Ordering::Acquire) {
+            return false;
+        }
+        match remote.post_pixels(size, paced, fill) {
+            Ok(state) => self
+                .follow(state)
+                .is_some_and(|s| s.status == Status::Shown),
+            Err(e) => {
+                eprintln!("E/droiduin: remote surface post: {e}");
+                false
+            }
+        }
+    }
+
+    /// Posts the dmabuf `picture` in ring slot `slot` to a remote consumer (`fds`: it has
+    /// yet to get the slot's descriptors); its answer, `None` when it can't be reached.
+    pub fn post_remote_dmabuf(
+        &self,
+        slot: usize,
+        fds: bool,
+        picture: &dmabuf::Picture,
+        paced: bool,
+    ) -> Option<State> {
+        let remote = self.remote.as_ref()?;
+        self.follow(remote.post_dmabuf(slot, fds, picture, paced))
     }
 
     pub fn is_texture(&self) -> bool {
@@ -706,6 +760,13 @@ impl Subsurface {
         let mut io = self.lock();
         let io = &mut *io;
         let Some(wl) = &self.wl else {
+            if let Some(remote) = &self.remote {
+                let paced = pacing == Pacing::Display;
+                let state = remote.post_pixels(size, paced, |px| paint(px, size, dirty))?;
+                return Ok(self
+                    .follow(state)
+                    .is_some_and(|s| s.status == Status::Shown));
+            }
             paint(heap(&mut io.pixels, size), size, dirty);
             self.frames.fetch_add(1, Ordering::AcqRel);
             return Ok(true);
@@ -757,7 +818,7 @@ impl Subsurface {
         if let (Some(_), Some(front)) = (dirty, bufs.front)
             && front != i
         {
-            let one = bufs.len / BUFFERS;
+            let one = bufs.map.len() / BUFFERS;
             // SAFETY: two disjoint `one`-byte buffers of the live mapping.
             unsafe {
                 let base = bufs.map.as_ptr();
@@ -784,10 +845,47 @@ impl Subsurface {
         Ok(true)
     }
 
-    /// What a dmabuf picture of MediaFormat `standard` and `range` needs of this surface and
-    /// its compositor, or why it can't be shown as it is.
+    /// Shows a frame another process drew into shared memory (`pixels`: `size` px of BGRA
+    /// premultiplied rows, top first), copied into this surface's next buffer: at its own
+    /// size where the compositor scales buffers to the view, else scaled here. With `paced`
+    /// it waits for the previous frame's callback, as [`Subsurface::post`] does.
+    pub fn post_shared(&self, pixels: &[u8], size: (i32, i32), paced: bool) -> io::Result<bool> {
+        let len = size.0.max(0) as usize * size.1.max(0) as usize * 4;
+        if len == 0 || pixels.len() < len {
+            return Ok(false);
+        }
+        let pacing = if paced {
+            Pacing::Display
+        } else {
+            Pacing::Mailbox
+        };
+        self.post_with(pacing, Some(size), None, |dst, dst_size, _| {
+            if dst_size == size {
+                dst[..len].copy_from_slice(&pixels[..len]);
+            } else {
+                scale(&pixels[..len], size, dst, dst_size);
+            }
+        })
+    }
+
+    /// Waits until the compositor has let go of one of this surface's dmabuf buffers, at most
+    /// a frame time: a producer in another process has no slot left to draw into.
+    pub fn await_release(&self) {
+        let Some(wl) = &self.wl else {
+            return;
+        };
+        let mut io = self.lock();
+        let io = &mut *io;
+        let queue = io.queue.as_mut().expect("wl subsurface has a queue");
+        let timeout = self.frame_interval(FRAME_TIMEOUT);
+        let _ = wait(wl, queue, &mut io.events, timeout, |e| e.dma.has_idle());
+    }
+
+    /// What a dmabuf picture of DRM `format`, MediaFormat `standard` and `range` needs of
+    /// this surface and its compositor, or why it can't be shown as it is.
     fn dmabuf_target(
         &self,
+        format: u32,
         standard: i32,
         range: i32,
     ) -> Result<(&Wl, &'static dmabuf::Globals, dmabuf::Tag), &'static str> {
@@ -804,8 +902,13 @@ impl Subsurface {
         let Some(globals) = dmabuf::globals(&wl.conn, &wl.wake) else {
             return Err("the compositor has no zwp_linux_dmabuf_v1");
         };
-        let Some(tag) = globals.tag(standard, range) else {
-            return Err("the compositor can't be told this colour matrix");
+        // An RGB picture has no matrix to tell.
+        let tag = if dmabuf::is_rgb(format) {
+            dmabuf::Tag::Assumed
+        } else {
+            globals
+                .tag(standard, range)
+                .ok_or("the compositor can't be told this colour matrix")?
         };
         Ok((wl, globals, tag))
     }
@@ -814,7 +917,7 @@ impl Subsurface {
     /// shown here as dmabufs ([`post_dmabuf`](Self::post_dmabuf)), as far as that is known
     /// before one exists (its modifier is the driver's choice); else why not.
     pub fn takes_dmabuf(&self, format: u32, standard: i32, range: i32) -> Result<(), &'static str> {
-        let (_, globals, _) = self.dmabuf_target(standard, range)?;
+        let (_, globals, _) = self.dmabuf_target(format, standard, range)?;
         if !globals.takes_format(format) {
             return Err("the compositor takes no buffer of this format");
         }
@@ -830,10 +933,18 @@ impl Subsurface {
     /// compositor that can't show it gives the hold back with the reason, and the caller
     /// posts converted pixels instead ([`Subsurface::post_pixels`]).
     pub fn post_dmabuf(&self, picture: &dmabuf::Picture, hold: Hold) -> Posted {
+        self.post_dmabuf_paced(picture, hold, false)
+    }
+
+    /// [`Subsurface::post_dmabuf`], with `paced` as a drawing loop's frame
+    /// ([`Pacing::Display`]: an EGL swap of a producer in another process): it waits for the
+    /// previous frame's callback, at most [`FRAME_TIMEOUT`].
+    pub fn post_dmabuf_paced(&self, picture: &dmabuf::Picture, hold: Hold, paced: bool) -> Posted {
         if self.dead.load(Ordering::Acquire) {
             return Posted::Dropped;
         }
-        let (wl, globals, tag) = match self.dmabuf_target(picture.standard, picture.range) {
+        let target = self.dmabuf_target(picture.format, picture.standard, picture.range);
+        let (wl, globals, tag) = match target {
             Ok(target) => target,
             Err(why) => return Posted::Unsupported(hold, why),
         };
@@ -841,7 +952,7 @@ impl Subsurface {
             return Posted::Unsupported(hold, "the compositor takes no buffer of this layout");
         }
         let Some(key) = dmabuf::Key::of(picture) else {
-            return Posted::Unsupported(hold, "not a two-plane picture");
+            return Posted::Unsupported(hold, "not a picture of one to four planes");
         };
         let mut io = self.lock();
         let io = &mut *io;
@@ -850,7 +961,16 @@ impl Subsurface {
         }
         let queue = io.queue.as_mut().expect("wl subsurface has a queue");
         // Takes in the releases that have arrived.
-        if wait(wl, queue, &mut io.events, Duration::ZERO, |_| false).is_err() {
+        let timeout = if paced {
+            self.frame_interval(FRAME_TIMEOUT)
+        } else {
+            Duration::ZERO
+        };
+        if wait(wl, queue, &mut io.events, timeout, |e| {
+            paced && !e.frame_pending
+        })
+        .is_err()
+        {
             return Posted::Dropped;
         }
         let found = match io.events.dma.find(&key) {
@@ -885,6 +1005,10 @@ impl Subsurface {
         let s = &wl.surface;
         s.attach(Some(io.events.dma.buffer(i)), 0, 0);
         s.damage_buffer(0, 0, picture.size.0, picture.size.1);
+        if paced {
+            s.frame(&wl.qh, ());
+            io.events.frame_pending = true;
+        }
         s.commit();
         io.events.dma.posted(i, hold);
         // The software buffers of an earlier frame are not needed beside it.
@@ -1061,6 +1185,32 @@ fn heap(pixels: &mut Option<Pixels>, size: (i32, i32)) -> &mut [u8] {
         Some(Pixels::Heap { data, .. }) => data,
         _ => unreachable!("heap pixels were just made"),
     }
+}
+
+/// Scales the BGRA premultiplied frame `src` of `size` into `dst` of `dst_size`, filtered.
+fn scale(src: &[u8], size: (i32, i32), dst: &mut [u8], dst_size: (i32, i32)) {
+    let info = |s: (i32, i32)| {
+        ImageInfo::new(
+            ISize::new(s.0, s.1),
+            ColorType::BGRA8888,
+            AlphaType::Premul,
+            None,
+        )
+    };
+    let image = images::raster_from_data(&info(size), Data::new_copy(src), size.0 as usize * 4);
+    let surface = surfaces::wrap_pixels(&info(dst_size), dst, dst_size.0 as usize * 4, None);
+    let (Some(image), Some(mut surface)) = (image, surface) else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.set_blend_mode(skia_safe::BlendMode::Src);
+    surface.canvas().draw_image_rect_with_sampling_options(
+        &image,
+        None,
+        Rect::from_wh(dst_size.0 as f32, dst_size.1 as f32),
+        SamplingOptions::from(FilterMode::Linear),
+        &paint,
+    );
 }
 
 /// Replays `picture` into BGRA premultiplied `pixels` of `size`, clipped to `dirty`.
@@ -1288,6 +1438,7 @@ impl SurfaceFactory {
             latched: AtomicBool::new(false),
             timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
+            remote: None,
             io: Mutex::new(Io {
                 queue: Some(queue),
                 events: Events::default(),
