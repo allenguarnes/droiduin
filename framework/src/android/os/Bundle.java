@@ -3,7 +3,6 @@ package android.os;
 /** A {@link BaseBundle} for any value type, parceled in Android's Bundle layout. */
 
 public final class Bundle extends android.os.BaseBundle implements java.lang.Cloneable, android.os.Parcelable {
-    private ClassLoader mClassLoader;
     public static final android.os.Parcelable.Creator<android.os.Bundle> CREATOR =
             new Parcelable.Creator<Bundle>() {
                 @Override
@@ -29,7 +28,6 @@ public final class Bundle extends android.os.BaseBundle implements java.lang.Clo
     }
     public Bundle(android.os.Bundle p0) {
         super(p0);
-        mClassLoader = p0.mClassLoader;
     }
     public Bundle(android.os.PersistableBundle p0) {
         super(p0);
@@ -166,83 +164,125 @@ public final class Bundle extends android.os.BaseBundle implements java.lang.Clo
         return (java.util.ArrayList<java.lang.String>) typed(p0, java.util.ArrayList.class);
     }
     public boolean hasFileDescriptors() {
+        Parcel p = mParcelledData;
+        if (p != null) {
+            return p.hasFileDescriptors();
+        }
+        for (Object v : map().values()) {
+            if (hasFileDescriptors(v)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasFileDescriptors(Object v) {
+        if (v instanceof ParcelFileDescriptor || v instanceof java.io.FileDescriptor) {
+            return true;
+        }
+        if (v instanceof Bundle) {
+            return ((Bundle) v).hasFileDescriptors();
+        }
+        if (v instanceof Parcelable) {
+            return (((Parcelable) v).describeContents() & Parcelable.CONTENTS_FILE_DESCRIPTOR) != 0;
+        }
+        if (v instanceof Object[]) {
+            for (Object o : (Object[]) v) {
+                if (hasFileDescriptors(o)) {
+                    return true;
+                }
+            }
+        } else if (v instanceof java.util.List) {
+            for (Object o : (java.util.List<?>) v) {
+                if (hasFileDescriptors(o)) {
+                    return true;
+                }
+            }
+        } else if (v instanceof android.util.SparseArray) {
+            android.util.SparseArray<?> a = (android.util.SparseArray<?>) v;
+            for (int i = 0; i < a.size(); i++) {
+                if (hasFileDescriptors(a.valueAt(i))) {
+                    return true;
+                }
+            }
+        }
         return false;
     }
     public void putAll(android.os.Bundle p0) {
-        mMap.putAll(p0.mMap);
+        map().putAll(p0.map());
     }
     public void putBinder(String p0, android.os.IBinder p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putBundle(String p0, android.os.Bundle p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putByte(String p0, byte p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putByteArray(String p0, byte[] p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putChar(String p0, char p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putCharArray(String p0, char[] p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putCharSequence(String p0, CharSequence p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putCharSequenceArray(String p0, CharSequence[] p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putCharSequenceArrayList(String p0, java.util.ArrayList<java.lang.CharSequence> p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putFloat(String p0, float p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putFloatArray(String p0, float[] p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putIntegerArrayList(String p0, java.util.ArrayList<java.lang.Integer> p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putParcelable(String p0, android.os.Parcelable p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putParcelableArray(String p0, android.os.Parcelable[] p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putParcelableArrayList(String p0, java.util.ArrayList<? extends android.os.Parcelable> p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putSerializable(String p0, java.io.Serializable p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putShort(String p0, short p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putShortArray(String p0, short[] p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putSize(String p0, android.util.Size p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putSizeF(String p0, android.util.SizeF p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putSparseParcelableArray(String p0, android.util.SparseArray<? extends android.os.Parcelable> p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void putStringArrayList(String p0, java.util.ArrayList<java.lang.String> p1) {
-        mMap.put(p0, p1);
+        map().put(p0, p1);
     }
     public void readFromParcel(android.os.Parcel p0) {
         int length = p0.readInt();
         if (length < 0) {
             throw new RuntimeException("Bad length in parcel: " + length);
         }
-        readMapBody(p0, length, mClassLoader);
+        readParcelledBody(p0, length);
     }
     public void setClassLoader(ClassLoader p0) {
         mClassLoader = p0;
@@ -250,9 +290,13 @@ public final class Bundle extends android.os.BaseBundle implements java.lang.Clo
     public void writeToParcel(android.os.Parcel p0, int p1) {
         writeToParcelInner(p0);
     }
-    /** As AOSP's (a Bundle here is never left parcelled): {@code Bundle[{key=value, ...}]}. */
+    /** As AOSP's: {@code Bundle[{key=value, ...}]}, or its size while still parcelled. */
     @Override
     public synchronized String toString() {
+        Parcel p = mParcelledData;
+        if (p != null) {
+            return "Bundle[mParcelledData.dataSize=" + p.dataSize() + "]";
+        }
         return "Bundle[" + mMap.toString() + "]";
     }
 }

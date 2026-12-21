@@ -1590,7 +1590,7 @@ public final class Parcel {
             return null;
         }
         Bundle b = new Bundle();
-        b.readMapBody(this, length, loader);
+        b.readParcelledBody(this, length); // unparcelled on first use, as on Android
         if (loader != null) {
             b.setClassLoader(loader);
         }
@@ -1638,16 +1638,95 @@ public final class Parcel {
 
     /** Reads a Bundle body after its length into {@code map}. */
     void readBundleMap(Map<String, Object> map, int length, ClassLoader loader) {
+        if (length == 0) {
+            return; // AOSP writes an empty Bundle as length 0, without magic
+        }
+        readBundleMagic();
+        readBundleEntries(map, loader);
+    }
+
+    private void readBundleMagic() {
         int magic = readInt();
         if (magic != BUNDLE_MAGIC) {
             throw new IllegalStateException("Bad magic number for Bundle: 0x"
                     + Integer.toHexString(magic));
         }
+    }
+
+    /** Reads a Bundle's key/value pairs (after its magic) into {@code map}. */
+    void readBundleEntries(Map<String, Object> map, ClassLoader loader) {
         int n = readInt();
         for (int i = 0; i < n; i++) {
             String key = readString();
             map.put(key, readValue(loader));
         }
+    }
+
+    /**
+     * Reads a Bundle body after its length as a Parcel of its own holding a copy of its
+     * entries' bytes, for {@link BaseBundle#unparcel} to read later; null for an empty one.
+     * The copy refers to the objects (binders, descriptors) of this Parcel: it keeps its own
+     * list of them, with its own copies of the descriptors this Parcel closes when recycled.
+     */
+    Parcel readBundleImage(int length) {
+        if (length == 0) {
+            return null;
+        }
+        readBundleMagic();
+        int size = length; // counted from after the magic
+        if (size > dataAvail()) {
+            throw new BadParcelableException("Bundle length " + length + " exceeds the "
+                    + dataAvail() + " bytes left");
+        }
+        Parcel image = new Parcel();
+        image.unmarshall(mData, mPos, size);
+        mPos += size;
+        if (mObjects != null && !mObjects.isEmpty()) {
+            ArrayList<Object> objects = new ArrayList<>(mObjects);
+            for (int i = 0; i < objects.size(); i++) {
+                Object o = objects.get(i);
+                ParcelFileDescriptor owned = ownedFd(o);
+                if (owned != null) {
+                    try {
+                        objects.set(i, owned.dup()); // closed once unreachable
+                    } catch (IOException e) {
+                        throw new BadParcelableException(e);
+                    }
+                }
+                image.mHasFds |= o instanceof FileDescriptor || o instanceof ParcelFileDescriptor;
+            }
+            image.mObjects = objects;
+            image.mObjectBase = mObjectBase;
+        }
+        return image;
+    }
+
+    /** The descriptor this Parcel closes when recycled that object {@code o} is, or null. */
+    private ParcelFileDescriptor ownedFd(Object o) {
+        if (mOwnedFds != null) {
+            for (ParcelFileDescriptor fd : mOwnedFds) {
+                if (o == fd || o == fd.getFileDescriptor()) {
+                    return fd;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Writes a still-parcelled Bundle's {@code image} as its body, unless its bytes refer to
+     * objects (whose indices would not hold here): then false, and nothing is written.
+     */
+    boolean writeBundleImage(Parcel image) {
+        if (image.mObjects != null && !image.mObjects.isEmpty()) {
+            return false;
+        }
+        synchronized (image) {
+            writeInt(image.mSize);
+            writeInt(BUNDLE_MAGIC);
+            appendFrom(image, 0, image.mSize);
+        }
+        return true;
     }
 
     public void writeMap(Map val) {
