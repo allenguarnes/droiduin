@@ -1027,8 +1027,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     public android.view.DragAndDropPermissions requestDragAndDropPermissions(android.view.DragEvent p0) {
         return null;
     }
-    public void requestFullscreenMode(int p0, android.os.OutcomeReceiver<java.lang.Void, java.lang.Throwable> p1) {
-        throw new droiduin.NotImplemented("android.app.Activity#requestFullscreenMode(int,android.os.OutcomeReceiver)");
+    /** Desktop windows manage their own fullscreen state; report rejection if a callback was given. */
+    public void requestFullscreenMode(int request, android.os.OutcomeReceiver<java.lang.Void, java.lang.Throwable> approvalCallback) {
+        if (approvalCallback != null) {
+            approvalCallback.onError(new IllegalStateException("fullscreen mode requests are not supported"));
+        }
     }
     public final void requestOpenInBrowserEducation() {
         throw new droiduin.NotImplemented("android.app.Activity#requestOpenInBrowserEducation()");
