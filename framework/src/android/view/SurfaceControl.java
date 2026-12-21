@@ -16,6 +16,10 @@ import java.util.ArrayList;
  * <p>Several handles may share a layer (parceled in process); {@link #release} drops this one.
  * A released layer stays on screen while it has a parent, as on Android; it goes for good
  * once every handle is released and it has none.
+ *
+ * <p>Parceled to another process, it is there a handle for native code only
+ * ({@code ASurfaceControl_fromJava}): layers created under it show under this process's layer
+ * ({@code droiduin.display.RemoteSurface}); a {@link Transaction} can't change it there.
  */
 public final class SurfaceControl implements android.os.Parcelable {
     public static final int BUFFER_TRANSFORM_IDENTITY = 0;
@@ -46,6 +50,9 @@ public final class SurfaceControl implements android.os.Parcelable {
 
     /** The layer; null for an empty handle (never read from a parcel) or once released. */
     SurfaceLayers.Layer mLayer;
+    /** A layer of another process: its binder, and the native surface that reaches it. */
+    private android.os.IBinder mRemote;
+    private long mRemoteNative;
 
     SurfaceControl() {
     }
@@ -58,9 +65,54 @@ public final class SurfaceControl implements android.os.Parcelable {
         }
     }
 
+    /**
+     * A reference to the native surface that native layers are put under ({@code
+     * Subsurface.retain}): a SurfaceView layer's while it has one, a buffer layer's own; 0 for
+     * a window's root layer or a released handle.
+     */
+    private long retainNative() {
+        long handle;
+        synchronized (SurfaceLayers.LOCK) {
+            if (mRemoteNative != 0) {
+                return droiduin.display.Subsurface.retain(mRemoteNative);
+            }
+            SurfaceLayers.Layer l = mLayer;
+            if (l == null) {
+                return 0;
+            }
+            if (l.kind == SurfaceLayers.VIEW) {
+                // The view takes the layer off its parent before its surface goes.
+                return l.parent != null ? droiduin.display.Subsurface.retain(l.handle) : 0;
+            }
+            handle = SurfaceLayers.retainContent(l);
+        }
+        SurfaceLayers.commit();
+        return handle;
+    }
+
+    /**
+     * For {@code ASurfaceControl_fromJava}: {@code out[0]} is a reference to {@code sc}'s native
+     * surface, 0 if it has none; the result is a handle of its own on the layer, which the
+     * native object releases.
+     */
+    static SurfaceControl forNative(SurfaceControl sc, long[] out) {
+        out[0] = sc.retainNative();
+        SurfaceControl own = new SurfaceControl();
+        synchronized (SurfaceLayers.LOCK) {
+            own.mLayer = sc.mLayer;
+            if (own.mLayer != null) {
+                own.mLayer.refs++;
+            }
+        }
+        return own;
+    }
+
     /** The layer, else the NullPointerException AOSP throws for a released handle. */
     SurfaceLayers.Layer layer() {
         SurfaceLayers.Layer l = mLayer;
+        if (l == null && mRemote != null) {
+            throw new UnsupportedOperationException(this + " is a layer of another process");
+        }
         if (l == null) {
             throw new NullPointerException("Invalid " + this
                     + ", mNativeObject is null. Have you called release() already?");
@@ -73,7 +125,7 @@ public final class SurfaceControl implements android.os.Parcelable {
     }
 
     public boolean isValid() {
-        return mLayer != null;
+        return mLayer != null || mRemoteNative != 0;
     }
 
     public void readFromParcel(android.os.Parcel p0) {
@@ -81,13 +133,20 @@ public final class SurfaceControl implements android.os.Parcelable {
             throw new IllegalArgumentException("Source must not be null");
         }
         int token = p0.readInt();
+        android.os.IBinder binder = p0.readStrongBinder();
         SurfaceLayers.Layer layer;
         synchronized (sParceled) {
             java.lang.ref.WeakReference<SurfaceLayers.Layer> ref = sParceled.get(token);
             layer = ref != null ? ref.get() : null;
         }
         release();
-        if (layer != null) {
+        if (binder != null && !(binder instanceof droiduin.display.RemoteSurface.Host)) {
+            long handle = droiduin.display.RemoteSurface.connect(binder);
+            synchronized (SurfaceLayers.LOCK) {
+                mRemote = binder;
+                mRemoteNative = handle;
+            }
+        } else if (layer != null) {
             synchronized (SurfaceLayers.LOCK) {
                 if (!layer.removed) {
                     layer.refs++;
@@ -99,13 +158,18 @@ public final class SurfaceControl implements android.os.Parcelable {
 
     public void release() {
         SurfaceLayers.Layer l;
+        long remote;
         synchronized (SurfaceLayers.LOCK) {
             l = mLayer;
             mLayer = null;
             if (l != null) {
                 SurfaceLayers.release(l);
             }
+            remote = mRemoteNative;
+            mRemoteNative = 0;
+            mRemote = null;
         }
+        droiduin.display.Subsurface.release(remote); // a call to its process: outside the lock
     }
 
     public void writeToParcel(android.os.Parcel p0, int p1) {
@@ -118,6 +182,13 @@ public final class SurfaceControl implements android.os.Parcelable {
             }
         }
         p0.writeInt(token);
+        // A layer of another process stays that one's: its binder is passed on.
+        android.os.IBinder binder = mRemote;
+        if (l != null) {
+            SurfaceControl sc = new SurfaceControl(l);
+            binder = new droiduin.display.RemoteSurface.Host(sc::retainNative, sc::release);
+        }
+        p0.writeStrongBinder(binder);
         if ((p1 & android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE) != 0) {
             release();
         }

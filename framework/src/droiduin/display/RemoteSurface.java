@@ -32,6 +32,11 @@ import android.os.RemoteException;
  * mapping and copies the frame out before it answers.
  * <li>{@link #DETACH} (one-way): the producer is done; the consumer drops the memory mapping
  * and the descriptors.
+ * <li>{@link #LAYERS}: a call on the native layers ({@code ASurfaceControl}) under the Surface
+ * (Rust {@code display/layers.rs}). {@code long client} (the calling process's number),
+ * {@code int[] words} (the call), {@code int fds} and that many file descriptors (buffers).
+ * Answers the call's own {@code long}, negative when it failed. It may wait for a frame, so
+ * these run beside the producer's other transactions.
  * </ul>
  * A paced post waits for the previous frame to reach the display, as a swap does.
  */
@@ -44,6 +49,7 @@ public final class RemoteSurface {
     private static final int POST_DMABUF = IBinder.FIRST_CALL_TRANSACTION + 1;
     private static final int POST_SHM = IBinder.FIRST_CALL_TRANSACTION + 2;
     private static final int DETACH = IBinder.FIRST_CALL_TRANSACTION + 3;
+    private static final int LAYERS = IBinder.FIRST_CALL_TRANSACTION + 4;
     /** The answer of a call that failed. */
     private static final long FAILED = -1;
 
@@ -142,9 +148,56 @@ public final class RemoteSurface {
         });
     }
 
+    /** {@link #LAYERS}, for the natives. */
+    static long layers(IBinder producer, long client, int[] words, int[] fds) {
+        return transact(producer, LAYERS, 0, data -> {
+            data.writeLong(client);
+            data.writeIntArray(words);
+            data.writeInt(fds.length);
+            for (int fd : fds) {
+                data.writeOwnedFileDescriptor(ParcelFileDescriptor.fromFd(fd));
+            }
+        });
+    }
+
     /** {@link #DETACH}, for the natives. */
     static void detach(IBinder producer) {
         transact(producer, DETACH, IBinder.FLAG_ONEWAY, data -> { });
+    }
+
+    /**
+     * The binder a parceled {@code SurfaceControl} carries: the consumer's end for the native
+     * surface of its layer, which {@code retain} gives a reference to (0: none now). {@code
+     * free} runs once no process has the binder.
+     */
+    public static final class Host extends android.os.Binder {
+        private final java.util.function.LongSupplier mRetain;
+        private final Runnable mFree;
+        private final Consumer mConsumer = new Consumer();
+
+        public Host(java.util.function.LongSupplier retain, Runnable free) {
+            mRetain = retain;
+            mFree = free;
+        }
+
+        @Override
+        @SuppressWarnings("removal")
+        protected void finalize() throws Throwable {
+            mFree.run();
+            super.finalize();
+        }
+
+        @Override
+        protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                throws RemoteException {
+            long handle = mRetain.getAsLong();
+            try {
+                return mConsumer.onTransact(code, data, reply, handle)
+                        || super.onTransact(code, data, reply, flags);
+            } finally {
+                Subsurface.release(handle);
+            }
+        }
     }
 
     /**
@@ -160,13 +213,32 @@ public final class RemoteSurface {
         private long mNative;
         /** The binder of the producer's process whose death frees the state. */
         private IBinder mClient;
+        /** The number of the producer's process in its layer calls, 0 before the first. */
+        private volatile long mLayerClient;
 
         /**
          * Answers transaction {@code code} for a Surface whose native surface is
          * {@code surface} now (a handle the caller holds for the call, 0 if it has none);
          * false for a code that is not this protocol's.
          */
-        public synchronized boolean onTransact(int code, Parcel data, Parcel reply, long surface) {
+        public boolean onTransact(int code, Parcel data, Parcel reply, long surface) {
+            if (code != LAYERS) {
+                return onFrame(code, data, reply, surface);
+            }
+            long answer;
+            try {
+                answer = layers(data, surface);
+            } catch (RuntimeException e) {
+                android.util.Log.w("Surface", "Malformed layer call", e);
+                answer = FAILED;
+            }
+            if (reply != null) {
+                reply.writeLong(answer);
+            }
+            return true;
+        }
+
+        private synchronized boolean onFrame(int code, Parcel data, Parcel reply, long surface) {
             long state;
             try {
                 switch (code) {
@@ -247,6 +319,21 @@ public final class RemoteSurface {
                     layout, paced);
         }
 
+        private long layers(Parcel data, long surface) {
+            long client = data.readLong();
+            int[] words = data.createIntArray();
+            int count = data.readInt();
+            if (words == null || count < 0 || count > data.dataAvail()) {
+                throw new IllegalArgumentException("descriptors " + count);
+            }
+            int[] fds = new int[count];
+            for (int i = 0; i < count; i++) {
+                fds[i] = detach(data.readFileDescriptor());
+            }
+            mLayerClient = client;
+            return nLayers(surface, client, words, fds);
+        }
+
         /** The descriptor of {@code fd}, the natives' to close; -1 for none. */
         private static int detach(ParcelFileDescriptor fd) {
             return fd == null ? -1 : fd.detachFd();
@@ -268,6 +355,9 @@ public final class RemoteSurface {
             System.err.println("I/droiduin: a Surface's producer process died: its buffers are"
                     + " dropped");
             free();
+            if (mLayerClient != 0) {
+                nLayersGone(mLayerClient);
+            }
         }
     }
 
@@ -276,6 +366,8 @@ public final class RemoteSurface {
     private static native long nConsumer();
     private static native void nFree(long consumer);
     private static native long nQuery(long consumer, long surface, boolean wait);
+    private static native long nLayers(long surface, long client, int[] words, int[] fds);
+    private static native void nLayersGone(long client);
     private static native long nPostPixels(long consumer, long surface, int fd, int width,
             int height, boolean paced);
     private static native long nPostDmabuf(long consumer, long surface, int slot, int[] fds,

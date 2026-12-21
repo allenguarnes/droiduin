@@ -66,6 +66,9 @@
 //! framework stacks a window's subsurfaces in its layer order around the window surface
 //! ([`Display::restack_subsurfaces`]).
 //!
+//! Native layers (`layers.rs`, `ASurfaceControl`) are subsurfaces of a surface here rather than
+//! of the window's: `subsurface/layer.rs`.
+//!
 //! A Surface whose consumer is another process ([`Subsurface::remote`], `remote.rs`) is
 //! headless here too, with nothing kept: each frame goes to the consumer, whose own
 //! subsurface shows it ([`Subsurface::post_shared`], [`Subsurface::post_dmabuf_paced`]).
@@ -73,10 +76,12 @@
 //! Spec: wayland.xml (`wl_subcompositor`, `wl_subsurface`, `wl_shm`), viewporter.xml,
 //! alpha-modifier-v1.xml, linux-dmabuf-v1.xml, color-representation-v1.xml.
 
+mod layer;
+
 use std::{
     ffi::c_void,
     io,
-    os::fd::{AsFd, AsRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering},
@@ -88,6 +93,8 @@ use skia_safe::{
     AlphaType, ColorType, Contains, Data, FilterMode, IRect, ISize, ImageInfo, Paint, Picture,
     Rect, SamplingOptions, images, surfaces,
 };
+
+pub(super) use layer::{LayerPlace, Live, Settle};
 
 use crate::natives::graphics::surface_props;
 use smithay_client_toolkit::{
@@ -113,6 +120,7 @@ use wayland_client::{
         wl_region::WlRegion,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
+        wl_subcompositor::WlSubcompositor,
         wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
     },
@@ -124,6 +132,7 @@ use super::{
     dmabuf::{self, Hold, Posted},
     frame_stats::{self, FrameStats},
     import::frames::Frame,
+    layers,
     metrics::{SCALE_DENOM, px_to_logical},
     reader,
     remote::{Mapping, Remote, State, Status},
@@ -202,10 +211,16 @@ pub struct Subsurface {
     placed: Mutex<Option<SubPlacement>>,
     /// Its consumer is another process: frames go there (`remote.rs`).
     remote: Option<Remote>,
+    /// Native layers show on it, or did ([`Subsurface::is_host`]).
+    host: AtomicBool,
+    /// Where it was last placed in a window, for its native layers.
+    live: Mutex<Option<Live>>,
     io: Mutex<Io>,
 }
 
 struct Wl {
+    /// What made it, for its native layers' surfaces.
+    factory: SurfaceFactory,
     conn: Connection,
     surface: WlSurface,
     /// Main thread only; destroyed when the surface is unmapped.
@@ -216,6 +231,28 @@ struct Wl {
     shm: WlShm,
     qh: QueueHandle<Events>,
     wake: Arc<OwnedFd>,
+}
+
+impl Wl {
+    /// Sets the opacity the compositor applies to the whole surface, if it changed from
+    /// `sent`; whether it did.
+    fn set_alpha(&self, sent: &mut u32, alpha: f32) -> bool {
+        let Some(modifier) = &self.alpha else {
+            if alpha < 1.0 && !NO_ALPHA_LOGGED.swap(true, Ordering::AcqRel) {
+                eprintln!(
+                    "I/droiduin: layer alpha shows opaque: the compositor has no wp_alpha_modifier_v1"
+                );
+            }
+            return false;
+        };
+        let alpha = (alpha.clamp(0.0, 1.0) as f64 * OPAQUE_ALPHA as f64) as u32;
+        let changed = *sent != alpha;
+        if changed {
+            modifier.set_multiplier(alpha);
+            *sent = alpha;
+        }
+        changed
+    }
 }
 
 /// Producer state, under the subsurface's lock.
@@ -239,6 +276,11 @@ struct Io {
 /// `wp_viewport` source against each committed buffer's size.
 #[derive(Default)]
 struct Crop {
+    /// The part of the buffer the whole rect shows (a native layer's source rect: x, y,
+    /// width, height in px of the buffer after its transform); `None`: all of it.
+    region: Option<[i32; 4]>,
+    /// The buffer's transform swaps its width and height.
+    turned: bool,
     /// The visible part of the view relative to its rect (x, y, width, height px), and the
     /// rect's size; `None` shows the whole buffer.
     part: Option<([i32; 4], (i32, i32))>,
@@ -251,20 +293,24 @@ struct Crop {
 impl Crop {
     /// The source rect for a buffer of `size`, in wl_fixed units, inside the buffer.
     fn source(&self, size: (i32, i32)) -> Option<[i32; 4]> {
-        let ([x, y, w, h], (rw, rh)) = self.part?;
         // An empty buffer (a surface not sized yet) has no source to cut: show it whole.
-        if size.0 <= 0 || size.1 <= 0 {
+        if size.0 <= 0 || size.1 <= 0 || (self.part.is_none() && self.region.is_none()) {
             return None;
         }
+        let (bw, bh) = if self.turned { (size.1, size.0) } else { size };
+        let ([x, y, w, h], (rw, rh)) = self.part.unwrap_or(([0, 0, 1, 1], (1, 1)));
+        let [gx, gy, gw, gh] = self.region.unwrap_or([0, 0, bw, bh]);
         // In whole wl_fixed steps, at least one, kept inside the buffer: rounding never puts it
         // past the buffer's edge (a protocol error).
-        let axis = |v: i32, len: i32, full: i32, buffer: i32| {
-            let fixed = |v: i32| (v as i64 * buffer as i64 * 256 / full.max(1) as i64) as i32;
-            let len = fixed(len).clamp(1, buffer * 256);
-            (fixed(v).clamp(0, buffer * 256 - len), len)
+        let axis = |v: i32, len: i32, full: i32, start: i32, region: i32, buffer: i32| {
+            let start = start.clamp(0, buffer - 1);
+            let region = region.clamp(1, buffer - start);
+            let fixed = |v: i32| (v as i64 * region as i64 * 256 / full.max(1) as i64) as i32;
+            let len = fixed(len).clamp(1, region * 256);
+            (start * 256 + fixed(v).clamp(0, region * 256 - len), len)
         };
-        let (sx, sw) = axis(x, w, rw, size.0);
-        let (sy, sh) = axis(y, h, rh, size.1);
+        let (sx, sw) = axis(x, w, rw, gx, gw, bw);
+        let (sy, sh) = axis(y, h, rh, gy, gh, bh);
         Some([sx, sy, sw, sh])
     }
 
@@ -292,6 +338,9 @@ struct Events {
     busy: [bool; BUFFERS],
     /// The buffers of GPU pictures ([`Subsurface::post_dmabuf`]).
     dma: dmabuf::Buffers,
+    /// A native layer's frames posted, and the last one whose frame callback fired.
+    layer_posted: u64,
+    layer_shown: u64,
 }
 
 /// Software frame storage.
@@ -415,6 +464,8 @@ impl Subsurface {
             timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
             remote,
+            host: AtomicBool::new(false),
+            live: Mutex::new(None),
             io: Mutex::new(Io {
                 queue: None,
                 events: Events::default(),
@@ -499,6 +550,13 @@ impl Subsurface {
     ) -> Option<State> {
         let remote = self.remote.as_ref()?;
         self.follow(remote.post_dmabuf(slot, fds, picture, paced))
+    }
+
+    /// Makes a layer call on a remote consumer's surface; negative when it failed.
+    pub(super) fn call_layers(&self, client: u64, words: &[i32], fds: &[BorrowedFd]) -> i64 {
+        self.remote
+            .as_ref()
+            .map_or(layers::FAILED, |r| (r.layers)(client, words, fds))
     }
 
     pub fn is_texture(&self) -> bool {
@@ -691,6 +749,7 @@ impl Subsurface {
     pub fn unmap_headless(&self) {
         self.dead.store(true, Ordering::Release);
         *self.placed.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        layers::host_gone(self);
         self.free_buffers();
     }
 
@@ -940,6 +999,24 @@ impl Subsurface {
     /// ([`Pacing::Display`]: an EGL swap of a producer in another process): it waits for the
     /// previous frame's callback, at most [`FRAME_TIMEOUT`].
     pub fn post_dmabuf_paced(&self, picture: &dmabuf::Picture, hold: Hold, paced: bool) -> Posted {
+        let pacing = if paced {
+            Pacing::Display
+        } else {
+            Pacing::Mailbox
+        };
+        self.commit_dmabuf(picture, hold, pacing, &[])
+    }
+
+    /// Commits a dmabuf picture; `damage` is what changed since the last one (buffer px: left,
+    /// top, right, bottom), empty for all of it.
+    fn commit_dmabuf(
+        &self,
+        picture: &dmabuf::Picture,
+        hold: Hold,
+        pacing: Pacing,
+        damage: &[[i32; 4]],
+    ) -> Posted {
+        let paced = pacing == Pacing::Display;
         if self.dead.load(Ordering::Acquire) {
             return Posted::Dropped;
         }
@@ -1004,7 +1081,12 @@ impl Subsurface {
         io.crop.buffer = Some(picture.size);
         let s = &wl.surface;
         s.attach(Some(io.events.dma.buffer(i)), 0, 0);
-        s.damage_buffer(0, 0, picture.size.0, picture.size.1);
+        if damage.is_empty() {
+            s.damage_buffer(0, 0, picture.size.0, picture.size.1);
+        }
+        for &[l, t, r, b] in damage {
+            s.damage_buffer(l, t, r - l, b - t);
+        }
         if paced {
             s.frame(&wl.qh, ());
             io.events.frame_pending = true;
@@ -1386,6 +1468,7 @@ pub struct SubPlacement {
 pub struct SurfaceFactory {
     conn: Connection,
     compositor: WlCompositor,
+    subcompositor: Option<WlSubcompositor>,
     viewporter: Option<WpViewporter>,
     alpha: Option<WpAlphaModifierV1>,
     shm: WlShm,
@@ -1415,6 +1498,7 @@ impl SurfaceFactory {
             .map(|a| a.get_surface(&surface, &qh, ()));
         let sub = Arc::new(Subsurface {
             wl: Some(Wl {
+                factory: self.clone(),
                 conn: self.conn.clone(),
                 surface,
                 role: Mutex::new(None),
@@ -1439,6 +1523,8 @@ impl SurfaceFactory {
             timestamp: AtomicI64::new(NO_TIMESTAMP),
             placed: Mutex::new(None),
             remote: None,
+            host: AtomicBool::new(false),
+            live: Mutex::new(None),
             io: Mutex::new(Io {
                 queue: Some(queue),
                 events: Events::default(),
@@ -1462,6 +1548,7 @@ impl Display {
         SurfaceFactory {
             conn: self.conn.clone(),
             compositor: self.state.compositor.wl_compositor().clone(),
+            subcompositor: self.state.subcompositor.clone(),
             viewporter: self.state.viewporter.clone(),
             alpha: self.state.alpha_modifier.clone(),
             shm: self.state.shm.wl_shm().clone(),
@@ -1555,6 +1642,12 @@ impl Display {
             return;
         };
         let scale = win.size.scale_120;
+        sub.set_live(Live {
+            place: *place,
+            origin: (cx, cy),
+            scale,
+            window: (win.size.width_px as i32, win.size.height_px as i32),
+        });
         let [x, y, w, h] = place.rect;
         let mut io = sub.lock();
         let role = wl.role.lock().unwrap_or_else(|e| e.into_inner());
@@ -1594,20 +1687,7 @@ impl Display {
             }
             _ => wl.surface.set_opaque_region(None),
         }
-        if wl.alpha.is_none() && place.alpha < 1.0 && !NO_ALPHA_LOGGED.swap(true, Ordering::AcqRel)
-        {
-            eprintln!(
-                "I/droiduin: layer alpha shows opaque: the compositor has no wp_alpha_modifier_v1"
-            );
-        }
-        let alpha = (place.alpha.clamp(0.0, 1.0) as f64 * OPAQUE_ALPHA as f64) as u32;
-        let alpha_changed = wl.alpha.is_some() && io.alpha != alpha;
-        if let Some(a) = &wl.alpha
-            && alpha_changed
-        {
-            a.set_multiplier(alpha);
-            io.alpha = alpha;
-        }
+        let alpha_changed = wl.set_alpha(&mut io.alpha, place.alpha);
         match &wl.viewport {
             Some(v) => {
                 v.set_destination(lw, lh);
@@ -1630,6 +1710,10 @@ impl Display {
         if crop && (io.crop.buffer.is_some() || remapped || alpha_changed) {
             wl.surface.commit();
             flush(&wl.conn);
+        }
+        drop(io);
+        if sub.is_host() {
+            layers::host_moved(sub);
         }
     }
 
@@ -1672,6 +1756,7 @@ impl Display {
         {
             role.destroy();
         }
+        layers::host_gone(sub);
         sub.free_buffers();
     }
 }
@@ -1684,8 +1769,7 @@ mod tests {
     fn crop_of_an_empty_buffer_is_none() {
         let crop = Crop {
             part: Some(([0, 0, 10, 10], (20, 20))),
-            buffer: None,
-            sent: None,
+            ..Crop::default()
         };
         assert_eq!(crop.source((0, 0)), None);
         assert_eq!(crop.source((20, 0)), None);
@@ -1706,6 +1790,23 @@ mod tests {
         assert_eq!(c.source((600, 300)), Some([0, 0, 200 * 256, 150 * 256]));
         assert_eq!(c.source((300, 150)), Some([0, 0, 100 * 256, 75 * 256]));
         assert_eq!(Crop::default().source((600, 300)), None);
+    }
+
+    #[test]
+    fn source_cuts_a_region_of_a_turned_buffer() {
+        // A 100x40 buffer shown turned (40x100): its lower half, of which the right half shows.
+        let c = Crop {
+            region: Some([0, 50, 40, 50]),
+            turned: true,
+            ..crop([10, 0, 10, 20], (20, 20))
+        };
+        assert_eq!(
+            c.source((100, 40)),
+            Some([20 * 256, 50 * 256, 20 * 256, 50 * 256])
+        );
+        // A region past the buffer (a smaller one followed) is kept inside.
+        let [x, y, w, h] = c.source((30, 20)).unwrap();
+        assert!(x >= 0 && x + w <= 20 * 256 && y >= 0 && y + h <= 30 * 256);
     }
 
     #[test]

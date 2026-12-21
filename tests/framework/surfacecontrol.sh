@@ -22,6 +22,13 @@
 # visibility under FOLLOWS_ATTACHMENT) leaves no frame on screen and shows its old one again;
 # and a surface below the window whose view has alpha 0 from the start shows once the alpha
 # is 1 (the window's hole follows the view's alpha, as Google Maps needs for its map).
+#
+# Native layers (LayersActivity, jni/layers.c): ASurfaceControl layers filled with
+# AHardwareBuffers from the CPU and GL, in every state a transaction sets, checked by pixel and
+# by what the callbacks report. Four sessions: under the view's Surface and under its
+# SurfaceControl, in the app's process and in one of its own (:gpu); on cage's pixman renderer,
+# which takes no dmabufs (buffers go through shared memory), and on its GLES renderer, where
+# GL's buffers go as dmabufs if the drivers allow (skipped where cage has no such renderer).
 set -eu
 cd "$(dirname "$0")/../.."
 # Installs never reach the user's ~/.local/share; keep the gate's own target/ dir.
@@ -32,7 +39,7 @@ export DROIDUIN_HOST=none
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 [ -d target/framework/fonts ] || sh framework/fonts/build.sh > /dev/null
 sh tests/apks/surfacecontrol/build.sh > /dev/null
-sh tests/build.sh -p droiduin -p wl-inject
+sh tests/build.sh -p droiduin -p system -p wl-inject
 apk=tests/apks/surfacecontrol/build/surfacecontrol.apk
 
 root=target/framework-tests/surfacecontrol
@@ -233,7 +240,134 @@ public class Probe {
 }
 EOF
 java "$root/Probe.java" "$root/step1.png" 340 540 "$want" || fail "half alpha layer" "$log"
-cat "$headless" "$life" >> "$log"
+
+# ---- native layers ----
+t=$PWD/$root
+d=$PWD/target/debug/droiduin
+{
+    # step <n> <callbacks> <controls>: waits for the step's end (Space starts all but 0).
+    step() {
+        [ "$1" = 0 ] || echo 'key space'
+        echo "wait-log \"^I/ScNative: step $1: commits $2 completes $2 controls $3 wrong 0$\" 60000"
+        echo "wait-log \"^D/ScLayers: step $1: 0$\" 20000"
+        echo 'wait 300'
+        echo "screenshot @-$1.png"
+    }
+    # four <x> <y> <dx> <dy> <colors>: the centers of a layer's quarters, left to right.
+    four() {
+        echo "expect-pixel $1 $2 #$5 4"
+        echo "expect-pixel $(($1 + $3)) $2 #$6 4"
+        echo "expect-pixel $1 $(($2 + $4)) #$7 4"
+        echo "expect-pixel $(($1 + $3)) $(($2 + $4)) #$8 4"
+    }
+    red=e53935 green=43a047 blue=1e88e5 yellow=fdd835
+    echo 'wait-log "^I/Window: First frame on screen" 60000'
+    step 0 1 3
+    four 50 50 40 40 $red $green $blue $yellow
+    echo 'expect-pixel 220 120 #8e24aa 4'
+    echo 'expect-pixel 186 86 #00ffff 4'
+    echo 'expect-pixel 300 200 #000000 4'
+    echo 'expect-pixel 340 100 #fafafa 4'
+    step 1 1 2
+    four 50 50 40 40 $blue $red $yellow $green
+    echo 'expect-pixel 130 130 #00897b 4'
+    echo 'expect-pixel 220 120 #000000 4'
+    step 2 1 2
+    echo "expect-pixel 50 50 #$green 4"
+    echo "expect-pixel 50 90 #$yellow 4"
+    echo 'expect-pixel 90 50 #000000 4'
+    echo 'expect-pixel 130 130 #000000 4'
+    echo 'expect-pixel 310 145 #000000 4'
+    step 3 1 2
+    four 140 50 40 40 $blue $blue $red $red
+    echo 'expect-pixel 50 50 #000000 4'
+    echo 'expect-pixel 290 145 #000000 4'
+    echo 'expect-pixel 240 128 #000000 4'
+    step 4 1 4
+    four 50 50 40 40 $green $yellow $red $blue
+    four 130 40 20 20 $yellow $blue $green $red
+    four 180 40 20 20 $yellow $green $blue $red
+    four 230 40 20 20 $red $blue $green $yellow
+    step 5 1 5
+    echo 'expect-pixel 80 80 #ff9800 4'
+    echo 'expect-pixel 46 46 #00ffff 4'
+    echo 'expect-pixel 100 50 #000000 4'
+    echo 'expect-pixel 150 60 #000000 4'
+    four 190 50 20 20 $yellow $green $blue $red
+    echo 'expect-pixel 250 40 #000000 4'
+    step 6 60 1
+    echo 'expect-pixel 80 80 #d81b60 4'
+    echo 'expect-pixel 46 46 #00ffff 4'
+    echo 'expect-pixel 280 200 #546e7a 4'
+    step 7 1 1
+    echo 'expect-pixel 80 80 #546e7a 4'
+    echo 'expect-pixel 46 46 #546e7a 4'
+    echo 'expect-pixel 190 50 #546e7a 4'
+    step 8 1 1
+    echo 'expect-pixel 80 80 #d81b60 4'
+    echo 'expect-pixel 46 46 #00ffff 4'
+    echo "expect-pixel 190 50 #$yellow 4"
+    echo 'key Escape'
+    echo 'wait-exit 60000'
+} > "$t/layers.steps"
+
+# layers <renderer> <activity>: the steps in LayersActivity's subclass, logged to
+# $t/<renderer>-<activity>.log. Its own display, broker and bus, as xproc-surface.sh's, and its
+# own prefix: an app that runs already is not started again.
+layers() {
+    name=$1-$2
+    case $2 in Surface) component=.LayersActivity ;; *) component=".LayersActivity\$$2" ;; esac
+    rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/dsc-$$-$name
+    mkdir -m 700 "$rt"
+    sed "s|@|$t/$name|" "$t/layers.steps" > "$t/$name.steps"
+    ok=0
+    env -u WAYLAND_DISPLAY -u DISPLAY -u AT_SPI_BUS_ADDRESS -u XDG_ACTIVATION_TOKEN \
+        DROIDUIN_AUDIO=null DROIDUIN_ROOT="$t/prefix-$name" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$t/no-bus" \
+        DBUS_SYSTEM_BUS_ADDRESS="unix:path=$t/no-bus" \
+        timeout -k 10 300 target/debug/wl-inject --renderer "$1" --size 420x900 \
+        --log "$t/$name.log" --script "$t/$name.steps" -- sh -c '
+        WAYLAND_DISPLAY="$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" XDG_RUNTIME_DIR="$1" \
+            exec "$2" run --framework target/framework -J-Ddroiduin.density=1 \
+            com.example.surfacecontrol --component "$3"' \
+        sh "$rt" "$d" "$component" >> "$t/$name.out" 2>&1 || ok=1
+    rm -rf "$rt"
+    return $ok
+}
+
+# One at a time: they write the same desktop entry.
+for name in pixman-Surface pixman-RemoteControl gles2-Control gles2-Remote; do
+    DROIDUIN_ROOT="$t/prefix-$name" "$d" install --framework target/framework "$apk" \
+        > "$t/$name.out" 2>&1 || { cat "$t/$name.out" >&2; exit 1; }
+done
+layers pixman Surface & first=$!
+layers pixman RemoteControl & second=$!
+wait $first || { cat "$t/pixman-Surface.out" >&2; fail "native layers" "$t/pixman-Surface.log"; }
+wait $second || {
+    cat "$t/pixman-RemoteControl.out" >&2
+    fail "native layers from another process" "$t/pixman-RemoteControl.log"
+}
+native="shared memory"
+layers gles2 Control & first=$!
+layers gles2 Remote & second=$!
+for name in Control Remote; do
+    if [ $name = Control ]; then pid=$first; else pid=$second; fi
+    # Without a GLES renderer cage ends before the app starts.
+    if ! wait $pid && grep -q '^I/droiduin: process' "$t/gles2-$name.log" 2> /dev/null; then
+        cat "$t/gles2-$name.out" >&2
+        fail "native layers on GLES ($name)" "$t/gles2-$name.log"
+    fi
+done
+if grep -q '^I/ScNative: step 8' "$t/gles2-Remote.log" 2> /dev/null; then
+    native="$native; GLES: $(sed -n 's/^I\/droiduin: layer buffers go as //p' "$t/gles2-Remote.log" | head -n 1)"
+fi
+# Half transparent orange over black, or opaque without wp_alpha_modifier_v1.
+for shot in "$t"/*-2.png; do
+    half='#804c00'
+    ! grep -q '^I/droiduin: layer alpha shows opaque' "${shot%-2.png}.log" || half='#ff9800'
+    java "$root/Probe.java" "$shot" 290 145 "$half" || fail "half alpha native layer" "${shot%-2.png}.log"
+done
+cat "$headless" "$life" "$t"/pixman-*.log "$t"/gles2-*.log >> "$log"
 
 if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
     echo "FAIL: framework gaps or uncaught exceptions:" >&2
@@ -242,4 +376,5 @@ if grep -q 'NotImplemented\|^Exception in thread\|FATAL EXCEPTION' "$log"; then
 fi
 echo "ok: surfacecontrol (layers under a SurfaceView and the window root: lockCanvas + EGL" \
     "producers, position, z order, crop, visibility, reparent, release; alpha $alpha;" \
-    "SurfaceView lifecycle contract and callbacks per cause; hidden surfaces leave no frame)"
+    "SurfaceView lifecycle contract and callbacks per cause; hidden surfaces leave no frame;" \
+    "native layers in the app's process and another: $native)"

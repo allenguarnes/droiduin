@@ -116,6 +116,13 @@ impl Hold {
         Hold { ptr, free }
     }
 
+    /// Owns nothing: the picture's descriptors keep its memory.
+    pub fn none() -> Hold {
+        unsafe fn nothing(_: *mut c_void) {}
+        // SAFETY: there is nothing to free.
+        unsafe { Hold::new(std::ptr::null_mut(), nothing) }
+    }
+
     /// The owner, still held.
     pub fn ptr(&self) -> *mut c_void {
         self.ptr
@@ -500,6 +507,16 @@ impl Buffers {
     /// Whether a buffer is free to post again (or none was made yet).
     pub(super) fn has_idle(&self) -> bool {
         self.entries.is_empty() || self.entries.iter().any(|e| !e.busy)
+    }
+
+    /// The number of the last post.
+    pub(super) fn tick(&self) -> u64 {
+        self.tick
+    }
+
+    /// Whether the compositor let go of every buffer last posted before post `tick`.
+    pub(super) fn released_before(&self, tick: u64) -> bool {
+        self.entries.iter().all(|e| !e.busy || e.used >= tick)
     }
 
     /// Whether anything of a dmabuf picture is left on the surface's state.
