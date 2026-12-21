@@ -181,8 +181,10 @@ public abstract class ViewGroup extends android.view.View implements android.vie
     }
 
     private void initViewGroup() {
-        // ViewGroup doesn't draw by default.
-        setWillNotDraw(true);
+        // ViewGroup doesn't draw by default. The flag itself, as AOSP's setFlags: a subclass's
+        // setWillNotDraw override would run before its own constructor (Chromium's
+        // CompositorView reads a field it has not set yet).
+        mViewFlags |= F_WILL_NOT_DRAW;
         mGroupFlags |= FLAG_CLIP_CHILDREN;
         mGroupFlags |= FLAG_CLIP_TO_PADDING;
         mGroupFlags |= FLAG_ANIMATION_DONE;

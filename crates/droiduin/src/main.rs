@@ -72,6 +72,7 @@ mod proc_view;
 mod provider_db;
 mod redact;
 mod run;
+mod rseq;
 mod sandbox;
 mod sensors;
 mod setup;

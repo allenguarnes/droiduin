@@ -165,8 +165,12 @@ public class ActivityManager {
     @Deprecated public java.util.List<android.app.ActivityManager.RunningTaskInfo> getRunningTasks(int p0) throws java.lang.SecurityException {
         return new java.util.ArrayList<>();
     }
-    public boolean isActivityStartAllowedOnDisplay(android.content.Context p0, int p1, android.content.Intent p2) {
-        throw new droiduin.NotImplemented("android.app.ActivityManager#isActivityStartAllowedOnDisplay(android.content.Context,int,android.content.Intent)");
+    /**
+     * Whether {@code intent}'s activity may start on display {@code displayId}: the one display
+     * (as DisplayManager lists it) takes any; AOSP refuses a display that does not exist.
+     */
+    public boolean isActivityStartAllowedOnDisplay(android.content.Context context, int displayId, android.content.Intent intent) {
+        return displayId == android.view.Display.DEFAULT_DISPLAY;
     }
     /** The user's "Background activity" switch for this app, off: restricted. */
     public boolean isBackgroundRestricted() {
