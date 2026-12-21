@@ -1506,7 +1506,8 @@ public class TextView extends android.view.View implements android.view.ViewTree
             int oldht = mLayout.getHeight();
             int want = mHorizontallyScrolling
                     ? scrollingWidth(transformedText(), physicalWidth) : mLayout.getWidth();
-            int hintWant = mHintLayout == null ? 0 : mHorizontallyScrolling
+            // The hint may be gone while its old layout still is there (setHint(null)).
+            int hintWant = mHint == null || mHintLayout == null ? 0 : mHorizontallyScrolling
                     ? scrollingWidth(mHint, physicalWidth) : mHintLayout.getWidth();
 
             /*

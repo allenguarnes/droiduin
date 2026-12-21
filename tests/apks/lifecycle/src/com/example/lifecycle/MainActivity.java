@@ -176,6 +176,12 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        Log.d(TAG, "onTopResumedActivityChanged " + top);
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         Log.d(TAG, "onPause isFinishing=" + isFinishing() + " front=" + frontActivity());

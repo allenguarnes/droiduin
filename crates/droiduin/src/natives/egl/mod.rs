@@ -68,8 +68,8 @@ use self::{
 };
 pub(super) use self::{
     display::{
-        config_attribs, default_display, proc_address, set_connection, terminate_display,
-        wayland_display,
+        config_attribs, config_value, default_display, proc_address, set_connection,
+        terminate_display, wayland_display,
     },
     readback::notify_frame,
     texture::{forget as forget_lent, lend, lends},
@@ -398,7 +398,7 @@ extern "system" fn get_config_attrib(
     // SAFETY: one out-param.
     let ok = unsafe { (f.eglGetConfigAttrib)(p(dpy), p(config), attr, &mut v) };
     if ok != 0 {
-        put_ints(&mut env, &out, &[v]);
+        put_ints(&mut env, &out, &[config_value(dpy as usize, attr, v)]);
     }
     z(ok)
 }

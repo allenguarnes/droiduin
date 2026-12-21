@@ -58,6 +58,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         bitmap_pixels,
         egl_default_display: egl::default_display,
         egl_config_attribs: egl::config_attribs,
+        egl_config_value: egl::config_value,
         egl_window_surface: egl::window_surface,
         egl_destroy_surface: egl::destroy_window,
         egl_swap: egl::swap,

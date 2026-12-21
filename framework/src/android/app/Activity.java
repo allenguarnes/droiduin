@@ -1763,6 +1763,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         checkCalled("onPostResume()");
         dispatch(POST_RESUMED, null);
         mRecord.paused = false;
+        // AOSP: ActivityThread reports it right after resuming and right before pausing. The
+        // resumed Activity is always its task's top one here.
+        onTopResumedActivityChanged(true);
         if (mViewRoot == null && mVisibleFromClient) {
             makeVisible();
         }
@@ -1795,6 +1798,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
 
     final void performPause() {
+        if (mResumed) {
+            onTopResumedActivityChanged(false);
+        }
         dispatch(PRE_PAUSED, null);
         mFragments.dispatchState(FragmentManagerImpl.STARTED);
         mCalled = false;

@@ -4,7 +4,9 @@
 //! table and one pacing scheme:
 //! - `eglGetDisplay(EGL_DEFAULT_DISPLAY)` and `eglGetPlatformDisplay(EGL_PLATFORM_ANDROID_KHR)`
 //!   are the app's display (Wayland on our connection, or headless).
-//! - `eglChooseConfig` asks for pbuffer configs on a headless display.
+//! - `eglChooseConfig` asks for pbuffer configs on a headless display, and
+//!   `eglGetConfigAttrib` says there that they take windows (and anywhere that a config is
+//!   recordable).
 //! - `eglCreateWindowSurface` takes an `ANativeWindow*` ([`super::window`]): a window
 //!   surface on its subsurface (a pbuffer of its size when headless).
 //! - `eglSwapBuffers`, `eglSwapInterval`, `eglDestroySurface`, `eglTerminate` and
@@ -48,6 +50,7 @@ const BAD_PARAMETER: i32 = 0x300C;
 const NOT_INITIALIZED: i32 = 0x3001;
 const PLATFORM_ANDROID_KHR: u32 = 0x3141;
 const EXTENSIONS: i32 = 0x3055;
+const RECORDABLE_ANDROID: i32 = 0x3142;
 const NATIVE_BUFFER_ANDROID: u32 = 0x3140;
 
 pub(super) fn lookup(name: &[u8]) -> Option<usize> {
@@ -57,6 +60,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
             get_platform_display as *const () as usize
         }
         b"eglChooseConfig" => choose_config as *const () as usize,
+        b"eglGetConfigAttrib" => get_config_attrib as *const () as usize,
         b"eglCreateWindowSurface" => create_window_surface as *const () as usize,
         b"eglCreatePlatformWindowSurface" | b"eglCreatePlatformWindowSurfaceEXT" => {
             create_platform_window_surface as *const () as usize
@@ -175,6 +179,35 @@ unsafe extern "C" fn choose_config(
         Some(f) => unsafe { f(dpy, attrs.as_ptr(), configs, size, num) },
         None => fail(NOT_INITIALIZED),
     }
+}
+
+/// # Safety
+/// EGL's `eglGetConfigAttrib` contract.
+unsafe extern "C" fn get_config_attrib(
+    dpy: Dpy,
+    config: *mut c_void,
+    attr: i32,
+    value: *mut i32,
+) -> B {
+    if attr == RECORDABLE_ANDROID && !value.is_null() {
+        // Every config is recordable (as `eglChooseConfig` takes it); the host rejects it.
+        // SAFETY: per the contract.
+        unsafe { *value = 1 };
+        return 1;
+    }
+    type F = unsafe extern "C" fn(Dpy, *mut c_void, i32, *mut i32) -> B;
+    let Some(f) = host::<F>(c"eglGetConfigAttrib") else {
+        return fail(NOT_INITIALIZED);
+    };
+    // SAFETY: forwarding the app's arguments.
+    let ok = unsafe { f(dpy, config, attr, value) };
+    if ok != 0
+        && let Some(p) = platform()
+    {
+        // SAFETY: EGL just wrote the value.
+        unsafe { *value = (p.egl_config_value)(dpy, attr, *value) };
+    }
+    ok
 }
 
 /// A window surface on `win` (an `ANativeWindow*`) with `attrs`.

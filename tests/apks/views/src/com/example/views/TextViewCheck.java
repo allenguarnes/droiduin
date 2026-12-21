@@ -17,7 +17,8 @@ import android.widget.TextView;
  * TextView as Android lays it out and styles it: a framework Button's text appearance (the
  * theme's all caps and medium weight; textStyle and textAllCaps from an appearance style; a
  * direct attribute winning over it), maxLines without ellipsizing (every line is still laid
- * out, the height is the first lines'), a hint taller than the text, and the themed cursor
+ * out, the height is the first lines'), a hint taller than the text, a hint taken
+ * away after layout, and the themed cursor
  * drawable placed on the line and drawn in the accent color ({@link #cursor}, run once the
  * window has focus). One log line each.
  */
@@ -31,6 +32,7 @@ final class TextViewCheck {
         appearance(a);
         maxLines(a);
         tallHint(a);
+        clearedHint(a);
     }
 
     private static String style(TextView t) {
@@ -90,6 +92,20 @@ final class TextViewCheck {
         int hintOnly = measureHeight(text(a, hint), 100);
         Log.d(TAG, "textHint taller=" + (hintOnly > textOnly) + " height="
                 + (h == hintOnly) + " lines=" + withHint.getLineCount());
+    }
+
+    /** A laid out, horizontally scrolling field (a URL bar) whose hint is taken away. */
+    private static void clearedHint(MainActivity a) {
+        TextView t = text(a, "a");
+        t.setHorizontallyScrolling(true);
+        t.setHint("a hint wider than the field it is in");
+        t.setLayoutParams(new FrameLayout.LayoutParams(100, 50));
+        measureHeight(t, 100);
+        t.layout(0, 0, 100, 50);
+        t.setHint(null);
+        boolean cleared = t.getHint() == null;
+        t.setText("ab");
+        Log.d(TAG, "textHint cleared=" + cleared + " text=" + t.getLayout().getText());
     }
 
     /**
