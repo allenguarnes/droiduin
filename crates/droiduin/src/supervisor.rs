@@ -902,10 +902,38 @@ impl Supervisor<'_> {
         match &self.children[index] {
             // Not waiting on a stuck process: the supervisor serves them all.
             Some(c) => {
-                if let Err(e) = send_on(&c.inbox, envelope, libc::MSG_DONTWAIT) {
-                    eprintln!("W/droiduin: envelope for {} lost: {e}", self.names[index]);
+                match send_on(&c.inbox, envelope, libc::MSG_DONTWAIT) {
+                    Ok(()) => None,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                        ) =>
+                    {
+                        // The child's inbox peer closed (it is exiting or dead), so the
+                        // restart request arrived before SIGCHLD. Reap it and start a new one.
+                        let pid = c.pid;
+                        self.reap();
+                        if self.children[index].as_ref().is_some_and(|c| c.pid == pid) {
+                            let mut status = 0;
+                            // SAFETY: pid is our own child whose inbox peer is already closed.
+                            let r = unsafe { libc::waitpid(pid, &mut status, 0) };
+                            if r == pid {
+                                self.exited(pid, status);
+                            }
+                        }
+                        if self.children[index].is_none() {
+                            self.start(index, Start::Envelope, Some(envelope))
+                        } else {
+                            eprintln!("W/droiduin: envelope for {} lost: {e}", self.names[index]);
+                            None
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("W/droiduin: envelope for {} lost: {e}", self.names[index]);
+                        None
+                    }
                 }
-                None
             }
             None => self.start(index, Start::Envelope, Some(envelope)),
         }
