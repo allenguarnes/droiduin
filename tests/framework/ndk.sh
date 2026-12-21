@@ -31,7 +31,10 @@
 # comes out at the bottom; attaching or detaching twice refused), ELF TLS
 # (__thread through __tls_get_addr and TLS descriptors) on two threads, getaddrinfo, regex,
 # semaphores, an ALooper native code prepared on a thread before it ran a Java Looper (its fd
-# callback, poked from a native thread, runs from Looper.loop on that thread), an A-law decode through libmediandk's AMediaCodec (an unknown type refused; its input and buffer formats, parameters) and
+# callback, poked from a native thread, runs from Looper.loop on that thread), an AImageReader (PRIVATE,
+# as Chromium's video path makes it) whose window's Java Surface MediaCodec renders a VP8 frame
+# into and whose window takes CPU frames (the listener called for each, the images' hardware
+# buffers sampled as EGLImages, a third image refused until one is deleted), an A-law decode through libmediandk's AMediaCodec (an unknown type refused; its input and buffer formats, parameters) and
 # again in async mode (callbacks on the codec's thread; its name, the latency key), the font
 # for a Latin run through AFontMatcher and the ASystemFontIterator set, AImageDecoder on a
 # PNG (header, a full decode, a short buffer refused, scaled and cropped), bionic's
@@ -137,6 +140,7 @@ D/Ndk: sem wait 0 timedwait -1 errno 110
 D/Ndk: adopted looper ran 1 on its thread 1
 D/Ndk: media configure 0 start 0 decoded 320 bytes eos 1 format 8000,1 changed 1 first 8 stop 0 input 8000 buffer 8000 params 0
 D/Ndk: media async name 0 c2.droiduin.g711.alaw.decoder set 0 configure 0 start 0 wait 0 decoded 320 eos 1 formats 1 key latency
+D/Ndk: image reader codec 64x48/22 fence -1 buffer 0 calls 1 c2185bff | posted 0 32x16/22 fence -1 buffer 0 calls 2 336699ff | full acquire -30002 | freed 32x16/22 fence -1 buffer 0 calls 3 112233ff | err 0
 D/Ndk: fonts match Roboto-Regular.ttf weight 700 italic 0 run 3 readable 1 system 1
 D/Ndk: image decoder bad -9 create 0 4x2 image/png format 1 stride 16 decode 0 112233ff 445566ff short -5 scale 0 crop 0 decode 0 445566ff animated 0
 D/Ndk: direct buffer aligned 1 capacity 64 56 16 slice +8 floats +0 heap null -1 | aligned 1 capacity 64 56 16 slice +8 floats +0 heap null -1 unmoved | direct true true true true heap false array true length 64 offset true bytes 1234 slice 9 9 8 float 2.5 get 3

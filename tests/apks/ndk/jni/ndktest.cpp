@@ -296,7 +296,21 @@ int AMediaCodec_setAsyncNotifyCallback(AMediaCodec *c, AMediaCodecOnAsyncNotifyC
 int AMediaCodec_getName(AMediaCodec *c, char **out);
 void AMediaCodec_releaseName(AMediaCodec *c, char *name);
 extern const char *AMEDIAFORMAT_KEY_LATENCY;
-int AImageReader_newWithUsage(int w, int h, int format, unsigned long usage, int max, void **out);
+int usleep(unsigned us);
+struct AImageReader;
+struct AImage;
+struct AImageReader_ImageListener { void *context; void (*onImageAvailable)(void *, AImageReader *); };
+int AImageReader_newWithUsage(int w, int h, int format, unsigned long usage, int max, AImageReader **out);
+void AImageReader_delete(AImageReader *r);
+int AImageReader_getWindow(AImageReader *r, ANativeWindow **out);
+int AImageReader_setImageListener(AImageReader *r, AImageReader_ImageListener *l);
+int AImageReader_acquireLatestImageAsync(AImageReader *r, AImage **out, int *fence);
+void AImage_deleteAsync(AImage *i, int fence);
+int AImage_getWidth(const AImage *i, int *out);
+int AImage_getHeight(const AImage *i, int *out);
+int AImage_getFormat(const AImage *i, int *out);
+int AImage_getHardwareBuffer(const AImage *i, AHardwareBuffer **out);
+jobject ANativeWindow_toSurface(JNIEnv *env, ANativeWindow *w);
 void *ASurfaceControl_createFromWindow(void *window, const char *name);
 int ASensor_getMinDelay(const void *sensor);
 int android_setsocknetwork(unsigned long network, int fd);
@@ -1370,12 +1384,101 @@ extern "C" jstring Java_com_example_ndk_MainActivity_bionicExtras(JNIEnv *env, j
     close(fds[0]);
     close(fds[1]);
     int bad = android_setsocknetwork(0, fds[0]);
-    void *reader = 0;
-    int image = AImageReader_newWithUsage(64, 64, 1, 0, 2, &reader);
+    AImageReader *reader = 0;
+    int image = AImageReader_newWithUsage(64, 64, 0x23, 0, 2, &reader);  // YUV_420_888
     char out[160];
     snprintf(out, sizeof out, "cleanup %d net %d bad %d errno %d image %d surface %s delay %d", cleaned,
              net, bad, *__errno(), image, ASurfaceControl_createFromWindow(0, "x") ? "made" : "null",
              ASensor_getMinDelay(0));
+    return NewStringUTF(env, out);
+}
+
+// An AImageReader as Chromium's video path uses it: PRIVATE, 1x1, sampled by the GPU, two
+// images. readerSurface() is the Java Surface of its window, for MediaCodec.
+static AImageReader *reader;
+static int reader_calls;
+
+extern "C" jobject Java_com_example_ndk_MainActivity_readerSurface(JNIEnv *env, jclass) {
+    ANativeWindow *w = 0;
+    if (AImageReader_newWithUsage(1, 1, 0x22, 0x100, 2, &reader) != 0) return 0;
+    AImageReader_ImageListener l = {&reader_calls, [](void *calls, AImageReader *r) {
+        if (r == reader) __atomic_add_fetch((int *)calls, 1, __ATOMIC_SEQ_CST);
+    }};
+    if (AImageReader_setImageListener(reader, &l) != 0) return 0;
+    if (AImageReader_getWindow(reader, &w) != 0) return 0;
+    return ANativeWindow_toSurface(env, w);
+}
+
+// The latest image once the listener was called `calls` times in all: its size and format, and
+// its center pixel through an EGLImage of its hardware buffer. The image goes to *keep, or is
+// deleted without one.
+static void reader_image(int calls, AImage **keep, char *out, size_t size) {
+    for (int i = 0; i < 1000 && __atomic_load_n(&reader_calls, __ATOMIC_SEQ_CST) < calls; i++) usleep(5000);
+    AImage *image = 0;
+    AHardwareBuffer *b = 0;
+    int fence = 7, w = 0, h = 0, format = 0;
+    int got = AImageReader_acquireLatestImageAsync(reader, &image, &fence);
+    if (got != 0) {
+        snprintf(out, size, "acquire %d", got);
+        return;
+    }
+    AImage_getWidth(image, &w), AImage_getHeight(image, &h), AImage_getFormat(image, &format);
+    int had = AImage_getHardwareBuffer(image, &b);
+    void *img = eglCreateImageKHR(eglGetDisplay(0), 0, NATIVE_BUFFER, eglGetNativeClientBufferANDROID(b), 0);
+    unsigned tex, fbo;
+    unsigned char px[4] = {};
+    glGenTextures(1, &tex);
+    glBindTexture(TEX_2D, tex);
+    glEGLImageTargetTexture2DOES(TEX_2D, img);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(FB, fbo);
+    glFramebufferTexture2D(FB, COLOR0, TEX_2D, tex, 0);
+    glReadPixels(w / 2, h / 2, 1, 1, RGBA, UBYTE, px);
+    glDeleteTextures(1, &tex);
+    eglDestroyImageKHR(eglGetDisplay(0), img);
+    snprintf(out, size, "%dx%d/%x fence %d buffer %d calls %d %02x%02x%02x%02x", w, h, format, fence,
+             had, __atomic_load_n(&reader_calls, __ATOMIC_SEQ_CST), px[0], px[1], px[2], px[3]);
+    if (keep) *keep = image;
+    else AImage_deleteAsync(image, -1);
+}
+
+// Posts a CPU frame of one RGBA color into the reader's window; the post's status.
+static int reader_post(int w, int h, unsigned rgba) {
+    ANativeWindow *win = 0;
+    ANativeWindow_Buffer b;
+    AImageReader_getWindow(reader, &win);
+    ANativeWindow_setBuffersGeometry(win, w, h, 1);
+    if (ANativeWindow_lock(win, &b, 0) != 0) return -1;
+    for (int i = 0; i < b.stride * h; i++) ((unsigned *)b.bits)[i] = __builtin_bswap32(rgba);
+    return ANativeWindow_unlockAndPost(win);
+}
+
+// After MediaCodec rendered one frame into readerSurface(): that image, then two CPU frames
+// with it held (the second image is over the limit until one is deleted).
+extern "C" jstring Java_com_example_ndk_MainActivity_readerImages(JNIEnv *env, jclass) {
+    void *dpy = eglGetDisplay(0), *config;
+    int major, minor, n = 0;
+    const int cfg[] = {0x3040, 0x40, 0x3033, 0, 0x3038}, ca[] = {0x3098, 3, 0x3038};
+    if (!eglInitialize(dpy, &major, &minor) || !eglChooseConfig(dpy, cfg, &config, 1, &n) || n < 1)
+        return NewStringUTF(env, "no config");
+    void *ctx = eglCreateContext(dpy, config, 0, ca);
+    if (!ctx || !eglMakeCurrent(dpy, 0, 0, ctx)) return NewStringUTF(env, "no context");
+    AImage *held[2] = {};
+    char codec[100], first[100], full[100], freed[100], out[400];
+    reader_image(1, &held[0], codec, sizeof codec);
+    int posted = reader_post(32, 16, 0x336699ff);
+    reader_image(2, &held[1], first, sizeof first);
+    posted |= reader_post(32, 16, 0x112233ff);
+    reader_image(3, 0, full, sizeof full);
+    AImage_deleteAsync(held[1], -1);
+    reader_image(3, 0, freed, sizeof freed);
+    AImage_deleteAsync(held[0], -1);
+    unsigned err = glGetError();
+    eglMakeCurrent(dpy, 0, 0, 0);
+    eglDestroyContext(dpy, ctx);
+    AImageReader_delete(reader);
+    snprintf(out, sizeof out, "codec %s | posted %d %s | full %s | freed %s | err %x", codec, posted,
+             first, full, freed, err);
     return NewStringUTF(env, out);
 }
 

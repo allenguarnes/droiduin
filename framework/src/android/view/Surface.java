@@ -195,6 +195,35 @@ public class Surface implements android.os.Parcelable {
         return s;
     }
 
+    /**
+     * Called natively ({@code ANativeWindow_toSurface}): a producer for native surface
+     * {@code handle} (the caller's reference), {@code texture}'s when it is an
+     * {@code AImageReader}'s.
+     */
+    static Surface forWindow(long handle, android.graphics.SurfaceTexture texture, int width,
+            int height) {
+        if (texture != null) {
+            return new Surface(texture);
+        }
+        Surface s = new Surface();
+        s.setNative(Subsurface.retain(handle), width, height);
+        return s;
+    }
+
+    /**
+     * Called natively ({@code AImageReader_new}): the texture producers of native reader
+     * {@code reader} draw through, each frame reported to it on the producing thread.
+     */
+    static android.graphics.SurfaceTexture readerTexture(long reader, int width, int height) {
+        android.graphics.SurfaceTexture st = new android.graphics.SurfaceTexture(false);
+        st.setDefaultBufferSize(width, height);
+        st.setFrameSink(timestampNs -> nReaderFrame(reader, timestampNs));
+        return st;
+    }
+
+    /** Bound by {@code ndk/shim/media/image_reader.rs} as it makes a reader. */
+    private static native void nReaderFrame(long reader, long timestampNs);
+
     /** The consumer of a {@link #forConsumer} surface, null once released or for others. */
     @Internal
     public Object consumer() {

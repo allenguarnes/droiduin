@@ -97,6 +97,42 @@ public class MainActivity extends Activity {
     /** AMediaCodec/AMediaFormat (libmediandk): an A-law decode. */
     static native String media();
 
+    /** ANativeWindow_toSurface of a new AImageReader's window. */
+    static native Surface readerSurface();
+
+    /** The reader's images (the codec's frame, then CPU frames), sampled through EGLImages. */
+    static native String readerImages();
+
+    /** One 64x48 VP8 key frame of #c2185b (ffmpeg -f lavfi -i color -c:v libvpx). */
+    private static final String VP8 = "d002009d012a4000300000470885858885848802020274f266ba3479bf16"
+            + "77c0fefcb84a55eaf32afff8599fffe1667fff8599ffc27000";
+
+    /** Has MediaCodec decode {@link #VP8} and render it into {@code surface}. */
+    private static void decodeInto(Surface surface) throws java.io.IOException {
+        android.media.MediaCodec codec =
+                android.media.MediaCodec.createDecoderByType("video/x-vnd.on2.vp8");
+        codec.configure(android.media.MediaFormat.createVideoFormat("video/x-vnd.on2.vp8", 64, 48),
+                surface, null, 0);
+        codec.start();
+        int input = codec.dequeueInputBuffer(-1);
+        java.nio.ByteBuffer in = codec.getInputBuffer(input);
+        for (int i = 0; i < VP8.length(); i += 2) {
+            in.put((byte) Integer.parseInt(VP8.substring(i, i + 2), 16));
+        }
+        codec.queueInputBuffer(input, 0, VP8.length() / 2, 0,
+                android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+        android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+        long end = System.nanoTime() + 10_000_000_000L;
+        while (System.nanoTime() < end) {
+            int out = codec.dequeueOutputBuffer(info, 100_000);
+            if (out >= 0) {
+                codec.releaseOutputBuffer(out, info.size > 0);
+                break;
+            }
+        }
+        codec.release();
+    }
+
     /** AMediaCodec in async mode (setAsyncNotifyCallback), getName, the latency key. */
     static native String mediaAsync();
 
@@ -419,6 +455,14 @@ public class MainActivity extends Activity {
         Log.d(TAG, "adopted looper " + adoptedLooper());
         Log.d(TAG, "media " + media());
         Log.d(TAG, "media async " + mediaAsync());
+        Surface readerSurface = readerSurface();
+        try {
+            decodeInto(readerSurface);
+        } catch (java.io.IOException e) {
+            throw new RuntimeException(e);
+        }
+        readerSurface.release();
+        Log.d(TAG, "image reader " + readerImages());
         Log.d(TAG, "fonts " + fonts());
         Bitmap halves = Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888);
         for (int x = 0; x < 4; x++) {
