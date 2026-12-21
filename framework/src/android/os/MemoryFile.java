@@ -226,9 +226,13 @@ public class MemoryFile {
      *
      * @throws IOException If the memory file has been closed.
      *
+     * <p>Hidden, but public as in AOSP: Firefox's media processes reflect on it without
+     * setAccessible.
+     *
      * @hide
      */
-    FileDescriptor getFileDescriptor() throws IOException {
+    @droiduin.Internal
+    public FileDescriptor getFileDescriptor() throws IOException {
         return mSharedMemory.getFileDescriptor();
     }
 
