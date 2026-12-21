@@ -48,6 +48,7 @@ const OPENGL_ES_API: u32 = 0x30A0;
 const DRAW: i32 = 0x3059;
 const READ: i32 = 0x305A;
 const GL_TEXTURE_2D_KHR: u32 = 0x30B1;
+const IMAGE_PRESERVED_KHR: i32 = 0x30D2;
 
 const TEXTURE_2D: u32 = 0x0DE1;
 const FRAMEBUFFER: u32 = 0x8D40;
@@ -245,7 +246,9 @@ impl Mirror {
         if dpy != self.dpy {
             return 0;
         }
-        let attrs = [NONE];
+        // Preserve the texture's pixels: without EGL_IMAGE_PRESERVED_KHR, NVIDIA is allowed to
+        // discard pixels uploaded before eglCreateImageKHR (such as AImageReader frames).
+        let attrs = [IMAGE_PRESERVED_KHR, 1, NONE];
         // SAFETY: a texture of the helper context, a NONE-terminated list.
         // NVIDIA makes no image of a texture whose context isn't current.
         with_helper(dpy, false, |gl, h| unsafe {

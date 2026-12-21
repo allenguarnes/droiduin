@@ -316,8 +316,14 @@ d=$PWD/target/debug/droiduin
 # own prefix: an app that runs already is not started again.
 layers() {
     name=$1-$2
-    case $2 in Surface) component=.LayersActivity ;; *) component=".LayersActivity\$$2" ;; esac
-    rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/dsc-$$-$name
+    case $2 in
+        Surface) component=.LayersActivity; tag=s ;;
+        RemoteControl) component=.LayersActivity\$RemoteControl; tag=rc ;;
+        Control) component=.LayersActivity\$Control; tag=c ;;
+        Remote) component=.LayersActivity\$Remote; tag=r ;;
+    esac
+    # Keep XDG_RUNTIME_DIR short so sandbox Unix sockets stay well under SUN_LEN (108 bytes).
+    rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/sc-$$-$tag
     mkdir -m 700 "$rt"
     sed "s|@|$t/$name|" "$t/layers.steps" > "$t/$name.steps"
     ok=0
