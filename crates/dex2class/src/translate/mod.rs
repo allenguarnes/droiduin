@@ -2,7 +2,7 @@
 //!
 //! - [`App`]: the dex files of one app, translated together.
 //! - [`types`]: per-instruction register categories (which JVM local kinds hold valid values).
-//! - `enums`: the names of enum constants, for annotations.
+//! - `enums`: what reflection needs of enums: constant names, a `values()` method.
 //! - `meta`: class header, fields, and metadata attributes (signatures, annotations, inner classes).
 //! - `codegen`: method bodies, dex instructions to JVM bytecode.
 //! - `fallback`: what replaces a method or class that fails to translate, in lenient
@@ -268,6 +268,9 @@ impl<'a> Translator<'a> {
         {
             let init = codegen::synthetic_init(self, def, init, &mut cf)?;
             cf.methods.push(init);
+        }
+        if let Some(values) = enums::values_method(&mut cf)? {
+            cf.methods.push(values);
         }
         Ok(cf)
     }
