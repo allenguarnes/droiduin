@@ -69,15 +69,17 @@ public interface WindowManager extends android.view.ViewManager {
                 new WindowInsets.Builder().build(), m.density);
     }
     @Deprecated public android.view.Display getDefaultDisplay();
-    /** The largest the window can get: its output's current mode, at the window's density. */
+    /**
+     * The bounds of the window's display, which is the window itself, as for
+     * {@link Display#getRealMetrics}: AOSP's maximum bounds are the display the configuration
+     * describes. The monitor's size is only in {@link Display#getMode}; apps tell a tablet from
+     * a phone by these bounds (Chromium's DeviceFormFactor), which must agree with
+     * {@code smallestScreenWidthDp}.
+     */
     public default android.view.WindowMetrics getMaximumWindowMetrics() {
-        Display display = getDefaultDisplay();
         android.util.DisplayMetrics m = new android.util.DisplayMetrics();
-        display.getMetrics(m);
-        Display.Mode mode = display.getMode();
-        int width = Math.max(mode.getPhysicalWidth(), m.widthPixels);
-        int height = Math.max(mode.getPhysicalHeight(), m.heightPixels);
-        return new WindowMetrics(new android.graphics.Rect(0, 0, width, height),
+        getDefaultDisplay().getRealMetrics(m);
+        return new WindowMetrics(new android.graphics.Rect(0, 0, m.widthPixels, m.heightPixels),
                 new WindowInsets.Builder().build(), m.density);
     }
     /** Windows are not blurred across: blur behind and background blur radii are ignored. */
