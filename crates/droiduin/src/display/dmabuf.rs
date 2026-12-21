@@ -19,6 +19,9 @@
 //! - A picture stays with its owner ([`Hold`]) until the compositor releases its buffer:
 //!   the decoder must not decode into memory that is on screen.
 //!
+//! - RGB frames ([`is_rgb`]) go the same way, with no matrix to tell: those a producer in
+//!   another process renders into a ring of dmabufs (`remote.rs`).
+//!
 //! Spec: linux-dmabuf-v1.xml, color-representation-v1.xml.
 //!
 //! [`Subsurface::post_dmabuf`]: super::Subsurface::post_dmabuf
@@ -53,8 +56,18 @@ const DMABUF_VERSION: u32 = 3;
 /// `wl_buffer`s kept per surface: a decoder's pool (its reference pictures, those in the
 /// app's hands and those on screen) is smaller.
 const CACHE: usize = 32;
-/// The most planes a picture has here (NV12, P010).
-pub const PLANES: usize = 2;
+/// The most planes a picture has here (NV12 and P010 have two; an RGB frame one, or more
+/// with a modifier that adds planes).
+pub const PLANES: usize = 4;
+/// DRM formats of 8-bit RGB frames (`drm_fourcc.h`): R, G, B, A bytes in memory, and the
+/// same without alpha.
+pub const ABGR8888: u32 = u32::from_le_bytes(*b"AB24");
+pub const XBGR8888: u32 = u32::from_le_bytes(*b"XB24");
+
+/// Whether DRM `format` is one of the RGB formats posted here.
+pub fn is_rgb(format: u32) -> bool {
+    matches!(format, ABGR8888 | XBGR8888)
+}
 
 /// MediaFormat's `COLOR_STANDARD_*` and `COLOR_RANGE_*` values this module tells apart.
 const STANDARD_BT709: i32 = 1;
@@ -303,10 +316,11 @@ pub(crate) struct Key {
 }
 
 impl Key {
-    /// `None` for a picture this module doesn't post (not [`PLANES`] planes, a closed
-    /// descriptor).
+    /// `None` for a picture this module doesn't post (no plane or more than [`PLANES`], a
+    /// closed descriptor).
     pub(crate) fn of(picture: &Picture) -> Option<Key> {
-        if picture.planes.len() != PLANES || picture.size.0 <= 0 || picture.size.1 <= 0 {
+        let count = picture.planes.len();
+        if count == 0 || count > PLANES || picture.size.0 <= 0 || picture.size.1 <= 0 {
             return None;
         }
         let mut planes = [(0, 0, 0); PLANES];
@@ -483,6 +497,11 @@ impl Buffers {
         }
     }
 
+    /// Whether a buffer is free to post again (or none was made yet).
+    pub(super) fn has_idle(&self) -> bool {
+        self.entries.is_empty() || self.entries.iter().any(|e| !e.busy)
+    }
+
     /// Whether anything of a dmabuf picture is left on the surface's state.
     pub(super) fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.color.is_none()
@@ -607,7 +626,10 @@ mod tests {
         assert_eq!(key(&a), key(&b));
         assert_ne!(key(&a), key(&c));
         assert_ne!(key(&a), key(&d));
-        assert_eq!(key(&a[..1]), None);
+        // One plane (an RGB frame) is a picture too; none, or a closed descriptor, is not.
+        assert!(key(&a[..1]).is_some());
+        assert_ne!(key(&a[..1]), key(&a));
+        assert_eq!(key(&[]), None);
         assert_eq!(key(&[plane(-1, 0), plane(-1, 0)]), None);
     }
 }

@@ -97,6 +97,7 @@ mod metrics;
 mod output;
 mod overlay;
 mod reader;
+pub mod remote;
 mod render;
 mod sizing;
 mod subsurface;

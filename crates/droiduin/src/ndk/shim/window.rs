@@ -10,6 +10,11 @@
 //! consuming the surface, as Java posts do). EGL window surfaces take the
 //! subsurface from the window instead ([`super::egl`]).
 //!
+//! A Surface parceled from another process is a window like any other: its subsurface sends
+//! each frame to the process that shows it (`display/remote.rs`: a posted frame is drawn
+//! into memory both map), and has that process's size, asked again whenever the app asks for
+//! the window's size ([`NativeWindow::current_size`]).
+//!
 //! Every window starts with AOSP's `struct ANativeWindow` ([`Header`]), because vendor
 //! libraries and engines (Google Maps' `libgoogle3.so`, Unity, Unreal) call its function
 //! slots directly instead of the NDK functions. `incRef`/`decRef` share the NDK's reference
@@ -208,6 +213,13 @@ impl NativeWindow {
         }
     }
 
+    /// The buffer size as the app asks for it: [`NativeWindow::size`], with a Surface of
+    /// another process brought up to date first (it may have been resized there).
+    fn current_size(&self) -> (i32, i32) {
+        self.sub.refresh();
+        self.size(&self.state())
+    }
+
     /// Sets the buffer size; 0 x 0 for the surface's.
     fn set_dimensions(&self, width: i32, height: i32) -> c_int {
         if width < 0 || height < 0 || (width == 0) != (height == 0) {
@@ -241,16 +253,14 @@ pub(super) unsafe fn size_of(w: *mut c_void) -> (i32, i32) {
 /// `w` is a live window.
 unsafe extern "C" fn width(w: *mut c_void) -> i32 {
     // SAFETY: per the contract.
-    let w = unsafe { window(w) };
-    w.size(&w.state()).0
+    unsafe { window(w) }.current_size().0
 }
 
 /// # Safety
 /// `w` is a live window.
 unsafe extern "C" fn height(w: *mut c_void) -> i32 {
     // SAFETY: per the contract.
-    let w = unsafe { window(w) };
-    w.size(&w.state()).1
+    unsafe { window(w) }.current_size().1
 }
 
 /// # Safety
@@ -582,8 +592,8 @@ unsafe extern "C" fn query(w: *const c_void, what: c_int, value: *mut c_int) -> 
     // SAFETY: per the contract.
     let w = unsafe { window(w) };
     let v = match what {
-        NATIVE_WINDOW_WIDTH | NATIVE_WINDOW_DEFAULT_WIDTH => w.size(&w.state()).0,
-        NATIVE_WINDOW_HEIGHT | NATIVE_WINDOW_DEFAULT_HEIGHT => w.size(&w.state()).1,
+        NATIVE_WINDOW_WIDTH | NATIVE_WINDOW_DEFAULT_WIDTH => w.current_size().0,
+        NATIVE_WINDOW_HEIGHT | NATIVE_WINDOW_DEFAULT_HEIGHT => w.current_size().1,
         NATIVE_WINDOW_FORMAT => w.state().format,
         NATIVE_WINDOW_MIN_UNDEQUEUED_BUFFERS
         | NATIVE_WINDOW_QUEUES_TO_WINDOW_COMPOSER
