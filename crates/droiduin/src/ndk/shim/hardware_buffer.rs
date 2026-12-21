@@ -1,5 +1,5 @@
 //! `AHardwareBuffer_*` (libnativewindow, libandroid) and the natives of
-//! `android.hardware.HardwareBuffer`: one buffer object both sides share, in plain memory.
+//! `android.hardware.HardwareBuffer`: one buffer object both sides share, in a sealed memfd.
 //!
 //! There is no gralloc: a buffer is zeroed CPU memory with Android's layout (stride = width;
 //! `YCBCR_420_888` as I420: Y, then U, then V, chroma rounded up), reference counted, freed at
@@ -17,6 +17,14 @@
 //! `unlock` of a CPU-write lock uploads the memory. An acquire fence is waited for (`poll` on
 //! the sync file) and closed; `unlock` returns no fence (-1): the work is done when it returns.
 //!
+//! Another process gets a buffer over a Unix socket (`sendHandleToUnixSocket`): the memfd and
+//! the description, with what the GPU drew read back first. Both map the same memory and see
+//! the same id; a buffer that comes (back) to a process that has it is that same object.
+//!
+//! ponytail: a texture is one process's: what the CPU writes there after a buffer was sent is in
+//! the other's texture once that imports or receives it again, what the GPU draws once it is
+//! sent again. Upgrade path: share the texture's dmabuf where the driver exports and imports it.
+//!
 //! ponytail: writes through the Java `ByteBuffer` reach the texture only at the next import or
 //! CPU-write unlock; only the first layer is mirrored.
 //!
@@ -26,6 +34,10 @@
 use std::{
     collections::HashMap,
     ffi::{c_int, c_void},
+    hash::{BuildHasher as _, RandomState},
+    io::{IoSlice, IoSliceMut},
+    mem::{MaybeUninit, offset_of},
+    os::fd::{AsFd, BorrowedFd, OwnedFd},
     sync::{
         LazyLock, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -37,14 +49,24 @@ use jni::{
     objects::{JClass, JObject},
     sys::{self, jint, jlong, jobject},
 };
+use rustix::{
+    io::Errno,
+    net::{
+        RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+        SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
+    },
+};
 
 use super::{
     android::{clear, env},
     buffer_texture::Mirror,
 };
+use crate::display::remote::Mapping;
 
 /// Android's `BAD_VALUE`.
 const BAD_VALUE: c_int = -::libc::EINVAL;
+/// Android's `INVALID_OPERATION`.
+const INVALID_OPERATION: c_int = -::libc::ENOSYS;
 const OK: c_int = 0;
 
 const CLASS: &str = "android/hardware/HardwareBuffer";
@@ -93,22 +115,62 @@ struct Planes {
     planes: [Plane; 4],
 }
 
-/// An `AHardwareBuffer*`.
+/// `android_native_base_t` (`nativebase/nativebase.h`).
+#[repr(C)]
+struct NativeBase {
+    magic: u32,
+    version: u32,
+    reserved: [usize; 4],
+    inc_ref: unsafe extern "C" fn(*mut NativeBase),
+    dec_ref: unsafe extern "C" fn(*mut NativeBase),
+}
+
+/// `ANativeWindowBuffer` (`nativebase/nativebase.h`), what an `EGLClientBuffer` of a buffer
+/// points at.
+#[repr(C)]
+struct WindowBuffer {
+    common: NativeBase,
+    width: i32,
+    height: i32,
+    stride: i32,
+    format: i32,
+    usage_deprecated: i32,
+    layer_count: usize,
+    reserved: usize,
+    /// The gralloc handle: none here.
+    handle: usize,
+    usage: u64,
+    reserved_proc: [usize; 7],
+}
+
+/// `ANDROID_NATIVE_BUFFER_MAGIC`.
+const BUFFER_MAGIC: u32 = u32::from_be_bytes(*b"_bfr");
+
+/// An `AHardwareBuffer*`, laid out as far in as native code reads Android's: there it is a
+/// `GraphicBuffer`, a `RefBase` (two words) and then an `ANativeWindowBuffer`. ANGLE, in
+/// every Chromium, makes the client buffer itself by adding those two words and reads the
+/// size, format and usage there, without `eglGetNativeClientBufferANDROID`.
+#[repr(C)]
 struct Buffer {
+    ref_base: [usize; 2],
+    window: WindowBuffer,
     desc: Desc,
     id: u64,
     refs: AtomicU32,
-    /// A leaked `Box<[u128]>` (16-byte aligned, as SIMD row loops expect), freed on drop.
-    data: *mut [u128],
+    /// The pixels (page aligned) and the memfd they are in, for another process.
+    data: Mapping,
+    fd: OwnedFd,
     /// The host texture, from the first `EGLImage` on.
     gl: Mutex<Option<Mirror>>,
+    /// The [`Buffer::writes`] the texture has.
+    uploaded: AtomicU64,
     /// A CPU-write lock is held: `unlock` uploads.
     cpu_write: AtomicBool,
 }
 
 impl Buffer {
     fn ptr(&self) -> *mut u8 {
-        self.data.cast()
+        self.data.as_ptr()
     }
 
     /// The first layer's bytes.
@@ -121,6 +183,30 @@ impl Buffer {
         let len = layer_bytes(&self.desc).unwrap_or(0);
         // SAFETY: the allocation holds at least one layer; per the contract.
         unsafe { std::slice::from_raw_parts_mut(self.ptr(), len) }
+    }
+
+    /// Counts the times the memory was written, by any process that has it (behind the pixels).
+    fn writes(&self) -> &AtomicU64 {
+        // SAFETY: `TAIL` bytes follow the pixels, aligned (`total_bytes`), and only this
+        // counter is there.
+        unsafe { &*self.ptr().add(self.data.len() - TAIL).cast::<AtomicU64>() }
+    }
+
+    /// The memory was just written: updates the texture, if any.
+    fn written(&self, gl: &Option<Mirror>) {
+        self.writes().fetch_add(1, Ordering::AcqRel);
+        self.refresh(gl);
+    }
+
+    /// Uploads the memory if it was written (here or elsewhere) since the last upload.
+    fn refresh(&self, gl: &Option<Mirror>) {
+        if let Some(m) = gl {
+            let writes = self.writes().load(Ordering::Acquire);
+            if self.uploaded.swap(writes, Ordering::Relaxed) != writes {
+                // SAFETY: the mirror lock serializes our own access.
+                m.upload(unsafe { self.layer0() });
+            }
+        }
     }
 
     fn mirror(&self) -> MutexGuard<'_, Option<Mirror>> {
@@ -144,8 +230,11 @@ impl Buffer {
 
 impl Drop for Buffer {
     fn drop(&mut self) {
-        // SAFETY: the allocation `new_buffer` leaked, freed once.
-        drop(unsafe { Box::from_raw(self.data) });
+        let mut live = live();
+        // Not if the same buffer was received anew after the last reference went.
+        if live.get(&self.id) == Some(&(&raw const *self as usize)) {
+            live.remove(&self.id);
+        }
     }
 }
 
@@ -182,28 +271,86 @@ fn layer_bytes(desc: &Desc) -> Option<usize> {
     }
 }
 
+/// The memory behind a buffer's pixels ([`Buffer::writes`]).
+const TAIL: usize = 16;
+
+/// The memory a buffer of `desc` takes: all layers, then [`TAIL`]; `None` for a description
+/// we can't allocate.
+fn total_bytes(desc: &Desc) -> Option<usize> {
+    // Past 1 GiB something is wrong; Android's allocators fail far earlier.
+    layer_bytes(desc)?
+        .checked_mul(desc.layers as usize)?
+        .checked_next_multiple_of(16)
+        .filter(|&n| n <= 1 << 30)
+        .map(|n| n + TAIL)
+}
+
+/// This process's buffers (id -> `Buffer*`), each removed as it is freed.
+fn live() -> MutexGuard<'static, HashMap<u64, usize>> {
+    static LIVE: LazyLock<Mutex<HashMap<u64, usize>>> = LazyLock::new(Mutex::default);
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A new buffer with one reference, or `None` for a description we can't allocate.
 fn new_buffer(desc: &Desc) -> Option<*mut Buffer> {
-    // Past 1 GiB something is wrong; Android's allocators fail far earlier.
-    let size = layer_bytes(desc)?.checked_mul(desc.layers as usize)?;
-    if size > 1 << 30 {
-        return None;
-    }
-    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let (fd, data) = Mapping::create(c"droiduin-buffer", total_bytes(desc)?)
+        .inspect_err(|e| eprintln!("E/droiduin: AHardwareBuffer: {e}"))
+        .ok()?;
+    // Unique among processes, as Android's (whose upper half is the pid: isolated ones all
+    // see themselves as 1 here, so it is random).
+    static NEXT_ID: LazyLock<AtomicU64> =
+        LazyLock::new(|| AtomicU64::new(RandomState::new().hash_one(0) << 32 | 1));
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    Some(buffer_on(desc, id, fd, data, &mut live()))
+}
+
+/// A buffer of `desc` (which [`total_bytes`] accepts) on the memory `data` of `fd`, with one
+/// reference, listed in `live`.
+fn buffer_on(
+    desc: &Desc,
+    id: u64,
+    fd: OwnedFd,
+    data: Mapping,
+    live: &mut HashMap<u64, usize>,
+) -> *mut Buffer {
     let desc = Desc {
         stride: desc.width,
         rfu0: 0,
         rfu1: 0,
         ..*desc
     };
-    Some(Box::into_raw(Box::new(Buffer {
+    let b = Box::into_raw(Box::new(Buffer {
+        ref_base: [0; 2],
+        window: WindowBuffer {
+            common: NativeBase {
+                magic: BUFFER_MAGIC,
+                version: size_of::<WindowBuffer>() as u32,
+                reserved: [0; 4],
+                inc_ref: window_inc_ref,
+                dec_ref: window_dec_ref,
+            },
+            width: desc.width as i32,
+            height: desc.height as i32,
+            stride: desc.stride as i32,
+            format: desc.format as i32,
+            usage_deprecated: desc.usage as i32,
+            layer_count: desc.layers as usize,
+            reserved: 0,
+            handle: 0,
+            usage: desc.usage,
+            reserved_proc: [0; 7],
+        },
         desc,
-        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        id,
         refs: AtomicU32::new(1),
-        data: Box::into_raw(vec![0u128; size.div_ceil(16)].into_boxed_slice()),
+        data,
+        fd,
         gl: Mutex::new(None),
+        uploaded: AtomicU64::new(0),
         cpu_write: AtomicBool::new(false),
-    })))
+    }));
+    live.insert(id, b as usize);
+    b
 }
 
 /// # Safety
@@ -220,6 +367,44 @@ unsafe fn release_ref(b: *mut Buffer) {
     if unsafe { &*b }.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
         // SAFETY: the last reference: nothing else uses it.
         drop(unsafe { Box::from_raw(b) });
+    }
+}
+
+/// `common.incRef` of a buffer's [`WindowBuffer`].
+///
+/// # Safety
+/// `base` is a live buffer's.
+unsafe extern "C" fn window_inc_ref(base: *mut NativeBase) {
+    // SAFETY: per the contract.
+    unsafe { acquire_ref(of_window(base.cast())) };
+}
+
+/// `common.decRef` of a buffer's [`WindowBuffer`].
+///
+/// # Safety
+/// `base` is a live buffer's, and the caller gives up a reference.
+unsafe extern "C" fn window_dec_ref(base: *mut NativeBase) {
+    // SAFETY: per the contract.
+    unsafe { release_ref(of_window(base.cast())) };
+}
+
+/// The buffer whose [`WindowBuffer`] is at `window`.
+fn of_window(window: *mut c_void) -> *mut Buffer {
+    window.wrapping_byte_sub(offset_of!(Buffer, window)).cast()
+}
+
+/// The buffer an `EGLClientBuffer` stands for: the buffer's [`WindowBuffer`] (told by its
+/// magic, which no buffer starts with), or the buffer itself, as our own
+/// `eglGetNativeClientBufferANDROID` returns it.
+///
+/// # Safety
+/// `client` points at a live buffer or its [`WindowBuffer`].
+unsafe fn of_client(client: *mut c_void) -> *mut Buffer {
+    // SAFETY: per the contract; both begin with at least a word.
+    if unsafe { client.cast::<u32>().read() } == BUFFER_MAGIC {
+        of_window(client)
+    } else {
+        client.cast()
     }
 }
 
@@ -287,9 +472,7 @@ impl BufferRef {
         // SAFETY: the mirror lock serializes our own access.
         let data = unsafe { b.layer0() };
         fill(data);
-        if let Some(m) = &*mirror {
-            m.upload(data);
-        }
+        b.written(&mirror);
     }
 }
 
@@ -320,24 +503,145 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
     })
 }
 
-/// `AHardwareBuffer_sendHandleToUnixSocket(buffer, fd)`: a buffer is plain memory of this
-/// process, with no handle (dma-buf) another process could map, so it can't be sent:
-/// Android's `INVALID_OPERATION` (-ENOSYS), nothing written to the socket.
-extern "C" fn send_handle(_buffer: *const Buffer, _socket: c_int) -> c_int {
-    -::libc::ENOSYS
+/// What goes over a socket with a buffer's memfd.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Handle {
+    magic: u64,
+    id: u64,
+    desc: Desc,
 }
 
-/// `AHardwareBuffer_recvHandleFromUnixSocket(fd, out)`: no buffer comes from another process
-/// (see [`send_handle`]): `INVALID_OPERATION`, `*out` null.
+const HANDLE_MAGIC: u64 = u64::from_ne_bytes(*b"droidAHB");
+const HANDLE_BYTES: usize = size_of::<Handle>();
+
+/// `AHardwareBuffer_sendHandleToUnixSocket(buffer, socket)`: 0, or a negative error number.
 ///
 /// # Safety
-/// `out` is null or writable.
-unsafe extern "C" fn recv_handle(_socket: c_int, out: *mut *mut Buffer) -> c_int {
-    if !out.is_null() {
-        // SAFETY: per the contract.
-        unsafe { *out = std::ptr::null_mut() };
+/// `b` is null or a live buffer; `socket` an open descriptor.
+unsafe extern "C" fn send_handle(b: *const Buffer, socket: c_int) -> c_int {
+    // SAFETY: per the contract.
+    let Some(b) = (unsafe { b.as_ref() }) else {
+        return BAD_VALUE;
+    };
+    if socket < 0 {
+        return -::libc::EBADF;
     }
-    -::libc::ENOSYS
+    // What the GPU drew here goes with the memory, as a write for whoever gets it.
+    if b.desc.usage & USAGE_GPU_COLOR_OUTPUT != 0
+        && let Some(m) = &*b.mirror()
+    {
+        // SAFETY: the mirror lock serializes our own access.
+        m.read_back(unsafe { b.layer0() });
+        let writes = b.writes().fetch_add(1, Ordering::AcqRel);
+        b.uploaded.store(writes + 1, Ordering::Relaxed);
+    }
+    let handle = Handle {
+        magic: HANDLE_MAGIC,
+        id: b.id,
+        desc: b.desc,
+    };
+    // SAFETY: `Handle` is integers without padding between them.
+    let bytes: [u8; HANDLE_BYTES] = unsafe { std::mem::transmute(handle) };
+    let fds = [b.fd.as_fd()];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    control.push(SendAncillaryMessage::ScmRights(&fds));
+    // SAFETY: per the contract, open during the call.
+    let socket = unsafe { BorrowedFd::borrow_raw(socket) };
+    let sent = rustix::io::retry_on_intr(|| {
+        let bytes = [IoSlice::new(&bytes)];
+        sendmsg(socket, &bytes, &mut control, SendFlags::NOSIGNAL)
+    });
+    match sent {
+        Ok(HANDLE_BYTES) => OK,
+        Ok(_) => INVALID_OPERATION,
+        Err(e) => {
+            eprintln!("E/droiduin: AHardwareBuffer not sent: {e}");
+            -e.raw_os_error()
+        }
+    }
+}
+
+/// `AHardwareBuffer_recvHandleFromUnixSocket(socket, out)`: a reference to the buffer another
+/// process sent; 0, or a negative error number and `*out` null.
+///
+/// # Safety
+/// `out` is null or writable; `socket` an open descriptor.
+unsafe extern "C" fn recv_handle(socket: c_int, out: *mut *mut Buffer) -> c_int {
+    // SAFETY: per the contract.
+    let Some(out) = (unsafe { out.as_mut() }) else {
+        return BAD_VALUE;
+    };
+    *out = std::ptr::null_mut();
+    if socket < 0 {
+        return -::libc::EBADF;
+    }
+    // SAFETY: per the contract, open during the call.
+    match receive(unsafe { BorrowedFd::borrow_raw(socket) }) {
+        Ok(Some(b)) => {
+            *out = b;
+            OK
+        }
+        Ok(None) => {
+            eprintln!("E/droiduin: AHardwareBuffer: what came over the socket is no buffer");
+            INVALID_OPERATION
+        }
+        Err(e) => {
+            eprintln!("E/droiduin: AHardwareBuffer not received: {e}");
+            -e.raw_os_error()
+        }
+    }
+}
+
+/// The buffer the next message on `socket` carries, with a reference for the caller; `None`
+/// if it is none. The sender may be a less trusted process: all of it is checked.
+fn receive(socket: BorrowedFd) -> Result<Option<*mut Buffer>, Errno> {
+    let mut bytes = [0; HANDLE_BYTES];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let got = rustix::io::retry_on_intr(|| {
+        let mut bytes = [IoSliceMut::new(&mut bytes)];
+        recvmsg(socket, &mut bytes, &mut control, RecvFlags::CMSG_CLOEXEC)
+    })?;
+    let fd = control.drain().find_map(|m| match m {
+        RecvAncillaryMessage::ScmRights(mut fds) => fds.next(),
+        _ => None,
+    });
+    // SAFETY: `Handle` is integers: any bytes are one.
+    let handle: Handle = unsafe { std::mem::transmute(bytes) };
+    let (HANDLE_BYTES, HANDLE_MAGIC, Some(fd)) = (got.bytes, handle.magic, fd) else {
+        return Ok(None);
+    };
+    Ok(of_handle(&handle, fd))
+}
+
+/// This process's buffer of a received `handle`, else a new one on the memory of `fd`.
+fn of_handle(handle: &Handle, fd: OwnedFd) -> Option<*mut Buffer> {
+    let desc = &handle.desc;
+    let data = Mapping::shared(fd.as_fd(), total_bytes(desc)?).ok()?;
+    let mut live = live();
+    if let Some(&known) = live.get(&handle.id) {
+        let known = known as *mut Buffer;
+        // SAFETY: a buffer leaves the list, under the lock, before it is freed.
+        let b = unsafe { &*known };
+        let inode = |fd: &OwnedFd| rustix::fs::fstat(fd).ok().map(|s| (s.st_dev, s.st_ino));
+        // The id is its sender's word: the memory tells. And not a buffer whose last
+        // reference just went.
+        let again = b.desc == *desc
+            && inode(&b.fd) == inode(&fd)
+            && b.refs
+                .try_update(Ordering::AcqRel, Ordering::Relaxed, |n| {
+                    (n > 0).then_some(n + 1)
+                })
+                .is_ok();
+        if again {
+            drop(live);
+            b.refresh(&b.mirror());
+            return Some(known);
+        }
+    }
+    Some(buffer_on(desc, handle.id, fd, data, &mut live))
 }
 
 /// # Safety
@@ -423,21 +727,26 @@ fn images() -> MutexGuard<'static, HashMap<usize, usize>> {
     IMAGES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `eglCreateImageKHR(dpy, EGL_NATIVE_BUFFER_ANDROID, b)`: a new image of `b` (from
-/// `eglGetNativeClientBufferANDROID`), 0 if the buffer has no GL form.
+/// `eglCreateImageKHR(dpy, EGL_NATIVE_BUFFER_ANDROID, client)`: a new image of the client
+/// buffer ([`of_client`]), 0 if it has no GL form.
 ///
 /// # Safety
-/// `b` is null or a live buffer.
-pub(super) unsafe fn create_image(dpy: usize, b: *mut c_void) -> usize {
-    let b = b.cast::<Buffer>();
-    if b.is_null() {
+/// `client` is null, a live buffer or a live buffer's [`WindowBuffer`].
+pub(super) unsafe fn create_image(dpy: usize, client: *mut c_void) -> usize {
+    if client.is_null() {
         return 0;
     }
     // SAFETY: per the contract.
+    let b = unsafe { of_client(client) };
+    // SAFETY: per the contract.
     let buf = unsafe { &*b };
     let mut gl = buf.mirror();
-    if gl.is_none() {
+    if gl.is_some() {
+        buf.refresh(&gl);
+    } else {
         let d = buf.desc;
+        let writes = buf.writes().load(Ordering::Acquire);
+        buf.uploaded.store(writes, Ordering::Relaxed);
         // SAFETY: the mirror lock serializes our own access.
         *gl = Mirror::new(dpy, (d.width, d.height), d.format, unsafe { buf.layer0() });
     }
@@ -574,11 +883,8 @@ unsafe extern "C" fn unlock(b: *mut Buffer, fence: *mut i32) -> c_int {
     }
     // SAFETY: per the contract.
     let b = unsafe { &*b };
-    if b.cpu_write.swap(false, Ordering::Relaxed)
-        && let Some(m) = &*b.mirror()
-    {
-        // SAFETY: the mirror lock serializes our own access.
-        m.upload(unsafe { b.layer0() });
+    if b.cpu_write.swap(false, Ordering::Relaxed) {
+        b.written(&b.mirror());
     }
     if !fence.is_null() {
         // SAFETY: per the contract.
@@ -736,7 +1042,7 @@ extern "system" fn n_buffer(mut env: JNIEnv, _: JClass, handle: jlong) -> jobjec
     // SAFETY: a live buffer the Java object holds a reference to.
     let b = unsafe { &*(handle as *const Buffer) };
     b.begin_cpu(USAGE_CPU_READ_MASK);
-    let len = b.data.len() * 16;
+    let len = b.data.len() - TAIL;
     // SAFETY: the allocation outlives the ByteBuffer's use (see above).
     match unsafe { env.new_direct_byte_buffer(b.ptr(), len) } {
         Ok(buf) => buf.into_raw(),
@@ -746,6 +1052,11 @@ extern "system" fn n_buffer(mut env: JNIEnv, _: JClass, handle: jlong) -> jobjec
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        io::Write as _,
+        os::{fd::AsRawFd as _, unix::net::UnixStream},
+    };
+
     use super::*;
 
     fn desc(width: u32, height: u32, format: u32) -> Desc {
@@ -759,17 +1070,66 @@ mod tests {
         }
     }
 
+    fn socket_pair() -> (UnixStream, UnixStream) {
+        UnixStream::pair().unwrap()
+    }
+
     #[test]
-    fn buffers_do_not_cross_sockets() {
+    fn a_sent_buffer_is_the_same_memory() {
+        let (tx, rx) = socket_pair();
         let mut b = std::ptr::null_mut();
-        // SAFETY: valid pointers throughout.
+        // SAFETY: valid pointers and open sockets throughout.
         unsafe {
-            assert_eq!(allocate(&desc(1, 1, RGBA_8888), &mut b), OK);
-            assert_eq!(send_handle(b, -1), -::libc::ENOSYS);
-            let mut got = b;
-            assert_eq!(recv_handle(-1, &mut got), -::libc::ENOSYS);
-            assert!(got.is_null());
+            assert_eq!(allocate(&desc(3, 2, RGBA_8888), &mut b), OK);
+            (*b).ptr().add(5).write(7);
+            // In the process that has it, the same object.
+            assert_eq!(send_handle(b, tx.as_raw_fd()), OK);
+            let mut same = std::ptr::null_mut();
+            assert_eq!(recv_handle(rx.as_raw_fd(), &mut same), OK);
+            assert_eq!(same, b);
+            assert_eq!((*b).refs.load(Ordering::Relaxed), 2);
+            release(same);
+            // Elsewhere (here: no longer listed), a new one on the same memory.
+            assert_eq!(send_handle(b, tx.as_raw_fd()), OK);
+            live().remove(&(*b).id);
+            let mut other = std::ptr::null_mut();
+            assert_eq!(recv_handle(rx.as_raw_fd(), &mut other), OK);
+            assert_ne!(other, b);
+            assert_eq!(((*other).id, (*other).desc), ((*b).id, (*b).desc));
+            let mut px = std::ptr::null_mut();
+            assert_eq!(lock(other, 0x30, -1, std::ptr::null(), &mut px), OK);
+            px.cast::<u8>().add(6).write(8);
+            assert_eq!(unlock(other, std::ptr::null_mut()), OK);
+            assert_eq!((*b).writes().load(Ordering::Relaxed), 1, "b hears of it");
             release(b);
+            assert_eq!(*(*other).ptr().add(5), 7, "outlives the sender's");
+            assert_eq!(*(*other).ptr().add(6), 8);
+            let id = (*other).id;
+            release(other);
+            assert!(!live().contains_key(&id));
+        }
+    }
+
+    #[test]
+    fn only_whole_buffers_are_received() {
+        let (tx, rx) = socket_pair();
+        let mut got = std::ptr::null_mut();
+        // SAFETY: valid pointers and open sockets throughout.
+        unsafe {
+            assert_eq!(send_handle(std::ptr::null(), tx.as_raw_fd()), BAD_VALUE);
+            (&tx).write_all(&[0; HANDLE_BYTES]).unwrap();
+            assert_eq!(recv_handle(rx.as_raw_fd(), &mut got), INVALID_OPERATION);
+            assert!(got.is_null());
+            // A description larger than the memory that comes with it.
+            let (fd, _map) = Mapping::create(c"droiduin-test", 16).unwrap();
+            let handle = Handle {
+                magic: HANDLE_MAGIC,
+                id: 1,
+                desc: desc(64, 64, RGBA_8888),
+            };
+            assert!(of_handle(&handle, fd).is_none());
+            drop(tx);
+            assert_eq!(recv_handle(rx.as_raw_fd(), &mut got), INVALID_OPERATION);
         }
     }
 
@@ -802,6 +1162,32 @@ mod tests {
                 7,
                 "still alive after a balanced acquire"
             );
+            release(b);
+        }
+    }
+
+    /// The client buffer as ANGLE makes and reads it (`src/common/android_util.cpp`).
+    #[test]
+    fn client_buffer_is_androids_window_buffer() {
+        let mut b = std::ptr::null_mut();
+        // SAFETY: valid pointers; the reads stay within the `ANativeWindowBuffer`.
+        unsafe {
+            assert_eq!(allocate(&desc(3, 2, RGBX_8888), &mut b), OK);
+            let client = b.cast::<u8>().add(16);
+            let int = |at: usize| client.add(at).cast::<u32>().read();
+            assert_eq!((int(0), int(4)), (0x5f62_6672, 168), "magic and size");
+            assert_eq!([int(56), int(60), int(64), int(68)], [3, 2, 3, RGBX_8888]);
+            assert_eq!(client.add(80).cast::<usize>().read(), 1, "layers");
+            assert_eq!(client.add(104).cast::<u64>().read(), 0x333, "usage");
+            assert_eq!(of_client(client.cast()), b);
+            assert_eq!(of_client(b.cast()), b);
+            let refs = [40, 48].map(|at| {
+                let f = client.add(at);
+                f.cast::<unsafe extern "C" fn(*mut c_void)>().read()
+            });
+            refs[0](client.cast());
+            assert_eq!((*b).refs.load(Ordering::Relaxed), 2);
+            refs[1](client.cast());
             release(b);
         }
     }

@@ -43,9 +43,10 @@ export DBUS_SESSION_BUS_ADDRESS="unix:path=$t/no-bus" DBUS_SYSTEM_BUS_ADDRESS="u
 # The broker's socket: never the desktop's (the gate gives each step its own). Short: socket
 # paths under it must fit in sun_path.
 if [ -z "${DROIDUIN_GATE_RT:-}" ]; then
-    export XDG_RUNTIME_DIR="$PWD/target/xproc-rt"
-    rm -rf "$XDG_RUNTIME_DIR"
+    # Not under target/: a long checkout path would overflow it.
+    export XDG_RUNTIME_DIR="/run/user/$(id -u)/xps-$$"
     mkdir -m 700 "$XDG_RUNTIME_DIR"
+    trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
 fi
 rt=$XDG_RUNTIME_DIR
 d=$PWD/target/debug/droiduin

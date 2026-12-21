@@ -83,6 +83,15 @@ impl Mapping {
     /// that long and sealed against shrinking: reading past a file its owner cut would kill
     /// this process.
     pub fn of(fd: BorrowedFd, len: usize) -> io::Result<Mapping> {
+        Mapping::sealed(fd, len, libc::PROT_READ)
+    }
+
+    /// As [`Mapping::of`], writable too: memory both processes draw into.
+    pub fn shared(fd: BorrowedFd, len: usize) -> io::Result<Mapping> {
+        Mapping::sealed(fd, len, libc::PROT_READ | libc::PROT_WRITE)
+    }
+
+    fn sealed(fd: BorrowedFd, len: usize, prot: i32) -> io::Result<Mapping> {
         // SAFETY: `fstat` writes one `stat`; both calls fail on a bad descriptor.
         let (seals, size) = unsafe {
             let mut st: libc::stat = std::mem::zeroed();
@@ -94,7 +103,7 @@ impl Mapping {
         if seals < 0 || seals & libc::F_SEAL_SHRINK == 0 || len == 0 || (size as u64) < len as u64 {
             return Err(io::Error::other("not a sealed memfd of the frame's size"));
         }
-        Mapping::map(fd, len, libc::PROT_READ)
+        Mapping::map(fd, len, prot)
     }
 
     fn map(fd: BorrowedFd, len: usize, prot: i32) -> io::Result<Mapping> {
@@ -128,7 +137,7 @@ impl Mapping {
         unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
     }
 
-    /// The bytes of a mapping made writable ([`Mapping::create`]).
+    /// The bytes of a mapping made writable ([`Mapping::create`], [`Mapping::shared`]).
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         // SAFETY: `len` mapped bytes; `&mut self` makes this the only reference here.
         unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
@@ -348,6 +357,9 @@ mod tests {
         map.bytes_mut()[5] = 7;
         let other = Mapping::of(fd.as_fd(), 64).unwrap();
         assert_eq!(other.bytes()[5], 7);
+        let mut writer = Mapping::shared(fd.as_fd(), 64).unwrap();
+        writer.bytes_mut()[6] = 8;
+        assert_eq!(other.bytes()[6], 8);
         // Longer than the file: refused, as is a file that could shrink.
         assert!(Mapping::of(fd.as_fd(), 65).is_err());
         let exe = std::fs::File::open("/proc/self/exe").unwrap();
