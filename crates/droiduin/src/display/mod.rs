@@ -92,6 +92,7 @@ mod input;
 mod keyboard_layout;
 mod keycode;
 mod keymap;
+pub mod layers;
 mod letterbox;
 mod metrics;
 mod output;

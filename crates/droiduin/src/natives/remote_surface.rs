@@ -16,12 +16,16 @@
 //! as it is then, posts to it, and answers with its state. Java runs the calls of one
 //! consumer one at a time.
 //!
+//! The calls of the app's native layers (`ASurfaceControl`) on a remote Surface cross the same
+//! way ([`call_layers`], [`layers`]), but need no [`Consumer`] and run beside its calls: one
+//! may wait for a frame.
+//!
 //! Everything a call carries comes from another process (of the same app): sizes, plane
 //! counts and descriptors are checked before use, and a frame that fails is dropped.
 
 use std::{
     ffi::c_void,
-    os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -38,7 +42,8 @@ use super::surface::subsurface;
 use crate::display::{
     Subsurface,
     dmabuf::{self, Hold, Picture, Plane, Posted},
-    remote::{Call, MAX_SIDE, Mapping, RING, Remote, Request, State, Status},
+    layers,
+    remote::{Call, LayerCall, MAX_SIDE, Mapping, RING, Remote, Request, State, Status},
 };
 
 const CLASS: &str = "droiduin/display/RemoteSurface";
@@ -66,6 +71,8 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             native("nConsumer", "()J", consumer as *mut c_void),
             native("nFree", "(J)V", free as *mut c_void),
             native("nQuery", "(JJZ)J", query as *mut c_void),
+            native("nLayers", "(JJ[I[I)J", layers as *mut c_void),
+            native("nLayersGone", "(J)V", layers_gone as *mut c_void),
             native("nPostPixels", "(JJIIIZ)J", post_pixels as *mut c_void),
             native("nPostDmabuf", "(JJI[IIIIJ[IZ)J", post_dmabuf as *mut c_void),
         ],
@@ -157,6 +164,37 @@ fn call(producer: &GlobalRef, request: &Request) -> Option<State> {
     State::unpack(answer.ok()?)
 }
 
+/// Makes layer call `words` with `fds` on `producer`, for the layers of process `client`.
+fn call_layers(producer: &GlobalRef, client: u64, words: &[i32], fds: &[BorrowedFd]) -> jlong {
+    let Some((vm, class)) = JAVA.get() else {
+        return layers::FAILED;
+    };
+    let Ok(mut env) = vm.attach_current_thread_permanently() else {
+        return layers::FAILED;
+    };
+    let answer = env.with_local_frame(8, |env| -> jni::errors::Result<jlong> {
+        let class: &JClass = class.as_obj().into();
+        let word_array = env.new_int_array(words.len() as jint)?;
+        env.set_int_array_region(&word_array, 0, words)?;
+        let raw: Vec<jint> = fds.iter().map(|fd| fd.as_raw_fd()).collect();
+        let fd_array = env.new_int_array(raw.len() as jint)?;
+        env.set_int_array_region(&fd_array, 0, &raw)?;
+        let args = [
+            JValue::Object(producer.as_obj()),
+            (client as jlong).into(),
+            JValue::Object(&word_array),
+            JValue::Object(&fd_array),
+        ];
+        env.call_static_method(class, "layers", "(Landroid/os/IBinder;J[I[I)J", &args)?
+            .j()
+    });
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_describe();
+        let _ = env.exception_clear();
+    }
+    answer.unwrap_or(layers::FAILED)
+}
+
 /// The producer's end of the Surface behind `producer`, another process's binder: a new
 /// Subsurface handle (one reference) with the consumer's size, already destroyed if the
 /// consumer's surface is.
@@ -169,8 +207,11 @@ extern "system" fn connect(env: JNIEnv, class: JClass, producer: JObject) -> jlo
     let Ok(producer) = env.new_global_ref(producer) else {
         return 0;
     };
+    let layer_producer = producer.clone();
     let call: Call = Box::new(move |request| call(&producer, request));
-    Arc::into_raw(Subsurface::remote(Remote::new(call))) as jlong
+    let layers: LayerCall =
+        Box::new(move |client, words, fds| call_layers(&layer_producer, client, words, fds));
+    Arc::into_raw(Subsurface::remote(Remote::new(call, layers))) as jlong
 }
 
 /// Asks the consumer of producer surface `handle` for its size now: `width << 32 | height`,
@@ -345,6 +386,52 @@ extern "system" fn post_pixels(
     consumer.state(sub.as_deref(), status)
 }
 
+/// The ints of `array`, none for null.
+fn ints(env: &mut JNIEnv, array: &JIntArray) -> Vec<jint> {
+    if array.is_null() {
+        return Vec::new();
+    }
+    let mut v = vec![0; env.get_array_length(array).unwrap_or(0) as usize];
+    if env.get_int_array_region(array, 0, &mut v).is_err() {
+        let _ = env.exception_clear();
+        v.clear();
+    }
+    v
+}
+
+/// The descriptors in `raw` (negative: none).
+///
+/// # Safety
+/// Each is open, and this call's to own.
+unsafe fn owned(raw: &[jint]) -> Vec<OwnedFd> {
+    raw.iter()
+        .filter(|&&fd| fd >= 0)
+        // SAFETY: per the contract.
+        .map(|&fd| unsafe { OwnedFd::from_raw_fd(fd) })
+        .collect()
+}
+
+/// A layer call of process `client` on the Surface whose native surface is `surface` (0:
+/// none); `fds` are owned from here. Any number run at a time.
+extern "system" fn layers(
+    mut env: JNIEnv,
+    _: JClass,
+    surface: jlong,
+    client: jlong,
+    words: JIntArray,
+    fds: JIntArray,
+) -> jlong {
+    // SAFETY: Java detached each descriptor for this call to own.
+    let fds = unsafe { owned(&ints(&mut env, &fds)) };
+    let words = ints(&mut env, &words);
+    layers::receive(subsurface(surface).as_ref(), client as u64, &words, fds)
+}
+
+/// Process `client`, which made layers, died.
+extern "system" fn layers_gone(_: JNIEnv, _: JClass, client: jlong) {
+    layers::client_gone(client as u64);
+}
+
 /// Shows the dmabuf picture of ring slot `slot`: `fds` (owned from here) are its planes'
 /// descriptors when the slot's picture is new, else null; `layout` is each plane's offset
 /// and stride.
@@ -365,23 +452,8 @@ extern "system" fn post_dmabuf(
 ) -> jlong {
     // SAFETY: Java's live handle, in its one call.
     let consumer = unsafe { borrow(consumer) };
-    let ints = |env: &mut JNIEnv, array: &JIntArray| -> Vec<jint> {
-        if array.is_null() {
-            return Vec::new();
-        }
-        let mut v = vec![0; env.get_array_length(array).unwrap_or(0) as usize];
-        if env.get_int_array_region(array, 0, &mut v).is_err() {
-            let _ = env.exception_clear();
-            v.clear();
-        }
-        v
-    };
-    let fds: Vec<OwnedFd> = ints(&mut env, &fds)
-        .into_iter()
-        .filter(|&fd| fd >= 0)
-        // SAFETY: Java detached each descriptor for this call to own.
-        .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
-        .collect();
+    // SAFETY: Java detached each descriptor for this call to own.
+    let fds = unsafe { owned(&ints(&mut env, &fds)) };
     let layout = ints(&mut env, &layout);
     let sub = subsurface(surface);
     let slot = slot as usize;
@@ -393,7 +465,7 @@ extern "system" fn post_dmabuf(
         && dmabuf::is_rgb(format as u32)
         && !layout.is_empty()
         && layout.len() <= dmabuf::PLANES * 2
-        && layout.len() % 2 == 0;
+        && layout.len().is_multiple_of(2);
     if !valid {
         return consumer.state(sub.as_deref(), Status::Dropped);
     }

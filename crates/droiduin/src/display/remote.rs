@@ -17,6 +17,9 @@
 //!   attaches them as they are ([`Subsurface::post_dmabuf_paced`]). A slot stays busy
 //!   ([`State::busy`]) until the compositor lets go of it.
 //!
+//! Layers an app's native code puts under the Surface (`ASurfaceControl`) are the consumer's
+//! too: the calls that change them cross as they are ([`LayerCall`], `layers.rs`).
+//!
 //! Pacing is the consumer's: a paced post waits there for the previous frame's callback, so
 //! the producer's swap returns at the display's rate, as `dequeueBuffer` blocks on Android.
 //!
@@ -228,9 +231,14 @@ pub enum Request<'a> {
 /// process is gone).
 pub type Call = Box<dyn Fn(&Request) -> Option<State> + Send + Sync>;
 
+/// Makes a call on the layers of the consumer's surface (`layers.rs`) for a client process:
+/// its words and descriptors; negative when it failed.
+pub type LayerCall = Box<dyn Fn(u64, &[i32], &[BorrowedFd]) -> i64 + Send + Sync>;
+
 /// The producer's end of a Surface in another process.
 pub struct Remote {
     call: Call,
+    pub(super) layers: LayerCall,
     pixels: Mutex<Option<Pixels>>,
 }
 
@@ -244,9 +252,10 @@ struct Pixels {
 }
 
 impl Remote {
-    pub fn new(call: Call) -> Remote {
+    pub fn new(call: Call, layers: LayerCall) -> Remote {
         Remote {
             call,
+            layers,
             pixels: Mutex::new(None),
         }
     }
@@ -349,7 +358,7 @@ mod tests {
     fn pixels_reuse_their_memory_until_the_size_changes() {
         let sent = std::sync::Arc::new(Mutex::new(Vec::new()));
         let log = sent.clone();
-        let remote = Remote::new(Box::new(move |r| {
+        let frames: Call = Box::new(move |r| {
             if let Request::Pixels { fd, size, .. } = r {
                 log.lock().unwrap().push((fd.is_some(), *size));
             }
@@ -360,7 +369,8 @@ mod tests {
                 busy: 0,
                 status: Status::Shown,
             })
-        }));
+        });
+        let remote = Remote::new(frames, Box::new(|_, _, _| -1));
         for size in [(4, 4), (4, 4), (8, 2)] {
             let state = remote.post_pixels(size, false, |px| {
                 assert_eq!(px.len(), (size.0 * size.1 * 4) as usize);

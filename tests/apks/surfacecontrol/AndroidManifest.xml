@@ -13,5 +13,11 @@
         <activity android:name=".LifecycleActivity" android:exported="true" />
         <activity android:name=".LifecycleActivity$CoverActivity" />
         <activity android:name=".HideActivity" android:exported="true" />
+        <activity android:name=".LayersActivity" android:exported="true" />
+        <activity android:name=".LayersActivity$Control" android:exported="true" />
+        <activity android:name=".LayersActivity$Remote" android:exported="true" />
+        <activity android:name=".LayersActivity$RemoteControl" android:exported="true" />
+        <!-- Makes LayersActivity's layers in a process of its own. -->
+        <service android:name=".LayersService" android:process=":gpu" android:exported="false" />
     </application>
 </manifest>
