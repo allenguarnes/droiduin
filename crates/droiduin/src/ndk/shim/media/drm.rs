@@ -24,7 +24,11 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         // object no call makes: none is made either, and the calls on one see it missing.
         b"AMediaCodecCryptoInfo_new" => create as *const () as usize,
         b"AMediaCodecCryptoInfo_setPattern" => nothing as *const () as usize,
-        b"AMediaDrm_setOnEventListener"
+        // `AMediaCodec_queueSecureInputBuffer` takes that crypto info. It has to be there all
+        // the same: Firefox's libmozavcodec.so (its Opus and other software decoders) imports
+        // it, and doesn't load without it.
+        b"AMediaCodec_queueSecureInputBuffer"
+        | b"AMediaDrm_setOnEventListener"
         | b"AMediaDrm_setOnExpirationUpdateListener"
         | b"AMediaDrm_setOnKeysChangeListener"
         | b"AMediaDrm_openSession"
@@ -125,6 +129,12 @@ mod tests {
             let delete: extern "C" fn(*mut c_void) -> Status =
                 std::mem::transmute(f(b"AMediaCodecCryptoInfo_delete"));
             assert_eq!(delete(info), ERROR_INVALID_OBJECT);
+            let queue: extern "C" fn(*mut c_void, usize, i64, *mut c_void, u64, u32) -> Status =
+                std::mem::transmute(f(b"AMediaCodec_queueSecureInputBuffer"));
+            assert_eq!(
+                queue(ptr::null_mut(), 0, 0, info, 0, 0),
+                ERROR_INVALID_OBJECT
+            );
         }
     }
 }
