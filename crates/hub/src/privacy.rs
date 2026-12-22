@@ -5,7 +5,8 @@
 //! `crate::sandbox`. The answer control ([`grant_choice`]), the notes beside it
 //! ([`not_asked`], [`last_access`]), each app's "Install other apps" row ([`install_apps`])
 //! and its VPN row ([`vpn`]) are shared with an app's page, whose "Background activity" row
-//! ([`background_activity`]) lives here with them. Google Play services' Location answer
+//! ([`background_activity`]) lives here with them, as does the default it follows
+//! ([`default_background_activity`], on the Advanced page). Google Play services' Location answer
 //! also decides what apps asking it for location get, so allowing it asks first and an
 //! allowed app's row says so ([`play_services_note`]). Without a location service on the
 //! machine (`system::location_source`, asked once when the page opens) the Location card says
@@ -32,7 +33,7 @@ use gpui_component::{
     v_flex,
 };
 use gpui_kit_assets::IconName as Lucide;
-use settings::{AccessLog, Grant, Group, NewRequests, Permissions, Place};
+use settings::{AccessLog, BackgroundActivity, Grant, Group, NewRequests, Permissions, Place};
 
 use crate::{
     map_link,
@@ -182,36 +183,117 @@ pub fn install_apps(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Row {
         .control(switch)
 }
 
-/// The "Background activity" row of `package` (Android's "Allow background usage": off
-/// denies the app op `RUN_ANY_IN_BACKGROUND`), on by default. `droiduin-system` reads it
-/// whenever it would start the app or deliver its alarms, and the app's running processes
-/// read it live: off, they all end once its last window is gone.
-pub fn background_activity(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Row {
+/// The help icon's tooltip beside the "Background activity" controls, for an app's own and
+/// for the default.
+const BACKGROUND_HELP: &str = "What it does:
+• Enabled, the app can run while closed: alarms, syncs, push messages, background \
+    services, and other apps waking it
+• Disabled, none of these start it while it is closed, and it ends soon after its last \
+    window closes. That saves memory, but reminders and messages wait until you open it
+When it is disabled by default, these stay allowed so nothing breaks: Google Play services \
+    (microG), Droiduin's built-in Calendar and Contacts Storage, and packages installed \
+    from the Components page. An app's own choice on its page always wins.";
+
+/// The help icon ([`BACKGROUND_HELP`]) and `control`.
+fn with_background_help(id: impl Into<SharedString>, control: impl IntoElement) -> gpui::Div {
+    h_flex()
+        .gap_1()
+        .child(ui::help(
+            id.into(),
+            "About background activity",
+            BACKGROUND_HELP,
+        ))
+        .child(control)
+}
+
+/// The label of the choice to follow the default, saying what that gives the app: `exempt`
+/// ([`prefix::background_exempt`]) or not, while the default is off (`restricted`) or on.
+fn follow_default(restricted: bool, exempt: bool) -> &'static str {
+    match (restricted, exempt) {
+        (false, _) => "Use default (Allowed)",
+        (true, false) => "Use default (Disabled)",
+        (true, true) => "Use default (Allowed — system)",
+    }
+}
+
+/// The "Background activity" row of `package`, installed by `installer` (Android's "Allow
+/// background usage": off denies the app op `RUN_ANY_IN_BACKGROUND`): follow the default, or
+/// a choice of its own. `droiduin-system` reads it whenever it would start the app or deliver
+/// its alarms, and the app's running processes read it live: off, they all end once its last
+/// window is gone.
+pub fn background_activity(
+    prefs: &Entity<Prefs>,
+    package: &str,
+    installer: Option<&str>,
+    cx: &App,
+) -> Row {
     const LABEL: &str = "Background activity";
-    let on = !prefs.read(cx).permissions().background_restricted(package);
+    let perms = prefs.read(cx).permissions();
+    let follow = follow_default(
+        perms.default_background_restricted,
+        prefix::background_exempt(package, installer),
+    );
+    let own = perms.apps.get(package).and_then(|a| a.background);
+    let options = [
+        (None, follow),
+        (Some(BackgroundActivity::Allow), "Enable"),
+        (Some(BackgroundActivity::Restrict), "Disable"),
+    ];
+    let selected = options.iter().position(|(o, _)| *o == own).unwrap_or(0);
     let (prefs, owned) = (prefs.clone(), package.to_owned());
-    let switch = Switch::new(SharedString::from(format!("background-{package}")))
+    let menu = ui::menu_button(
+        SharedString::from(format!("background-{package}")),
+        LABEL,
+        options.iter().map(|(_, l)| (*l).into()).collect(),
+        selected,
+        move |i, _, cx| {
+            let own = options[i].0;
+            eprintln!(
+                "hub: {owned} background activity = {}",
+                own.map_or("default", BackgroundActivity::key)
+            );
+            prefs.update(cx, |p, cx| {
+                p.edit_permissions(cx, |ps| {
+                    ps.apps.entry(owned.clone()).or_default().background = own
+                })
+            });
+        },
+    );
+    Row::new(LABEL)
+        .description(
+            "Lets the app start and run while you're not using it, for its alarms, syncs and \
+             messages. Disabled, it runs only while open, and what it scheduled waits until \
+             you open it.",
+        )
+        .control(with_background_help(
+            format!("background-{package}-help"),
+            menu,
+        ))
+}
+
+/// The Advanced page's "Default background activity" row: the background activity of apps
+/// without their own choice.
+pub fn default_background_activity(prefs: &Entity<Prefs>, cx: &App) -> Row {
+    const LABEL: &str = "Default background activity";
+    let on = !prefs.read(cx).permissions().default_background_restricted;
+    let prefs = prefs.clone();
+    let switch = Switch::new("background-default")
         .checked(on)
         .accessibility_label(LABEL)
         .on_click(move |on: &bool, _: &mut Window, cx: &mut App| {
             let on = *on;
-            eprintln!("hub: {owned} background activity = {on}");
+            eprintln!("hub: default background activity = {on}");
             prefs.update(cx, |p, cx| {
-                p.edit_permissions(cx, |ps| {
-                    ps.apps
-                        .entry(owned.clone())
-                        .or_default()
-                        .background_restricted = !on
-                })
+                p.edit_permissions(cx, |ps| ps.default_background_restricted = !on)
             });
         });
     Row::new(LABEL)
         .description(
-            "Lets the app start and run while you're not using it, for its alarms, syncs and \
-             messages. Off, it runs only while open, and what it scheduled waits until you \
-             open it.",
+            "Lets apps start and run while you're not using them, unless you choose otherwise \
+             on an app's page. Turn it off to save memory on a computer with little of it. \
+             microG and Droiduin's system components stay allowed.",
         )
-        .control(switch)
+        .control(with_background_help("background-default-help", switch))
 }
 
 /// The "VPN" row of `package` while the user's consent to its VPN stands (Android's VPN
@@ -731,6 +813,14 @@ mod tests {
             card_meaning(Group::Camera, Some(false)),
             grant_meaning(Group::Camera)
         );
+    }
+
+    #[test]
+    fn following_the_background_default_says_what_it_gives() {
+        assert_eq!(follow_default(false, false), "Use default (Allowed)");
+        assert_eq!(follow_default(false, true), "Use default (Allowed)");
+        assert_eq!(follow_default(true, false), "Use default (Disabled)");
+        assert_eq!(follow_default(true, true), "Use default (Allowed — system)");
     }
 
     #[test]

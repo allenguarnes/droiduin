@@ -1,7 +1,7 @@
 //! The hub's visual system, shared by every page: the scrolling [`Page`] with its title (and
 //! [`reveal`], which scrolls one to a part of it), a
 //! [`section`] (heading and a short description) or a [`CollapsedSection`], a [`Card`] of setting [`Row`]s, the
-//! [`segmented`] choice, the [`menu_button`] choice, the [`use_button`] of one option, the [`slider`] with its value, the
+//! [`segmented`] choice, the [`menu_button`] choice, the [`help`] icon, the [`use_button`] of one option, the [`slider`] with its value, the
 //! [`AppIcon`], the [`full_logs_row`]
 //! (on two pages), and the icons the hub draws ([`Assets`]). Pages build from these instead of styling their
 //! own, so spacing, type sizes and colors (all from the theme) match across pages and themes.
@@ -573,6 +573,42 @@ pub fn segmented(
         })
 }
 
+/// The help icon beside a control: `text` as its tooltip, wrapped into a narrow block, one
+/// paragraph or list item (`•`) per line.
+pub fn help(id: impl Into<ElementId>, accessibility_label: &'static str, text: &str) -> Button {
+    Button::new(id)
+        .icon(Icon::new(Lucide::Info))
+        .small()
+        .ghost()
+        .accessibility_label(accessibility_label)
+        .tooltip(wrap(text, 60))
+}
+
+/// Tooltips size to their text: `text` with each line broken before `width` characters
+/// (list items continue indented), so the help reads as a narrow block.
+fn wrap(text: &str, width: usize) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / width * 3);
+    for line in text.lines() {
+        let indent = if line.starts_with('•') { "  " } else { "" };
+        let mut len = 0;
+        for word in line.split(' ') {
+            if len > 0 && len + 1 + word.chars().count() > width {
+                out.push('\n');
+                out.push_str(indent);
+                len = indent.len();
+            } else if len > 0 {
+                out.push(' ');
+                len += 1;
+            }
+            out.push_str(word);
+            len += word.chars().count();
+        }
+        out.push('\n');
+    }
+    out.pop();
+    out
+}
+
 /// A choice among many: an outlined button showing `options[selected]` that opens a menu of
 /// them (scrolling when long), the selected one checked. `on_pick` gets the picked index.
 pub fn menu_button(
@@ -681,7 +717,7 @@ impl RenderOnce for AppIcon {
 
 /// Who a [`full_logs_row`] is for.
 pub enum FullLogsFor {
-    /// Every app (the Developer page's Troubleshooting section).
+    /// Every app (the Advanced page's Troubleshooting section).
     All,
     /// One app (its page's Advanced section); `by_all`: the switch for all apps is on.
     App { by_all: bool },
@@ -706,7 +742,7 @@ pub fn full_logs_row(
         FullLogsFor::App { .. } => ("everything the app logs", "the app starts"),
     };
     let state = match (by_all, until.filter(|_| on)) {
-        (true, _) => "On for all apps (Developer → Troubleshooting).".to_owned(),
+        (true, _) => "On for all apps (Advanced → Troubleshooting).".to_owned(),
         (false, Some(until)) => format!("On until {}.", clock(until, now, format)),
         (false, None) => format!("Takes effect the next time {starts}."),
     };
@@ -759,5 +795,18 @@ fn local(secs: u64) -> Option<libc::tm> {
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         (!libc::localtime_r(&t, &mut tm).is_null()).then_some(tm)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_wraps_into_a_narrow_block() {
+        assert_eq!(
+            wrap("one two three\n• four five six", 9),
+            "one two\nthree\n• four\n  five\n  six"
+        );
     }
 }

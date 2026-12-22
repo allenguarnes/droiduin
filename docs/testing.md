@@ -73,7 +73,7 @@ These don't run in the gate, or skip there unless you supply what they need.
 
 ## ARM translation
 
-ARM translation is experimental and off by default. The Hub's Developer page turns it on (`droiduin.arm_translation` in `settings.toml`). `DROIDUIN_ARM64_BRIDGE` overrides the setting (`0` for off). User-facing build steps and requirements are in [docs/building.md](building.md#arm-translation).
+ARM translation is experimental and off by default. The Hub's Advanced page turns it on (`droiduin.arm_translation` in `settings.toml`). `DROIDUIN_ARM64_BRIDGE` overrides the setting (`0` for off). User-facing build steps and requirements are in [docs/building.md](building.md#arm-translation).
 
 **Building the component by hand.** `sh bridge/build.sh && sh bridge/package.sh` builds it under `target/bridge/`, in about 2 minutes. Besides the programs `install.sh --with-arm-translation` needs, it fetches the AOSP NDK API headers and Vulkan's `vk.xml`, pinned by content hash. The pinned Go toolchain (from go.dev) is used by `bridge/tools/vulkan.sh` to generate the Vulkan proxy.
 

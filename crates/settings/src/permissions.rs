@@ -8,6 +8,7 @@
 //! stand_in_place = "Paris"
 //! stand_in_location = "48.8566,2.3522"
 //! device = "pixel_9"
+//! background = "restricted"
 //! window_size = "720x960"
 //! window_mode = "ratio:9:16"
 //! window_remember = "false"
@@ -97,7 +98,9 @@
 //! "Allow background usage" off: the app op `RUN_ANY_IN_BACKGROUND` denied), which
 //! `droiduin-system` reads: nothing starts the app in the background, and its alarms wait
 //! until it is opened; and the app's processes read live, for its supervisor to end them all
-//! once its last window is gone. `vpn` is the
+//! once its last window is gone. `background = "allowed"` keeps it on. An app with neither
+//! follows `[default]`'s `background = "restricted"` (none: allowed), which leaves out the
+//! packages other apps depend on ([`prefix::background_exempt`]). `vpn` is the
 //! user's consent to the app's VPN (`VpnService.prepare`'s dialog; Android's
 //! `OP_ACTIVATE_VPN`), which the hub can take back. `device` is the
 //! [`Identity`] the app sees (Droiduin's own or a phone profile), read at launch; the one in
@@ -467,6 +470,29 @@ impl NewRequests {
     }
 }
 
+/// An app's own "Background activity" choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackgroundActivity {
+    Allow,
+    /// Nothing starts it in the background.
+    Restrict,
+}
+
+impl BackgroundActivity {
+    pub fn key(self) -> &'static str {
+        match self {
+            BackgroundActivity::Allow => "allowed",
+            BackgroundActivity::Restrict => "restricted",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<BackgroundActivity> {
+        [BackgroundActivity::Allow, BackgroundActivity::Restrict]
+            .into_iter()
+            .find(|b| b.key() == key)
+    }
+}
+
 /// The stand-in place that privately allowed location reports.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
@@ -495,8 +521,9 @@ pub struct AppPermissions {
     pub full_access: bool,
     /// May install other packages ("install unknown apps").
     pub install_packages: bool,
-    /// Its background activity is restricted: nothing starts it in the background.
-    pub background_restricted: bool,
+    /// Its own Background activity; `None` follows
+    /// [`Permissions::default_background_restricted`].
+    pub background: Option<BackgroundActivity>,
     /// May set up a VPN (the user consented in `VpnService.prepare`'s dialog).
     pub vpn: bool,
     /// Files and folders it keeps from the file chooser, by path.
@@ -561,6 +588,9 @@ pub struct Permissions {
     pub stand_in: Place,
     /// The device identity of apps without their own choice.
     pub default_device: Identity,
+    /// Apps without their own Background activity choice have it off, but for the exempt
+    /// ones ([`prefix::background_exempt`]).
+    pub default_background_restricted: bool,
     /// The size new windows open at, the size mode of apps without their own, and whether
     /// each app's last size is remembered.
     pub window_defaults: WindowDefaults,
@@ -636,11 +666,16 @@ impl Permissions {
         self.apps.get(package).is_some_and(|a| a.install_packages)
     }
 
-    /// Whether the user restricted `package`'s background activity.
-    pub fn background_restricted(&self, package: &str) -> bool {
-        self.apps
-            .get(package)
-            .is_some_and(|a| a.background_restricted)
+    /// Whether the background activity of `package`, installed by `installer`, is
+    /// restricted: its own choice, else the default, which exempts what other apps depend on
+    /// ([`prefix::background_exempt`]).
+    pub fn background_restricted(&self, package: &str, installer: Option<&str>) -> bool {
+        match self.apps.get(package).and_then(|a| a.background) {
+            Some(own) => own == BackgroundActivity::Restrict,
+            None => {
+                self.default_background_restricted && !prefix::background_exempt(package, installer)
+            }
+        }
     }
 
     /// Whether the primary mouse button is a finger for `package` ("Touch input").
@@ -879,6 +914,7 @@ impl Permissions {
                             out.default_device = i;
                         }
                     }
+                    "background" => out.default_background_restricted = value == "restricted",
                     "window_size" => {
                         if let Some(size) = parse_window_size(&value) {
                             out.window_defaults.size = size;
@@ -935,7 +971,7 @@ impl Permissions {
                     } else if key == "install_packages" {
                         app.install_packages = value == "true";
                     } else if key == "background" {
-                        app.background_restricted = value == "restricted";
+                        app.background = BackgroundActivity::from_key(&value);
                     } else if key == "vpn" {
                         app.vpn = value == "true";
                     } else if key == "device" {
@@ -1043,6 +1079,9 @@ impl Permissions {
         if self.default_device != Identity::Droiduin {
             let _ = writeln!(out, "device = \"{}\"", self.default_device.key());
         }
+        if self.default_background_restricted {
+            out.push_str("background = \"restricted\"\n");
+        }
         let window = self.window_defaults;
         if window.size != DEFAULT_SIZE {
             let (w, h) = window.size;
@@ -1114,7 +1153,7 @@ impl Permissions {
                 && app.grants.is_empty()
                 && !app.full_access
                 && !app.install_packages
-                && !app.background_restricted
+                && app.background.is_none()
                 && !app.vpn
                 && app.documents.is_empty()
                 && app.device.is_none()
@@ -1156,8 +1195,8 @@ impl Permissions {
             if app.install_packages {
                 out.push_str("install_packages = \"true\"\n");
             }
-            if app.background_restricted {
-                out.push_str("background = \"restricted\"\n");
+            if let Some(b) = app.background {
+                let _ = writeln!(out, "background = \"{}\"", b.key());
             }
             if app.vpn {
                 out.push_str("vpn = \"true\"\n");
@@ -1596,6 +1635,41 @@ mod tests {
     }
 
     #[test]
+    fn background_activity_follows_the_app_then_the_exemption_then_the_default() {
+        let app = |own: &str| format!("[app.\"org.x\"]\n{own}");
+        let restrict = "[default]\nversion = \"3\"\nbackground = \"restricted\"\n";
+        let component = Some(prefix::microg::INSTALLER);
+        for (default, own, installer, restricted) in [
+            ("", "", None, false),
+            ("", "background = \"restricted\"\n", None, true),
+            (restrict, "", None, true),
+            (restrict, "", component, false),
+            (restrict, "background = \"allowed\"\n", None, false),
+            // The user's own choice wins over the exemption.
+            (restrict, "background = \"restricted\"\n", component, true),
+        ] {
+            let p = Permissions::parse(&format!("{default}{}", app(own)));
+            assert_eq!(
+                p.background_restricted("org.x", installer),
+                restricted,
+                "{default}{own}{installer:?}"
+            );
+            let text = p.format();
+            assert_eq!(
+                text.contains("\nbackground = "),
+                !(default.is_empty() && own.is_empty())
+            );
+            let back = Permissions::parse(&text);
+            assert_eq!(back.default_background_restricted, !default.is_empty());
+            assert_eq!(back.background_restricted("org.x", installer), restricted);
+        }
+        // An app with no entry follows the default too.
+        let p = Permissions::parse(restrict);
+        assert!(p.background_restricted("org.unlisted", None));
+        assert!(!p.background_restricted(prefix::microg::PACKAGES[0], component));
+    }
+
+    #[test]
     fn round_trips_through_text() {
         let mut p = Permissions {
             new_requests: NewRequests::Ask,
@@ -1620,10 +1694,7 @@ mod tests {
         p.apps.entry("org.x".into()).or_default().full_access = true;
         p.apps.entry("org.x".into()).or_default().install_packages = true;
         p.apps.entry("org.x".into()).or_default().vpn = true;
-        p.apps
-            .entry("org.x".into())
-            .or_default()
-            .background_restricted = true;
+        p.apps.entry("org.x".into()).or_default().background = Some(BackgroundActivity::Restrict);
         p.apps.entry("org.x".into()).or_default().device = Identity::from_key("droiduin");
         p.default_device = Identity::from_key("pixel_9").unwrap();
         p.window_defaults = WindowDefaults {
@@ -1699,7 +1770,8 @@ mod tests {
             text.contains("\ndensity_factor = \"1.25\"\nrender_scale = \"2\"\n"),
             "{text}"
         );
-        assert!(p.background_restricted("org.x") && !p.background_restricted("com.example.maps"));
+        assert!(p.background_restricted("org.x", None));
+        assert!(!p.background_restricted("com.example.maps", None));
         assert!(text.contains("\nbackground = \"restricted\"\n"), "{text}");
         assert_eq!(p.folder(Folder::Movies), Mapping::Default);
         assert!(text.contains("\ndevice = \"pixel_9\"\n"), "{text}");

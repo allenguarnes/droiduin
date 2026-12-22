@@ -25,7 +25,7 @@
 //! the CLI's `droiduin: <error>`) counts as a warning: those are few, and errors among them
 //! must not be lost.
 //!
-//! **Full logs** (`settings::FULL_LOGS_FOR`: the hub's switch in Developer → Troubleshooting for
+//! **Full logs** (`settings::FULL_LOGS_FOR`: the hub's switch in Advanced → Troubleshooting for
 //! all apps, or in an app's Advanced section; or `run --verbose`) write every line, and
 //! turn on Droiduin's own diagnostic lines (`run::verbose`). In every mode each line is
 //! [`redact`](crate::redact)ed before it is written.

@@ -2,7 +2,7 @@
 //! decision `droiduin inspect` reports (its `native-code` line, the one `droiduin install`
 //! makes), and on an installed app's page and in the Apps list and grid, from what its
 //! install recorded (`prefix::native_code`). Built for PCs (x86_64) is the norm; ARM code
-//! runs translated (ARM translation, Developer → Experimental), slower and less compatible.
+//! runs translated (ARM translation, Advanced → Experimental), slower and less compatible.
 
 use gpui::ParentElement as _;
 use gpui_component::{Sizable as _, tag::Tag};
@@ -37,7 +37,7 @@ impl Planned {
             Planned::Runs(code) => describe(code),
             Planned::NeedsArmTranslation => {
                 "Needs ARM translation, which is off: all or part of its native code is built \
-                 for ARM only. Turn it on in Developer → Experimental, then open this file again."
+                 for ARM only. Turn it on in Advanced → Experimental, then open this file again."
             }
         })
     }

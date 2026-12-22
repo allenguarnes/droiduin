@@ -42,7 +42,7 @@ import android.util.Log;
  * session's confirmation ({@code CONFIRM_INSTALL}) for the app's
  * {@code ACTION_MANAGE_UNKNOWN_APP_SOURCES};
  * <li>{@code android.settings.*} ({@code Settings.ACTION_*}) intents open the matching page of
- * the hub ({@code droiduin-hub --page apps|app:<package>|preferences|developer|components|passwords|about})
+ * the hub ({@code droiduin-hub --page apps|app:<package>|preferences|advanced|components|passwords|about})
  * for what Droiduin owns (apps, their notifications and permissions, Android settings, the
  * WebView component, credential providers), the
  * desktop's settings app at the matching module for what the desktop owns (Wi-Fi,
@@ -307,7 +307,7 @@ public final class HostIntents {
             case "LOCATION_SOURCE_SETTINGS" ->
                     noLocationService() || desktopSettings(action) == null ? "privacy" : null;
             case "SETTINGS" -> "preferences";
-            case "APPLICATION_DEVELOPMENT_SETTINGS" -> "developer";
+            case "APPLICATION_DEVELOPMENT_SETTINGS" -> "advanced";
             case "DEVICE_INFO_SETTINGS" -> "about";
             case "WEBVIEW_SETTINGS" -> "components";
             // Without a provider's own package (CredentialProviders handles that one).

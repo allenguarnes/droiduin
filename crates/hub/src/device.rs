@@ -5,12 +5,7 @@
 //! app stops when its identity changes, since apps read it once at launch.
 
 use gpui::{App, Entity, IntoElement, ParentElement as _, SharedString, Styled as _};
-use gpui_component::{
-    Icon, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-};
-use gpui_kit_assets::IconName as Lucide;
+use gpui_component::h_flex;
 use settings::Identity;
 
 use crate::{
@@ -20,7 +15,7 @@ use crate::{
 
 const LABEL: &str = "Device identity";
 
-/// The help icon's tooltip, one paragraph or list item per line ([`wrap`] breaks them).
+/// The help icon's tooltip, one paragraph or list item per line ([`ui::help`] wraps them).
 const HELP: &str = "Apps normally see this computer as a Droiduin device, and some only work \
     on phones they recognize. Try a phone profile when an app:
 • says it isn't compatible with your device
@@ -32,31 +27,6 @@ A profile changes only the name and build details the app reads. It doesn't pass
     Play Integrity or other checks that need certified hardware, and some services' terms \
     don't allow it. A running app closes when you change this and uses the new identity \
     when it starts again.";
-
-/// Tooltips size to their text: `text` with each line broken before `width` characters
-/// (list items continue indented), so the help reads as a narrow block.
-fn wrap(text: &str, width: usize) -> String {
-    let mut out = String::with_capacity(text.len() + text.len() / width * 3);
-    for line in text.lines() {
-        let indent = if line.starts_with('•') { "  " } else { "" };
-        let mut len = 0;
-        for word in line.split(' ') {
-            if len > 0 && len + 1 + word.chars().count() > width {
-                out.push('\n');
-                out.push_str(indent);
-                len = indent.len();
-            } else if len > 0 {
-                out.push(' ');
-                len += 1;
-            }
-            out.push_str(word);
-            len += word.chars().count();
-        }
-        out.push('\n');
-    }
-    out.pop();
-    out
-}
 
 /// The "Device identity" row of `package`: follow the default, or a choice of its own.
 pub fn app_row(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Row {
@@ -144,27 +114,10 @@ fn control<T: Copy + 'static>(
     });
     h_flex()
         .gap_1()
-        .child(
-            Button::new(SharedString::from(format!("{id}-help")))
-                .icon(Icon::new(Lucide::Info))
-                .small()
-                .ghost()
-                .accessibility_label("About device identity")
-                .tooltip(wrap(HELP, 60)),
-        )
+        .child(ui::help(
+            SharedString::from(format!("{id}-help")),
+            "About device identity",
+            HELP,
+        ))
         .child(menu)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn help_wraps_into_a_narrow_block() {
-        assert_eq!(
-            wrap("one two three\n• four five six", 9),
-            "one two\nthree\n• four\n  five\n  six"
-        );
-        assert!(wrap(HELP, 60).lines().all(|l| l.chars().count() <= 60));
-    }
 }

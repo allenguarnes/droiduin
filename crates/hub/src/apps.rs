@@ -1445,7 +1445,12 @@ impl AppsPage {
                             .children(activity)
                             .child(sandbox::full_access(&self.prefs, &p.name, cx))
                             .child(crate::device::app_row(&self.prefs, &p.name, cx))
-                            .child(privacy::background_activity(&self.prefs, &p.name, cx)),
+                            .child(privacy::background_activity(
+                                &self.prefs,
+                                &p.name,
+                                p.installer.as_deref(),
+                                cx,
+                            )),
                     ),
             )
             .child(crate::language::section(

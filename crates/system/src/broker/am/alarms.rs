@@ -784,15 +784,13 @@ impl Broker {
             .collect();
         packages.sort_unstable();
         packages.dedup();
-        let restricted = match packages.is_empty() {
-            true => Vec::new(),
-            false => self.am_background_restricted(),
-        };
+        let names: Vec<&str> = packages.iter().map(String::as_str).collect();
+        let restricted = self.am_background_restricted(&names);
         // Per package: held back by its background restriction, and App Standby's floor.
         let state: Vec<(bool, Option<i64>)> = packages
             .iter()
             .map(|p| {
-                let held = restricted.contains(p) && !self.am_in_use(p);
+                let held = restricted.contains(&p.as_str()) && !self.am_in_use(p);
                 (held, self.am_standby_floor(p, elapsed))
             })
             .collect();

@@ -101,7 +101,7 @@ if out=$(droiduin install --framework target/framework "$apk" 2>&1); then
 fi
 echo "$out" | grep -qF 'native code for arm64-v8a only, not x86_64' ||
     fail "the refusal doesn't say why" "$out"
-echo "$out" | grep -qF 'turn on ARM translation in the Hub (Developer → Experimental)' ||
+echo "$out" | grep -qF 'turn on ARM translation in the Hub (Advanced → Experimental)' ||
     fail "the refusal doesn't point at the switch" "$out"
 if out=$(droiduin install --framework target/framework tests/apks/hybrid/build/hybrid.apk 2>&1); then
     fail "an app with incomplete x86_64 code installed with ARM translation off" "$out"

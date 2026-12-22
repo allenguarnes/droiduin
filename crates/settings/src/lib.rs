@@ -119,9 +119,9 @@ pub use host::Host;
 pub use keymap::{Joystick, KeyLayout, KeyTap, MouseLook, PadStick};
 pub use palette::{DynamicColors, NAMES as PALETTE_NAMES, Palette, SHADES as PALETTE_SHADES};
 pub use permissions::{
-    AccessLog, AppPermissions, Grant, Group, NewRequests, Permissions, Place, access_log_path,
-    custom_windows, forget_app, forget_window_sizes, parse_coordinates, parse_locale_tags,
-    permissions_path, reset_app, retain_apps, update as update_permissions,
+    AccessLog, AppPermissions, BackgroundActivity, Grant, Group, NewRequests, Permissions, Place,
+    access_log_path, custom_windows, forget_app, forget_window_sizes, parse_coordinates,
+    parse_locale_tags, permissions_path, reset_app, retain_apps, update as update_permissions,
 };
 pub use storage::{Folder, Mapping, UserDirs};
 pub use store::{

@@ -258,7 +258,7 @@ fn arm_translation(on: bool, version: Result<Option<String>, String>) -> Check {
             title,
             name,
             Status::Info,
-            format!("{v} installed, off (Hub: Developer → Experimental)"),
+            format!("{v} installed, off (Hub: Advanced → Experimental)"),
         ),
         (Ok(None), true) => new(
             id,

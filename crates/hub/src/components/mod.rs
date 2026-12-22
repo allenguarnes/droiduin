@@ -4,7 +4,7 @@
 //! Google Play services (`microg`, microG's GmsCore and Companion; its accounts and settings
 //! are on the Google Play services page, which its entry links to once installed) and ARM
 //! translation (`arm`, the translator for apps built only for ARM phones; experimental, so
-//! listed only while the Developer page's ARM translation switch is on).
+//! listed only while the Advanced page's ARM translation switch is on).
 //!
 //! Another page (Speech's "Get Natural voices") or a command line (`--page
 //! components:natural`, an app's `ACTION_INSTALL_TTS_DATA`) can open the page at one entry:

@@ -50,7 +50,7 @@ Open **Droiduin Hub** from your app menu, or double-click an `.apk`, `.apkm`, `.
 | **Windows** | Default window sizes and size modes, the title bar, the Back shortcuts, and **Display size** and **Render resolution** ([Windows](features.md#windows-and-title-bar), [Graphics](features.md#graphics-and-looks)). |
 | **Speech** | Text-to-speech engine, voice, rate and pitch ([Text-to-speech](features.md#text-to-speech)). |
 | **Google Play services** | Your Google accounts, the Google device check and push notifications, while microG is installed ([microG](features.md#google-play-services-microg)). |
-| **Developer** | Animation scales, the renderer, full logs for all apps, Background caching, and the experimental ARM translation switch. |
+| **Advanced** | Animation scales, the renderer, full logs for all apps, whether apps may run in the background by default, Background caching, and the experimental ARM translation switch. |
 | **Components** | Download, update and remove the WebView engine, Natural voices, microG and the ARM translation component. |
 | **Diagnostics** | What `droiduin doctor` finds, with a **Fix problems** button. |
 
@@ -71,6 +71,6 @@ Each app's log is `~/.droiduin/log/<package>.log`; the two runs before the lates
 Apps started from the Hub or the app menu keep a log. `droiduin run <package>` in a terminal doesn't: the output goes to the terminal. If such a run crashes, the Hub says the run was started without a log rather than showing an earlier run's. Use `droiduin run --log <package>` to keep one.
 
 - **By default** the log keeps little, like Android's logcat: the app's warnings and errors, Droiduin's start and exit lines, and, when the app crashes or stops responding, the lines of every level that led up to it.
-- **Full logs** keep every line the app logs, plus Droiduin's own diagnostics (windows, input, frame timings, WebView page loads). Turn them on for one app (its Hub page, **Advanced**) or all apps (**Developer** page), or run `droiduin run --log --verbose <package>`. They turn themselves off after a day.
+- **Full logs** keep every line the app logs, plus Droiduin's own diagnostics (windows, input, frame timings, WebView page loads). Turn them on for one app (its Hub page, **Advanced**) or all apps (the Hub's **Advanced** page), or run `droiduin run --log --verbose <package>`. They turn themselves off after a day.
 - **Native crashes:** `<package>.crash.txt` is the Java VM's report of the app's last native crash (library and function, threads, registers and memory map). A later crash replaces it. The log names it on its `crash report:` line.
 - **Redaction:** passwords and sign-in tokens (authorization headers, cookies, Google and OAuth tokens, fields named like `password` or `token`) and the name part of email addresses are blanked out before anything is written to the log. The crash report isn't filtered. Read both before you share them.

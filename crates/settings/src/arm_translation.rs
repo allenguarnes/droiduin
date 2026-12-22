@@ -1,6 +1,6 @@
 //! ARM translation: whether Droiduin runs native code built only for ARM phones
 //! (`arm64-v8a`) through its translator, the optional arm64 bridge component. Off by
-//! default and experimental: translated code is slower than native. The hub's Developer page
+//! default and experimental: translated code is slower than native. The hub's Advanced page
 //! sets it (Experimental); installs and app starts read it.
 //!
 //! Key: `droiduin.arm_translation` (`"on"`, absent when off).

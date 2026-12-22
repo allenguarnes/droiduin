@@ -106,7 +106,7 @@ settings=$root/prefix/data/system/settings.toml
 for theme in light dark; do
     printf '[droiduin]\nnight_mode = "%s"\n' "$theme" > "$settings"
     for page in apps app:org.example.notes app:com.example.atlas.offline monitor privacy networking links \
-        appearance windows speech developer components about; do
+        appearance windows speech advanced components about; do
         shot "$theme-$(echo "$page" | tr : -)" 1100x700 "$page"
     done
     printf '[droiduin]\nnight_mode = "%s"\nhub_apps_view = "grid"\nhub_monitor_rows = "running"\n' \
@@ -257,12 +257,12 @@ target/debug/wl-inject --size 1100x700 --log "$root/copy.log" --script "$root/co
     grep '^hub:\|panicked\|wl-inject' "$root/copy.log" >&2 || true
     exit 1
 }
-# The Privacy page's sections under it in the sidebar: Device identity, at (95,304) below Monitor, scrolls
-# the page to its end and shows as the section in view.
+# The Privacy page's sections under it in the sidebar: Device identity, at (95,336) below
+# Monitor, scrolls the page to its end and shows as the section in view.
 cat > "$root/toc.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 500
-click 95 304
+click 95 336
 wait-log "^hub: section Device identity$"
 wait 500
 screenshot $shots/privacy-toc.png
@@ -278,10 +278,10 @@ target/debug/wl-inject --size 1100x700 --log "$root/toc.log" --script "$root/toc
 # hub, and its tint the neutral colors, in both modes; a new accent (green, primary #296a48)
 # applies live; until "Use accent color" (on Appearance, at (990,604)) is turned off.
 printf '[droiduin]\nnight_mode = "dark"\naccent = "#4285F4"\n' > "$settings"
-shot accent-dark-developer 1100x700 developer
-grep -q '^hub: theme dark, primary #adc6ff$' "$root/accent-dark-developer.log" ||
+shot accent-dark-advanced 1100x700 advanced
+grep -q '^hub: theme dark, primary #adc6ff$' "$root/accent-dark-advanced.log" ||
     { echo "FAIL: no accent in dark mode" >&2; exit 1; }
-grep -q '^hub: theme background #060a13, sidebar #050917$' "$root/accent-dark-developer.log" ||
+grep -q '^hub: theme background #060a13, sidebar #050917$' "$root/accent-dark-advanced.log" ||
     { echo "FAIL: no accent tint in dark mode" >&2; exit 1; }
 printf '[droiduin]\nnight_mode = "light"\naccent = "#4285F4"\n' > "$settings"
 cat > "$root/accent.steps" << EOF
@@ -335,7 +335,7 @@ wait-log "^hub: settings saved: .*window_animation_scale: 5.0"
 EOF
 # shellcheck disable=SC2086 # hub_env is a list of assignments
 target/debug/wl-inject --size 1100x700 --log "$root/drag.log" --script "$root/drag.steps" -- \
-    env $hub_env target/debug/droiduin-hub --page developer || {
+    env $hub_env target/debug/droiduin-hub --page advanced || {
     echo "FAIL: wl-inject failed (drag); hub log:" >&2
     grep '^hub:\|panicked' "$root/drag.log" >&2 || true
     exit 1
