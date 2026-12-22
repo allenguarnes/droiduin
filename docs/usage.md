@@ -18,6 +18,7 @@ droiduin accounts                     # accounts apps added; accounts remove <ty
 droiduin microg device-check          # prints on or off; device-check on|off sets it
 droiduin microg push                  # prints on or off; push on|off sets push notifications
 droiduin component build arm64-bridge # build the experimental ARM translation component
+droiduin component list               # installed components and their active versions
 droiduin component install <name> <archive.tar.zst> # install a component archive you downloaded
 droiduin component remove <name>                    # remove one and the apps it installed
 droiduin doctor                       # check the installation; --fix repairs what it can

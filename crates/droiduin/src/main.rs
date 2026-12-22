@@ -71,8 +71,8 @@ mod private_stores;
 mod proc_view;
 mod provider_db;
 mod redact;
-mod run;
 mod rseq;
+mod run;
 mod sandbox;
 mod sensors;
 mod setup;
@@ -108,6 +108,7 @@ const USAGE: &str = "usage:
   droiduin calendar|contacts|call-log move [--framework <dir>] <package> private|shared
   droiduin clear-data <package>
   droiduin component build arm64-bridge
+  droiduin component list
   droiduin component install <name> <archive.tar.zst>
   droiduin component remove <name>
   droiduin demo-window
@@ -156,13 +157,14 @@ minutes; it downloads pinned sources the first time) and installs it, as the hub
 page does. It first checks for the programs the build needs (clang, LLVM's tools, make,
 Python 3, zstd, git, curl, patch) and names the packages that have the missing ones.
 
-component install unpacks a component archive the user downloaded (one version-named
-directory, every file checked against its SHA256SUMS) into components/<name>, makes it the
-active version, and installs its apps/*.apk through the ordinary install path as apps the
-component installed, as the hub's Components page installs microG; the installed packages
-are recorded in the component's directory. component remove uninstalls exactly the packages
-a component install recorded there (leaving ones the user took over), then removes the
-component's versions.
+component list prints the installed components (name, a tab, active version, and any
+recorded packages; one per line). component install unpacks a component archive the user
+downloaded (one version-named directory, every file checked against its SHA256SUMS) into
+components/<name>, makes it the active version, and installs its apps/*.apk through the
+ordinary install path as apps the component installed, as the hub's Components page installs
+microG; the installed packages are recorded in the component's directory. component remove
+uninstalls exactly the packages a component install recorded there (leaving ones the user
+took over), then removes the component's versions.
 
 microg device-check turns microG's Google device check on or off, or prints which it is: on,
 microG downloads and runs Google's device-checking code (DroidGuard, SafetyNet) and registers
@@ -320,6 +322,7 @@ fn main() {
         Some("confine") => sandbox::confine::run(&args[1..]),
         Some("clear-data") => install::clear_data(&args[1..]),
         Some("component") => match args.get(1).map(String::as_str) {
+            Some("list") => component::list(&args[2..]),
             Some("install") => component::install(&args[2..]),
             Some("remove") => component::remove(&args[2..]),
             _ => arm64_bridge::build::run(&args[1..]),

@@ -165,6 +165,7 @@ droiduin list                        # installed apps
 droiduin stop com.example.someapp    # end a running app, even one that hangs
 droiduin uninstall com.example.someapp   # --keep-data keeps its data
 droiduin doctor                      # check the installation; --fix repairs what it can
+droiduin component list              # installed components and their active versions
 droiduin component install <name> <archive.tar.zst>   # a component you downloaded yourself
 droiduin component remove <name>     # remove one and the apps it installed
 ```

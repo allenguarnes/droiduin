@@ -1,11 +1,12 @@
-//! `droiduin component install <name> <archive.tar.zst>` and `droiduin component remove
-//! <name>`: a component installed from an archive the user downloaded, where the hub has
-//! no download of its own (the Play Integrity component). The archive is checked and
-//! activated as for every component ([`prefix::components`]); the version's `apps/*.apk`
-//! are then installed through the ordinary install path with installer
-//! `droiduin-component`, as the hub's Components page installs microG, and named in the
-//! component's `packages` file. `remove` uninstalls exactly the recorded packages that are
-//! still installed, then removes the component's versions.
+//! `droiduin component list`, `droiduin component install <name> <archive.tar.zst>`, and
+//! `droiduin component remove <name>`: managing installed components from the command line,
+//! including archives the user downloaded where the hub has no download of its own (such as
+//! the Play Integrity component). The archive is checked and activated as for every component
+//! ([`prefix::components`]); the version's `apps/*.apk` are then installed through the
+//! ordinary install path with installer `droiduin-component`, as the hub's Components page
+//! installs microG, and named in the component's `packages` file. `remove` uninstalls
+//! exactly the recorded packages that are still installed, then removes the component's
+//! versions.
 
 use std::{fs, path::Path};
 
@@ -15,6 +16,48 @@ use prefix::{
 };
 
 use crate::{Result, USAGE, install, manifest::Manifest};
+
+/// `droiduin component list`
+pub fn list(args: &[String]) -> Result<()> {
+    if !args.is_empty() {
+        return Err(USAGE.into());
+    }
+    for line in installed(&Prefix::from_env()?) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// Lines for `droiduin component list`: `<name>\t<version>[\t<pkg1,pkg2>]`, sorted by name.
+fn installed(prefix: &Prefix) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(prefix.root.join("components")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|e| {
+            let entry = e.ok()?;
+            let name = entry.file_name().into_string().ok()?;
+            (entry.path().is_dir() && prefix::components::valid_version(&name)).then_some(name)
+        })
+        .collect();
+    names.sort();
+    let mut lines = Vec::new();
+    for name in names {
+        let c = prefix.component(&name);
+        let current = c.current();
+        let packages = c.installed_packages();
+        if current.is_none() && c.versions().is_empty() && packages.is_empty() {
+            continue;
+        }
+        let version = current.unwrap_or_else(|| "(none)".to_owned());
+        if packages.is_empty() {
+            lines.push(format!("{name}\t{version}"));
+        } else {
+            lines.push(format!("{name}\t{version}\t{}", packages.join(",")));
+        }
+    }
+    lines
+}
 
 /// `droiduin component install <name> <archive.tar.zst>`
 pub fn install(args: &[String]) -> Result<()> {
@@ -96,9 +139,51 @@ mod tests {
     #[test]
     fn commands_want_exactly_their_arguments() {
         let bad = |args: &[&str]| args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(list(&bad(&["extra"])).is_err());
         assert!(install(&bad(&["test.component"])).is_err());
         assert!(remove(&bad(&[])).is_err());
         assert!(remove(&bad(&["a", "b"])).is_err());
+    }
+
+    #[test]
+    fn lists_installed_components_sorted_with_versions_and_packages() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/droiduin-tests/component-list-{}",
+            std::process::id()
+        ));
+        _ = fs::remove_dir_all(&dir);
+        let prefix = Prefix { root: dir.clone() };
+        assert!(installed(&prefix).is_empty());
+
+        // Active component with no recorded packages (e.g. arm64-bridge).
+        let bridge = prefix.component("arm64-bridge");
+        fs::create_dir_all(bridge.version_dir("0.4.9")).unwrap();
+        bridge.activate("0.4.9").unwrap();
+
+        // Active component with recorded packages.
+        let integrity = prefix.component("play-integrity");
+        fs::create_dir_all(integrity.version_dir("1.0")).unwrap();
+        integrity.activate("1.0").unwrap();
+        integrity
+            .record_packages(&["com.example.a", "com.example.b"])
+            .unwrap();
+
+        // Component with a version dir but no active symlink.
+        let inactive = prefix.component("cef");
+        fs::create_dir_all(inactive.version_dir("130.0")).unwrap();
+
+        // Empty directory: skipped.
+        fs::create_dir_all(dir.join("components/empty")).unwrap();
+
+        assert_eq!(
+            installed(&prefix),
+            [
+                "arm64-bridge\t0.4.9",
+                "cef\t(none)",
+                "play-integrity\t1.0\tcom.example.a,com.example.b",
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A component with a version placed by hand: `apps_of` lists only its `apps/*.apk`,
