@@ -5067,7 +5067,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
             mCurrentAnimation.detach();
         }
         mCurrentAnimation = null;
-        invalidate();
+        invalidateParentCaches();
+        invalidateInternal(true);
     }
     public void clearPendingCredentialRequest() {
         mPendingCredentialRequest = null;
@@ -7676,7 +7677,8 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void startAnimation(android.view.animation.Animation animation) {
         animation.setStartTime(Animation.START_ON_FIRST_FRAME);
         setAnimation(animation);
-        invalidate();
+        invalidateParentCaches();
+        invalidateInternal(true);
     }
     @Deprecated public final boolean startDrag(android.content.ClipData p0, android.view.View.DragShadowBuilder p1, Object p2, int p3) {
         return startDragAndDrop(p0, p1, p2, p3);
