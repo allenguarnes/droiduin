@@ -371,9 +371,41 @@ impl Prefix {
     }
 }
 
+/// Whether `package`, installed by `installer`, keeps its background activity while the user
+/// turned it off by default: what other apps depend on, the platform itself (`android`),
+/// Droiduin's preinstalled packages, and what a component installed (microG, its add-ons).
+/// The user's own choice for the package still wins.
+pub fn background_exempt(package: &str, installer: Option<&str>) -> bool {
+    package == "android"
+        || preinstalled::is(package, installer)
+        || microg::is_reserved(package)
+        || installer == Some(microg::INSTALLER)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_apps_depend_on_is_exempt_from_the_background_default() {
+        for (package, _) in preinstalled::PACKAGES {
+            assert!(background_exempt(package, Some(preinstalled::INSTALLER)));
+            assert!(!background_exempt(package, None));
+        }
+        for package in microg::PACKAGES {
+            assert!(background_exempt(package, Some(microg::INSTALLER)));
+        }
+        assert!(background_exempt(
+            "org.example.overlay",
+            Some(microg::INSTALLER)
+        ));
+        assert!(background_exempt("android", None));
+        assert!(!background_exempt("org.example.app", None));
+        assert!(!background_exempt(
+            "org.example.app",
+            Some("org.example.store")
+        ));
+    }
 
     #[test]
     fn install_root_needs_the_marker_above_bin() {

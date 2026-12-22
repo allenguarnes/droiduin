@@ -4,10 +4,10 @@
 //! runtime permission defaults, the custom location, apps per permission), Networking
 //! (`networking`: the network apps see, each app's network access, IP block rules, DNS,
 //! proxies, the activity log), Links (`links`: schemes several apps open, and the desktop's
-//! default for each), Appearance and Developer (`preferences`), Windows (`windows`: the size
+//! default for each), Appearance and Advanced (`preferences`), Windows (`windows`: the size
 //! app windows open at), Speech (`tts`: text-to-speech engines and voices), Google Play
 //! services (`play_services`: microG's accounts and settings; in the sidebar only while microG
-//! is installed), Developer, Components (`components`: the parts downloaded separately: the
+//! is installed), Advanced, Components (`components`: the parts downloaded separately: the
 //! WebView engine, Natural voices and microG), Diagnostics (`diagnostics`: what `droiduin
 //! doctor` finds, checked each time the page opens), About (`about`). The theme follows the
 //! effective night mode, font scale and accent color (`theme`). Speech's "Get Natural voices"
@@ -17,7 +17,7 @@
 //!
 //! `droiduin-hub --install APK` opens the hub and installs `APK` as if it had been picked
 //! with "Install APK…" (for "open with" and headless tests, where the portal file chooser
-//! is unavailable). `--page apps|app:<package>|monitor|privacy|passwords|networking|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about`
+//! is unavailable). `--page apps|app:<package>|monitor|privacy|passwords|networking|links|preferences|windows|speech|advanced|components|components:<entry>|diagnostics|play-services|about`
 //! opens that page (`app:<package>`: the app's own page under Apps; `components:<entry>`:
 //! Components scrolled to that entry, `webview`, `natural` or `microg`; `play-services`:
 //! Components at microG's entry while microG isn't installed); apps' Android settings intents
@@ -99,7 +99,7 @@ use crate::{
     networking::NetworkingPage,
     passwords::PasswordsPage,
     play_services::PlayServicesPage,
-    preferences::{AppearancePage, DeveloperPage},
+    preferences::{AdvancedPage, AppearancePage},
     prefs::Prefs,
     privacy::PrivacyPage,
     tts::{GetNaturalVoices, SpeechPage},
@@ -127,7 +127,7 @@ enum Page {
     Appearance,
     Windows,
     Speech,
-    Developer,
+    Advanced,
     Components,
     Diagnostics,
     PlayServices,
@@ -147,7 +147,7 @@ impl Page {
         Page::Windows,
         Page::Speech,
         Page::PlayServices,
-        Page::Developer,
+        Page::Advanced,
         Page::Components,
         Page::Diagnostics,
         Page::About,
@@ -164,7 +164,7 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Windows => "Windows",
             Page::Speech => "Speech",
-            Page::Developer => "Developer",
+            Page::Advanced => "Advanced",
             Page::Components => "Components",
             Page::Diagnostics => "Diagnostics",
             Page::PlayServices => "Google Play services",
@@ -183,7 +183,7 @@ impl Page {
             Page::Appearance => IconName::Palette,
             Page::Windows => IconName::WindowRestore,
             Page::Speech => return gpui_kit_assets::IconName::Speech.into(),
-            Page::Developer => IconName::SquareTerminal,
+            Page::Advanced => IconName::SquareTerminal,
             Page::Components => IconName::Globe,
             Page::Diagnostics => IconName::CircleCheck,
             Page::PlayServices => IconName::CircleUser,
@@ -206,7 +206,7 @@ struct Hub {
     appearance: Entity<AppearancePage>,
     windows: Entity<WindowsPage>,
     speech: Entity<SpeechPage>,
-    developer: Entity<DeveloperPage>,
+    advanced: Entity<AdvancedPage>,
     components: Entity<ComponentsPage>,
     diagnostics: Entity<DiagnosticsPage>,
     play_services: Entity<PlayServicesPage>,
@@ -370,7 +370,7 @@ impl Render for Hub {
             Page::Appearance => self.appearance.clone().into_any_element(),
             Page::Windows => self.windows.clone().into_any_element(),
             Page::Speech => self.speech.clone().into_any_element(),
-            Page::Developer => self.developer.clone().into_any_element(),
+            Page::Advanced => self.advanced.clone().into_any_element(),
             Page::Components => self.components.clone().into_any_element(),
             Page::Diagnostics => self.diagnostics.clone().into_any_element(),
             Page::PlayServices => self.play_services.clone().into_any_element(),
@@ -431,7 +431,7 @@ fn draw_now(window: &Window, cx: &mut App) {
 }
 
 const USAGE: &str = "usage: droiduin-hub --version | [--install APK] \
-    [--page apps|app:<package>|monitor|privacy|passwords|networking|links|preferences|windows|speech|developer|components|components:<entry>|diagnostics|play-services|about]";
+    [--page apps|app:<package>|monitor|privacy|passwords|networking|links|preferences|windows|speech|advanced|components|components:<entry>|diagnostics|play-services|about]";
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq)]
@@ -454,7 +454,7 @@ fn parse_page(name: &str) -> Result<(Page, Option<String>), String> {
         "preferences" | "appearance" => (Page::Appearance, None),
         "windows" => (Page::Windows, None),
         "speech" => (Page::Speech, None),
-        "developer" => (Page::Developer, None),
+        "advanced" | "developer" => (Page::Advanced, None),
         "components" => (Page::Components, None),
         "diagnostics" => (Page::Diagnostics, None),
         "play-services" => (Page::PlayServices, None),
@@ -509,7 +509,7 @@ fn message(args: &Args) -> Vec<String> {
             (Page::Appearance, None) => "preferences".into(),
             (Page::Windows, None) => "windows".into(),
             (Page::Speech, None) => "speech".into(),
-            (Page::Developer, None) => "developer".into(),
+            (Page::Advanced, None) => "advanced".into(),
             (Page::Components, None) => "components".into(),
             (Page::Diagnostics, None) => "diagnostics".into(),
             (Page::PlayServices, None) => "play-services".into(),
@@ -629,7 +629,7 @@ fn main() {
             let components = cx.new(|cx| ComponentsPage::new(&prefix, prefs.clone(), cx));
             let monitor = cx.new(|cx| MonitorPage::new(prefix.clone(), prefs.clone(), window, cx));
             let diagnostics = cx.new(|_| DiagnosticsPage::new());
-            let developer = cx.new(|cx| DeveloperPage::new(&prefix, prefs.clone(), window, cx));
+            let advanced = cx.new(|cx| AdvancedPage::new(&prefix, prefs.clone(), window, cx));
             let networking =
                 cx.new(|cx| NetworkingPage::new(prefix.clone(), prefs.clone(), window, cx));
             let hub = cx.new(|cx| {
@@ -657,7 +657,7 @@ fn main() {
                     windows: cx
                         .new(|cx| WindowsPage::new(prefix.clone(), prefs.clone(), window, cx)),
                     speech: speech.clone(),
-                    developer: developer.clone(),
+                    advanced: advanced.clone(),
                     components: components.clone(),
                     diagnostics: diagnostics.clone(),
                     play_services: cx.new(|cx| PlayServicesPage::new(window, cx)),
@@ -694,7 +694,7 @@ fn main() {
                             draw_now(window, cx);
                         }),
                         cx.subscribe_in(
-                            &developer,
+                            &advanced,
                             window,
                             |hub, _, e: &ShowComponent, window, cx| {
                                 hub.components.update(cx, |p, cx| p.focus(e.0, cx));
@@ -817,16 +817,16 @@ mod tests {
         assert!(parse(&["--page", "app:"]).is_err());
         assert!(parse(&["--page", "nope"]).is_err());
         assert!(parse(&["--page"]).is_err());
-        let both = parse(&["--install", "a.apk", "--page", "developer"]).unwrap();
+        let both = parse(&["--install", "a.apk", "--page", "advanced"]).unwrap();
         assert_eq!(both.install, Some(PathBuf::from("a.apk")));
-        assert_eq!(both.page, Some((Page::Developer, None)));
+        assert_eq!(both.page, Some((Page::Advanced, None)));
     }
 
     #[test]
     fn message_round_trips() {
         for args in [
             &["--install", "/a b.apk", "--page", "app:com.x"][..],
-            &["--page", "developer"],
+            &["--page", "advanced"],
             &["--page", "monitor"],
             &["--page", "privacy"],
             &["--page", "networking"],

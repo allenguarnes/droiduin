@@ -1,7 +1,7 @@
 //! Background caching: whether `droiduin-system` keeps idle background app processes running
 //! for a while, as Android keeps its cached processes, so the next broadcast, alarm or
 //! provider request finds them warm. Off by default: each cached process is a whole JVM.
-//! The hub's Developer page sets it; the broker reads it each time it would cache a process.
+//! The hub's Advanced page sets it; the broker reads it each time it would cache a process.
 //! `Settings.Global "activity_manager_constants"` `max_cached_processes` and
 //! `max_empty_time_millis` take precedence over it (for tests and developers).
 //!

@@ -1,6 +1,6 @@
 //! The ARM translation component (`components/arm64-bridge`): the translator that runs
 //! native code built only for ARM phones, and the ARM system libraries that code needs.
-//! Used when ARM translation is on (the Developer page's Experimental section, which links
+//! Used when ARM translation is on (the Advanced page's Experimental section, which links
 //! here while the component is missing). A release build downloads the archive published
 //! with it ([`download`]: progress and cancel, checked against the SHA-256 and size the hub
 //! carries); any build can build it on this computer ([`build`]: `droiduin component build

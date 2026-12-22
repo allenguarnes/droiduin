@@ -181,8 +181,8 @@ D/Packages: reinstall installed 1.4.3 label=Packages Test: Hello res=Packages Te
     "$(allowed_step reinstall)"
 check "reinstall: bound in" "" "$(grep -e 'not bound in' -e 'not shown to' -e FATAL \
     "$t/reinstall.log" || true)"
-no_abi="native code for arm64-v8a only, not x86_64 (this device's ABI): look for an x86_64 or universal download, or turn on ARM translation in the Hub (Developer → Experimental)"
-incomplete="native code incomplete for this PC (x86_64, this device's ABI): it lacks libextra.so, which the app has for arm64-v8a; the app needs ARM translation: turn it on in the Hub (Developer → Experimental → ARM translation), then install again"
+no_abi="native code for arm64-v8a only, not x86_64 (this device's ABI): look for an x86_64 or universal download, or turn on ARM translation in the Hub (Advanced → Experimental)"
+incomplete="native code incomplete for this PC (x86_64, this device's ABI): it lacks libextra.so, which the app has for arm64-v8a; the app needs ARM translation: turn it on in the Hub (Advanced → Experimental → ARM translation), then install again"
 check abis "D/Packages: abis status 7 INSTALL_FAILED_NO_MATCHING_ABIS: $no_abi installed=false
 D/Packages: abis incomplete status 7 INSTALL_FAILED_NO_MATCHING_ABIS: $incomplete installed=false" \
     "$(step abis)"
@@ -208,7 +208,7 @@ refuse "another signer" "$b/split-unsigned-de.apk: signed differently than the b
 refuse "arm64-v8a only" "$no_abi" "$s/base.apk" "$b/abi/split_config.arm64_v8a.apk"
 refuse "incomplete" "$incomplete; --allow-missing-native installs it anyway" \
     "$s/base.apk" "$b/abi/split_config.x86_64.apk" "$b/abi-extra/split_config.arm64_v8a.apk"
-refuse "code loads missing" "native code incomplete for this PC (x86_64, this device's ABI): it lacks libsplitnative.so, which the app's code loads; this x86_64 build of the app is incomplete, so install its ARM (arm64-v8a) build with ARM translation on (Hub: Developer → Experimental): an arm64-v8a or universal file, or from a store set to an ARM-only device profile; --allow-missing-native installs it anyway" \
+refuse "code loads missing" "native code incomplete for this PC (x86_64, this device's ABI): it lacks libsplitnative.so, which the app's code loads; this x86_64 build of the app is incomplete, so install its ARM (arm64-v8a) build with ARM translation on (Hub: Advanced → Experimental): an arm64-v8a or universal file, or from a store set to an ARM-only device profile; --allow-missing-native installs it anyway" \
     "$s/base.apk" "$b/abi/split_config.x86_64.apk" "$b/split-native.apk"
 check "inspect incomplete" "native-libs arm64-v8a libbundle.so libextra.so
 native-libs x86_64 libbundle.so

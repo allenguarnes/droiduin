@@ -21,9 +21,9 @@
 //! (`crate::device`, fixed at launch) stops it the same way, through
 //! `Permissions.onIdentityChanged()`.
 //!
-//! A change of the app's background restriction (the hub's "Background activity" switch)
-//! goes to the supervisor (`supervisor::task_state`), which ends a restricted app's processes
-//! once none has a window.
+//! A change of the app's background restriction (the hub's "Background activity", the app's
+//! own or the default for apps) goes to the supervisor (`supervisor::task_state`), which ends
+//! a restricted app's processes once none has a window.
 //!
 //! The app's own Theme (`night_mode` in the permissions file) wins over `droiduin.night_mode`
 //! in the snapshot's effective settings ([`Snapshot::resolve_for`]), so a change of it is a
@@ -67,6 +67,8 @@ static WATCHER: Mutex<Option<Watcher>> = Mutex::new(None);
 static VM: OnceLock<JavaVM> = OnceLock::new();
 /// The app's package, once the framework named it ([`set_package`]).
 static PACKAGE: OnceLock<String> = OnceLock::new();
+/// The installer `packages.list` records for the app, once [`installer`] read it.
+static INSTALLER: OnceLock<Option<String>> = OnceLock::new();
 
 /// Starts resolving the settings of `prefix` and watching them, on a new thread; join it
 /// before the framework or the display reads them. The thread returns how long it took.
@@ -178,10 +180,25 @@ pub(crate) fn package() -> Option<&'static str> {
     PACKAGE.get().map(String::as_str)
 }
 
-/// Whether the user restricted the app's background activity (the hub's "Background
-/// activity" switch off); false before the settings are read.
+/// The installer of the app, `package`; `None` while the settings are not read, or without
+/// one.
+fn installer(package: &str) -> Option<&'static str> {
+    let list = STORE_PATH.get()?.with_file_name("packages.list");
+    INSTALLER
+        .get_or_init(|| {
+            let installed = prefix::packages::read(&list)
+                .inspect_err(|e| eprintln!("W/droiduin: {}: {e}", list.display()))
+                .unwrap_or_default();
+            installed.into_iter().find(|p| p.name == package)?.installer
+        })
+        .as_deref()
+}
+
+/// Whether the app's background activity is restricted (the hub's "Background activity"
+/// disabled for it, or by default); false before the settings are read.
 pub(crate) fn background_restricted() -> bool {
-    with(|s| package().is_some_and(|p| s.permissions.background_restricted(p))).unwrap_or(false)
+    with(|s| package().is_some_and(|p| s.permissions.background_restricted(p, installer(p))))
+        .unwrap_or(false)
 }
 
 fn permissions_path() -> io::Result<PathBuf> {
@@ -432,8 +449,8 @@ fn on_change(next: &Snapshot) {
                 package().is_some_and(|p| prev.permissions.device(p) != next.permissions.device(p)),
                 http_proxy_changed(&prev.permissions, &next.permissions),
                 package().is_some_and(|p| {
-                    prev.permissions.background_restricted(p)
-                        != next.permissions.background_restricted(p)
+                    let restricted = |s: &Permissions| s.background_restricted(p, installer(p));
+                    restricted(&prev.permissions) != restricted(&next.permissions)
                 }),
                 package().is_some_and(|p| {
                     let keys = |s: &Permissions| (s.key_mapping(p).cloned(), s.key_hints(p));

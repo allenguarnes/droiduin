@@ -15,7 +15,7 @@
 //! starts, which only reserves the address range of the code it will translate ([`enable`]);
 //! the runtime starts when the process first loads an arm64 library ([`load`]), never before.
 //!
-//! **The switch.** Experimental, so off by default: the Hub's Developer page turns ARM
+//! **The switch.** Experimental, so off by default: the Hub's Advanced page turns ARM
 //! translation on (`settings::Store::arm_translation`), and the environment variable
 //! [`SWITCH`] overrides the setting (tests). Off, or without the component, [`installed`] is
 //! `None`: installs of ARM-only apps are refused, and nothing here is reached.
@@ -111,7 +111,7 @@ pub(crate) use prefix::native_code::{ARM64_ISA as ISA, BRIDGED_STAMP as STAMP, H
 
 /// Why an app installed to use the bridge doesn't start without it.
 pub(crate) const UNAVAILABLE: &str = "the app has native code for ARM (arm64-v8a) that runs \
-    through ARM translation, which is not available: turn it on in the Hub (Developer → \
+    through ARM translation, which is not available: turn it on in the Hub (Advanced → \
     Experimental → ARM translation) and install its component (Components → ARM translation)";
 
 /// Why a component older than this Droiduin's bridge interface is not used.

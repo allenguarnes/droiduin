@@ -1974,6 +1974,40 @@ fn boot_completed_starts_one_app_at_a_time_and_none_stopped_or_restricted() {
 }
 
 #[test]
+fn a_restricted_default_leaves_out_exempt_and_allowed_apps() {
+    let boot = ["android.intent.action.BOOT_COMPLETED"];
+    let gms = prefix::microg::PACKAGES[0];
+    let (root, mut b) = prefix_broker(
+        "default-restricted",
+        vec![
+            (gms, 10_001, boot_receiver(gms, &boot)),
+            ("com.allowed", 10_002, boot_receiver("com.allowed", &boot)),
+            // No entry in permissions.toml.
+            ("com.plain", 10_003, boot_receiver("com.plain", &boot)),
+        ],
+        "[default]\nversion = \"3\"\nbackground = \"restricted\"\n\
+         [app.\"com.allowed\"]\nbackground = \"allowed\"\n",
+    );
+    std::fs::write(
+        root.join("data/system/app_usage"),
+        "com.allowed\t1\ncom.plain\t1\n",
+    )
+    .unwrap();
+    let system = app(&mut b, 1000, "android");
+    am_call(&mut b, &system, system::am::BOOT_COMPLETED, &[], &[]);
+    let mut started = Vec::new();
+    let mut later = std::time::Instant::now();
+    while !b.am.starting().is_empty() {
+        started.extend(b.am.starting().iter().map(|p| p.to_string()));
+        later += std::time::Duration::from_secs(3600);
+        b.expire(later);
+    }
+    started.sort();
+    assert_eq!(started, ["com.allowed", gms]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_launch_or_an_explicit_broadcast_clears_the_stopped_state() {
     let (root, mut b) = prefix_broker(
         "unstop",

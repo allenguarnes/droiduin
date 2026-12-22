@@ -26,9 +26,9 @@
 //! (`android.app.AlarmManager`). Deliveries are counted in memory, as AOSP's
 //! `AppWakeupHistory`.
 //!
-//! Background restriction: the user's per-app "Background activity" switch
-//! (`settings::AppPermissions::background_restricted`, read when asked). While an app is
-//! restricted and not in use, its alarms wait (alarm clocks and activity alarms excepted, as
+//! Background restriction: the user's "Background activity" choice for the app, else the
+//! default for apps (`settings::Permissions::background_restricted`, read when asked). While
+//! an app is restricted and not in use, its alarms wait (alarm clocks and activity alarms excepted, as
 //! AOSP's `isBackgroundRestricted`) and go off when the user opens it, and the broker starts
 //! none of its processes for broadcasts, service starts, `PendingIntent`s
 //! ([`Broker::am_background_start_blocked`]) or ungranted `ContentProvider` queries from
@@ -249,23 +249,26 @@ impl Broker {
         d.push_back(now);
     }
 
-    /// The packages whose background activity the user restricted.
-    pub(super) fn am_background_restricted(&self) -> Vec<String> {
-        let Some(prefix) = self.am.packages.prefix() else {
+    /// Of `packages`, those whose background activity is restricted, by the user's choice for
+    /// them or by default (an app needs no entry in the permissions file for that).
+    pub(super) fn am_background_restricted<'a>(&self, packages: &[&'a str]) -> Vec<&'a str> {
+        let Some(prefix) = self.am.packages.prefix().filter(|_| !packages.is_empty()) else {
             return Vec::new();
         };
         let user = settings::Permissions::load(&settings::permissions_path(&prefix.root))
             .unwrap_or_default();
-        user.apps
+        let installer = |p| self.am.packages.get(p)?.installer.as_deref();
+        packages
             .iter()
-            .filter(|(_, a)| a.background_restricted)
-            .map(|(p, _)| p.clone())
+            .copied()
+            .filter(|p| user.background_restricted(p, installer(p)))
             .collect()
     }
 
-    /// Whether `package` has its background activity restricted by the user.
+    /// Whether `package` has its background activity restricted
+    /// ([`Self::am_background_restricted`]).
     pub(super) fn am_is_background_restricted(&self, package: &str) -> bool {
-        self.am_background_restricted().iter().any(|p| p == package)
+        !self.am_background_restricted(&[package]).is_empty()
     }
 
     /// Whether starting process `key` now would only run background work of an app whose

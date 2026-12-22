@@ -1,6 +1,7 @@
-//! The Appearance and Developer pages: controls bound to the settings store through
+//! The Appearance and Advanced pages: controls bound to the settings store through
 //! [`Prefs`]. Each control writes its key at once; "follow host" switches show what the
-//! desktop currently says. Developer holds Background caching too (`settings::background`),
+//! desktop currently says. Advanced holds the default background activity
+//! (`privacy::default_background_activity`) and Background caching (`settings::background`),
 //! as Android's developer options hold its background process limit, and Experimental, with
 //! the ARM translation switch (`Store::arm_translation`), which links to the Components page
 //! while its component is missing. An app's own Theme, on its page, is here too
@@ -295,7 +296,7 @@ impl Render for AppearancePage {
     }
 }
 
-/// An animation scale on the Developer page: its title, its effective value, and how a
+/// An animation scale on the Advanced page: its title, its effective value, and how a
 /// slider writes it to the store.
 struct Scale {
     title: &'static str,
@@ -321,7 +322,7 @@ const SCALES: [Scale; 3] = [
     },
 ];
 
-pub struct DeveloperPage {
+pub struct AdvancedPage {
     prefs: Entity<Prefs>,
     /// The ARM translation component.
     arm: prefix::components::Component,
@@ -354,9 +355,9 @@ const CACHING_CONS: &str = "Con: each cached app keeps a whole Java runtime in m
     automatically when free memory falls below 2 GiB. Apps whose window you closed are never \
     kept.";
 
-impl EventEmitter<ShowComponent> for DeveloperPage {}
+impl EventEmitter<ShowComponent> for AdvancedPage {}
 
-impl DeveloperPage {
+impl AdvancedPage {
     pub fn new(
         prefix: &prefix::Prefix,
         prefs: Entity<Prefs>,
@@ -388,7 +389,7 @@ impl DeveloperPage {
             cx,
         );
         subs.push(sub);
-        DeveloperPage {
+        AdvancedPage {
             prefs,
             arm: prefix.arm64_bridge(),
             scales,
@@ -398,10 +399,10 @@ impl DeveloperPage {
         }
     }
 
-    /// Background caching: the switch with its pros and cons, then how many apps and for how
-    /// long. `overridden`: `Settings.Global "activity_manager_constants"` sets the
-    /// limits, which take precedence.
-    fn caching_section(
+    /// Background: the default background activity, then caching: the switch with its pros and
+    /// cons, then how many apps and for how long. `overridden`: `Settings.Global
+    /// "activity_manager_constants"` sets the limits, which take precedence.
+    fn background_section(
         &self,
         caching: BackgroundCaching,
         overridden: bool,
@@ -417,6 +418,7 @@ impl DeveloperPage {
                 prefs.update(cx, |p, cx| p.edit(cx, |s| edit_caching(s, |c| c.on = on)));
             });
         let card = Card::new()
+            .child(crate::privacy::default_background_activity(&self.prefs, cx))
             .child(
                 Row::new("Background caching")
                     .description(
@@ -451,8 +453,8 @@ impl DeveloperPage {
                 cx,
             )));
         ui::section(
-            "Background caching",
-            "How long apps stay in memory after background work.",
+            "Background",
+            "What apps do, and how long they stay in memory, while you're not using them.",
             cx,
         )
         .child(card)
@@ -526,7 +528,7 @@ const RENDERERS: [(Renderer, &str, &str); 4] = [
     (Renderer::Raster, "renderer-raster", "Software"),
 ];
 
-impl Render for DeveloperPage {
+impl Render for AdvancedPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.prefs.read(cx);
         let eff = p.effective();
@@ -563,7 +565,7 @@ impl Render for DeveloperPage {
                 prefs.update(cx, |p, cx| p.edit(cx, |s| s.set_renderer(r)));
             },
         );
-        Page::new("developer-page", "Developer")
+        Page::new("advanced-page", "Advanced")
             .description("Settings for testing and debugging apps.")
             .child(
                 ui::section(
@@ -584,7 +586,7 @@ impl Render for DeveloperPage {
                     ),
                 ),
             )
-            .child(self.caching_section(caching, overridden, cx))
+            .child(self.background_section(caching, overridden, cx))
             .child(
                 ui::section(
                     "Troubleshooting",

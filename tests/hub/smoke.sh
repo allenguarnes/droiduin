@@ -10,8 +10,8 @@
 # turns off "follow host" for the accent color and switches night mode, checking
 # the log, the window background (neutral white, then the accent's tint of the dark one)
 # and settings.toml, turns Full logs for all apps on and
-# off again on the Developer page and turns Background caching on there, then visits every
-# page (Networking last: its sections then show under it in the sidebar, moving the items
+# off again on the Advanced page, turns the default background activity off and Background
+# caching on there, then visits every page (Networking last: its sections then show under it in the sidebar, moving the items
 # below).
 # Run 2: `droiduin-hub --install` installs tests/apks/hello once its install prompt's
 # Install is clicked (the path the file chooser takes once a file is picked; the portal
@@ -160,7 +160,7 @@ run_hub() {
 }
 
 # Coordinates: the sidebar items sit 36 px apart from Apps at y=74 (Monitor 110, Privacy
-# 146, Passwords & passkeys 182, Networking 218, Links 254, Appearance 290, Speech 362, Developer
+# 146, Passwords & passkeys 182, Networking 218, Links 254, Appearance 290, Speech 362, Advanced
 # 398, About 506). Page content is a
 # column 696 px wide from x=329, controls at its right edge (x≈1008). The first
 # app row is centered at y=240; One (an add-on: no desktop entry in this prefix)
@@ -169,8 +169,9 @@ run_hub() {
 # finish fading out (it still takes clicks inside its box meanwhile); the
 # Appearance click then follows the page switch with no wait on purpose. On
 # Appearance, the theme's Light and Dark are at (934,158) and (982,158), the
-# accent's "Match desktop" switch at (883,243). On Developer, scrolled by 7, the
-# Full logs switch is at (989,624), the Background caching switch at (989,201); scrolled to
+# accent's "Match desktop" switch at (883,243). On Advanced, scrolled by 7, the
+# Full logs switch is at (989,670), the Default background activity switch at (989,140), the
+# Background caching switch at (989,247); scrolled to
 # its end, Experimental's ARM translation switch is at (989,553); once it is on, the
 # component's row shows below it, and scrolled to the end again the component's
 # "Install…", which opens Components at the ARM translation entry, is at (972,623). There the
@@ -200,16 +201,18 @@ wait-log "^hub: settings saved: .*night_mode: Dark"
 wait 500
 expect-pixel 700 600 #060a13 4
 click 75 398
-wait-log "^hub: page Developer"
+wait-log "^hub: page Advanced"
 scroll 700 500 0 7
 wait 500
-click 989 551
+click 989 670
 wait-log "^hub: full logs for all apps until Some"
 wait 700
-screenshot $root/developer.png
-click 989 551
+screenshot $root/advanced-page.png
+click 989 670
 wait-log "^hub: full logs for all apps until None"
-click 989 128
+click 989 140
+wait-log "^hub: default background activity = false"
+click 989 247
 wait-log "^hub: background caching = true"
 scroll 700 500 0 40
 wait 500
@@ -218,7 +221,7 @@ wait-log "^hub: ARM translation = true"
 wait 500
 scroll 700 500 0 40
 wait 500
-screenshot $root/developer-experimental.png
+screenshot $root/advanced-experimental.png
 click 972 623
 wait-log "^hub: components: showing arm"
 wait-log "^hub: page Components"
@@ -237,6 +240,8 @@ for line in 'night_mode = "dark"' 'accent = "#4285F4"' 'background_caching = "on
     'arm_translation = "on"'; do
     grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; exit 1; }
 done
+grep -qx 'background = "restricted"' "$root/prefix/data/system/permissions.toml" ||
+    { echo "FAIL: permissions.toml lacks the background activity default" >&2; exit 1; }
 ! grep -q full_logs_until "$settings" || { echo "FAIL: full logs still on" >&2; exit 1; }
 [ -d "$root/prefix/data/app/org.example.one" ] && { echo "FAIL: app dir not removed" >&2; exit 1; }
 grep -q '^hub: forgot the permissions of org.example.gone' "$root/ui.log" ||
@@ -306,8 +311,8 @@ EOF
 run_hub protected-page --page app:com.example.hello
 rm "$root/prefix/data/app/com.example.hello/protection"
 # Run 6: language. On hello's page scrolled 5 notches, the App language menu
-# button is at (940,546); its menu lists System default, Deutsch, Français and 日本語
-# downward, Deutsch at (924,606).
+# button is at (940,569); its menu lists System default, Deutsch, Français and 日本語
+# downward, Deutsch at (924,629).
 printf 'de\nfr\nja\n' > "$root/prefix/data/app/com.example.hello/locales"
 cat > "$root/language.steps" << EOF
 wait-log "^hub: first frame" 20000
@@ -315,10 +320,10 @@ wait-log "^hub: app page com.example.hello"
 wait 500
 scroll 600 400 0 5
 wait 500
-click 940 546
+click 940 569
 wait 500
 screenshot $root/language-menu.png
-click 924 606
+click 924 629
 wait-log "^hub: com.example.hello locales = de"
 wait 300
 screenshot $root/language.png
@@ -396,9 +401,9 @@ done
 # (440,248), (585,248) and (686,248). Back at the top, the default size mode's Locked ratio
 # is at (958,400), and once chosen its ratio menu at (377,528), Cinema at (350,673). At the
 # end again (five ratios), "Restore defaults…" is at (940,244) and the dialog's Restore
-# defaults at (692,212). hello is the only app in the list, at y=240. Its page scrolled to
-# the end shows the Window section's Locked ratio at (958,233), and once it is chosen, the
-# ratio menu under it at (377,233), 16:9 at (350,350).
+# defaults at (692,212). hello is the only app in the list, at y=240. Its page scrolled
+# 12 notches shows the Window section's Locked ratio at (958,454), and once it is chosen, the
+# ratio menu under it at (377,467), 16:9 at (350,584).
 cat > "$root/windows.steps" << EOF
 wait-log "^hub: first frame" 20000
 wait 500
@@ -453,13 +458,13 @@ wait-log "^hub: app page com.example.hello"
 wait 500
 scroll 600 400 0 12
 wait 500
-click 958 431
+click 958 454
 wait-log "^hub: com.example.hello window = ratio:9:16"
 wait 500
 screenshot $root/app-window-ratio.png
-click 377 444
+click 377 467
 wait 300
-click 350 561
+click 350 584
 wait-log "^hub: com.example.hello window = ratio:16:9"
 wait 300
 screenshot $root/app-window.png

@@ -271,13 +271,13 @@ pub(crate) fn lib_entry(name: &str) -> Option<(&str, &str)> {
 }
 
 /// What an app with `arm64-v8a` code needs while ARM translation is not usable.
-const TURN_ON: &str = "the app needs ARM translation: turn it on in the Hub (Developer → \
+const TURN_ON: &str = "the app needs ARM translation: turn it on in the Hub (Advanced → \
     Experimental → ARM translation), then install again";
 
 /// What an app needs whose x86_64 files are incomplete and whose ARM libraries were not given
 /// (a store's x86_64 split: see the module comment).
 const ARM_BUILD: &str = "this x86_64 build of the app is incomplete, so install its ARM \
-    (arm64-v8a) build with ARM translation on (Hub: Developer → Experimental): an arm64-v8a \
+    (arm64-v8a) build with ARM translation on (Hub: Advanced → Experimental): an arm64-v8a \
     or universal file, or from a store set to an ARM-only device profile";
 
 /// Why an app with native code for `abis` only is refused (Android's
@@ -285,7 +285,7 @@ const ARM_BUILD: &str = "this x86_64 build of the app is incomplete, so install 
 pub(crate) fn no_matching_abis(abis: &[impl AsRef<str>]) -> String {
     let abis: Vec<&str> = abis.iter().map(AsRef::as_ref).collect();
     let arm = match abis.contains(&crate::arm64_bridge::ABI) && !ARM_ABIS.contains(&ABI) {
-        true => ", or turn on ARM translation in the Hub (Developer → Experimental)",
+        true => ", or turn on ARM translation in the Hub (Advanced → Experimental)",
         false => "",
     };
     format!(
@@ -463,7 +463,7 @@ mod tests {
             e,
             "native code incomplete for this PC (x86_64, this device's ABI): it lacks \
              libb.so, libc.so, which the app has for arm64-v8a; the app needs ARM \
-             translation: turn it on in the Hub (Developer → Experimental → ARM \
+             translation: turn it on in the Hub (Advanced → Experimental → ARM \
              translation), then install again"
         );
         let many = libs(
