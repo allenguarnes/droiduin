@@ -977,7 +977,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mPendingTransition = new int[] {enterAnim, exitAnim, backgroundColor};
     }
     public void postponeEnterTransition() {
-        // No activity transitions here: the window shows at once.
+        mEnterTransition.postpone();
     }
     /** Relaunches this Activity with its saved state, as a configuration change would. */
     public void recreate() {
@@ -1118,7 +1118,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         }
     }
     public void setEnterSharedElementCallback(android.app.SharedElementCallback p0) {
-        // No shared-element transitions run, so the callback is never called.
+        // Shared elements don't move (EnterTransition), so the callback is never called.
     }
     public void setExitSharedElementCallback(android.app.SharedElementCallback p0) {
         // See setEnterSharedElementCallback.
@@ -1342,7 +1342,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     public void startActivityForResult(android.content.Intent intent, int requestCode, android.os.Bundle options) {
         droiduin.app.ActivityTask.startActivities(this, new android.content.Intent[] {intent},
-                requestCode);
+                requestCode, options);
     }
     @Override
     public void startActivity(android.content.Intent intent) {
@@ -1358,7 +1358,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     }
     @Override
     public void startActivities(android.content.Intent[] intents, android.os.Bundle options) {
-        droiduin.app.ActivityTask.startActivities(this, intents, -1);
+        droiduin.app.ActivityTask.startActivities(this, intents, -1, options);
     }
     @Deprecated public void startActivityFromChild(android.app.Activity p0, android.content.Intent p1, int p2) {
         throw new droiduin.NotImplemented("android.app.Activity#startActivityFromChild(android.app.Activity,android.content.Intent,int)");
@@ -1376,7 +1376,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
      */
     @Deprecated public void startActivityFromFragment(android.app.Fragment p0, android.content.Intent p1, int p2, android.os.Bundle p3) {
         droiduin.app.ActivityTask.startActivities(this, new android.content.Intent[] {p1},
-                fragmentRequest(p0, p2));
+                fragmentRequest(p0, p2), p3);
     }
     /** {@code Fragment.startIntentSenderForResult}, as {@link #startActivityFromFragment}. */
     void startIntentSenderFromFragment(Fragment fragment, android.content.IntentSender intent,
@@ -1469,7 +1469,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#startNextMatchingActivity(android.content.Intent,android.os.Bundle)");
     }
     public void startPostponedEnterTransition() {
-        // See postponeEnterTransition.
+        mEnterTransition.startPostponed();
     }
     public void startSearch(String p0, boolean p1, android.os.Bundle p2, boolean p3) {
         throw new droiduin.NotImplemented("android.app.Activity#startSearch(java.lang.String,boolean,android.os.Bundle,boolean)");
@@ -1544,6 +1544,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private int mActionModeTypeStarting = android.view.ActionMode.TYPE_PRIMARY;
     private droiduin.view.ViewRoot mViewRoot;
     private final FragmentManagerImpl mFragments = new FragmentManagerImpl(this);
+    private final EnterTransition mEnterTransition = new EnterTransition(this);
     /** Fragments' pending requests by the code they travel under ({@link #fragmentRequest}). */
     private final android.util.SparseArray<FragmentRequest> mFragmentRequests =
             new android.util.SparseArray<>();
@@ -1734,6 +1735,7 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mFragments.dispatchState(FragmentManagerImpl.STARTED);
         mStarted = true;
         dispatch(POST_STARTED, null);
+        mEnterTransition.ready();
         mRecord.stopped = false;
     }
 
@@ -2125,6 +2127,11 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         public void setCallingActivity(Activity activity,
                 android.content.ComponentName caller) {
             activity.mCallingActivity = caller;
+        }
+
+        @Override
+        public void setLaunchOptions(Activity activity, android.os.Bundle options) {
+            activity.mEnterTransition.setOptions(options);
         }
     }
 }

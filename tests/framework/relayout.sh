@@ -12,7 +12,10 @@
 # - a transition begun with TransitionManager.beginDelayedTransition plays (without
 #   animation, as with animations off) on the next pre-draw, after the change is laid out:
 #   its listeners hear each start and end in AOSP's order; a second begin on the same root
-#   while one is pending is ignored.
+#   while one is pending is ignored;
+# - an Activity started with a scene transition hears its window's enter transitions start
+#   and end once it ends their postponement: the shared elements' only when it has some; one
+#   started plainly hears none.
 set -eu
 cd "$(dirname "$0")/../.."
 case ${XDG_DATA_HOME:-} in "$PWD"/target/*) ;; *) export XDG_DATA_HOME="$PWD/target/framework-tests/xdg" ;; esac
@@ -37,7 +40,10 @@ got=$(echo "$log" | grep '^D/Relayout: ' || true)
 want='D/Relayout: first draw item1=40 laidOut=true
 D/Relayout: later item1=80 item2=40 laidOut=true
 D/Relayout: posted after show late=50x30
-D/Relayout: transition begun fade:start set:start fade:end=70 bounds:start bounds:end=70 set:end=70'
+D/Relayout: transition begun fade:start set:start fade:end=70 bounds:start bounds:end=70 set:end=70
+D/Relayout: scene shared: ready shared:start shared:end content:start content:end
+D/Relayout: scene content: ready content:start content:end
+D/Relayout: scene plain: ready'
 if [ "$got" != "$want" ]; then
     echo "FAIL: app log differs" >&2
     printf '%s\n' "$want" > "$root/want.txt"

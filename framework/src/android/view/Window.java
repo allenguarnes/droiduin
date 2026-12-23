@@ -81,8 +81,8 @@ public abstract class Window {
         return view;
     }
 
-    // Activity and content transitions are stored, never played (one window per process,
-    // no activity switches); getters fall back as PhoneWindow's do.
+    // Activity and content transitions are stored; the enter ones play without animation
+    // (android.app.EnterTransition), the others never. Getters fall back as PhoneWindow's do.
     /** Enter, exit, reenter, return, then the shared-element ones in the same order. */
     private final android.transition.Transition[] mTransitions =
             new android.transition.Transition[8];

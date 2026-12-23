@@ -36,7 +36,8 @@ import android.widget.LinearLayout;
  * item2's request stops at row, and must still get laid out;
  * <li>then: a GONE view (late, 50x30) is shown and a runnable posted on it, which must see it
  * laid out;
- * <li>last: a transition begun on the group, which plays on the next pre-draw.
+ * <li>then: a transition begun on the group, which plays on the next pre-draw;
+ * <li>last: {@link SceneActivity} started with and without scene transitions.
  * </ul>
  * Logs one line per check (tag Relayout), then finishes.
  */
@@ -124,7 +125,7 @@ public class MainActivity extends Activity {
      * A transition begun on the laid-out group plays on its next pre-draw, after the change it
      * covers is laid out: its listeners hear each child start and end in order, the set
      * starting with its first child and ending with its last (as with animations off); a
-     * second begin while it is pending is ignored. Then finishes.
+     * second begin while it is pending is ignored. Then starts the scenes.
      */
     private void transition(FrameLayout group, final View late) {
         final StringBuilder order = new StringBuilder();
@@ -138,6 +139,7 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 Log.d(TAG, "transition " + order);
+                SceneActivity.start(MainActivity.this, mMenu, "shared");
                 finish();
             }
         }));
