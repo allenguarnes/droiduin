@@ -144,6 +144,9 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
         if (write && (p1 & MODE_CREATE) == 0 && !p0.exists()) {
             throw new java.io.FileNotFoundException(p0 + ": No such file or directory");
         }
+        if (!write && p0.isDirectory()) {
+            return openDirectory(p0);
+        }
         java.io.RandomAccessFile file = new java.io.RandomAccessFile(p0, write ? "rw" : "r");
         try {
             if ((p1 & MODE_TRUNCATE) != 0) {
@@ -159,6 +162,18 @@ public class ParcelFileDescriptor implements java.io.Closeable, android.os.Parce
             } catch (java.io.IOException ignored) {
             }
             throw new java.io.FileNotFoundException(p0 + ": " + e.getMessage());
+        }
+    }
+    /** Read-only on a directory, which open(2) and so AOSP allow, and Java's own files don't. */
+    private static ParcelFileDescriptor openDirectory(java.io.File dir)
+            throws java.io.FileNotFoundException {
+        try {
+            java.io.FileDescriptor fd = android.system.Os.open(dir.getPath(),
+                    android.system.OsConstants.O_RDONLY | android.system.OsConstants.O_CLOEXEC, 0);
+            nCloseUnreachable(fd);
+            return new ParcelFileDescriptor(fd, new java.io.FileInputStream(fd), dir);
+        } catch (android.system.ErrnoException e) {
+            throw new java.io.FileNotFoundException(dir + ": " + e.getMessage());
         }
     }
     /**

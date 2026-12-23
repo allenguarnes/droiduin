@@ -71,11 +71,13 @@ pub(super) struct Storage {
     pub media0: PathBuf,
     /// The host directory shown there: `media0` itself (storage Allow) or the app's own.
     pub root: PathBuf,
-    /// The app's own dirs (`Android/data/<pkg>`, `Android/obb/<pkg>`), relative: always
-    /// kept in `media0` and shown in every mode.
+    /// The app's own dirs (`Android/data/<pkg>`, `Android/obb/<pkg>`, `Android/media/<pkg>`),
+    /// relative: always kept in `media0` and shown in every mode.
     pub own: Vec<PathBuf>,
-    /// Hide other apps' dirs beside them (when `root` is the shared one).
+    /// Hide other apps' dirs beside them (when `root` is the shared one), but `shown`.
     pub hide_others: bool,
+    /// Other apps' dirs in `media0` the app sees, relative ([`super::shared_media`]).
+    pub shown: Vec<PathBuf>,
     /// Host folders shown as `<name>` under the storage root (storage Allow).
     pub folders: Vec<(&'static str, PathBuf)>,
 }
@@ -910,16 +912,17 @@ fn dev(dev: &Path) -> io::Result<()> {
 /// Shows the app's storage ([`Storage`]) at `media` in the view at `root`.
 fn storage(root: &Path, media: &Path, s: &Storage) -> io::Result<()> {
     fs::create_dir_all(&s.root)?;
-    // The app's own dirs are staged first: what is mounted next may cover them.
+    for rel in &s.own {
+        fs::create_dir_all(s.media0.join(rel))?;
+    }
+    // The apps' dirs are staged first: what is mounted next may cover them.
     let stage = root.join(".stage");
-    let staged: Vec<PathBuf> = (0..s.own.len())
-        .map(|i| stage.join(i.to_string()))
+    let staged: Vec<(&PathBuf, PathBuf)> = (s.own.iter().chain(&s.shown).enumerate())
+        .map(|(i, rel)| (rel, stage.join(i.to_string())))
         .collect();
-    for (rel, dir) in s.own.iter().zip(&staged) {
-        let src = s.media0.join(rel);
-        fs::create_dir_all(&src)?;
+    for (rel, dir) in &staged {
         fs::create_dir_all(dir)?;
-        bind(&src, dir)?;
+        bind(&s.media0.join(rel), dir)?;
     }
     fs::create_dir_all(media)?;
     bind(&s.root, media)?;
@@ -930,7 +933,7 @@ fn storage(root: &Path, media: &Path, s: &Storage) -> io::Result<()> {
             tmpfs(&others, c"mode=0755")?;
         }
     }
-    for (rel, dir) in s.own.iter().zip(&staged) {
+    for (rel, dir) in &staged {
         let dst = media.join(rel);
         fs::create_dir_all(&dst)?;
         bind(dir, &dst)?;
@@ -941,6 +944,10 @@ fn storage(root: &Path, media: &Path, s: &Storage) -> io::Result<()> {
         )?;
     }
     fs::remove_dir_all(&stage)?;
+    if s.hide_others {
+        // What an app writes beside the dirs shown would be lost with the tmpfs: refuse it.
+        remount_ro(&media.join(super::MEDIA_DIR))?;
+    }
     for (name, host) in &s.folders {
         let dst = media.join(name);
         fs::create_dir_all(&dst)?;

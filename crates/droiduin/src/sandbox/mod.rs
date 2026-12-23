@@ -79,8 +79,10 @@
 //! Shared storage follows the storage permission: Allow shows `data/media/0` with the
 //! mapped host folders over `Download`, `Pictures`, ...; anything else an app-only
 //! `data/media/private/<pkg>`. The app's own dirs ([`OWN_DIRS`]: `Android/data/<pkg>`,
-//! `Android/obb/<pkg>`) stay in `data/media/0` in every mode, other apps' are hidden. Either
-//! storage gets Android's standard folders on first use, and where the Android paths are
+//! `Android/obb/<pkg>`, `Android/media/<pkg>`) stay in `data/media/0` in every mode, so they
+//! outlive a change of the permission. Other apps' are hidden, but for the `Android/media`
+//! dirs of apps with storage Allow, which an app with storage Allow sees as on Android (those
+//! there and allowed when it starts). Either storage gets Android's standard folders on first use, and where the Android paths are
 //! mapped the app is told those, not the prefix's ([`paths`]). The view shows it only at
 //! Android's storage paths (`/storage/emulated/0`, `/sdcard`); `/data/media` is closed, as
 //! on Android 11 and later.
@@ -136,7 +138,10 @@ use crate::{
 
 /// Dirs of shared storage where each app has one of its own (`<dir>/<pkg>`), kept in
 /// `data/media/0` whatever the storage permission, and dropped with the app.
-pub(crate) const OWN_DIRS: [&str; 2] = ["Android/data", "Android/obb"];
+pub(crate) const OWN_DIRS: [&str; 3] = ["Android/data", "Android/obb", MEDIA_DIR];
+
+/// The one of [`OWN_DIRS`] whose dirs apps with storage Allow show each other.
+const MEDIA_DIR: &str = "Android/media";
 
 /// The app's own cache dir in its app dir (`XDG_CACHE_HOME`: shader caches and the like).
 pub(crate) const APP_CACHE: &str = "host-cache";
@@ -187,8 +192,8 @@ fn adopt_shared_storage(cache: &Path, media: &Path, package: &str) -> io::Result
     for own in OWN_DIRS.map(|d| Path::new(d).join(package)) {
         merge_into(&cache.join(&own), &media.join(&own))?;
     }
-    for kind in ["data", "obb"] {
-        _ = fs::remove_dir(dir.join(kind));
+    for own in OWN_DIRS {
+        _ = fs::remove_dir(cache.join(own));
     }
     fs::remove_dir(&dir)?;
     std::os::unix::fs::symlink("/storage/emulated/0/Android", &dir)
@@ -218,6 +223,68 @@ fn merge_into(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     fs::rename(from, to)
+}
+
+/// Moves what `package` stored as its own [`MEDIA_DIR`] dir in its app-only storage, where
+/// older versions kept it while the storage permission was not Allow, into the prefix's shared
+/// storage (`media` is `data/media`). What is there already stays, and so does the app-only
+/// file of the same name, where it is.
+fn adopt_private_media(media: &Path, package: &str) -> io::Result<()> {
+    let own = Path::new(MEDIA_DIR).join(package);
+    let (private, shared) = (media.join("private").join(package), media.join("0"));
+    if !private.join(&own).is_dir() {
+        return Ok(());
+    }
+    if !unlinked(&private, &own) || !unlinked(&shared, &own) {
+        return Err(io::Error::other("a symbolic link in its path"));
+    }
+    fs::create_dir_all(shared.join(MEDIA_DIR))?;
+    move_missing(&private.join(&own), &shared.join(&own))
+}
+
+/// Whether no part of `rel` under `base` is a symbolic link: apps write there, and could
+/// lead what `run` does on the host out of the prefix.
+fn unlinked(base: &Path, rel: &Path) -> bool {
+    rel.ancestors()
+        .filter(|p| !p.as_os_str().is_empty())
+        .all(|p| !base.join(p).is_symlink())
+}
+
+/// Moves `from` to `to`, or, where both are dirs, what `to` lacks into it.
+fn move_missing(from: &Path, to: &Path) -> io::Result<()> {
+    let Ok(have) = fs::symlink_metadata(to) else {
+        return fs::rename(from, to);
+    };
+    if have.is_dir() && fs::symlink_metadata(from)?.is_dir() {
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            move_missing(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        // Not empty when something of the same name stayed.
+        _ = fs::remove_dir(from);
+    }
+    Ok(())
+}
+
+/// The [`MEDIA_DIR`] dirs in shared storage `media0` that `package` sees beside its own when
+/// its storage permission is Allow (relative): those of the other apps with that answer.
+/// Another app's stays hidden: Allow privately promises that no other app sees its storage.
+fn shared_media(media0: &Path, package: &str, permissions: &Permissions) -> Vec<PathBuf> {
+    let dir = Path::new(MEDIA_DIR);
+    if !unlinked(media0, dir) {
+        return Vec::new();
+    }
+    fs::read_dir(media0.join(dir))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|other| {
+            other != package && permissions.grant(other, Group::Storage) == Some(Grant::Allow)
+        })
+        .map(|other| dir.join(other))
+        .collect()
 }
 
 /// Where a sandboxed app finds the host socket.
@@ -490,8 +557,13 @@ impl Sandbox {
     fn storage(&self) -> mounts::Storage {
         let media0 = self.prefix.join("data/media/0");
         let (root, folders) = shared_storage(&self.prefix, &self.package, &self.permissions);
+        let hide_others = root == media0;
         mounts::Storage {
-            hide_others: root == media0,
+            hide_others,
+            shown: match hide_others {
+                true => shared_media(&media0, &self.package, &self.permissions),
+                false => Vec::new(),
+            },
             root,
             own: OWN_DIRS.map(|d| Path::new(d).join(&self.package)).to_vec(),
             folders,
@@ -531,6 +603,9 @@ impl Sandbox {
         let host = |setup: &Setup| Ok((Entered::Host, unconfined(setup)));
         if let Err(e) = paths::default_folders(&self.prefix, &self.storage().root) {
             eprintln!("W/droiduin: shared storage folders: {e}");
+        }
+        if let Err(e) = adopt_private_media(&self.prefix.join("data/media"), &self.package) {
+            eprintln!("W/droiduin: {MEDIA_DIR} of the app-only storage not moved: {e}");
         }
         if no_userns() {
             let why = "user namespaces turned off (DROIDUIN_NO_USERNS)";
@@ -1328,5 +1403,59 @@ mod tests {
         // Done once: nothing more to do.
         adopt_shared_storage(&cache, &media, "a.b").unwrap();
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn app_only_media_moves_to_the_shared_storage_without_replacing() {
+        let media = std::env::temp_dir().join(format!("droiduin-media-{}", std::process::id()));
+        let private = media.join("private/a.b/Android/media/a.b");
+        let shared = media.join("0/Android/media/a.b");
+        // Nothing there yet: all of it moves.
+        adopt_private_media(&media, "a.b").unwrap();
+        fs::create_dir_all(private.join("Video")).unwrap();
+        fs::write(private.join("Video/1"), "one").unwrap();
+        adopt_private_media(&media, "a.b").unwrap();
+        assert_eq!(fs::read_to_string(shared.join("Video/1")).unwrap(), "one");
+        assert!(!private.exists());
+        // Beside what is there: only what is missing.
+        fs::create_dir_all(private.join("Video")).unwrap();
+        fs::write(private.join("Video/1"), "other").unwrap();
+        fs::write(private.join("Video/2"), "two").unwrap();
+        adopt_private_media(&media, "a.b").unwrap();
+        assert_eq!(fs::read_to_string(shared.join("Video/1")).unwrap(), "one");
+        assert_eq!(fs::read_to_string(shared.join("Video/2")).unwrap(), "two");
+        assert_eq!(
+            fs::read_to_string(private.join("Video/1")).unwrap(),
+            "other"
+        );
+        // A link the app left in the path leads nowhere.
+        let outside = media.join("outside");
+        fs::create_dir_all(outside.join("c.d")).unwrap();
+        fs::write(outside.join("c.d/secret"), "").unwrap();
+        fs::create_dir_all(media.join("private/c.d/Android")).unwrap();
+        std::os::unix::fs::symlink(&outside, media.join("private/c.d/Android/media")).unwrap();
+        assert!(adopt_private_media(&media, "c.d").is_err());
+        assert!(outside.join("c.d/secret").exists());
+        fs::remove_dir_all(&media).unwrap();
+    }
+
+    #[test]
+    fn only_apps_with_storage_allow_show_their_media() {
+        let media0 = std::env::temp_dir().join(format!("droiduin-shown-{}", std::process::id()));
+        let dir = media0.join(MEDIA_DIR);
+        for app in ["own.app", "allow.app", "private.app", "unasked.app"] {
+            fs::create_dir_all(dir.join(app)).unwrap();
+        }
+        std::os::unix::fs::symlink("/", dir.join("link.app")).unwrap();
+        let mut permissions = Permissions::default();
+        for app in ["own.app", "allow.app", "link.app"] {
+            permissions.set_grant(app, Group::Storage, Some(Grant::Allow));
+        }
+        permissions.set_grant("private.app", Group::Storage, Some(Grant::Private));
+        assert_eq!(
+            shared_media(&media0, "own.app", &permissions),
+            [Path::new(MEDIA_DIR).join("allow.app")]
+        );
+        fs::remove_dir_all(&media0).unwrap();
     }
 }

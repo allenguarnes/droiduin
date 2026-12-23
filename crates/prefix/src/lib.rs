@@ -29,6 +29,7 @@
 //! data/system/stopped/<pkg>  a marker per stopped package: installed and never launched, or force stopped (`stopped`)
 //! data/system/alarms     the broker's alarms, kept across its restarts (`droiduin-system`)
 //! data/media/0/          shared storage (`/sdcard`) of apps whose storage permission is Allow
+//! data/media/0/Android/{data,obb,media}/<pkg>/   an app's own dirs, whatever its storage permission
 //! data/media/private/<pkg>/   app-only shared storage of the others
 //! log/<pkg>.log          output of the app's last run started with `run --log` (private; see `logs`); the runs before: .log.1, .log.2
 //! ```

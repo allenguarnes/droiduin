@@ -170,6 +170,16 @@ public class MainActivity extends Activity {
                 + " other=" + nativeRead("/storage/emulated/0" + other) + " prefix="
                 + (prefix == null ? "-" : nativeRead(prefix + "/data/media/0" + other)));
 
+        // Its Android/media dir, the same in every storage mode, and other apps' beside it.
+        File media = getExternalMediaDirs()[0];
+        String[] shown = media.getParentFile().list();
+        java.util.Arrays.sort(shown);
+        Log.d("Media", "dir=" + media + " kept=" + javaRead(media + "/kept.txt") + " moved="
+                + nativeRead("/sdcard/Android/media/com.example.sandbox/moved.txt") + " write="
+                + javaWrite(media + "/new.txt", "w") + " shown=" + String.join(",", shown)
+                + " allowed=" + nativeRead("/sdcard/Android/media/com.example.allowed/a.txt")
+                + " beside=" + new File(media.getParentFile(), "com.example.new").mkdir());
+
         Log.d(TAG, "permission storage=" + (checkSelfPermission(
                 "android.permission.READ_EXTERNAL_STORAGE") == 0 ? "granted" : "denied"));
         // Granting itself the camera without the user, past the framework (reflection into

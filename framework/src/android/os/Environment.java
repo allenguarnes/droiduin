@@ -15,7 +15,7 @@ import java.io.File;
  * launcher passes {@code droiduin.storage} (the directory backing external storage) and
  * {@code droiduin.storage.<Folder>} (a mapped folder), which this class and
  * {@link #hostPath} follow. The app's own dirs ({@code Android/data/<pkg>},
- * {@code Android/obb/<pkg>}) stay in {@code data/media/0} in every mode, as the sandbox keeps
+ * {@code Android/obb/<pkg>}, {@code Android/media/<pkg>}) stay in {@code data/media/0} in every mode, as the sandbox keeps
  * them ({@link #appStorageDir}).
  *
  * <p>Where the launcher mapped Android's paths ({@code droiduin.android_paths}: sandboxed or
@@ -65,7 +65,7 @@ public class Environment {
      * Dirs of shared storage where each app has one of its own ({@code <dir>/<pkg>}), kept in
      * {@code data/media/0} whatever the storage permission (the sandbox's {@code OWN_DIRS}).
      */
-    private static final String[] OWN_DIRS = {"Android/data", "Android/obb"};
+    private static final String[] OWN_DIRS = {"Android/data", "Android/obb", "Android/media"};
 
     public Environment() {
     }
