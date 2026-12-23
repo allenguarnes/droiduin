@@ -10,12 +10,14 @@
 #   a file in it has the volume's file store, with StatFs's sizes); getExternalFilesDir works; getObbDir reads an
 #   expansion file in data/media/0 and other apps' OBB dirs are hidden; /data/media can't
 #   be entered and another app's Android/data dir is out of reach (by /storage/emulated/0
-#   and by the prefix's path), as on Android 11+; the opened file
+#   and by the prefix's path), as on Android 11+; of the other apps' Android/media dirs it
+#   sees those of apps with storage Allow only, and can't make one; the opened file
 #   reaches the app, also when the app already runs; su fails at once, run from Java
 #   (missing) or a shell (the host's su is covered); D-Bus through the proxy allows
 #   notifications, refuses another name, and the real bus socket is out of reach;
-# - Allow privately: app-only storage, the host folder untouched, the same external files
-#   and OBB dirs;
+# - Allow privately: app-only storage, the host folder untouched, the same external files,
+#   OBB and Android/media dirs (what older versions kept of the latter in the app-only
+#   storage moved there, never over a file), and no other app's;
 # - in every sandboxed run, the app granting itself the camera past the framework (its
 #   natives, by reflection) is refused by the sandbox host: only the user grants, in
 #   Droiduin's dialog outside the sandbox (tests/framework/popup.sh); with Full access the
@@ -169,6 +171,8 @@ run_app() {
     mkdir -p "$root/data/system"
     printf '[app."%s"]\nstorage = "%s"\ndevice = "%s"\n%s\n' "$pkg" "$1" "$device" "${2:-}" \
         > "$root/data/system/permissions.toml"
+    printf '[app."com.example.%s"]\nstorage = "%s"\n' allowed allow other private \
+        >> "$root/data/system/permissions.toml"
     log=$(target/debug/droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
         "$apk" --view "$t/home/doc.txt" --extra "secret=$t/home/secret.txt" \
         --extra "home=$t/home" --extra "bus=$bus" --extra "prefix=$root" \
@@ -277,6 +281,22 @@ mkdir -p "$root/data/media/0/Android/obb/$pkg" "$root/data/media/0/Android/obb/c
 printf o > "$root/data/media/0/Android/obb/$pkg/main.1.obb"
 mkdir -p "$root/data/media/0/Android/data/com.example.other"
 printf x > "$root/data/media/0/Android/data/com.example.other/o.txt"
+# Android/media dirs: the app's own, part of it still where older versions kept it in the
+# app-only storage, one of an app with storage Allow and one of an app allowed privately.
+media=$root/data/media/0/Android/media
+oldmedia=$root/data/media/private/$pkg/Android/media/$pkg
+mkdir -p "$media/$pkg" "$media/com.example.allowed" "$media/com.example.other" "$oldmedia"
+printf k > "$media/$pkg/kept.txt"
+printf a > "$media/com.example.allowed/a.txt"
+printf o > "$oldmedia/kept.txt"
+printf m > "$oldmedia/moved.txt"
+own_media() { # own_media <run log> <Android/media's entries> <allowed app's file> <mkdir beside>
+    check "Android/media, $1" "D/Media: dir=$s/Android/media/$pkg kept=k moved=m write=ok \
+shown=$2 allowed=$3 beside=$4" "$(grep '^D/Media: ' "$t/$1.log")"
+    [ "$(cat "$media/$pkg/new.txt" 2>&1)" = w ] ||
+        { echo "FAIL: $1: the app's Android/media dir is not in the shared storage" >&2; fail=1; }
+    rm -f "$media/$pkg/new.txt"
+}
 
 # Download is mapped to a folder on another file system than the volume (/dev/shm, a
 # tmpfs): a file in it has the volume's file store (the JDK walks up past the folder's mount,
@@ -287,6 +307,9 @@ got=$(run_app allow)
 echo "XDG_DOWNLOAD_DIR=\"$t/Downloads\"" > "$t/home/.config/user-dirs.dirs"
 check "storage Allow" "$(sandboxed granted)" "$got"
 check "escapes, Allow" "$sandboxed_escapes" "$(escapes "$t/run-allow.log")"
+own_media run-allow com.example.allowed,$pkg a false
+[ "$(cat "$oldmedia/kept.txt" 2>&1)" = o ] ||
+    { echo "FAIL: the app-only Android/media file of a name in use is gone" >&2; fail=1; }
 identity "$t/run-allow.log"
 [ "$(cat "$other/java.txt" "$other/native.txt" 2>&1)" = jn ] ||
     { echo "FAIL: Allow: files did not land in the mapped Download folder" >&2; fail=1; }
@@ -508,6 +531,8 @@ for answer in private deny; do
     device=droiduin
     check "storage $answer" "$(sandboxed $want "$model")" "$got"
     check "escapes, $answer" "$sandboxed_escapes" "$(escapes "$t/run-$answer.log")"
+    own_media run-$answer $pkg E2 true
+    rmdir "$root/data/media/private/$pkg/Android/media/com.example.new"
     identity "$t/run-$answer.log"
     [ -z "$(ls "$t/Downloads")" ] ||
         { echo "FAIL: $answer: the host Download folder was written" >&2; fail=1; }

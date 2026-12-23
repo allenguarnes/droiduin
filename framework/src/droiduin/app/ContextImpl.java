@@ -317,7 +317,7 @@ public final class ContextImpl extends Context {
 
     /**
      * {@code <external storage>/Android/<kind>/<package>}, as on Android. The app's
-     * {@code data} and {@code obb} dirs always live in the prefix's {@code data/media/0},
+     * {@code data}, {@code obb} and {@code media} dirs always live in the prefix's {@code data/media/0},
      * whatever its storage permission (see {@link android.os.Environment#appStorageDir}).
      */
     private File externalAppDir(String kind) {
