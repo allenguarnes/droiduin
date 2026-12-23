@@ -11,7 +11,7 @@ import java.lang.ref.ReferenceQueue;
 /**
  * Who closes a descriptor: closing a detached dup leaves the original open, and a detached one
  * stays open when a stream on it is closed and when its ParcelFileDescriptor is collected (a
- * second close would hit whatever file has the number by then).
+ * second close would hit whatever file has the number by then). A directory opens read-only.
  */
 final class DescriptorOwners {
     private DescriptorOwners() {}
@@ -38,7 +38,13 @@ final class DescriptorOwners {
         Thread.sleep(100); // the JDK's cleaner thread
         boolean afterGc = isOpen(number);
         ParcelFileDescriptor.adoptFd(number).close();
-        return "original=" + original + " afterStream=" + afterStream + " collected=" + collected
+        ParcelFileDescriptor dir = ParcelFileDescriptor.open(f.getParentFile(),
+                ParcelFileDescriptor.MODE_READ_ONLY);
+        number = dir.getFd();
+        boolean dirOpen = isOpen(number) && dir.getStatSize() == -1;
+        dir.close();
+        dirOpen &= !isOpen(number);
+        return "dir=" + dirOpen + " original=" + original + " afterStream=" + afterStream + " collected=" + collected
                 + " afterGc=" + afterGc + " closed=" + !isOpen(number);
     }
 
