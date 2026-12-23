@@ -231,9 +231,9 @@ public class ActivityOptions {
         }
     }
 
-    /** Whether {@code options} (a {@link #toBundle}, or null) start with a scene transition. */
+    /** Whether {@code options} (a {@link #toBundle}) start with a scene transition. */
     static boolean isSceneTransition(android.os.Bundle options) {
-        return options != null && options.getInt(KEY_ANIM_TYPE) == ANIM_SCENE_TRANSITION;
+        return options.getInt(KEY_ANIM_TYPE) == ANIM_SCENE_TRANSITION;
     }
 
     /** Whether the scene transition of {@code options} has shared elements. */

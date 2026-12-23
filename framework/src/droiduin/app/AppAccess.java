@@ -117,6 +117,6 @@ public abstract class AppAccess {
     /** What {@code getCallingActivity} returns: the Activity that wants a result, or null. */
     public abstract void setCallingActivity(Activity activity, ComponentName caller);
 
-    /** Before {@code onStart}: the {@code ActivityOptions} bundle it was started with, or null. */
+    /** Before {@code onCreate}: the {@code ActivityOptions} bundle it was started with, or null. */
     public abstract void setLaunchOptions(Activity activity, Bundle options);
 }

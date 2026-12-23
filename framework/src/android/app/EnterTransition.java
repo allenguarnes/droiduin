@@ -26,15 +26,10 @@ final class EnterTransition {
     /** The Activity started: a postponement that ends before that changes nothing yet. */
     private boolean mStarted;
 
-    EnterTransition(Activity activity) {
+    /** For {@code activity}, not created yet, started with the scene transition {@code options}. */
+    EnterTransition(Activity activity, Bundle options) {
         mActivity = activity;
-    }
-
-    /** The options the Activity was started with, before {@code onStart}. */
-    void setOptions(Bundle options) {
-        if (ActivityOptions.isSceneTransition(options)) {
-            mOptions = options;
-        }
+        mOptions = options;
     }
 
     void postpone() {

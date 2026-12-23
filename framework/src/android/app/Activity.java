@@ -977,7 +977,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mPendingTransition = new int[] {enterAnim, exitAnim, backgroundColor};
     }
     public void postponeEnterTransition() {
-        mEnterTransition.postpone();
+        if (mEnterTransition != null) {
+            mEnterTransition.postpone();
+        }
     }
     /** Relaunches this Activity with its saved state, as a configuration change would. */
     public void recreate() {
@@ -1469,7 +1471,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         throw new droiduin.NotImplemented("android.app.Activity#startNextMatchingActivity(android.content.Intent,android.os.Bundle)");
     }
     public void startPostponedEnterTransition() {
-        mEnterTransition.startPostponed();
+        if (mEnterTransition != null) {
+            mEnterTransition.startPostponed();
+        }
     }
     public void startSearch(String p0, boolean p1, android.os.Bundle p2, boolean p3) {
         throw new droiduin.NotImplemented("android.app.Activity#startSearch(java.lang.String,boolean,android.os.Bundle,boolean)");
@@ -1544,7 +1548,8 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
     private int mActionModeTypeStarting = android.view.ActionMode.TYPE_PRIMARY;
     private droiduin.view.ViewRoot mViewRoot;
     private final FragmentManagerImpl mFragments = new FragmentManagerImpl(this);
-    private final EnterTransition mEnterTransition = new EnterTransition(this);
+    /** Set before onCreate when started with a scene transition, else null. */
+    private EnterTransition mEnterTransition;
     /** Fragments' pending requests by the code they travel under ({@link #fragmentRequest}). */
     private final android.util.SparseArray<FragmentRequest> mFragmentRequests =
             new android.util.SparseArray<>();
@@ -1735,7 +1740,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         mFragments.dispatchState(FragmentManagerImpl.STARTED);
         mStarted = true;
         dispatch(POST_STARTED, null);
-        mEnterTransition.ready();
+        if (mEnterTransition != null) {
+            mEnterTransition.ready();
+        }
         mRecord.stopped = false;
     }
 
@@ -2131,7 +2138,9 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
 
         @Override
         public void setLaunchOptions(Activity activity, android.os.Bundle options) {
-            activity.mEnterTransition.setOptions(options);
+            if (options != null && ActivityOptions.isSceneTransition(options)) {
+                activity.mEnterTransition = new EnterTransition(activity, options);
+            }
         }
     }
 }
