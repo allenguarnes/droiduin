@@ -88,6 +88,8 @@ public final class Launcher {
     long mRemoteResult;
     /** Where this activity's result goes instead ({@link ActivityTask#startForCallback}). */
     java.util.function.BiConsumer<Integer, Intent> mResultCallback;
+    /** The {@code ActivityOptions} bundle it was started with, or null. */
+    android.os.Bundle mOptions;
     /** The package of the other app {@link #mRemoteResult} answers. */
     String mRemoteCaller;
     /** Lifecycle state: one of the {@code STATE_*} below. */
@@ -623,6 +625,10 @@ public final class Launcher {
         mAccess.setCallingActivity(activity, mResultTo != null ? mResultTo.mComponent
                 : mRemoteResult != 0 && mRemoteCaller != null
                         ? new ComponentName(mRemoteCaller, "") : null);
+        if (state == null) {
+            // Not when recreated: the enter transition is over.
+            mAccess.setLaunchOptions(activity, mOptions);
+        }
         if (mTheme != 0) {
             activity.setTheme(mTheme);
         }

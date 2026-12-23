@@ -3,8 +3,8 @@ package android.app;
 /**
  * Options for starting an Activity. Activities open as desktop windows that the compositor
  * animates, so the animation makers return options that only record what was asked (and
- * {@link #toBundle} carries it); a scene transition is a plain start, as AOSP's is in a window
- * without {@code FEATURE_ACTIVITY_TRANSITIONS}. Launch bounds, display, lock task, splash
+ * {@link #toBundle} carries it); a scene transition moves nothing, but the started Activity's
+ * enter transitions run ({@link EnterTransition}). Launch bounds, display, lock task, splash
  * screen and background-start settings are kept and read back. Picture-in-picture launches
  * and usage time reports are not implemented.
  */
@@ -22,12 +22,14 @@ public class ActivityOptions {
     private static final int ANIM_CUSTOM = 1;
     private static final int ANIM_SCALE_UP = 2;
     private static final int ANIM_THUMBNAIL_SCALE_UP = 3;
+    private static final int ANIM_SCENE_TRANSITION = 5;
     private static final int ANIM_CLIP_REVEAL = 11;
     private static final String KEY_PACKAGE_NAME = "android:activity.packageName";
     private static final String KEY_ANIM_TYPE = "android:activity.animType";
     private static final String KEY_ANIM_ENTER_RES_ID = "android:activity.animEnterRes";
     private static final String KEY_ANIM_EXIT_RES_ID = "android:activity.animExitRes";
     private static final String KEY_ANIM_BACKGROUND_COLOR = "android:activity.backgroundColor";
+    private static final String KEY_SHARED_ELEMENTS = "android:activity.sharedElementNames";
     private static final String KEY_LAUNCH_BOUNDS = "android:activity.launchBounds";
     private static final String KEY_LAUNCH_DISPLAY_ID = "android.activity.launchDisplayId";
     private static final String KEY_LOCK_TASK_MODE = "android:activity.lockTaskMode";
@@ -39,6 +41,8 @@ public class ActivityOptions {
     private int mEnterResId;
     private int mExitResId;
     private int mBackgroundColor;
+    /** A scene transition's shared elements, by their names in the started Activity. */
+    private java.util.ArrayList<String> mSharedElementNames;
     private boolean mTaskLaunchBehind;
     private android.graphics.Rect mLaunchBounds;
     private int mLaunchDisplayId = android.view.Display.INVALID_DISPLAY;
@@ -110,10 +114,26 @@ public class ActivityOptions {
         return animation(p0.getContext(), ANIM_SCALE_UP);
     }
     public static android.app.ActivityOptions makeSceneTransitionAnimation(android.app.Activity p0, android.view.View p1, String p2) {
-        return animation(p0, ANIM_NONE);
+        return makeSceneTransitionAnimation(p0, android.util.Pair.create(p1, p2));
     }
     @java.lang.SafeVarargs public static android.app.ActivityOptions makeSceneTransitionAnimation(android.app.Activity p0, android.util.Pair<android.view.View, java.lang.String>... p1) {
-        return animation(p0, ANIM_NONE);
+        // AOSP: a plain start from a window without activity transitions.
+        final android.view.Window window = p0.getWindow();
+        if (window == null
+                || !window.hasFeature(android.view.Window.FEATURE_ACTIVITY_TRANSITIONS)) {
+            return animation(p0, ANIM_NONE);
+        }
+        final ActivityOptions opts = animation(p0, ANIM_SCENE_TRANSITION);
+        opts.mSharedElementNames = new java.util.ArrayList<>();
+        if (p1 != null) {
+            for (android.util.Pair<android.view.View, String> element : p1) {
+                if (element.second == null) {
+                    throw new IllegalArgumentException("Shared element name must not be null");
+                }
+                opts.mSharedElementNames.add(element.second);
+            }
+        }
+        return opts;
     }
     public static android.app.ActivityOptions makeTaskLaunchBehind() {
         final ActivityOptions opts = new ActivityOptions();
@@ -177,6 +197,9 @@ public class ActivityOptions {
             b.putInt(KEY_ANIM_EXIT_RES_ID, mExitResId);
             b.putInt(KEY_ANIM_BACKGROUND_COLOR, mBackgroundColor);
         }
+        if (mAnimationType == ANIM_SCENE_TRANSITION) {
+            b.putStringArrayList(KEY_SHARED_ELEMENTS, mSharedElementNames);
+        }
         if (mLaunchBounds != null) {
             b.putParcelable(KEY_LAUNCH_BOUNDS, mLaunchBounds);
         }
@@ -204,6 +227,18 @@ public class ActivityOptions {
             mEnterResId = p0.mEnterResId;
             mExitResId = p0.mExitResId;
             mBackgroundColor = p0.mBackgroundColor;
+            mSharedElementNames = p0.mSharedElementNames;
         }
+    }
+
+    /** Whether {@code options} (a {@link #toBundle}, or null) start with a scene transition. */
+    static boolean isSceneTransition(android.os.Bundle options) {
+        return options != null && options.getInt(KEY_ANIM_TYPE) == ANIM_SCENE_TRANSITION;
+    }
+
+    /** Whether the scene transition of {@code options} has shared elements. */
+    static boolean hasSharedElements(android.os.Bundle options) {
+        final java.util.ArrayList<String> names = options.getStringArrayList(KEY_SHARED_ELEMENTS);
+        return names != null && !names.isEmpty();
     }
 }

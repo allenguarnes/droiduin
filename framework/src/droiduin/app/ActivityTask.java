@@ -114,6 +114,8 @@ public final class ActivityTask {
     /** Where the next launched record's result goes ({@link #startForCallback}). */
     private java.util.function.BiConsumer<Integer, Intent> mNextResultCallback;
     private String mNextRemoteCaller;
+    /** The {@code ActivityOptions} bundle of the next launched record, or null. */
+    private android.os.Bundle mNextOptions;
     /** The bottom Activity's intent when finishing every Activity began. */
     private Intent mRootIntent;
     private final Runnable mCloseRequest;
@@ -240,7 +242,7 @@ public final class ActivityTask {
             intent = new Intent(intent).setComponent(
                     new ComponentName(mPackageName, found.get(0).activityInfo.name));
         }
-        start(null, new Intent[] {intent}, -1);
+        start(null, new Intent[] {intent}, -1, null);
     }
 
     /** A later launch without an intent: focus the window. */
@@ -357,6 +359,12 @@ public final class ActivityTask {
     }
 
     public static void startActivities(Activity caller, Intent[] intents, int requestCode) {
+        startActivities(caller, intents, requestCode, null);
+    }
+
+    /** With {@code options}, an {@code ActivityOptions} bundle or null. */
+    public static void startActivities(Activity caller, Intent[] intents, int requestCode,
+            android.os.Bundle options) {
         if (intents.length > 0 && intents[intents.length - 1] != null
                 && !BackgroundStarts.mayStart(intents[intents.length - 1])) {
             // Blocked as an app in the background (BackgroundStarts): nothing starts.
@@ -377,7 +385,7 @@ public final class ActivityTask {
             Launcher.startNewTask(intents[intents.length - 1]);
             return;
         }
-        task.start(caller, intents, requestCode);
+        task.start(caller, intents, requestCode, options);
     }
 
     /**
@@ -521,7 +529,7 @@ public final class ActivityTask {
             return false;
         }
         task.start(activity,
-                new Intent[] {new Intent(upIntent).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)}, -1);
+                new Intent[] {new Intent(upIntent).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)}, -1, null);
         return true;
     }
 
@@ -557,7 +565,8 @@ public final class ActivityTask {
 
     // ---- starting ----
 
-    private void start(final Activity caller, Intent[] intents, final int requestCode) {
+    private void start(final Activity caller, Intent[] intents, final int requestCode,
+            final android.os.Bundle options) {
         final int n = intents.length;
         if (n == 0) {
             throw new IllegalArgumentException("No intents");
@@ -596,7 +605,7 @@ public final class ActivityTask {
                     : mPackageManager.queryOwn(intent, PackageManager.MATCH_DEFAULT_ONLY);
             if (n == 1 && !droiduin.explore.Explorer.ENABLED
                     && ApplicationPackageManager.ambiguous(found)) {
-                choose(caller, intent, found, requestCode);
+                choose(caller, intent, found, requestCode, options);
                 return;
             }
             if (!found.isEmpty()) {
@@ -733,7 +742,10 @@ public final class ActivityTask {
                     }
                     return;
                 }
+                mNextOptions = options;
                 launch(caller, resolved, infos, requestCode);
+                // Unused when a running activity took the intent.
+                mNextOptions = null;
                 // Started from input in another window, a notification action or a later
                 // launch: ask for focus (a no-op while the window has it).
                 activate();
@@ -750,7 +762,7 @@ public final class ActivityTask {
      * a preferred activity.)
      */
     private void choose(Activity caller, Intent intent, List<ResolveInfo> found,
-            int requestCode) {
+            int requestCode, android.os.Bundle options) {
         String[] labels = new String[found.size()];
         java.util.Set<String> seen = new java.util.HashSet<>();
         boolean twice = false;
@@ -773,7 +785,8 @@ public final class ActivityTask {
                 if (picked >= 0 && picked < labels.length) {
                     start(caller, new Intent[] {new Intent(intent).setComponent(
                             new ComponentName(mPackageName,
-                                    found.get(picked).activityInfo.name))}, requestCode);
+                                    found.get(picked).activityInfo.name))}, requestCode,
+                            options);
                 } else if (requestCode >= 0 && caller != null) {
                     deliverResult(caller, requestCode, Activity.RESULT_CANCELED, null);
                 }
@@ -1036,6 +1049,8 @@ public final class ActivityTask {
         record.mRemoteResult = mNextRemoteResult;
         record.mRemoteCaller = mNextRemoteCaller;
         record.mResultCallback = mNextResultCallback;
+        record.mOptions = mNextOptions;
+        mNextOptions = null;
         mNextRemoteResult = 0;
         mNextRemoteCaller = null;
         record.mToken = token;

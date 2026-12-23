@@ -180,6 +180,10 @@ public final class PhoneWindow extends Window {
                 && tv.data != 0) {
             requestFeature(FEATURE_ACTION_MODE_OVERLAY);
         }
+        if (theme.resolveAttribute(android.R.attr.windowActivityTransitions, tv, true)
+                && tv.data != 0) {
+            requestFeature(FEATURE_ACTIVITY_TRANSITIONS);
+        }
         // Translucent and floating windows show what is behind them. AOSP derives the default
         // format from the window background's opacity, which these themes make translucent;
         // other windows stay opaque, as their surface is there.
