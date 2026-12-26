@@ -336,7 +336,8 @@ impl Am {
     pub fn deadline(&self) -> Option<Instant> {
         let starts = self.procs.values().filter_map(|p| p.deadline.or(p.cached));
         let receivers = self.broadcasts.iter().filter_map(|(_, b)| b.deadline);
-        starts.chain(receivers).min()
+        let bindings = self.bindings.iter().filter_map(|(_, b)| b.again);
+        starts.chain(receivers).chain(bindings).min()
     }
 }
 
@@ -1119,6 +1120,7 @@ impl Broker {
             self.am_fail_queue(&package);
         }
         self.am_broadcasts_expire(now);
+        self.am_bindings_restart(now);
         self.am_cache_trim(now);
         self.reap();
     }

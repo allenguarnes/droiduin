@@ -2203,6 +2203,36 @@ fn idle_processes_stay_cached_and_the_oldest_go() {
 }
 
 #[test]
+fn a_bound_service_is_not_restarted_for_a_client_that_goes_too() {
+    let mut index = boot_receiver("com.p", &["com.x.PING"]);
+    index
+        .components
+        .push(exported(system::index::Kind::Service, "com.p.Echo"));
+    let c = system::index::Index {
+        queries: vec!["com.p".into()],
+        ..system::index::Index::default()
+    };
+    let (root, mut b) = prefix_broker(
+        "exits",
+        vec![("com.p", 10_001, index), ("com.c", 10_002, c)],
+        "",
+    );
+    let client = app(&mut b, 10_002, "com.c");
+    let host = app(&mut b, 10_001, "com.p");
+    attach(&mut b, &host, 1);
+    bind_echo(&mut b, &host, &client, 2, None);
+    // The service's process goes first, its client right after.
+    b.close(host.conn);
+    assert_eq!(take(&client).0.code, 2, "DISCONNECTED");
+    assert!(b.deadline().is_some(), "a restart is due");
+    b.close(client.conn);
+    assert!(b.deadline().is_none(), "nobody needs it any more");
+    b.expire(std::time::Instant::now() + std::time::Duration::from_secs(3600));
+    assert!(b.am.starting().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_process_that_crashes_twice_quickly_is_not_restarted_until_started_on_request() {
     let mut index = boot_receiver("com.p", &["com.x.PING"]);
     index
@@ -2228,12 +2258,15 @@ fn a_process_that_crashes_twice_quickly_is_not_restarted_until_started_on_reques
         pump(b, &host, crashed, &[], &[]);
         b.close(host.conn);
     };
-    // Bound, then crashed once: disconnected, and the binding restarts its process.
+    // Bound, then crashed once: disconnected, and the binding restarts its process a second
+    // later.
     let host = app(&mut b, 10_001, "com.p");
     attach(&mut b, &host, 1);
     bind_echo(&mut b, &host, &client, 2, None);
     crash(&mut b, host);
     assert_eq!(take(&client).0.code, 2, "DISCONNECTED");
+    assert!(b.am.starting().is_empty());
+    b.expire(b.deadline().expect("a restart is due"));
     assert_eq!(b.am.starting(), ["com.p"]);
     // Its new process attaches: the queued bind comes before the reply.
     let host = app(&mut b, 10_001, "com.p");

@@ -13,7 +13,10 @@
 //! disconnects it ([`DISCONNECTED`](super::DISCONNECTED)), as Android's `onServiceDisconnected`.
 //! A binding made with `BIND_AUTO_CREATE` then binds again, which restarts the service's
 //! process, and the client is connected anew, as Android restarts a service its bound
-//! clients need; after [`RESTARTS_MAX`] deaths of one binding it stays disconnected (a crash
+//! clients need and, as there, only after a moment ([`RESTART_DELAY`]): an app that exits
+//! takes its processes down one by one, and the services of the first ones are of no use to
+//! a client about to go too (a restart then would even start the app again, over the log of
+//! the run that ended). After [`RESTARTS_MAX`] deaths of one binding it stays disconnected (a crash
 //! loop). A process that crashed too often (a bad process, `super::crashes`) is not
 //! restarted: its bindings die (`onBindingDied`, [`BINDING_DIED`](super::BINDING_DIED)), and
 //! the restart of a binding is a start nobody asked for, which a bad process doesn't get. A binding from an idle process of the service's own package whose service's
@@ -21,7 +24,10 @@
 //! (`super::Proc::idle`). An isolated service binds in its instance's own isolated process
 //! (`super::isolated_key`); it is only bound, never started.
 
-use std::os::fd::OwnedFd;
+use std::{
+    os::fd::OwnedFd,
+    time::{Duration, Instant},
+};
 
 use system::{
     index::{self, Kind},
@@ -44,6 +50,9 @@ const BIND_AUTO_CREATE: i32 = 1;
 const BIND_ALLOW_ACTIVITY_STARTS: i32 = 0x200;
 /// How many times one binding restarts its service's process.
 const RESTARTS_MAX: u32 = 5;
+/// How long after its service's process died a binding binds again
+/// (`ActivityManagerConstants.SERVICE_RESTART_DURATION`).
+const RESTART_DELAY: Duration = Duration::from_secs(1);
 
 /// One `bindService` connection to another package's service.
 pub(crate) struct Binding {
@@ -69,6 +78,8 @@ pub(crate) struct Binding {
     /// process dies, and how many times it did.
     restart: Option<Payload>,
     restarts: u32,
+    /// Disconnected, and binds again then ([`RESTART_DELAY`]).
+    pub again: Option<Instant>,
 }
 
 /// Why a process's bindings were lost.
@@ -309,6 +320,7 @@ impl Broker {
             parked: false,
             restart,
             restarts: 0,
+            again: None,
         });
         self.am_schedule_bind(id, payload, false);
         let mut w = Writer::new();
@@ -377,7 +389,7 @@ impl Broker {
                     self.am_release(p);
                 }
             }
-            None if !b.dead => {
+            None if !b.dead && b.again.is_none() => {
                 let target = self
                     .am
                     .procs
@@ -497,7 +509,8 @@ impl Broker {
             .am
             .bindings
             .iter()
-            .filter(|(_, b)| b.proc == key && !b.dead)
+            // One that waits to bind again lost its process already.
+            .filter(|(_, b)| b.proc == key && !b.dead && (b.again.is_none() || lost == Lost::Bad))
             .map(|(id, _)| id)
             .collect();
         for id in ids {
@@ -511,19 +524,12 @@ impl Broker {
             b.parked = lost == Lost::Parked && b.restart.is_some();
             // Only a binding that was connected restarts: one that never connected failed
             // to start, and starting it again would loop.
-            let again = lost == Lost::Died && binder.is_some() && b.restarts < RESTARTS_MAX;
-            let saved = if again { b.restart.take() } else { None };
-            b.dead |= saved.is_none();
-            if saved.is_some() {
-                b.restarts += 1;
-            }
-            let request = saved.map(|p| {
-                let copy = self.am_copy(&p);
-                if let Some(b) = self.am.bindings.get_mut(id) {
-                    b.restart = Some(p);
-                }
-                copy
-            });
+            let again = lost == Lost::Died
+                && binder.is_some()
+                && b.restart.is_some()
+                && b.restarts < RESTARTS_MAX;
+            b.dead |= !again;
+            b.again = again.then(|| Instant::now() + RESTART_DELAY);
             if let Some(n) = binder {
                 self.unref(n);
                 self.am_send(
@@ -545,12 +551,38 @@ impl Broker {
                     None,
                 );
             }
-            if let Some(request) = request {
-                if crate::verbose() {
-                    eprintln!("I/droiduin-system: restarting a bound service of {key}");
-                }
-                self.am_schedule_bind(id, request, true);
+        }
+    }
+
+    /// The bindings whose service's process died [`RESTART_DELAY`] ago bind again.
+    pub(super) fn am_bindings_restart(&mut self, now: Instant) {
+        let ids: Vec<Id> = self
+            .am
+            .bindings
+            .iter()
+            .filter(|(_, b)| b.again.is_some_and(|t| t <= now))
+            .map(|(id, _)| id)
+            .collect();
+        for id in ids {
+            let Some(b) = self.am.bindings.get_mut(id) else {
+                continue;
+            };
+            b.again = None;
+            b.restarts += 1;
+            let Some(saved) = b.restart.take() else {
+                continue;
+            };
+            if crate::verbose() {
+                eprintln!(
+                    "I/droiduin-system: restarting a bound service of {}",
+                    b.proc
+                );
             }
+            let request = self.am_copy(&saved);
+            if let Some(b) = self.am.bindings.get_mut(id) {
+                b.restart = Some(saved);
+            }
+            self.am_schedule_bind(id, request, true);
         }
     }
 
