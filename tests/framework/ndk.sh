@@ -146,7 +146,7 @@ D/Ndk: image decoder bad -9 create 0 4x2 image/png format 1 stride 16 decode 0 1
 D/Ndk: direct buffer aligned 1 capacity 64 56 16 slice +8 floats +0 heap null -1 | aligned 1 capacity 64 56 16 slice +8 floats +0 heap null -1 unmoved | direct true true true true heap false array true length 64 offset true bytes 1234 slice 9 9 8 float 2.5 get 3
 D/Ndk: direct views 1 +0 1 ttt | 64 +0 64 ttt | 4096 +0 4096 ttt | 16709 +0 16709 ttt | 1048576 +0 1048576 ttt | views +0 16709 ttt, +100 900 ttt, +0 16709 ttt, +0 16709 ttt, +100 900 ttt, +110 890 ttt, +8 496 ttt, +8 496 ttt, +8 248 ttt, +8 124 ttt, +8 248 ttt, +8 124 ttt, +100 225 ttt, null -1 fff | other thread same | made there +0 16709 ttt, +5 16704 ttt | native +0 64 ttt, +4 60 ttt, +0 64 ttt, +4 15 ttt
 D/Ndk: strings chars 61f09f9880c3a9c080eda0bd7a length 13 region f09f9880c3a9 past the end thrown new U+1F600
-D/Ndk: bionic cleanup 13 net 0 bad -1 errno 9 image -10002 surface null delay 0
+D/Ndk: bionic cleanup 13 net 0 multi 0 bad -1 reason -9 errno 9 image -10002 surface null delay 0
 D/Ndk: Critical initialized
 D/Ndk: critical 7654321
 D/Ndk: sles played 30 buffers, full queue 7, position >= 150 ms, real time

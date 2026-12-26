@@ -7,16 +7,21 @@
 //!   `AI_MASK` with `EAI_BADFLAGS`.
 //! - `h_errno` is `*__get_h_errno()` on bionic, `*__h_errno_location()` on glibc.
 //!
-//! Also libandroid's `android_setsocknetwork` (`android/multinetwork.h`): the process has
-//! one network, the host's, so binding a socket to a network only checks the descriptor.
-//! The asynchronous per-network DNS queries (`android_res_nquery`/`nresult`) fail at once
-//! with `-ENOSYS`, an immediate error as the header allows: callers resolve through
-//! `getaddrinfo` instead.
+//! Also libandroid's `android/multinetwork.h`: the process has one network, the host's, so
+//! binding a socket to a network only checks the descriptor, binding the process or its DNS
+//! only records the choice, and `android_getaddrinfofornetwork` is `getaddrinfo`. Nothing
+//! counts traffic per socket tag, and no packet is blocked for a reason Android records:
+//! those calls only check the descriptor. The asynchronous per-network DNS queries
+//! (`android_res_nquery`/`nsend`/`nresult`) fail at once with `-ENOSYS`, an immediate error
+//! as the header allows: callers resolve through `getaddrinfo` instead.
 //!
 //! Spec reference: bionic `libc/include/netdb.h`, NDK `android/multinetwork.h` @
 //! android-15.0.0_r36.
 
-use std::ffi::{c_char, c_int, c_void};
+use std::{
+    ffi::{c_char, c_int, c_void},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use ::libc::{addrinfo, sockaddr, socklen_t};
 
@@ -28,7 +33,19 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
         b"getnameinfo" => getnameinfo as *const () as usize,
         b"__get_h_errno" => h_errno_location as *const () as usize,
         b"android_setsocknetwork" => set_sock_network as *const () as usize,
-        b"android_res_nquery" | b"android_res_nresult" => no_dns_api as *const () as usize,
+        b"android_setprocnetwork" => set_proc_network as *const () as usize,
+        b"android_getprocnetwork" => get_proc_network as *const () as usize,
+        b"android_setprocdns" => set_proc_dns as *const () as usize,
+        b"android_getprocdns" => get_proc_dns as *const () as usize,
+        b"android_getaddrinfofornetwork" => getaddrinfo_for_network as *const () as usize,
+        b"android_tag_socket"
+        | b"android_tag_socket_with_uid"
+        | b"android_untag_socket"
+        | b"android_getnetworkblockedreason" => check_socket as *const () as usize,
+        b"android_res_nquery" | b"android_res_nsend" | b"android_res_nresult" => {
+            no_dns_api as *const () as usize
+        }
+        b"android_res_cancel" => res_cancel as *const () as usize,
         _ => return None,
     })
 }
@@ -43,8 +60,79 @@ extern "C" fn set_sock_network(_network: u64, fd: c_int) -> c_int {
     unsafe { ::libc::fcntl(fd, ::libc::F_GETFD) }.min(0)
 }
 
-/// `android_res_nquery(network, name, class, type, flags)` and `android_res_nresult(fd,
-/// rcode, answer, len)`: no query is ever started.
+/// The networks (`net_handle_t`) the process and its DNS are bound to; 0: none.
+static PROC_NETWORK: AtomicU64 = AtomicU64::new(0);
+static PROC_DNS: AtomicU64 = AtomicU64::new(0);
+
+extern "C" fn set_proc_network(network: u64) -> c_int {
+    PROC_NETWORK.store(network, Ordering::Relaxed);
+    0
+}
+
+extern "C" fn set_proc_dns(network: u64) -> c_int {
+    PROC_DNS.store(network, Ordering::Relaxed);
+    0
+}
+
+/// # Safety
+/// `out` is null or writable.
+unsafe extern "C" fn get_proc_network(out: *mut u64) -> c_int {
+    // SAFETY: per the contract.
+    unsafe { bound(&PROC_NETWORK, out) }
+}
+
+/// # Safety
+/// `out` is null or writable.
+unsafe extern "C" fn get_proc_dns(out: *mut u64) -> c_int {
+    // SAFETY: per the contract.
+    unsafe { bound(&PROC_DNS, out) }
+}
+
+/// `network` to `out`: 0, or -1 with `EINVAL` for a null `out`.
+///
+/// # Safety
+/// `out` is null or writable.
+unsafe fn bound(network: &AtomicU64, out: *mut u64) -> c_int {
+    // SAFETY: per the contract; errno is the calling thread's.
+    unsafe {
+        let Some(out) = out.as_mut() else {
+            *::libc::__errno_location() = ::libc::EINVAL;
+            return -1;
+        };
+        *out = network.load(Ordering::Relaxed);
+    }
+    0
+}
+
+/// # Safety
+/// As [`getaddrinfo`].
+unsafe extern "C" fn getaddrinfo_for_network(
+    _network: u64,
+    node: *const c_char,
+    service: *const c_char,
+    hints: *const addrinfo,
+    res: *mut *mut addrinfo,
+) -> c_int {
+    // SAFETY: per the contract.
+    unsafe { getaddrinfo(node, service, hints, res) }
+}
+
+/// `android_tag_socket(fd, tag)`, `android_tag_socket_with_uid(fd, tag, uid)`,
+/// `android_untag_socket(fd)` and `android_getnetworkblockedreason(fd)` (0 is
+/// `ANDROID_NETWORK_BLOCKED_REASON_NONE`): 0, or `-EBADF` for a bad descriptor.
+extern "C" fn check_socket(fd: c_int) -> c_int {
+    // SAFETY: F_GETFD only reads the descriptor's flags.
+    if unsafe { ::libc::fcntl(fd, ::libc::F_GETFD) } < 0 {
+        return -::libc::EBADF;
+    }
+    0
+}
+
+/// `android_res_cancel(fd)`: no query is ever in progress.
+extern "C" fn res_cancel(_fd: c_int) {}
+
+/// `android_res_nquery(network, name, class, type, flags)`, `android_res_nsend(network, msg,
+/// len, flags)` and `android_res_nresult(fd, rcode, answer, len)`: no query is ever started.
 extern "C" fn no_dns_api() -> c_int {
     -::libc::ENOSYS
 }
@@ -208,6 +296,22 @@ mod tests {
     use std::ffi::CStr;
 
     use super::*;
+
+    #[test]
+    fn the_host_is_the_only_network() {
+        assert_eq!(check_socket(0), 0);
+        assert_eq!(check_socket(-1), -::libc::EBADF);
+        let mut n = 1;
+        // SAFETY: a live u64, then null.
+        unsafe {
+            assert_eq!((get_proc_dns(&mut n), n), (0, 0));
+            assert_eq!(set_proc_dns(42), 0);
+            assert_eq!((get_proc_dns(&mut n), n), (0, 42));
+            assert_eq!((get_proc_network(&mut n), n), (0, 0));
+            assert_eq!(get_proc_network(std::ptr::null_mut()), -1);
+        }
+        assert_eq!(set_proc_dns(0), 0);
+    }
 
     #[test]
     fn per_network_queries_fail_at_once() {

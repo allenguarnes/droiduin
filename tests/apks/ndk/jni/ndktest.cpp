@@ -314,6 +314,10 @@ jobject ANativeWindow_toSurface(JNIEnv *env, ANativeWindow *w);
 void *ASurfaceControl_createFromWindow(void *window, const char *name);
 int ASensor_getMinDelay(const void *sensor);
 int android_setsocknetwork(unsigned long network, int fd);
+int android_setprocnetwork(unsigned long network);
+int android_getprocnetwork(unsigned long *network);
+int android_tag_socket(int fd, unsigned tag);
+int android_getnetworkblockedreason(int fd);
 struct __pthread_cleanup_t { __pthread_cleanup_t *prev; void (*routine)(void *); void *arg; };
 void __pthread_cleanup_push(__pthread_cleanup_t *c, void (*routine)(void *), void *arg);
 void __pthread_cleanup_pop(__pthread_cleanup_t *c, int execute);
@@ -1381,14 +1385,18 @@ extern "C" jstring Java_com_example_ndk_MainActivity_bionicExtras(JNIEnv *env, j
     int fds[2];
     pipe2(fds, 0);
     int net = android_setsocknetwork(0, fds[0]);
+    unsigned long bound = 7;
+    int multi = android_getprocnetwork(&bound) + (int)bound + android_setprocnetwork(0)
+            + android_tag_socket(fds[0], 1) + android_getnetworkblockedreason(fds[0]);
     close(fds[0]);
     close(fds[1]);
     int bad = android_setsocknetwork(0, fds[0]);
+    int reason = android_getnetworkblockedreason(-1);
     AImageReader *reader = 0;
     int image = AImageReader_newWithUsage(64, 64, 0x23, 0, 2, &reader);  // YUV_420_888
     char out[160];
-    snprintf(out, sizeof out, "cleanup %d net %d bad %d errno %d image %d surface %s delay %d", cleaned,
-             net, bad, *__errno(), image, ASurfaceControl_createFromWindow(0, "x") ? "made" : "null",
+    snprintf(out, sizeof out, "cleanup %d net %d multi %d bad %d reason %d errno %d image %d surface %s delay %d", cleaned,
+             net, multi, bad, reason, *__errno(), image, ASurfaceControl_createFromWindow(0, "x") ? "made" : "null",
              ASensor_getMinDelay(0));
     return NewStringUTF(env, out);
 }

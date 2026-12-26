@@ -215,17 +215,6 @@ libandroid.so	AWorkDuration_setActualCpuDurationNanos
 libandroid.so	AWorkDuration_setActualGpuDurationNanos
 libandroid.so	AWorkDuration_setActualTotalDurationNanos
 libandroid.so	AWorkDuration_setWorkPeriodStartTimestampNanos
-libandroid.so	android_getaddrinfofornetwork
-libandroid.so	android_getnetworkblockedreason
-libandroid.so	android_getprocdns
-libandroid.so	android_getprocnetwork
-libandroid.so	android_res_cancel
-libandroid.so	android_res_nsend
-libandroid.so	android_setprocdns
-libandroid.so	android_setprocnetwork
-libandroid.so	android_tag_socket
-libandroid.so	android_tag_socket_with_uid
-libandroid.so	android_untag_socket
 libjnigraphics.so	AndroidBitmap_compress
 libjnigraphics.so	AndroidBitmap_getDataSpace
 libjnigraphics.so	AndroidBitmap_getHardwareBuffer
