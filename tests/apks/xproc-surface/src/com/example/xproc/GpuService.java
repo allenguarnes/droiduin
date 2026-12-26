@@ -18,7 +18,8 @@ import android.view.Surface;
  */
 public class GpuService extends Service {
     static final int DRAW = IBinder.FIRST_CALL_TRANSACTION;
-    static final int LOCK = 0, CANVAS = 1, EGL3 = 2, EGL2 = 3, EGL_UNPACED = 4, DIE = 5;
+    static final int LOCK = 0, CANVAS = 1, EGL3 = 2, EGL2 = 3, EGL_UNPACED = 4, DIE = 5,
+            RECREATE = 6;
 
     static {
         System.loadLibrary("xproc");
@@ -27,6 +28,7 @@ public class GpuService extends Service {
     static native int lock(Surface surface, int color, int corner);
     static native int egl(Surface surface, int color, int corner, int version, int frames,
             int interval);
+    static native int recreate(Surface surface, int color, int corner, int rounds);
 
     /** The Surface of the last transaction that carried one. */
     private Surface mSurface;
@@ -73,6 +75,12 @@ public class GpuService extends Service {
             case EGL_UNPACED:
                 // More frames than the display takes: none may hang, and the last one shows.
                 return size(egl(s, color, corner, 3, 40, 0));
+            case RECREATE: {
+                int textures = recreate(s, color, corner, 20);
+                Log.d("XprocGpu", "textures after 20 surfaces: " + textures);
+                // Those of the last surface's frames at most.
+                return textures < 0 || textures > 3 ? "error " + textures : "ok";
+            }
             case DIE: {
                 String size = size(egl(s, color, corner, 3, 2, 1));
                 Log.d("XprocGpu", "exiting, pid " + android.os.Process.myPid());

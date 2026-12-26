@@ -109,6 +109,8 @@ pub(crate) struct Platform {
     pub frame_posted: fn(&mut JNIEnv, &Arc<Subsurface>),
     pub egl_swap_interval: fn(usize, i32) -> u32,
     pub egl_terminate: fn(usize) -> u32,
+    /// The app made this EGL context.
+    pub egl_context_made: fn(usize),
     pub egl_error: fn() -> i32,
     /// Droiduin's `wl_display*`, 0 when headless (Vulkan surfaces).
     pub wl_display: fn() -> usize,

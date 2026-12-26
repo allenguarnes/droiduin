@@ -18,9 +18,9 @@ import android.widget.FrameLayout;
 /**
  * The window process: a SurfaceView at (20,20), 300x200 px, on a #fafafa window, whose
  * Surface the :gpu process (GpuService) draws into. Each Space runs the next step and logs
- * "D/Xproc: step N: ..." with the size the other process drew at; Escape finishes. Step 7 has
+ * "D/Xproc: step N: ..." with the size the other process drew at; Escape finishes. Step 8 has
  * the other process die after a last frame; the binding (BIND_AUTO_CREATE) starts a new one,
- * which step 8 hands the Surface.
+ * which step 9 hands the Surface.
  */
 public class MainActivity extends Activity implements SurfaceHolder.Callback, ServiceConnection {
     private static final String TAG = "Xproc";
@@ -155,11 +155,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Se
                 Log.d(TAG, "step 6: egl3 " + draw(GpuService.EGL3, 0x5e35b1, 0xf4511e, false));
                 break;
             case 7:
-                Log.d(TAG, "step 7: die " + draw(GpuService.DIE, 0x546e7a, 0xffb300, false));
+                Log.d(TAG, "step 7: recreate " + draw(GpuService.RECREATE, 0x7cb342, 0x8e24aa, false));
                 break;
             case 8:
+                Log.d(TAG, "step 8: die " + draw(GpuService.DIE, 0x546e7a, 0xffb300, false));
+                break;
+            case 9:
                 // The new drawing process (the binding started one again) gets the Surface.
-                Log.d(TAG, "step 8: recovered " + draw(GpuService.LOCK, 0xd81b60, 0x3949ab, true));
+                Log.d(TAG, "step 9: recovered " + draw(GpuService.LOCK, 0xd81b60, 0x3949ab, true));
                 break;
             default:
                 break;

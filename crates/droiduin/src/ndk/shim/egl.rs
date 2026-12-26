@@ -71,6 +71,7 @@ pub(super) fn lookup(name: &[u8]) -> Option<usize> {
             swap_buffers_with_damage as *const () as usize
         }
         b"eglSwapInterval" => swap_interval as *const () as usize,
+        b"eglCreateContext" => create_context as *const () as usize,
         b"eglTerminate" => terminate as *const () as usize,
         b"eglGetError" => get_error as *const () as usize,
         b"eglGetProcAddress" => get_proc_address as *const () as usize,
@@ -279,6 +280,25 @@ unsafe extern "C" fn swap_interval(dpy: Dpy, interval: i32) -> B {
         Some(p) => (p.egl_swap_interval)(dpy, interval),
         None => fail(NOT_INITIALIZED),
     }
+}
+
+/// `eglCreateContext`: the driver's; window surfaces are told of the new context.
+unsafe extern "C" fn create_context(
+    dpy: Dpy,
+    config: usize,
+    share: usize,
+    attrs: *const i32,
+) -> usize {
+    type F = unsafe extern "C" fn(Dpy, usize, usize, *const i32) -> usize;
+    let Some(f) = host::<F>(c"eglCreateContext") else {
+        return fail(NOT_INITIALIZED);
+    };
+    // SAFETY: forwarding the app's arguments.
+    let ctx = unsafe { f(dpy, config, share, attrs) };
+    if let Some(p) = platform() {
+        (p.egl_context_made)(ctx);
+    }
+    ctx
 }
 
 unsafe extern "C" fn terminate(dpy: Dpy) -> B {

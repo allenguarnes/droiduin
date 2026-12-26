@@ -72,6 +72,7 @@ pub(super) use self::{
         terminate_display, wayland_display,
     },
     readback::notify_frame,
+    remote::context_made,
     texture::{forget as forget_lent, lend, lends},
     window::{destroy_window, set_swap_interval, swap, take_error, window_surface},
 };
@@ -541,6 +542,7 @@ extern "system" fn create_context(
     // SAFETY: a NONE-terminated list; the driver validates the handles.
     let ctx = unsafe { (f.eglCreateContext)(p(dpy), p(config), p(share), attrs.as_ptr()) };
     if !ctx.is_null() {
+        context_made(ctx as usize);
         return j(ctx);
     }
     // SAFETY: plain EGL call, before any other resets the error.
@@ -549,7 +551,10 @@ extern "system" fn create_context(
         return fail(error);
     }
     match desktop_es1_context(f, p(dpy), p(config), p(share), &attrs) {
-        Some(ctx) => j(ctx),
+        Some(ctx) => {
+            context_made(ctx as usize);
+            j(ctx)
+        }
         None => fail(error),
     }
 }

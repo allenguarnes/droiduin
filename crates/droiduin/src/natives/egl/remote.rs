@@ -20,9 +20,10 @@
 //! blitted flipped).
 
 use std::{
+    collections::HashMap,
     ffi::{CStr, c_void},
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    sync::{LazyLock, Once},
+    sync::{LazyLock, Mutex, MutexGuard, Once},
 };
 
 use super::{
@@ -126,12 +127,62 @@ struct Slot {
     layout: Vec<(u32, u32)>,
 }
 
+/// The textures and framebuffers rings left in contexts that weren't current when the ring
+/// was released: an app that resizes its window lets go of the context before it destroys the
+/// surface, and goes on using the context, so they would pile up there. The next ring used
+/// in the context deletes them ([`Contexts::enter`]).
+#[derive(Default)]
+struct Contexts {
+    /// How many contexts had each handle: the driver hands a destroyed one's out again, and
+    /// the old names mean something else there.
+    births: HashMap<usize, u64>,
+    left: HashMap<usize, Vec<(u32, u32)>>,
+}
+
+impl Contexts {
+    fn born(&mut self, ctx: usize) {
+        *self.births.entry(ctx).or_default() += 1;
+        self.left.remove(&ctx);
+    }
+
+    fn birth(&self, ctx: usize) -> u64 {
+        self.births.get(&ctx).copied().unwrap_or(0)
+    }
+
+    /// Keeps the names of a texture and its framebuffer until `ctx` is current again, unless
+    /// `ctx` is another context by now.
+    fn leave(&mut self, ctx: usize, birth: u64, names: (u32, u32)) {
+        if self.birth(ctx) == birth {
+            self.left.entry(ctx).or_default().push(names);
+        }
+    }
+
+    /// `ctx` is current: its birth, and the names to delete in it.
+    fn enter(&mut self, ctx: usize) -> (u64, Vec<(u32, u32)>) {
+        (self.birth(ctx), self.left.remove(&ctx).unwrap_or_default())
+    }
+}
+
+static CONTEXTS: LazyLock<Mutex<Contexts>> = LazyLock::new(Mutex::default);
+
+fn contexts() -> MutexGuard<'static, Contexts> {
+    CONTEXTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The app made EGL context `ctx`. For the NDK shim too.
+pub(in crate::natives) fn context_made(ctx: usize) {
+    if ctx != 0 {
+        contexts().born(ctx);
+    }
+}
+
 /// The dmabuf frames of one EGL window surface on a remote Surface.
 #[derive(Default)]
 pub(super) struct Ring {
     dpy: usize,
-    /// The context the textures belong to.
+    /// The context the textures belong to, and its [`birth`].
     ctx: usize,
+    birth: u64,
     size: (i32, i32),
     /// Empty until the first swap, and after [`Ring::release`].
     slots: Vec<Slot>,
@@ -175,8 +226,19 @@ impl Ring {
         if ctx == 0 || w <= 0 || h <= 0 {
             return false;
         }
-        if self.slots.is_empty() || (self.dpy, self.ctx, self.size) != (dpy as usize, ctx, (w, h)) {
+        let (birth, left) = contexts().enter(ctx);
+        for (texture, framebuffer) in left {
+            // SAFETY: names a released ring made in this context, current on this thread.
+            unsafe {
+                (api.delete_framebuffers)(1, &framebuffer);
+                (api.delete_textures)(1, &texture);
+            }
+        }
+        if self.slots.is_empty()
+            || (self.dpy, self.ctx, self.birth, self.size) != (dpy as usize, ctx, birth, (w, h))
+        {
             self.release();
+            self.birth = birth;
             let why = if !sub.remote_state(false).is_some_and(|s| s.dmabuf) {
                 Some("the consumer's compositor takes none on this surface")
             } else if !has_extension(f, dpy, b"EGL_MESA_image_dma_buf_export")
@@ -428,14 +490,16 @@ impl Ring {
         }
     }
 
-    /// Drops the ring's images and descriptors, and its textures and framebuffers if their
-    /// context is the calling thread's current one (else they go with the context).
+    /// Drops the ring's images and descriptors, and its textures and framebuffers: now if
+    /// their context is the calling thread's current one, else when a ring next uses it
+    /// (or with the context).
     pub(super) fn release(&mut self) {
         let (Some(api), Some(f)) = (API.as_ref(), super::display::fns()) else {
             return;
         };
         // SAFETY: plain EGL call.
-        let current = unsafe { (f.eglGetCurrentContext)() } as usize == self.ctx;
+        let current = unsafe { (f.eglGetCurrentContext)() } as usize == self.ctx
+            && contexts().birth(self.ctx) == self.birth;
         for slot in self.slots.drain(..) {
             // SAFETY: the image is this ring's, on its display; the GL names are its
             // context's, current here when deleted.
@@ -446,9 +510,37 @@ impl Ring {
                 if current {
                     (api.delete_framebuffers)(1, &slot.framebuffer);
                     (api.delete_textures)(1, &slot.texture);
+                } else {
+                    contexts().leave(self.ctx, self.birth, (slot.texture, slot.framebuffer));
                 }
             }
         }
         (self.sent, self.busy) = (0, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_left_in_a_context_are_deleted_in_it_only() {
+        let mut c = Contexts::default();
+        c.born(7);
+        let (birth, left) = c.enter(7);
+        assert!(left.is_empty());
+        c.leave(7, birth, (1, 2));
+        c.leave(7, birth, (3, 4));
+        assert_eq!(c.enter(8).1, []);
+        assert_eq!(c.enter(7), (birth, vec![(1, 2), (3, 4)]));
+        assert_eq!(c.enter(7).1, []);
+        // The context goes and another gets its handle: neither what was left before nor
+        // what a ring of the old one leaves later is deleted there.
+        c.leave(7, birth, (5, 6));
+        c.born(7);
+        c.leave(7, birth, (8, 9));
+        let (reborn, left) = c.enter(7);
+        assert_ne!(reborn, birth);
+        assert_eq!(left, []);
     }
 }

@@ -40,6 +40,7 @@ void glEnable(unsigned cap);
 void glDisable(unsigned cap);
 void glScissor(int x, int y, int w, int h);
 void glViewport(int x, int y, int w, int h);
+unsigned char glIsTexture(unsigned name);
 
 #define LOG(...) __android_log_print(4, "XprocNative", __VA_ARGS__)
 #define EGL_NONE 0x3038
@@ -129,6 +130,50 @@ jint Java_com_example_xproc_GpuService_egl(JNIEnv *env, jclass cls, jobject surf
     }
     eglMakeCurrent(d, 0, 0, 0);
     if (s) eglDestroySurface(d, s);
+    if (ctx) eglDestroyContext(d, ctx);
+    ANativeWindow_release(w);
+    return result;
+}
+
+// Resizes as Chromium does: `rounds` window surfaces one after the other in one context that
+// goes on, each destroyed while no context is current. Returns how many textures the context
+// has in the end (the app makes none: they are the runtime's), negative on failure.
+jint Java_com_example_xproc_GpuService_recreate(JNIEnv *env, jclass cls, jobject surface, jint color,
+        jint corner, jint rounds) {
+    ANativeWindow *w = ANativeWindow_fromSurface(env, surface);
+    if (!w) return -1;
+    EGLDisplay d = eglGetDisplay(0);
+    EGLConfig config = 0;
+    int n = 0;
+    const int config_attrs[] = {
+        0x3033 /* SURFACE_TYPE */, 0x0004 /* WINDOW_BIT */, 0x3040 /* RENDERABLE_TYPE */, 0x0040,
+        0x3024 /* RED_SIZE */, 8, 0x3023 /* GREEN_SIZE */, 8, 0x3022 /* BLUE_SIZE */, 8,
+        0x3021 /* ALPHA_SIZE */, 8, EGL_NONE,
+    };
+    const int context_attrs[] = {0x3098 /* CONTEXT_CLIENT_VERSION */, 3, EGL_NONE};
+    EGLContext ctx = 0;
+    int result = -2;
+    if (d && eglInitialize(d, 0, 0) && eglChooseConfig(d, config_attrs, &config, 1, &n) && n > 0)
+        ctx = eglCreateContext(d, config, 0, context_attrs);
+    for (int i = 0; ctx && i < rounds; i++) {
+        EGLSurface s = eglCreateWindowSurface(d, config, w, 0);
+        if (!s || !eglMakeCurrent(d, s, s, ctx)) {
+            LOG("recreate: round %d: 0x%x", i, eglGetError());
+            result = -3;
+            break;
+        }
+        int height = ANativeWindow_getHeight(w);
+        glDisable(GL_SCISSOR_TEST);
+        clear(color);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, height - height / 2, ANativeWindow_getWidth(w) / 2, height / 2);
+        clear(corner);
+        eglSwapBuffers(d, s);
+        result = 0;
+        for (unsigned name = 1; name < 1000; name++) result += glIsTexture(name) != 0;
+        eglMakeCurrent(d, 0, 0, 0);
+        eglDestroySurface(d, s);
+    }
     if (ctx) eglDestroyContext(d, ctx);
     ANativeWindow_release(w);
     return result;

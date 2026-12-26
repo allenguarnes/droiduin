@@ -65,6 +65,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
         frame_posted: egl::notify_frame,
         egl_swap_interval: egl::set_swap_interval,
         egl_terminate: egl::terminate_display,
+        egl_context_made: egl::context_made,
         egl_error: egl::take_error,
         wl_display: egl::wayland_display,
         watch_looper_fd,

@@ -14,9 +14,12 @@
 # 5. the SurfaceView becomes 200x300: the Surface the :gpu process holds follows (the size
 #    ANativeWindow reports, and the frame it locks);
 # 6. a new EGL window surface at that size;
-# 7. the :gpu process draws and dies: the window process is told (its buffers are dropped),
+# 7. 20 EGL window surfaces in one context, each destroyed while no context is current, as a
+#    browser does when its window is resized: the context keeps no more textures than the
+#    last surface's frames;
+# 8. the :gpu process draws and dies: the window process is told (its buffers are dropped),
 #    stays up with the last frame on screen, and its Surface stays valid;
-# 8. the new :gpu process the binding started gets the Surface and draws.
+# 9. the new :gpu process the binding started gets the Surface and draws.
 # The session runs twice: on cage's pixman renderer, which takes no dmabufs (every frame goes
 # through the shared memory), then on its GLES renderer, where EGL frames go as dmabufs if
 # the compositor and the EGL driver allow (reported; skipped where cage has no GLES renderer).
@@ -101,13 +104,16 @@ session() {
         echo 'wait-log "^D/Xproc: step 6: egl3 200x300$" 20000'
         frame egl-resized 5e35b1 f4511e 20 20 200 300
         echo 'key space'
-        echo 'wait-log "^D/Xproc: step 7: die 200x300$" 20000'
+        echo 'wait-log "^D/Xproc: step 7: recreate ok$" 20000'
+        frame recreated 7cb342 8e24aa 20 20 200 300
+        echo 'key space'
+        echo 'wait-log "^D/Xproc: step 8: die 200x300$" 20000'
         echo 'wait-log "^D/Xproc: disconnected, surface valid true$" 20000'
         echo "wait-log \"^I/droiduin: a Surface's producer process died\" 20000"
         frame died 546e7a ffb300 20 20 200 300
         echo 'wait-log "^D/Xproc: connected 2$" 60000'
         echo 'key space'
-        echo 'wait-log "^D/Xproc: step 8: recovered 200x300$" 20000'
+        echo 'wait-log "^D/Xproc: step 9: recovered 200x300$" 20000'
         frame recovered d81b60 3949ab 20 20 200 300
         echo 'key Escape'
         echo 'wait-log "^D/Xproc: destroyed$" 20000'
@@ -152,5 +158,5 @@ elif grep -q '^D/Xproc: step 0' "$t/gles2.log" 2> /dev/null; then
 fi
 
 echo "ok: xproc-surface (a Surface parceled to another process: ANativeWindow lock, Canvas," \
-    "EGL GLES 3 and 2, unpaced swaps, resize, producer death and a new producer; on pixman" \
+    "EGL GLES 3 and 2, unpaced swaps, resize, surfaces made again, producer death and a new producer; on pixman" \
     "through shared memory; on GLES: $dmabuf; :gpu EGL on $gpu)"
