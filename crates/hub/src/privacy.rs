@@ -319,8 +319,8 @@ pub fn vpn(prefs: &Entity<Prefs>, package: &str, cx: &App) -> Option<Row> {
         Row::new(LABEL)
             .description(
                 "You allowed this app to set up a VPN for your Droiduin apps: it can see their \
-                 network traffic. Your computer's own traffic doesn't go through it. Turn this \
-                 off to stop its VPN; it will ask again.",
+                 network traffic, and your computer's too if you switch on Use for the whole \
+                 computer. Turn this off to stop its VPN; it will ask again.",
             )
             .control(switch),
     )

@@ -1,0 +1,146 @@
+#!/usr/bin/bash
+# droiduin-vpn-system on|off|status
+# Sends the computer's own traffic through the Android VPN running in Droiduin.
+# Runs as root (the Hub starts it with pkexec). Takes no paths or addresses from the caller.
+set -Eeuo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+
+DROIDUIN=/usr/local/lib/droiduin/bin/droiduin   # the installer sets this
+HOST=dvpn0 PEER=dvpn1 SINK=dvpnblk HOST_IP=10.213.0.1 PEER_IP=10.213.0.2
+TABLE=100 PRIO=10000 MARK=0x77
+MARKER=/run/droiduin-vpn-system UNIT=droiduin-vpn-system
+SELF=$(readlink -f "$0")
+SAFE_CGROUP='^[A-Za-z0-9_.@:\\/-]+$'           # it goes into an nft rule as root
+
+die() { echo "Error: $*" >&2; exit 1; }
+user_id() {
+  local u=${PKEXEC_UID:-${SUDO_UID:-}}
+  [[ $u =~ ^[0-9]+$ ]] || die "Run this with pkexec or sudo."
+  echo "$u"
+}
+
+# The caller's "droiduin vpn-net" process: the real binary, not just the name.
+holder() {
+  local pid
+  for pid in $(pgrep -u "$1" -f ' vpn-net$'); do
+    if [[ /proc/$pid/exe -ef $DROIDUIN ]]; then echo "$pid"; return 0; fi
+  done
+  return 1
+}
+cgroup_of() { sed -n 's|^0::/||p' "/proc/$1/cgroup"; }
+full_tunnel() { [[ $(nsenter -t "$1" -n ip route get 1.1.1.1 2>/dev/null) == *"dev tun0"* ]]; }
+usable_cgroup() { local c; c=$(cgroup_of "$1"); [[ $c =~ $SAFE_CGROUP && $c == *droiduin* ]]; }
+
+detach() {
+  resolvectl revert $HOST 2>/dev/null || true
+  ip link del $HOST 2>/dev/null || true
+}
+
+# Connect the computer to the tunnel held by process $1.
+attach() {
+  local pid=$1 cg level mtu
+  full_tunnel "$pid" && usable_cgroup "$pid" || return 1
+  cg=$(cgroup_of "$pid")
+  level=$(awk -F/ '{print NF}' <<<"$cg")
+  mtu=$(nsenter -t "$pid" -n ip -o link show tun0 | sed -n 's/.* mtu \([0-9]*\).*/\1/p')
+  detach
+
+  # The VPN app's own packets use the normal network, or they would loop.
+  nft -f - <<NFT || return 1
+add table inet droiduin_vpn
+delete table inet droiduin_vpn
+table inet droiduin_vpn {
+  chain out { type route hook output priority mangle; socket cgroupv2 level $level "$cg" meta mark set $MARK; }
+  chain post { type nat hook postrouting priority srcnat; meta mark $MARK masquerade; }
+}
+NFT
+  ip link add $HOST type veth peer name $PEER netns "$pid" || return 1
+  ip addr add $HOST_IP/30 dev $HOST || return 1
+  ip link set $HOST mtu "$mtu" up || return 1
+  nsenter -t "$pid" -n ip addr add $PEER_IP/30 dev $PEER || return 1
+  nsenter -t "$pid" -n ip link set $PEER mtu "$mtu" up || return 1
+  nsenter -t "$pid" -n sh -c 'echo 1 > /proc/sys/net/ipv4/ip_forward' || return 1
+  nsenter -t "$pid" -n nft -f - <<'NFT' || return 1
+add table ip droiduin_vpn
+delete table ip droiduin_vpn
+table ip droiduin_vpn {
+  chain post { type nat hook postrouting priority srcnat; oifname "tun0" masquerade; }
+  chain mss { type filter hook forward priority mangle; oifname "tun0" tcp flags syn tcp option maxseg size set rt mtu; }
+}
+NFT
+  ip route add default via $PEER_IP dev $HOST table $TABLE || return 1
+  resolvectl dns $HOST '1.1.1.1#cloudflare-dns.com' '9.9.9.9#dns.quad9.net' || true
+  resolvectl domain $HOST '~.' || true
+  resolvectl default-route $HOST yes || true
+  resolvectl dnsovertls $HOST yes || true
+  resolvectl flush-caches || true
+}
+
+teardown() {
+  rm -f $MARKER
+  local v p
+  for v in -4 -6; do
+    for p in $PRIO $((PRIO + 1)) $((PRIO - 1)); do ip $v rule del priority $p 2>/dev/null || true; done
+    ip $v route flush table $TABLE 2>/dev/null || true
+  done
+  detach
+  ip link del $SINK 2>/dev/null || true
+  nft delete table inet droiduin_vpn 2>/dev/null || true
+  resolvectl flush-caches 2>/dev/null || true
+}
+
+# Kill switch: with no tunnel, traffic falls into a dead-end interface. A dead end, not
+# an "unreachable" route, so the VPN app's packets still get as far as being marked.
+block() {
+  local v families=(-4)
+  ip tuntap add dev $SINK mode tun
+  ip link set $SINK up
+  ip route add default dev $SINK table $TABLE metric 4294967000
+  if [[ -e /proc/net/if_inet6 ]]; then
+    families+=(-6)
+    ip -6 route add unreachable default table $TABLE   # no IPv6 leaks
+  fi
+  for v in "${families[@]}"; do
+    ip $v rule add priority $((PRIO - 1)) fwmark $MARK lookup main
+    ip $v rule add priority $PRIO iif lo lookup main suppress_prefixlength 0  # keeps LAN
+    ip $v rule add priority $((PRIO + 1)) iif lo lookup $TABLE
+  done
+}
+
+# Stays running: attaches again whenever the VPN app rebuilds its tunnel.
+watch_loop() {
+  local uid=$1 current="" pid
+  teardown
+  pid=$(holder "$uid") || die "No VPN is connected in Droiduin."
+  trap teardown EXIT
+  trap 'exit 0' TERM INT
+  attach "$pid" || die "Could not connect to the VPN's tunnel."
+  block
+  touch $MARKER
+  current=$pid
+  while :; do
+    sleep 1 & wait $!
+    pid=$(holder "$uid") || pid=""
+    if [[ $pid != "$current" ]] || { [[ -n $current ]] && ! ip link show $HOST >/dev/null 2>&1; }; then
+      current=""
+      if [[ -n $pid ]] && attach "$pid"; then current=$pid; else detach; fi
+    fi
+  done
+}
+
+[[ $EUID -eq 0 ]] || die "Run this with pkexec or sudo."
+case ${1:-} in
+  on)
+    uid=$(user_id)
+    pid=$(holder "$uid") || die "No VPN is connected in Droiduin. Connect it first."
+    full_tunnel "$pid" || die "The VPN app is not set to carry all traffic."
+    usable_cgroup "$pid" || die "Open the VPN app from its app menu icon, then reconnect."
+    systemctl is-active -q $UNIT && exit 0
+    systemd-run --quiet --collect --unit=$UNIT "$SELF" watch "$uid"
+    for _ in $(seq 50); do [[ -e $MARKER ]] && exit 0; sleep 0.1; done
+    die "Did not start. See: journalctl -u $UNIT" ;;
+  off) systemctl stop $UNIT 2>/dev/null || true; teardown ;;
+  status) if [[ -e $MARKER ]]; then echo on; else echo off; fi ;;
+  watch) [[ ${2:-} =~ ^[0-9]+$ ]] || die "watch needs a user id"; watch_loop "$2" ;;
+  *) die "Usage: droiduin-vpn-system on|off|status" ;;
+esac

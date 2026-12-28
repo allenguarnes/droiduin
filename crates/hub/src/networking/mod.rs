@@ -21,6 +21,7 @@ mod blocklists;
 mod dns;
 mod proxy;
 pub mod status;
+mod system_wide;
 mod watch;
 
 use std::{collections::HashMap, time::Duration};
@@ -30,7 +31,7 @@ use gpui::{
     SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _,
 };
 use gpui_component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -158,6 +159,11 @@ pub struct NetworkingPage {
     prefix: prefix::Prefix,
     prefs: Entity<Prefs>,
     status: Status,
+    system_wide: system_wide::State,
+    /// The helper is being switched (its password prompt may be open).
+    switching: bool,
+    /// Why the last switch failed.
+    switch_error: Option<SharedString>,
     /// Installed apps, by label, with whether each declares the INTERNET permission.
     apps: Vec<(Package, bool)>,
     /// Whether an app declares INTERNET, by package and install time, so an app's index is
@@ -227,6 +233,9 @@ impl NetworkingPage {
             proxy,
             activity: activity::ActivityState::new(&prefix),
             status: Status::default(),
+            system_wide: system_wide::State::default(),
+            switching: false,
+            switch_error: None,
             apps: Vec::new(),
             declared: HashMap::new(),
             shown: false,
@@ -314,17 +323,19 @@ impl NetworkingPage {
         let root = self.prefix.root.clone();
         let (dir, selected) = self.activity.to_read();
         cx.spawn(async move |this, cx| {
-            let (status, read, selected) = cx
+            let (status, system_wide, read, selected) = cx
                 .background_executor()
                 .spawn(async move {
                     let read = activity::read(&dir, selected.as_deref());
-                    (Status::read(&root), read, selected)
+                    let system_wide = system_wide::State::read();
+                    (Status::read(&root), system_wide, read, selected)
                 })
                 .await;
             _ = this.update(cx, |p, cx| {
                 let mut changed = p.activity.take(read, selected);
-                if p.status != status {
+                if p.status != status || p.system_wide != system_wide {
                     p.status = status;
+                    p.system_wide = system_wide;
                     changed = true;
                 }
                 if changed {
@@ -402,6 +413,58 @@ impl NetworkingPage {
         cx.notify();
     }
 
+    fn set_system_wide(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.switching = true;
+        self.switch_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { system_wide::set(on) })
+                .await;
+            _ = this.update(cx, |p, cx| {
+                p.switching = false;
+                p.switch_error = done.err().map(|e| e.to_string().into());
+                p.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The whole-computer switch: while a VPN runs, and while it is on (to switch it off
+    /// when the VPN is down).
+    fn system_wide_row(&self, cx: &mut Context<Self>) -> Option<Row> {
+        let system_wide::State { installed, on } = self.system_wide;
+        if !installed || !(on || self.status.vpn.is_some()) {
+            return None;
+        }
+        let description: SharedString = match (&self.switch_error, on, &self.status.vpn) {
+            (Some(why), _, _) => why.clone(),
+            (None, true, None) => {
+                "The VPN is down, so your computer's internet traffic is blocked. Reconnect \
+                 the VPN, or switch this off."
+                    .into()
+            }
+            (None, true, _) => "Your computer's traffic goes through this VPN too.".into(),
+            (None, false, _) => {
+                "Also send your computer's own traffic through this VPN. Asks for your \
+                 password."
+                    .into()
+            }
+        };
+        let switch = Switch::new("vpn-system-wide")
+            .checked(on)
+            .disabled(self.switching)
+            .accessibility_label("Use for the whole computer")
+            .on_click(cx.listener(|p, on: &bool, _, cx| p.set_system_wide(*on, cx)));
+        Some(
+            Row::new("Use for the whole computer")
+                .description(description)
+                .control(switch),
+        )
+    }
+
     fn status_section(&self, cx: &mut Context<Self>) -> gpui::Div {
         let connection = match &self.status.link {
             Some(link) if link.up => Row::new("Connection").description(format!(
@@ -442,10 +505,7 @@ impl NetworkingPage {
                     .child(
                         Row::new(format!("Android VPN: {name}"))
                             .leading(AppIcon::new(&vpn.owner, &label, 32.))
-                            .description(
-                                "Carries the traffic of the Droiduin apps it covers. Your \
-                                 computer's own traffic doesn't go through it.",
-                            )
+                            .description("Carries the traffic of the Droiduin apps it covers.")
                             .control(
                                 Button::new("vpn-app")
                                     .label("App settings")
@@ -464,6 +524,7 @@ impl NetworkingPage {
                     card.child(Row::new("Android VPN").description("None: no app runs a VPN now."))
             }
         }
+        card = card.children(self.system_wide_row(cx));
         ui::section(
             "Status",
             "The network your Droiduin apps see: your computer's connection, and an Android \
