@@ -525,7 +525,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if bridged {
         crate::arm64_bridge::enable();
     }
-    if bridge.is_some_and(|b| b.whole) {
+    if bridge.as_ref().is_some_and(|b| b.whole) {
         opts.push(format!("-Ddroiduin.app_abi={}", crate::arm64_bridge::ABI));
     }
     let native_lib_dir = sandbox::paths::android_path(&install::native_library_dir(&app_dir));
@@ -640,6 +640,7 @@ pub fn run(args: &[String]) -> Result<()> {
     crate::device::init(
         live_settings::with(|s| s.permissions.device(&manifest.package)).unwrap_or_default(),
         arm,
+        bridge.as_ref().is_some_and(|b| b.whole),
     );
 
     let mut launcher_args = vec![

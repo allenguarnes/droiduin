@@ -745,9 +745,10 @@ impl Sandbox {
             system: sandboxed.then(|| system_view::dir(&self.run_dir)),
             storage: self.storage(),
             // As `run` gives each of the app's processes its device.
-            properties: crate::device::Device::new(
+            properties: crate::device::Device::new_bridged(
                 self.permissions.device(&self.package),
                 crate::arm64_bridge::installed().is_some(),
+                crate::arm64_bridge::for_app(&app_dir).is_some_and(|b| b.whole),
             )
             .properties(),
             elsewhere: self.elsewhere(setup, sandboxed, &home),

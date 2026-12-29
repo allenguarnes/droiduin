@@ -1,0 +1,33 @@
+Reason: hide host/berberis library paths and normalize /system/lib64/arm64/ in guest /proc/self/maps
+
+--- a/frameworks/libs/binary_translation/kernel_api/open_emulation.cc
++++ b/frameworks/libs/binary_translation/kernel_api/open_emulation.cc
+@@ -183,6 +183,27 @@
+         continue;
+       }
+     }
++    // region droiduin
++    {
++      static constexpr char kGuestArm64LibDir[] = "/system/lib64/arm64/";
++      static constexpr char kCanonicalLibDir[] = "/system/lib64/";
++      size_t lpos = cur_line.find(kGuestArm64LibDir);
++      if (lpos != ArenaString::npos) {
++        cur_line.replace(lpos, sizeof(kGuestArm64LibDir) - 1, kCanonicalLibDir);
++      } else {
++        size_t slash = cur_line.find('/');
++        if (slash != ArenaString::npos &&
++            cur_line.compare(slash, 6, "/data/") != 0 &&
++            cur_line.compare(slash, 8, "/system/") != 0 &&
++            cur_line.compare(slash, 6, "/apex/") != 0 &&
++            cur_line.compare(slash, 8, "/vendor/") != 0 &&
++            cur_line.compare(slash, 9, "/product/") != 0 &&
++            cur_line.compare(slash, 5, "/odm/") != 0) {
++          while (slash > 0 && cur_line[slash - 1] == ' ') --slash;
++          cur_line.erase(slash);
++        }
++      }
++    }
++    // endregion
+ #endif
+     // endregion
+     // Split the line into guest exec / no-exec chunks.

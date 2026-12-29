@@ -70,6 +70,8 @@ pub(crate) struct Device {
     profile: Option<&'static Profile>,
     /// Whether ARM translation is usable (`crate::arm64_bridge::installed`).
     arm: bool,
+    /// Whether this process runs wholly as a bridged arm64 app.
+    bridged: bool,
 }
 
 /// This process's device ([`init`]).
@@ -171,8 +173,8 @@ const PARTITIONS: &[&str] = &[
 
 /// Fixes the identity for this process, and whether ARM translation is usable (`arm`:
 /// `crate::arm64_bridge::installed`); later calls keep the first.
-pub(crate) fn init(identity: Identity, arm: bool) {
-    let _ = DEVICE.set(Device::new(identity, arm));
+pub(crate) fn init(identity: Identity, arm: bool, bridged: bool) {
+    let _ = DEVICE.set(Device::new_bridged(identity, arm, bridged));
     if let Some(p) = identity.profile() {
         eprintln!("I/droiduin: device identity: {} ({})", p.name, p.id);
     }
@@ -199,15 +201,29 @@ pub(crate) fn property(name: &str) -> Option<&'static str> {
 impl Device {
     /// The device of `identity`, with ARM translation usable or not.
     pub(crate) fn new(identity: Identity, arm: bool) -> Device {
+        Self::new_bridged(identity, arm, false)
+    }
+
+    /// The device of `identity`, optionally spoofing pure arm64 ABIs for bridged apps.
+    pub(crate) fn new_bridged(identity: Identity, arm: bool, bridged: bool) -> Device {
         Device {
             profile: identity.profile(),
             arm,
+            bridged,
         }
     }
 
     /// The value of system property `name`, never one of [`FROM_VM`].
     fn property(self, name: &str) -> Option<&'static str> {
         let name = plain(name).unwrap_or(name);
+        if self.bridged
+            && matches!(
+                name,
+                "ro.product.cpu.abi" | "ro.product.cpu.abilist" | "ro.product.cpu.abilist64"
+            )
+        {
+            return Some(crate::arm64_bridge::ABI);
+        }
         if self.arm && matches!(name, "ro.product.cpu.abilist" | "ro.product.cpu.abilist64") {
             return Some(WITH_ARM);
         }
