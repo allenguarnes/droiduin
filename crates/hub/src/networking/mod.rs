@@ -55,6 +55,8 @@ use crate::{
 
 /// How often the activity's times ("5 min ago") are redrawn while the page shows them.
 const TICK: Duration = Duration::from_secs(60);
+/// How often the whole-computer service's state is read while it is on.
+const POLL: Duration = Duration::from_secs(2);
 
 /// The permission whose effect the access switch is.
 const INTERNET: &str = "android.permission.INTERNET";
@@ -160,6 +162,8 @@ pub struct NetworkingPage {
     prefs: Entity<Prefs>,
     status: Status,
     system_wide: system_wide::State,
+    /// A timer reads the whole-computer service's state.
+    polling: bool,
     /// The helper is being switched (its password prompt may be open).
     switching: bool,
     /// Why the last switch failed.
@@ -234,6 +238,7 @@ impl NetworkingPage {
             activity: activity::ActivityState::new(&prefix),
             status: Status::default(),
             system_wide: system_wide::State::default(),
+            polling: false,
             switching: false,
             switch_error: None,
             apps: Vec::new(),
@@ -269,6 +274,7 @@ impl NetworkingPage {
         }
         self.refresh(cx);
         self.tick(cx);
+        self.poll_system_wide(cx);
         if self.watching {
             return;
         }
@@ -336,6 +342,7 @@ impl NetworkingPage {
                 if p.status != status || p.system_wide != system_wide {
                     p.status = status;
                     p.system_wide = system_wide;
+                    p.poll_system_wide(cx);
                     changed = true;
                 }
                 if changed {
@@ -432,37 +439,48 @@ impl NetworkingPage {
         .detach();
     }
 
-    /// The whole-computer switch: while a VPN runs, and while it is on (to switch it off
-    /// when the VPN is down).
-    fn system_wide_row(&self, cx: &mut Context<Self>) -> Option<Row> {
-        let system_wide::State { installed, on } = self.system_wide;
-        if !installed || !(on || self.status.vpn.is_some()) {
-            return None;
+    /// While it is on and the page shows, follows the service: its changes are not all
+    /// network changes.
+    fn poll_system_wide(&mut self, cx: &mut Context<Self>) {
+        if self.polling || !self.shown || !self.system_wide.on {
+            return;
         }
-        let description: SharedString = match (&self.switch_error, on, &self.status.vpn) {
-            (Some(why), _, _) => why.clone(),
-            (None, true, None) => {
-                "The VPN is down, so your computer's internet traffic is blocked. Reconnect \
-                 the VPN, or switch this off."
-                    .into()
+        self.polling = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL).await;
+                let go_on = this.update(cx, |p, cx| {
+                    let now = system_wide::State::read();
+                    if now != p.system_wide {
+                        p.system_wide = now;
+                        cx.notify();
+                    }
+                    p.polling = p.shown && now.on;
+                    p.polling
+                });
+                if !matches!(go_on, Ok(true)) {
+                    break;
+                }
             }
-            (None, true, _) => "Your computer's traffic goes through this VPN too.".into(),
-            (None, false, _) => {
-                "Also send your computer's own traffic through this VPN. Asks for your \
-                 password."
-                    .into()
-            }
+        })
+        .detach();
+    }
+
+    /// The whole-computer switch.
+    fn system_wide_row(&self, cx: &mut Context<Self>) -> Row {
+        let state = self.system_wide;
+        let description: SharedString = match &self.switch_error {
+            Some(why) => why.clone(),
+            None => state.describe().into(),
         };
         let switch = Switch::new("vpn-system-wide")
-            .checked(on)
-            .disabled(self.switching)
+            .checked(state.on)
+            .disabled(self.switching || !state.installed)
             .accessibility_label("Use for the whole computer")
             .on_click(cx.listener(|p, on: &bool, _, cx| p.set_system_wide(*on, cx)));
-        Some(
-            Row::new("Use for the whole computer")
-                .description(description)
-                .control(switch),
-        )
+        Row::new("Use for the whole computer")
+            .description(description)
+            .control(switch)
     }
 
     fn status_section(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -524,7 +542,7 @@ impl NetworkingPage {
                     card.child(Row::new("Android VPN").description("None: no app runs a VPN now."))
             }
         }
-        card = card.children(self.system_wide_row(cx));
+        card = card.child(self.system_wide_row(cx));
         ui::section(
             "Status",
             "The network your Droiduin apps see: your computer's connection, and an Android \

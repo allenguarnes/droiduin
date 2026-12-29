@@ -1,0 +1,11 @@
+[Unit]
+Description=Send this computer's traffic through Droiduin's VPN while one is connected
+
+[Service]
+ExecStart=/usr/local/libexec/droiduin-vpn-system watch %i
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target
