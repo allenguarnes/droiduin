@@ -1149,6 +1149,12 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         if (android.print.PrintManager.available()) {
             names.add(FEATURE_PRINTING);
         }
+        for (String name : new String[] {FEATURE_FINGERPRINT, FEATURE_SENSOR_ACCELEROMETER,
+                FEATURE_SENSOR_GYROSCOPE}) {
+            if (hasSystemFeature(name)) {
+                names.add(name);
+            }
+        }
         for (String name : VulkanFeatures.NAMES) {
             if (VulkanFeatures.version(name) >= 0) {
                 names.add(name);
@@ -1236,7 +1242,9 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
      * one, the PC's first webcam or, without one, a stand-in showing a placeholder
      * ({@code android.hardware.camera2.impl.Cameras}), so they are always there; autofocus when
      * one of them focuses by itself. Printing comes and goes with the desktop's print portal
-     * ({@code android.print.PrintManager#available}). No telephony, sensors or other
+     * ({@code android.print.PrintManager#available}), the fingerprint reader with an enrolled
+     * finger ({@code BiometricManager#hasBiometric}); an accelerometer and a gyroscope are
+     * there when the PC has them ({@code SensorManager#has}). No telephony, other sensors or
      * hardware the framework can't serve. Versioned: Vulkan's, when a GPU presents to the
      * app's display ({@link VulkanFeatures}).
      */
@@ -1267,6 +1275,15 @@ final class ApplicationPackageManager extends android.content.pm.PackageManager 
         }
         if (p1 == 0 && FEATURE_PRINTING.equals(p0)) {
             return android.print.PrintManager.available();
+        }
+        if (p1 == 0 && FEATURE_FINGERPRINT.equals(p0)) {
+            return android.hardware.biometrics.BiometricManager.hasBiometric();
+        }
+        if (p1 == 0 && FEATURE_SENSOR_ACCELEROMETER.equals(p0)) {
+            return android.hardware.SensorManager.has(android.hardware.Sensor.TYPE_ACCELEROMETER);
+        }
+        if (p1 == 0 && FEATURE_SENSOR_GYROSCOPE.equals(p0)) {
+            return android.hardware.SensorManager.has(android.hardware.Sensor.TYPE_GYROSCOPE);
         }
         int vulkan = VulkanFeatures.version(p0);
         if (vulkan >= 0) {
