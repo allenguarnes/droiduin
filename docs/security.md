@@ -94,7 +94,7 @@ When an app asks for your screen lock or fingerprint (`KeyguardManager`, `Biomet
 - **Password:** Polkit's prompt, for the action `com.droiduin.authenticate`. The packages install it as `/usr/share/polkit-1/actions/com.droiduin.policy`. Where Polkit doesn't know that action, as when running from source, Droiduin uses `org.freedesktop.policykit.exec`, which normally asks for an administrator's password. Either way it only proves that someone authenticated; the app gains no privileges.
 - **Fingerprint:** `fprintd`, once you have enrolled a finger.
 
-This result isn't tied to the app's keys: Droiduin refuses to create Keystore keys that require user authentication.
+Keystore keys that require user authentication (`setUserAuthenticationRequired(true)`) are supported when Polkit or `fprintd` is available, both for time-bounded validity windows and per-use `BiometricPrompt.CryptoObject` operations. As with other software keys, the check runs inside the app's own `AndroidKeyStore` provider rather than a hardware TEE.
 
 ## Privacy records and logs
 
