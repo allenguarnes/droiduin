@@ -4,6 +4,7 @@ import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricManager.Authenticators;
 import android.hardware.biometrics.BiometricPrompt;
 import android.os.CancellationSignal;
+import android.os.SystemClock;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
@@ -51,6 +52,7 @@ public class HostAuthTest {
                 "headless biometric");
 
         mock();
+        lastTime(bm);
         available = CREDENTIAL;
         check(km.isDeviceSecure() && km.isKeyguardSecure() && !km.isDeviceLocked(), "secure");
         check(bm.canAuthenticate(both) == BiometricManager.BIOMETRIC_SUCCESS, "credential");
@@ -104,6 +106,47 @@ public class HostAuthTest {
         await(executed, "executed");
         check(results.isEmpty(), "cancelled reports nothing: " + results);
         System.out.println("ok HostAuthTest");
+    }
+
+    /** getLastAuthenticationTime, while nobody has authenticated in this process yet. */
+    private static void lastTime(BiometricManager bm) throws Exception {
+        available = CREDENTIAL | BIOMETRIC;
+        int credential = Authenticators.DEVICE_CREDENTIAL;
+        int biometric = Authenticators.BIOMETRIC_STRONG;
+        long never = BiometricManager.BIOMETRIC_NO_AUTHENTICATION;
+        answer = -BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED;
+        ask(prompt(credential), null);
+        for (int types : new int[] {credential, biometric, credential | biometric}) {
+            check(bm.getLastAuthenticationTime(types) == never, "never authenticated: " + types);
+        }
+
+        long before = SystemClock.elapsedRealtime();
+        answer = BiometricPrompt.AUTHENTICATION_RESULT_TYPE_DEVICE_CREDENTIAL;
+        check(ask(prompt(credential), null).equals("ok 1 false"), "password");
+        long password = bm.getLastAuthenticationTime(credential);
+        check(password >= before && password <= SystemClock.elapsedRealtime(),
+                "password at " + password + ", asked at " + before);
+        check(bm.getLastAuthenticationTime(biometric) == never, "a password is no biometric");
+        check(bm.getLastAuthenticationTime(credential | biometric) == password, "either: password");
+
+        Thread.sleep(5); // so that the two times differ
+        before = SystemClock.elapsedRealtime();
+        answer = BiometricPrompt.AUTHENTICATION_RESULT_TYPE_BIOMETRIC;
+        check(ask(prompt(biometric), null).equals("ok 2 false"), "finger");
+        long finger = bm.getLastAuthenticationTime(biometric);
+        check(finger >= before && finger <= SystemClock.elapsedRealtime(),
+                "finger at " + finger + ", asked at " + before);
+        check(bm.getLastAuthenticationTime(credential) == password, "a finger is no password");
+        check(bm.getLastAuthenticationTime(credential | biometric) == finger, "either: the later");
+
+        for (int types : new int[] {0, Authenticators.BIOMETRIC_WEAK,
+                credential | Authenticators.BIOMETRIC_WEAK}) {
+            try {
+                bm.getLastAuthenticationTime(types);
+                check(false, "took authenticators " + types);
+            } catch (IllegalArgumentException expected) {
+            }
+        }
     }
 
     static void await(CountDownLatch latch, String what) throws Exception {

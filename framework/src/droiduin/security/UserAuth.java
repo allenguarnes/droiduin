@@ -97,6 +97,24 @@ public final class UserAuth {
         }
     }
 
+    /**
+     * When the user last authenticated with one of {@code types}, in
+     * {@code SystemClock.elapsedRealtime} milliseconds; {@code never} if they didn't.
+     */
+    public static long lastTime(int types, long never) {
+        synchronized (sLast) {
+            Moment last = null;
+            for (int i = 0; i < sLast.length; i++) {
+                if ((types & 1 << i) != 0 && sLast[i] != null
+                        && (last == null || sLast[i].nanos - last.nanos > 0)) {
+                    last = sLast[i];
+                }
+            }
+            // elapsedRealtime is nanoTime in milliseconds.
+            return last == null ? never : last.nanos / 1_000_000L;
+        }
+    }
+
     static UserNotAuthenticatedException notAuthenticated() {
         return new UserNotAuthenticatedException("User not authenticated");
     }
