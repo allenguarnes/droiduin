@@ -235,7 +235,7 @@ impl AppJar {
                 .filter(|e| e.file_type().is_ok_and(|t| t.is_symlink()))
                 .filter_map(|e| fs::canonicalize(e.path()).ok()),
         );
-        ro.extend(class_info_caches());
+        ro.extend(jvm::cache_path(Some(class_path)).filter(|p| p.is_file()));
         ro.extend(self.apks.iter().cloned());
         let mut cmd = confine::command(&exe, &ro, &[stage.to_owned()])?;
         cmd.arg("translate-apk")
@@ -316,19 +316,6 @@ impl AppJar {
         self.current = true;
         Ok(())
     }
-}
-
-/// The disk caches of [`JvmClassInfo`], for a confined translation to read.
-fn class_info_caches() -> Vec<PathBuf> {
-    let base = match env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".cache"),
-    };
-    let entries = fs::read_dir(base.join("droiduin")).into_iter().flatten();
-    (entries.flatten())
-        .filter(|e| e.file_name().as_encoded_bytes().starts_with(b"classinfo"))
-        .map(|e| e.path())
-        .collect()
 }
 
 /// Where a translation in `dir` writes `jar` before it moves into place.

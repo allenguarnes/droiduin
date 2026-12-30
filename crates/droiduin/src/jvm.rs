@@ -786,7 +786,7 @@ impl JvmClassInfo {
 
 /// The disk cache file for the host JDK and, if any, a class path (jars or directories,
 /// `:`-separated).
-fn cache_path(classpath: Option<&OsStr>) -> Option<PathBuf> {
+pub(crate) fn cache_path(classpath: Option<&OsStr>) -> Option<PathBuf> {
     let dir = match env::var_os("XDG_CACHE_HOME").filter(|d| !d.is_empty()) {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(env::var_os("HOME")?).join(".cache"),
