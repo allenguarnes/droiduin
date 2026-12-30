@@ -70,7 +70,8 @@ final class Keystore {
     /**
      * One alias's entry; the key is null for a trusted certificate. {@code purposes} are the
      * {@code KeyProperties.PURPOSE_*} bits the key is authorized for (0 for a certificate).
-     * Only key import checks them ({@link WrappedKeyImport}): the JDK's ciphers don't.
+     * Only key import ({@link WrappedKeyImport}) and this provider's key agreement
+     * ({@link AuthBoundCrypto.Ecdh}) check them: the JDK's ciphers don't.
      * {@code limits} is null for a certificate. {@code key} is the JDK's key, for the store's
      * own use; apps get {@link #handle}.
      */

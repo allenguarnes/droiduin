@@ -1,5 +1,7 @@
 package droiduin.security;
 
+import android.security.keystore.KeyInfo;
+import android.security.keystore.KeyProperties;
 import android.security.keystore.UserNotAuthenticatedException;
 
 import java.nio.ByteBuffer;
@@ -12,20 +14,28 @@ import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.ProviderException;
 import java.security.PublicKey;
+import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.SignatureException;
 import java.security.SignatureSpi;
+import java.security.interfaces.ECKey;
 import java.security.spec.AlgorithmParameterSpec;
 
+import javax.crypto.KeyAgreement;
+import javax.crypto.KeyAgreementSpi;
 import javax.crypto.Mac;
 import javax.crypto.MacSpi;
+import javax.crypto.SecretKey;
+import javax.crypto.ShortBufferException;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Signatures and MACs with keys that need user authentication ({@link AuthBoundKey}): the JDK's,
- * behind a {@link UserAuth.Gate}. ({@link CipherProvider}'s cipher has one too.) An
- * unauthenticated use fails as in AOSP's {@code AndroidKeyStoreSignatureSpiBase} and
- * {@code AndroidKeyStoreHmacSpi}: these methods can't throw {@link UserNotAuthenticatedException}
- * itself, so it is the cause of the exception they declare.
+ * Signatures, MACs and key agreements with keys that need user authentication
+ * ({@link AuthBoundKey}): the JDK's, behind a {@link UserAuth.Gate}. ({@link CipherProvider}'s
+ * cipher has one too.) An unauthenticated use fails as in AOSP's
+ * {@code AndroidKeyStoreSignatureSpiBase} and {@code AndroidKeyStoreHmacSpi}: these methods
+ * can't throw {@link UserNotAuthenticatedException} itself, so it is the cause of the exception
+ * they declare.
  */
 final class AuthBoundCrypto {
     private AuthBoundCrypto() {
@@ -180,6 +190,92 @@ final class AuthBoundCrypto {
         protected void engineReset() {
             gate.end();
             jdk.reset();
+        }
+    }
+
+    /**
+     * ECDH with the store's EC keys that have {@code PURPOSE_AGREE_KEY}, whether or not they
+     * need user authentication. As AOSP's {@code AndroidKeyStoreKeyAgreementSpi}, it takes no
+     * other keys and gives the secret as a key of any algorithm.
+     */
+    static final class Ecdh extends KeyAgreementSpi {
+        private final KeyAgreement jdk;
+        private final UserAuth.Gate gate = new UserAuth.Gate();
+        /** False after a refused key too: {@link #jdk} may still have the one before. */
+        private boolean initialized;
+
+        Ecdh() throws NoSuchAlgorithmException {
+            jdk = KeyAgreement.getInstance("ECDH");
+        }
+
+        @Override
+        protected void engineInit(Key key, SecureRandom random) throws InvalidKeyException {
+            initialized = false;
+            if (key == null) throw new InvalidKeyException("key == null");
+            KeyInfo info = key instanceof PrivateKey && key instanceof ECKey
+                    ? Keystore.get().info(key) : null;
+            if (info == null) {
+                throw new InvalidKeyException("Only Android KeyStore EC private keys supported");
+            }
+            if ((info.getPurposes() & KeyProperties.PURPOSE_AGREE_KEY) == 0) {
+                throw new InvalidKeyException("Key not authorized for PURPOSE_AGREE_KEY");
+            }
+            jdk.init(gate.begin(key), random);
+            initialized = true;
+        }
+
+        @Override
+        protected void engineInit(Key key, AlgorithmParameterSpec params, SecureRandom random)
+                throws InvalidKeyException, InvalidAlgorithmParameterException {
+            if (params != null) {
+                initialized = false;
+                throw new InvalidAlgorithmParameterException(
+                        "Unsupported algorithm parameters: " + params);
+            }
+            engineInit(key, random);
+        }
+
+        private void check() {
+            if (!initialized) throw new IllegalStateException("Not initialized");
+            try {
+                gate.check();
+            } catch (UserNotAuthenticatedException e) {
+                throw new ProviderException("Keystore operation failed", e);
+            }
+        }
+
+        @Override
+        protected Key engineDoPhase(Key key, boolean lastPhase) throws InvalidKeyException {
+            check();
+            return jdk.doPhase(key, lastPhase);
+        }
+
+        @Override
+        protected byte[] engineGenerateSecret() {
+            check();
+            byte[] secret = jdk.generateSecret();
+            gate.end();
+            return secret;
+        }
+
+        @Override
+        protected int engineGenerateSecret(byte[] secret, int offset)
+                throws ShortBufferException {
+            check();
+            int length = jdk.generateSecret(secret, offset);
+            gate.end();
+            return length;
+        }
+
+        /** With no algorithm, {@link UserAuth#operation}'s question: gives no secret. */
+        @Override
+        protected SecretKey engineGenerateSecret(String algorithm)
+                throws NoSuchAlgorithmException {
+            if (algorithm == null) {
+                gate.answer();
+                throw new NoSuchAlgorithmException("algorithm == null");
+            }
+            return new SecretKeySpec(engineGenerateSecret(), algorithm);
         }
     }
 }

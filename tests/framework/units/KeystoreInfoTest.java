@@ -77,8 +77,9 @@ public class KeystoreInfoTest {
         list(info.getDigests(), KeyProperties.DIGEST_SHA256);
         check(info.getKeyValidityStart().getTime() == 5000
                 && info.getKeyValidityForConsumptionEnd() == null, "validity");
-        check(!info.isUserAuthenticationRequired() && !info.isInsideSecureHardware()
-                && info.getSecurityLevel() == KeyProperties.SECURITY_LEVEL_SOFTWARE, "software");
+        check(!info.isUserAuthenticationRequired() && info.isInsideSecureHardware()
+                && info.getSecurityLevel() == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT,
+                "security level");
         list(secret(store, "mac").getDigests(), KeyProperties.DIGEST_SHA256);
         KeyInfo aes = secret(store, "aes");
         check(aes.getOrigin() == KeyProperties.ORIGIN_IMPORTED && aes.getKeySize() == 256, "aes");

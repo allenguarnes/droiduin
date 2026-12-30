@@ -393,8 +393,8 @@ public class BiometricPrompt {
 
     /**
      * One of the objects it wraps, or an operation handle; handed back on success. That also
-     * unlocks a cipher, signature or MAC with a keystore key that needs user authentication, for
-     * one operation.
+     * unlocks a cipher, signature, MAC or key agreement with a keystore key that needs user
+     * authentication, for one operation.
      */
     public static final class CryptoObject {
         private final Object mCrypto;

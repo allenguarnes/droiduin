@@ -9,9 +9,10 @@ import java.util.function.Supplier;
  * The {@code AndroidKeyStore} security provider: the app's key store ({@link KeystoreSpi})
  * and the generators that create keys in it ({@link KeyGeneration}): RSA and EC key pairs,
  * AES and HMAC-SHA* secret keys; the factories only describe its keys
- * ({@link KeystoreKeyFactory}). Ciphers, signatures and MACs on its keys are the JDK's, except
- * with keys that need user authentication ({@link AuthBoundKey}): only this provider's take
- * those, so {@code Cipher.getInstance(transformation)} comes to them when it is initialized.
+ * ({@link KeystoreKeyFactory}). Ciphers, signatures, MACs and key agreements on its keys are
+ * the JDK's, except with keys that need user authentication ({@link AuthBoundKey}): only this
+ * provider's take those, so {@code Cipher.getInstance(transformation)} comes to them when it is
+ * initialized.
  * Listed in the JDK's provider list ({@code META-INF/droiduin/java.security}); the app's data
  * dir, which holds the store, is set at process start ({@link #init}).
  */
@@ -72,6 +73,9 @@ public final class KeystoreProvider extends Provider {
             operation("Mac", hmac, k -> k instanceof AuthBoundKey.Secret,
                     () -> new AuthBoundCrypto.Hmac(hmac));
         }
+        // Asked for by this provider's name it takes the store's ordinary EC keys too.
+        operation("KeyAgreement", "ECDH", k -> k instanceof AuthBoundKey.Ec,
+                AuthBoundCrypto.Ecdh::new);
     }
 
     private void cipher(String algorithm, String transformation) {
