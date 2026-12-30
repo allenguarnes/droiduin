@@ -29,8 +29,11 @@
 //!   surface: [`warm_ahead`]), and kept a while; signs alone keep it only while hardware
 //!   decoders use it ([`Warm::ask`]). A decoder made before it is open waits for it a moment
 //!   ([`opens`]); where it is not open by then, the decoder starts in software while its GPU
-//!   context is prepared in the background (`prepare.rs`), which takes over at the first
-//!   random access point (`access.rs`) after it is ready (`Decoder::software_until`).
+//!   context is made in the background and decodes the same packets (`prepare.rs`), which
+//!   takes over once it has caught up (`Decoder::software_until`).
+//! - Each decoder's own set-up, at its first picture, may take long too on an open device (40
+//!   to 75 ms in an app on NVIDIA, for every video of a feed). Where the last one did
+//!   ([`sets_up_slowly`]), a stream shown on screen starts in software the same way.
 //! - `frames.rs`: a decoded hardware frame as dmabufs for the compositor or the renderer, or
 //!   downloaded.
 //! - `vaapi.rs`: the wait a driver needs after each picture so that it loses none.
@@ -611,6 +614,37 @@ pub(crate) fn listed() -> impl Iterator<Item = &'static Proven> {
         .filter_map(|name| for_display(name).or_else(|| for_buffers(name)))
 }
 
+/// How long `family`'s last decoder took to set up at its first packet.
+static SET_UP: Mutex<Vec<(Family, Duration)>> = Mutex::new(Vec::new());
+
+/// The set-up a stream shown on screen does not wait for: most of a frame at 30 fps. Mesa's
+/// VA-API takes a few ms.
+const SLOW_SET_UP: Duration = Duration::from_millis(25);
+
+/// The most pixels of a picture for which software gives the first one sooner than a decoder
+/// that sets up slowly.
+const SOFTWARE_PIXELS: i64 = 1920 * 1088;
+
+/// A decoder of `family` took `took` for its first packet, which sets up the driver's side.
+pub(crate) fn set_up(family: Family, took: Duration) {
+    let mut all = SET_UP.lock().unwrap_or_else(|e| e.into_inner());
+    match all.iter_mut().find(|(f, _)| *f == family) {
+        Some((_, last)) => *last = took,
+        None => all.push((family, took)),
+    }
+}
+
+/// Whether a stream of `width`x`height` pictures (0: unknown) shows sooner when software
+/// starts it: the last decoder of `family` in this process took long to set up. The first one
+/// tells, so nothing is assumed of a driver.
+pub(crate) fn sets_up_slowly(family: Family, width: i32, height: i32) -> bool {
+    let all = SET_UP.lock().unwrap_or_else(|e| e.into_inner());
+    i64::from(width) * i64::from(height) <= SOFTWARE_PIXELS
+        && all
+            .iter()
+            .any(|&(f, took)| f == family && took >= SLOW_SET_UP)
+}
+
 /// What a codec context needs to decode FFmpeg codec `name` with `family`.
 pub(crate) struct Open {
     /// FFmpeg's own decoder of the codec, which takes the hwaccel (`avcodec_find_decoder`
@@ -841,6 +875,20 @@ mod tests {
         w.use_it();
         w.end();
         assert!(w.ask(at(200), false));
+    }
+
+    #[test]
+    fn software_starts_streams_only_where_the_last_set_up_was_slow() {
+        // A family no other test decodes with.
+        let family = Family::Qsv;
+        assert!(!sets_up_slowly(family, 1080, 1920));
+        set_up(family, Duration::from_millis(60));
+        assert!(sets_up_slowly(family, 1080, 1920));
+        assert!(sets_up_slowly(family, 0, 0));
+        assert!(!sets_up_slowly(family, 3840, 2160));
+        assert!(!sets_up_slowly(Family::Vulkan, 1080, 1920));
+        set_up(family, Duration::from_millis(3));
+        assert!(!sets_up_slowly(family, 1080, 1920));
     }
 
     #[test]

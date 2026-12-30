@@ -276,9 +276,9 @@ struct Path {
     direct: bool,
     /// The window renderer that draws them, for a SurfaceTexture.
     renderer: Option<hwdec::Renderer>,
-    /// The GPU's device did not open within a moment ([`hwdec::opens`]), and waiting longer
-    /// would hold the first pictures back: software decodes until an access point at which it
-    /// is.
+    /// The GPU's device did not open within a moment ([`hwdec::opens`]), or its decoders take
+    /// long to set up ([`hwdec::sets_up_slowly`]), and waiting would hold the first pictures
+    /// back: software decodes until the GPU's decoder has caught up.
     software_first: bool,
 }
 
@@ -294,7 +294,8 @@ fn hardware_path(
         family,
         direct,
         renderer,
-        software_first: direct && !hwdec::opens(family),
+        software_first: direct
+            && (!hwdec::opens(family) || hwdec::sets_up_slowly(family, width, height)),
     };
     let Some(sub) = subsurface(surface) else {
         return hwdec::for_buffers(name)
@@ -389,7 +390,7 @@ extern "system" fn create(
         if software_first {
             eprintln!(
                 "I/droiduin: MediaCodec: {name} starts in software while the GPU's decoder \
-                 opens, which takes over at a key frame"
+                 opens, which takes over once it has caught up"
             );
             d.software_until();
         }
