@@ -161,7 +161,7 @@ public class Build {
         public static final int SDK_INT = 35;
         public static final int SDK_INT_FULL = 3500000;
         public static final String SECURITY_PATCH =
-                Build.getString("ro.build.version.security_patch", "2026-11-01");
+                Build.getString("ro.build.version.security_patch", "2026-12-01");
         public VERSION() {
             throw new droiduin.NotImplemented("android.os.Build.VERSION#<init>()");
         }

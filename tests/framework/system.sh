@@ -474,7 +474,7 @@ check_identity() {
     fi
 }
 check_identity droiduin "$(identity 1)" 'D/System: build model=Droiduin maker=Droiduin brand=droiduin device=droiduin product=droiduin board=droiduin hardware=droiduin bootloader=unknown display=droiduin id=AP4A tags=release-keys type=user soc=unknown,unknown abi=x86_64
-D/System: build fingerprint=droiduin/droiduin/droiduin:15/AP4A/0:user/release-keys release=15 sdk=35 incremental=0 patch=2026-11-01
+D/System: build fingerprint=droiduin/droiduin/droiduin:15/AP4A/0:user/release-keys release=15 sdk=35 incremental=0 patch=2026-12-01
 D/System: build props model=Droiduin vendor=Droiduin fingerprint=true sdk=35 unset=true set=RuntimeException
 D/System: build agent=Dalvik/2.1.0 (Linux; U; Android 15; Droiduin Build/AP4A) web=Linux; Android 15; Droiduin; wv'
 perms=$root/data/system/permissions.toml
