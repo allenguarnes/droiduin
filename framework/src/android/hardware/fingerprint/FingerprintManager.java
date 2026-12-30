@@ -34,6 +34,9 @@ package android.hardware.fingerprint;
     /** {@code Context.FINGERPRINT_SERVICE} for an app targeting {@code targetSdk}. */
     @droiduin.Internal
     public static FingerprintManager forTarget(int targetSdk) {
+        if (android.hardware.biometrics.BiometricManager.hasBiometric()) {
+            return new FingerprintManager();
+        }
         return targetSdk >= android.os.Build.VERSION_CODES.O ? null : new FingerprintManager();
     }
 
@@ -42,14 +45,61 @@ package android.hardware.fingerprint;
         if (callback == null) {
             throw new IllegalArgumentException("Must supply an authentication callback");
         }
+        if (!android.hardware.biometrics.BiometricManager.hasBiometric()) {
+            return;
+        }
+        android.hardware.biometrics.BiometricPrompt.CryptoObject wrapped = null;
+        if (crypto != null) {
+            if (crypto.getCipher() != null) {
+                wrapped = new android.hardware.biometrics.BiometricPrompt.CryptoObject(
+                        crypto.getCipher());
+            } else if (crypto.getSignature() != null) {
+                wrapped = new android.hardware.biometrics.BiometricPrompt.CryptoObject(
+                        crypto.getSignature());
+            } else if (crypto.getMac() != null) {
+                wrapped = new android.hardware.biometrics.BiometricPrompt.CryptoObject(
+                        crypto.getMac());
+            }
+        }
+        android.os.Handler target = handler != null ? handler
+                : new android.os.Handler(android.os.Looper.getMainLooper());
+        java.util.concurrent.Executor exec = target::post;
+        android.hardware.biometrics.BiometricPrompt prompt =
+                new android.hardware.biometrics.BiometricPrompt.Builder(null)
+                        .setTitle("")
+                        .setAllowedAuthenticators(
+                                android.hardware.biometrics.BiometricManager.Authenticators
+                                        .BIOMETRIC_STRONG)
+                        .build();
+        android.hardware.biometrics.BiometricPrompt.AuthenticationCallback cb =
+                new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                    @Override
+                    public void onAuthenticationError(int errorCode, CharSequence errString) {
+                        callback.onAuthenticationError(errorCode, errString);
+                    }
+                    @Override
+                    public void onAuthenticationFailed() {
+                        callback.onAuthenticationFailed();
+                    }
+                    @Override
+                    public void onAuthenticationSucceeded(
+                            android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) {
+                        callback.onAuthenticationSucceeded(new AuthenticationResult(crypto));
+                    }
+                };
+        if (wrapped != null) {
+            prompt.authenticate(wrapped, cancel, exec, cb);
+        } else {
+            prompt.authenticate(cancel, exec, cb);
+        }
     }
 
     @Deprecated public boolean hasEnrolledFingerprints() {
-        return false;
+        return android.hardware.biometrics.BiometricManager.hasBiometric();
     }
 
     @Deprecated public boolean isHardwareDetected() {
-        return false;
+        return android.hardware.biometrics.BiometricManager.hasBiometric();
     }
 
     @Deprecated public abstract static class AuthenticationCallback {
@@ -65,11 +115,14 @@ package android.hardware.fingerprint;
         }
     }
 
-    /** Never made here (nothing authenticates); kept for the API. */
     @Deprecated public static class AuthenticationResult {
         private CryptoObject mCryptoObject;
 
         AuthenticationResult() {
+        }
+
+        AuthenticationResult(CryptoObject crypto) {
+            mCryptoObject = crypto;
         }
 
         @Deprecated public CryptoObject getCryptoObject() {
