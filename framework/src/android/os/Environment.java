@@ -111,6 +111,16 @@ public class Environment {
                 : new File(data(), "data/" + packageName);
     }
 
+    /**
+     * This process's own app data directory as the app sees it, using the package name
+     * (never the process name, which differs in secondary processes like {@code .unstable}).
+     */
+    @droiduin.Internal
+    public static File ownDataDirectory() {
+        String pkg = sPackageName;
+        return appDataDirectory(pkg != null && !pkg.isEmpty() ? pkg : Process.myProcessName());
+    }
+
     private static File data() {
         File d = sDataDirectory;
         if (d == null) {

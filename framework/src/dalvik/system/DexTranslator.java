@@ -38,8 +38,7 @@ final class DexTranslator {
 
     /** {@code Context.getCodeCacheDir()}{@code /dex2class}. */
     private static File cacheDir() {
-        return new File(android.os.Environment.appDataDirectory(
-                android.os.Process.myProcessName()), "code_cache/dex2class");
+        return new File(android.os.Environment.ownDataDirectory(), "code_cache/dex2class");
     }
 
     private static native String nativeTranslate(String[] paths, byte[][] buffers,
