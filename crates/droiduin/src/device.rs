@@ -22,9 +22,10 @@
 //! The ABI properties follow ARM translation ([`init`]'s `arm`): this device's ABI alone
 //! without it, and with it usable `x86_64,arm64-v8a` ([`WITH_ARM`]), x86_64 first, as an x86
 //! Android device with a native bridge lists them: stores then deliver x86_64 builds where an
-//! app has them. They are the same in every process, as on Android: a process whose app runs
-//! through the arm64 bridge differs only in `Build.CPU_ABI` and `os.arch`, which the
-//! framework sets as ART's native bridge does (`droiduin.app_abi`, `crate::run`).
+//! app has them. A process whose app runs wholly through the arm64 bridge gets `Build.CPU_ABI`
+//! and `os.arch` as ART's native bridge sets them (`droiduin.app_abi`, `crate::run`); the
+//! properties stay the device's, unless it presents a phone profile: then they are that
+//! arm64 phone's ([`CPU_ABIS`]).
 
 use std::{
     collections::BTreeMap,
@@ -81,6 +82,13 @@ static DEVICE: OnceLock<Device> = OnceLock::new();
 /// x86_64 hosts only).
 const WITH_ARM: &str = "x86_64,arm64-v8a";
 
+/// The ABI properties a wholly bridged app reads as arm64 only under a phone profile.
+const CPU_ABIS: [&str; 3] = [
+    "ro.product.cpu.abi",
+    "ro.product.cpu.abilist",
+    "ro.product.cpu.abilist64",
+];
+
 /// The app's VM, which [`from_vm`] asks.
 static VM: OnceLock<JavaVM> = OnceLock::new();
 
@@ -132,7 +140,7 @@ const BASE: &[(&str, &str)] = &[
 const EGL_DRIVER: (&str, &str) = ("ro.hardware.egl", "emulation");
 
 /// Properties [`Device::derived`] from others.
-const DERIVED: [&str; 1] = ["ro.build.date.utc"];
+const DERIVED: [&str; 2] = ["ro.boot.hardware", "ro.build.date.utc"];
 
 /// Properties the app's VM answers ([`from_vm`]): Android's system time zone and locale, and
 /// the build's default locale, which Google's native libraries and Rust time zone crates read
@@ -174,7 +182,7 @@ const PARTITIONS: &[&str] = &[
 /// Fixes the identity for this process, and whether ARM translation is usable (`arm`:
 /// `crate::arm64_bridge::installed`); later calls keep the first.
 pub(crate) fn init(identity: Identity, arm: bool, bridged: bool) {
-    let _ = DEVICE.set(Device::new_bridged(identity, arm, bridged));
+    let _ = DEVICE.set(Device::new(identity, arm).bridged(bridged));
     if let Some(p) = identity.profile() {
         eprintln!("I/droiduin: device identity: {} ({})", p.name, p.id);
     }
@@ -201,27 +209,22 @@ pub(crate) fn property(name: &str) -> Option<&'static str> {
 impl Device {
     /// The device of `identity`, with ARM translation usable or not.
     pub(crate) fn new(identity: Identity, arm: bool) -> Device {
-        Self::new_bridged(identity, arm, false)
-    }
-
-    /// The device of `identity`, optionally spoofing pure arm64 ABIs for bridged apps.
-    pub(crate) fn new_bridged(identity: Identity, arm: bool, bridged: bool) -> Device {
         Device {
             profile: identity.profile(),
             arm,
-            bridged,
+            bridged: false,
         }
+    }
+
+    /// The device of a process whose app runs wholly through the bridge, when `bridged`.
+    pub(crate) fn bridged(self, bridged: bool) -> Device {
+        Device { bridged, ..self }
     }
 
     /// The value of system property `name`, never one of [`FROM_VM`].
     fn property(self, name: &str) -> Option<&'static str> {
         let name = plain(name).unwrap_or(name);
-        if self.bridged
-            && matches!(
-                name,
-                "ro.product.cpu.abi" | "ro.product.cpu.abilist" | "ro.product.cpu.abilist64"
-            )
-        {
+        if self.bridged && self.profile.is_some() && CPU_ABIS.contains(&name) {
             return Some(crate::arm64_bridge::ABI);
         }
         if self.arm && matches!(name, "ro.product.cpu.abilist" | "ro.product.cpu.abilist64") {
@@ -235,9 +238,11 @@ impl Device {
     }
 
     /// A property derived from others: the build's date (`Build.TIME`) is its security patch
-    /// date's midnight UTC (a phone's build predates its patch level by days).
+    /// date's midnight UTC (a phone's build predates its patch level by days), and the boot
+    /// loader's hardware name is `ro.hardware`, which Android's init takes from it.
     fn derived(self, name: &str) -> Option<&'static str> {
         match name {
+            "ro.boot.hardware" => self.property("ro.hardware"),
             "ro.build.date.utc" => {
                 let patch = self.property("ro.build.version.security_patch");
                 let date = epoch_seconds(patch.unwrap_or_default()).unwrap_or(0);
@@ -505,6 +510,32 @@ mod tests {
         for name in FROM_VM {
             assert_eq!(get(own, name), None, "{name}");
         }
+    }
+
+    /// Only a phone profile turns a wholly bridged app's ABI properties into arm64's.
+    #[test]
+    fn bridged_abis() {
+        let pixel = Identity::from_key("pixel_9").unwrap();
+        let abi = |d: Device| CPU_ABIS.map(|name| d.property(name));
+        let arm64 = Some(crate::arm64_bridge::ABI);
+        let spoofed = Device::new(pixel, true).bridged(true);
+        assert_eq!(abi(spoofed), [arm64; 3]);
+        assert_eq!(spoofed.property("ro.product.vendor.cpu.abi"), arm64);
+        let both = [Some(ABI), Some(WITH_ARM), Some(WITH_ARM)];
+        assert_eq!(abi(Device::new(pixel, true)), both);
+        let own = Device::new(Identity::Droiduin, true).bridged(true);
+        assert_eq!(abi(own), both);
+    }
+
+    #[test]
+    fn boot_hardware_follows_hardware() {
+        let pixel = Device::new(Identity::from_key("pixel_9").unwrap(), false);
+        assert_eq!(pixel.property("ro.boot.hardware"), Some("tokay"));
+        let own = Device::new(Identity::Droiduin, false);
+        assert_eq!(
+            own.property("ro.boot.hardware"),
+            own.property("ro.hardware")
+        );
     }
 
     /// The VM's properties go to the VM, never to a profile or a partition copy: without one

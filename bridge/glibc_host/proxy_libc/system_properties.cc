@@ -21,7 +21,8 @@
 // identity), a property the store lacks is read from the host process's when first found, so the
 // guest sees the values the app's other code does. Without one it starts with the entries of the
 // file named by $BERBERIS_SYSTEM_PROPERTIES ("name=value" lines, build.prop syntax) or, without
-// one, the single entry ro.build.version.sdk. Enumeration lists only what the store holds.
+// one, the single entry ro.build.version.sdk. Enumeration first copies the host process's
+// properties into the store, so it lists every one.
 // prop_info has bionic's layout and serial protocol: the API makes it opaque, but guest libraries
 // that call only __system_property_find read the value (and wait on the serial) themselves.
 // API: bionic/libc/include/sys/system_properties.h.
@@ -149,9 +150,15 @@ void LoadFile(Store* store, const char* path) {
 struct HostProperties {
   using Find = const void* (*)(const char*);
   using Read = int (*)(const void*, char*, char*);
+  using ForEach = int (*)(PropertyForeachCallback, void*);
+  using ReadCallback = void (*)(const void*, PropertyReadCallback, void*);
   Find find = HostProcessFunction<Find>("__system_property_find");
   Read read = HostProcessFunction<Read>("__system_property_read");
+  ForEach for_each = HostProcessFunction<ForEach>("__system_property_foreach");
+  ReadCallback read_callback =
+      HostProcessFunction<ReadCallback>("__system_property_read_callback");
   bool available() const { return find != nullptr && read != nullptr; }
+  bool listable() const { return for_each != nullptr && read_callback != nullptr; }
 };
 
 const HostProperties& Host() {
@@ -173,6 +180,27 @@ Store* GetStore() {
     return s;
   }();
   return store;
+}
+
+// Keeps a value the store already has: the guest may have set it.
+void AddHostProperty(void* /* cookie */, const char* name, const char* value, uint32_t) {
+  Store* store = GetStore();
+  std::lock_guard<std::mutex> guard(store->lock);
+  if (store->props.count(name) == 0) {
+    store->props.emplace(name, NewPropInfo(name, value));
+  }
+}
+
+// Once, before an enumeration. Never under the store lock: the host takes its own.
+void ListHostProperties() {
+  static std::once_flag once;
+  std::call_once(once, [] {
+    if (Host().listable()) {
+      Host().for_each(
+          [](const void* pi, void*) { Host().read_callback(pi, AddHostProperty, nullptr); },
+          nullptr);
+    }
+  });
 }
 
 bool IsReadOnly(const std::string& name) {
@@ -228,6 +256,7 @@ const void* DoThunk___system_property_find(const char* name) {
 }
 
 const void* DoThunk___system_property_find_nth(uint32_t n) {
+  ListHostProperties();
   Store* store = GetStore();
   std::lock_guard<std::mutex> guard(store->lock);
   for (const auto& [name, prop] : store->props) {
@@ -336,6 +365,7 @@ uint32_t DoThunk___system_property_serial(const void* pi) {
 }
 
 int DoThunk___system_property_foreach(PropertyForeachCallback callback, void* cookie) {
+  ListHostProperties();
   Store* store = GetStore();
   // prop_info objects are never freed, so a snapshot of the pointers is enough.
   size_t count;

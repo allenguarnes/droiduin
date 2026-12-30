@@ -57,7 +57,8 @@ pub(crate) enum File {
 }
 
 /// Which file the view covers `path` is: one of this process's (`/proc/self/...`,
-/// `/proc/thread-self/...`, `/proc/<pid>/...`, and `/proc/mounts`).
+/// `/proc/thread-self/...`, `/proc/<pid or tid>/...`, their `task/<tid>/...`, and
+/// `/proc/mounts`).
 pub(crate) fn own_file(path: &[u8]) -> Option<File> {
     if path == b"/proc/mounts" {
         return Some(File::Mounts);
@@ -65,17 +66,34 @@ pub(crate) fn own_file(path: &[u8]) -> Option<File> {
     let rest = path.strip_prefix(b"/proc/")?;
     let slash = rest.iter().position(|&b| b == b'/')?;
     let (who, name) = (&rest[..slash], &rest[slash + 1..]);
-    let own =
-        who == b"self" || who == b"thread-self" || who == std::process::id().to_string().as_bytes();
-    if !own {
-        return None;
-    }
-    match name {
-        b"maps" | b"smaps" => Some(File::Map),
-        b"mountinfo" => Some(File::MountInfo),
-        b"mounts" => Some(File::Mounts),
-        _ => None,
-    }
+    let file = match without_task(name)? {
+        b"maps" | b"smaps" => File::Map,
+        b"mountinfo" => File::MountInfo,
+        b"mounts" => File::Mounts,
+        _ => return None,
+    };
+    (who == b"self" || who == b"thread-self" || own_id(who)).then_some(file)
+}
+
+/// `name` below a process's dir, less a leading `task/<tid>/`.
+fn without_task(name: &[u8]) -> Option<&[u8]> {
+    let Some(task) = name.strip_prefix(b"task/") else {
+        return Some(name);
+    };
+    let slash = task.iter().position(|&b| b == b'/')?;
+    number(&task[..slash]).map(|_| &task[slash + 1..])
+}
+
+fn number(digits: &[u8]) -> Option<&str> {
+    let digits = std::str::from_utf8(digits).ok()?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+}
+
+/// Whether `who` is this process's ID or one of its threads'.
+fn own_id(who: &[u8]) -> bool {
+    number(who).is_some_and(|id| {
+        id.parse() == Ok(std::process::id()) || Path::new("/proc/self/task").join(id).is_dir()
+    })
 }
 
 /// The views of `mountinfo` and `mounts` of a process whose own are empty ([`keep_mounts`]).
@@ -540,6 +558,15 @@ tmpfs / tmpfs rw 0 0
         assert_eq!(own_file(b"/proc/mounts"), Some(File::Mounts));
         let pid = format!("/proc/{}/mounts", std::process::id());
         assert_eq!(own_file(pid.as_bytes()), Some(File::Mounts));
+        assert_eq!(own_file(b"/proc/self/task/1234/maps"), Some(File::Map));
+        assert_eq!(own_file(b"/proc/self/task/x/maps"), None);
+        assert_eq!(own_file(b"/proc/self/task/maps"), None);
+        let thread = std::thread::spawn(|| {
+            // SAFETY: gettid cannot fail.
+            let tid = unsafe { ::libc::gettid() };
+            own_file(format!("/proc/{tid}/maps").as_bytes())
+        });
+        assert_eq!(thread.join().unwrap(), Some(File::Map));
         assert_eq!(own_file(b"/proc/1/maps"), None);
         assert_eq!(own_file(b"/proc/self/status"), None);
         assert_eq!(own_file(b"/data/proc/self/maps"), None);

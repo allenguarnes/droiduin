@@ -39,6 +39,7 @@
 #include "berberis/guest_os_primitives/guest_signal.h"
 #include "berberis/guest_state/guest_addr.h"
 #include "berberis/jni/jni_trampolines.h"
+#include "berberis/kernel_api/guest_proc_view.h"
 #include "berberis/native_activity/native_activity_wrapper.h"
 #include "berberis/native_bridge/jmethod_shorty.h"
 #include "berberis/proxy_loader/proxy_library_builder.h"
@@ -145,6 +146,9 @@ const char* droiduin_bridge_init(droiduin_bridge_method_shorty_fn method_shorty,
   if (g_host_logger != nullptr) {
     __android_log_set_logger(reinterpret_cast<__android_logger_function>(g_host_logger));
   }
+  // The guest's uname answers as the host process's does: the device's kernel.
+  berberis::SetGuestHostUname(
+      reinterpret_cast<berberis::HostUname>(host_symbol("libc.so", "uname")));
   berberis::SetHostSignalChain(host_sigaction, unblockable);
   berberis::InitBerberis();
   g_loader = berberis::GuestLoader::StartAppProcessInNewThread(&g_error);

@@ -705,9 +705,11 @@ impl Sandbox {
         ro.push(app_dir.clone());
         // The arm64 bridge (the component, with its version pointer), for an app that runs
         // through it only.
-        if crate::arm64_bridge::for_app(&app_dir).is_some() {
+        let bridge = crate::arm64_bridge::for_app(&app_dir);
+        if bridge.is_some() {
             ro.push(p.join("components/arm64-bridge"));
         }
+        let arm_only = bridge.filter(|b| b.whole);
         let cache = app_dir.join(APP_CACHE);
         if let Err(e) = fs::create_dir_all(&cache) {
             eprintln!("W/droiduin: {}: {e}", cache.display());
@@ -745,13 +747,16 @@ impl Sandbox {
             system: sandboxed.then(|| system_view::dir(&self.run_dir)),
             storage: self.storage(),
             // As `run` gives each of the app's processes its device.
-            properties: crate::device::Device::new_bridged(
+            properties: crate::device::Device::new(
                 self.permissions.device(&self.package),
                 crate::arm64_bridge::installed().is_some(),
-                crate::arm64_bridge::for_app(&app_dir).is_some_and(|b| b.whole),
             )
+            .bridged(arm_only.is_some())
             .properties(),
             elsewhere: self.elsewhere(setup, sandboxed, &home),
+            links: arm_only
+                .map(|b| crate::arm64_bridge::system_links(&b.dir))
+                .unwrap_or_default(),
             unlisted: match sandboxed {
                 true => UNLISTED.map(PathBuf::from).into(),
                 false => Vec::new(),

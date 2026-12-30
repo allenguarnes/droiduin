@@ -6,8 +6,8 @@ import java.lang.reflect.Array;
 /**
  * ART's hidden runtime interface, for apps and libraries that reach it by reflection or JNI
  * ({@code FindClass("dalvik/system/VMRuntime")}). Answers describe this runtime: 64-bit
- * x86_64, no hidden-API restrictions (so exemptions are no-ops), not debuggable, and no heap
- * tuning. Raw heap addresses do not exist on HotSpot's moving collectors:
+ * (the device's first ABI), no hidden-API restrictions (so exemptions are no-ops), not
+ * debuggable, and no heap tuning. Raw heap addresses do not exist on HotSpot's moving collectors:
  * {@link #newNonMovableArray} and {@link #addressOf} throw. Nothing here reaches
  * {@code sun.misc.Unsafe}.
  */
@@ -27,7 +27,8 @@ public final class VMRuntime {
     }
 
     public static String getCurrentInstructionSet() {
-        return "x86_64";
+        // x86_64, or arm64 where a phone profile's ABI list is arm64 alone.
+        return getInstructionSet(android.os.Build.SUPPORTED_ABIS[0]);
     }
 
     public static boolean is64BitInstructionSet(String instructionSet) {
@@ -56,7 +57,7 @@ public final class VMRuntime {
     }
 
     public String vmInstructionSet() {
-        return "x86_64";
+        return getCurrentInstructionSet();
     }
 
     /** ART's {@code java.vm.version}. */

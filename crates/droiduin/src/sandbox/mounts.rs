@@ -34,7 +34,8 @@
 //!   `/system/usr/share/zoneinfo/tzdata`), and a `build.prop` of the same properties, also
 //!   at a read-only `/vendor` of its own ([`build_prop`]);
 //! - [`View::elsewhere`]: host paths shown at other paths, such as the JDK at
-//!   `/apex/com.android.art`.
+//!   `/apex/com.android.art`;
+//! - [`View::links`]: Android's standard paths of an ARM-only app's guest system.
 //!
 //! An isolated process's view ([`isolate`]) is the app's without its data, storage and
 //! sockets.
@@ -111,6 +112,9 @@ pub(super) struct View {
     /// after the Android roots: the VM's JDK and framework at Android's paths, the desktop's
     /// settings under a neutral home, the app's `/etc/passwd`.
     pub elsewhere: Vec<(PathBuf, PathBuf)>,
+    /// Symlinks `(link, target)` made in the view's own `/system` and `/apex`
+    /// (`crate::arm64_bridge::system_links`).
+    pub links: Vec<(PathBuf, PathBuf)>,
     /// Directories made traversable only (mode 0111), and read-only where each is a mount,
     /// once everything under them is bound: their entries (`/home`'s: the users' names;
     /// `/data/data`'s: the installed apps) can't be listed, as an Android app can't list
@@ -425,6 +429,25 @@ fn system_bin(bin: &Path, properties: &[(String, &'static str)]) -> io::Result<(
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
 }
 
+/// Makes [`View::links`] under `root`, keeping what is there. Never into a host dir bound
+/// into the view: `/system` is the view's own, `/apex` only when the host has none.
+fn make_links(root: &Path, links: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+    let own_apex = !Path::new("/apex").exists();
+    for (link, target) in links {
+        if !(link.starts_with("/system") || own_apex && link.starts_with("/apex")) {
+            continue;
+        }
+        let link = at(root, link);
+        if let Some(dir) = link.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        if link.symlink_metadata().is_err() {
+            std::os::unix::fs::symlink(target, &link)?;
+        }
+    }
+    Ok(())
+}
+
 /// Android's `getprop [NAME [DEFAULT]]` as a shell script that holds `properties` (sorted by
 /// name), for the shells and native code that run it: without arguments it lists them, one
 /// `[name]: [value]` line each, else it prints NAME's value, or DEFAULT (else an empty line)
@@ -625,6 +648,7 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
     }
     system_bin(&root.join("system/bin"), &view.properties)?;
     build_prop(&root.join("system/build.prop"), &view.properties)?;
+    make_links(root, &view.links)?;
     // Read-only as Android's; the framework bound in keeps its own flags.
     remount_ro(&root.join("system"))?;
     let vendor = root.join("vendor");
@@ -1118,6 +1142,22 @@ mod tests {
             assert_eq!(run(&props, &[name]), "\n", "{name}");
             assert_eq!(run(&props, &[name, "a  $b"]), "a  $b\n", "{name}");
         }
+    }
+
+    #[test]
+    fn links_stay_in_the_views_own_dirs() {
+        let root = std::env::temp_dir().join(format!("droiduin-view-{}", std::process::id()));
+        let links = [
+            ("/system/bin/linker64".into(), "arm64/linker64".into()),
+            ("/opt/link".into(), "target".into()),
+        ];
+        make_links(&root, &links).unwrap();
+        make_links(&root, &links).unwrap();
+        let made = fs::read_link(root.join("system/bin/linker64"));
+        let outside = root.join("opt").exists();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(made.unwrap(), Path::new("arm64/linker64"));
+        assert!(!outside);
     }
 
     /// Names and values reach the output as they are, never the shell.

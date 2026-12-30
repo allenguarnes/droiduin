@@ -1,0 +1,49 @@
+Reason: glibc host: a guest's uname reports the device's kernel, as /proc/version does, not the PC's (guest_proc_view.cc)
+
+--- a/frameworks/libs/binary_translation/kernel_api/arm64/syscall_emulation.cc
++++ b/frameworks/libs/binary_translation/kernel_api/arm64/syscall_emulation.cc
+@@ -44,6 +44,9 @@
+ #include "berberis/instrument/syscall.h"
+ #include "berberis/kernel_api/main_executable_real_path_emulation.h"
+ #include "berberis/kernel_api/runtime_bridge.h"
++// region droiduin
++#include "berberis/kernel_api/guest_proc_view.h"
++// endregion
+ #include "berberis/kernel_api/syscall_emulation_common.h"
+ 
+ // region droiduin
+@@ -261,29 +264,17 @@
+   }
+ 
+   // uname: present an arm64 machine to the guest.
+-  // The host kernel reports machine="x86_64" (and the host kernel release), which
+-  // is incorrect for a guest that believes it is running on arm64 - cpuinfo is
+-  // already redirected to an arm64 description, so uname must agree. Anti-emulator
+-  // / anti-translation native code (e.g. obfuscated device-id SDKs) treats a
+-  // "x86_64" machine string from an arm64 process as a translation signal. The
+-  // other utsname fields describe the shared kernel accurately and pass through.
+-  // utsname is char[]-only and laid out identically for arm64/x86_64 under LP64.
++  // region droiduin
++  // With the device's kernel, as the rest of the process reports it (guest_proc_view.cc).
+   if (guest_nr == kGuestNrUname && state->cpu.x[0] != 0) {
+-    struct utsname uts;
+-    int r = uname(&uts);
+-    if (r == 0) {
+-      strncpy(uts.machine, "aarch64", sizeof(uts.machine) - 1);
+-      uts.machine[sizeof(uts.machine) - 1] = '\0';
+-      *ToHostAddr<struct utsname>(state->cpu.x[0]) = uts;
+-      state->cpu.x[0] = 0;
+-    } else {
+-      state->cpu.x[0] = -errno;
+-    }
++    int r = GuestUname(ToHostAddr<struct utsname>(state->cpu.x[0]));
++    state->cpu.x[0] = r == 0 ? 0 : -errno;
+     if (kInstrumentSyscalls) {
+       OnSyscallReturn(state, guest_nr);
+     }
+     return;
+   }
++  // endregion
+ 
+   // seccomp filter neutering
+   // Guests that harden themselves with their own seccomp policy (Chromium and

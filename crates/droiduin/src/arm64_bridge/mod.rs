@@ -62,10 +62,12 @@
 //! stores deliver x86_64 builds where they exist. A process whose app runs wholly through the
 //! bridge differs as ART's native bridge makes it differ (`SetupEnvironment` in
 //! `art/libnativebridge/native_bridge.cc`): `Build.CPU_ABI` is `arm64-v8a` and `os.arch`
-//! `aarch64`, while `Build.SUPPORTED_ABIS` and the system properties stay the device's; its
-//! `ApplicationInfo.primaryCpuAbi` is `arm64-v8a` (`crate::run` tells the framework with
-//! `droiduin.app_abi`). Its `/proc/cpuinfo` shows the guest's CPU ([`cpuinfo`]). An app installed to use the bridge doesn't start without it
-//! ([`UNAVAILABLE`]); its libraries stay.
+//! `aarch64`, while `Build.SUPPORTED_ABIS` and the system properties stay the device's (a
+//! phone profile's are arm64's alone, `crate::device`); its `ApplicationInfo.primaryCpuAbi`
+//! is `arm64-v8a` (`crate::run` tells the framework with `droiduin.app_abi`). Its
+//! `/proc/cpuinfo` shows the guest's CPU ([`cpuinfo`]), and its view has the guest system at
+//! Android's standard paths too ([`system_links`]). An app installed to use the bridge
+//! doesn't start without it ([`UNAVAILABLE`]); its libraries stay.
 //!
 //! A bridged process reserves tens of GB of address space, which makes a core dump take
 //! many seconds: its core size limit is set to 0 when the runtime starts.
@@ -208,6 +210,40 @@ pub(crate) fn system_binds(dir: &Path) -> impl Iterator<Item = (PathBuf, PathBuf
             )
         })
         .into_iter()
+}
+
+/// Android's standard paths of the guest system of the bridge at `dir`, for an app whose
+/// native code all runs through it: (link, target) in the view. Code opens or `dlopen`s
+/// these where [`system_binds`] shows the files under `arm64/`.
+pub(crate) fn system_links(dir: &Path) -> Vec<(PathBuf, PathBuf)> {
+    const BIONIC: [&str; 3] = ["libc.so", "libdl.so", "libm.so"];
+    const APEX: &str = "/apex/com.android.runtime";
+    let mut links: Vec<(PathBuf, PathBuf)> = vec![
+        ("/system/bin/linker64".into(), "arm64/linker64".into()),
+        (
+            Path::new(APEX).join("bin/linker64"),
+            "/system/bin/arm64/linker64".into(),
+        ),
+    ];
+    let libraries = std::fs::read_dir(dir.join("system/lib64/arm64"));
+    for entry in libraries.into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|n| n.ends_with(".so")) else {
+            continue;
+        };
+        links.push((
+            Path::new("/system/lib64").join(name),
+            Path::new("arm64").join(name),
+        ));
+        if BIONIC.contains(&name) {
+            links.push((
+                Path::new(APEX).join("lib64/bionic").join(name),
+                Path::new("/system/lib64/arm64").join(name),
+            ));
+        }
+    }
+    links.sort_unstable();
+    links
 }
 
 /// Whether the library at `path` is arm64 code. In a process whose app doesn't use the bridge
@@ -634,6 +670,34 @@ fn intern_shorty(shorty: &str) -> *const c_char {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standard_paths_link_to_the_guest_system() {
+        let dir = std::env::temp_dir().join(format!("droiduin-links-{}", std::process::id()));
+        let libraries = dir.join("system/lib64/arm64");
+        std::fs::create_dir_all(&libraries).unwrap();
+        for name in ["libc.so", "liblog.so", "notes.txt"] {
+            std::fs::write(libraries.join(name), "").unwrap();
+        }
+        let links = system_links(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let target = |link: &str| {
+            let found = links.iter().find(|(l, _)| l == Path::new(link));
+            found.map(|(_, t)| t.to_str().unwrap())
+        };
+        assert_eq!(target("/system/lib64/libc.so"), Some("arm64/libc.so"));
+        assert_eq!(target("/system/lib64/liblog.so"), Some("arm64/liblog.so"));
+        assert_eq!(
+            target("/apex/com.android.runtime/lib64/bionic/libc.so"),
+            Some("/system/lib64/arm64/libc.so")
+        );
+        assert_eq!(
+            target("/apex/com.android.runtime/lib64/bionic/liblog.so"),
+            None
+        );
+        assert_eq!(target("/system/bin/linker64"), Some("arm64/linker64"));
+        assert_eq!(links.len(), 5);
+    }
 
     /// Every name the bridge's proxy libraries ask the host for (`$DROIDUIN_PROXIED`: lines of
     /// `library<TAB>name`, which `tests/framework/arm64-bridge.sh` extracts from the proxies'
