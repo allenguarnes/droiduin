@@ -91,7 +91,7 @@ final class HostBrowser {
         app.uid = android.os.Process.SYSTEM_UID;
         app.enabled = true;
         app.minSdkVersion = app.targetSdkVersion = android.os.Build.VERSION.SDK_INT;
-        app.primaryCpuAbi = android.os.SystemProperties.get("ro.product.cpu.abi", "x86_64");
+        app.primaryCpuAbi = System.getProperty("droiduin.host_abi", "x86_64");
         app.flags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_INSTALLED;
         return app;
     }

@@ -13,7 +13,7 @@
 //! host's zone; the app's own language, else the user's). Partition variants
 //! (`ro.product.vendor.model`, `ro.system.build.fingerprint`, ...) read as the plain
 //! property, as they agree on a real phone. Boot and security state is a retail phone's:
-//! verified boot green, bootloader locked, `ro.secure` 1.
+//! verified boot green and enforcing, bootloader locked, SELinux on, `ro.secure` 1.
 //!
 //! [`all`] lists them as `getprop` does on a phone, with the partition copies a phone has
 //! ([`MIRRORED`]); [`Device::properties`] lists an app's before its process has a device or
@@ -26,8 +26,9 @@
 //! `arm64-v8a` alone ([`Device::arm_only`]), unlike on Android, where the lists are the same
 //! in every process: apps built for ARM only turn their native code off when the list names
 //! an x86 ABI (TikTok's Cronet, without which its feed stays empty). `ro.product.cpu.abi`
-//! stays the device's; `Build.CPU_ABI` and `os.arch` are ARM's in such a process, which the
-//! framework sets as ART's native bridge does (`droiduin.app_abi`, `crate::run`).
+//! agrees with the list there, as do `Build.CPU_ABI` and `os.arch`, which the framework sets
+//! as ART's native bridge does (`droiduin.app_abi`, `crate::run`); the host's ABI, which other
+//! apps' libraries are for, is `droiduin.host_abi`.
 
 use std::{
     collections::BTreeMap,
@@ -95,7 +96,7 @@ const BASE: &[(&str, &str)] = &[
     ("ro.build.version.release_or_codename", "15"),
     ("ro.build.version.codename", "REL"),
     ("ro.build.version.incremental", "0"),
-    ("ro.build.version.security_patch", "2026-11-01"),
+    ("ro.build.version.security_patch", "2026-12-01"),
     ("ro.build.version.base_os", ""),
     ("ro.build.id", "AP4A"),
     ("ro.build.display.id", "droiduin"),
@@ -125,6 +126,9 @@ const BASE: &[(&str, &str)] = &[
     ("ro.secure", "1"),
     ("ro.boot.verifiedbootstate", "green"),
     ("ro.boot.flash.locked", "1"),
+    ("ro.boot.vbmeta.device_state", "locked"),
+    ("ro.boot.veritymode", "enforcing"),
+    ("ro.build.selinux", "1"),
     ("ro.vendor.api_level", "35"),
 ];
 
@@ -207,7 +211,8 @@ impl Device {
     }
 
     /// This device as an app sees it whose native code all runs through the arm64 bridge
-    /// (`whole`: `crate::arm64_bridge::ForApp::whole`): its ABI lists are `arm64-v8a` alone.
+    /// (`whole`: `crate::arm64_bridge::ForApp::whole`): its ABI and ABI lists are
+    /// `arm64-v8a` alone.
     pub(crate) fn arm_only(self, whole: bool) -> Device {
         Device {
             arm_only: whole,
@@ -218,13 +223,16 @@ impl Device {
     /// The value of system property `name`, never one of [`FROM_VM`].
     fn property(self, name: &str) -> Option<&'static str> {
         let name = plain(name).unwrap_or(name);
-        if matches!(name, "ro.product.cpu.abilist" | "ro.product.cpu.abilist64") {
-            if self.arm_only {
+        match name {
+            "ro.product.cpu.abi" | "ro.product.cpu.abilist" | "ro.product.cpu.abilist64"
+                if self.arm_only =>
+            {
                 return Some(crate::arm64_bridge::ABI);
             }
-            if self.arm {
+            "ro.product.cpu.abilist" | "ro.product.cpu.abilist64" if self.arm => {
                 return Some(WITH_ARM);
             }
+            _ => {}
         }
         self.profile
             .and_then(|p| p.property(name))
@@ -438,13 +446,16 @@ mod tests {
     fn retail_state_and_derived() {
         assert_eq!(property("ro.boot.verifiedbootstate"), Some("green"));
         assert_eq!(property("ro.boot.flash.locked"), Some("1"));
+        assert_eq!(property("ro.boot.vbmeta.device_state"), Some("locked"));
+        assert_eq!(property("ro.boot.veritymode"), Some("enforcing"));
+        assert_eq!(property("ro.build.selinux"), Some("1"));
         assert_eq!(property("ro.secure"), Some("1"));
         assert_eq!(
             property("ro.vendor.api_level"),
             property("ro.build.version.sdk")
         );
-        // 2026-11-01T00:00:00Z.
-        assert_eq!(property("ro.build.date.utc"), Some("1793491200"));
+        // 2026-12-01T00:00:00Z.
+        assert_eq!(property("ro.build.date.utc"), Some("1796083200"));
         assert_eq!(
             property("ro.vendor.build.date.utc"),
             property("ro.build.date.utc")
@@ -494,30 +505,30 @@ mod tests {
         assert_eq!(get(pixel, "ro.build.date.utc"), Some(date.as_str()));
         let own = Device::new(Identity::Droiduin, false);
         assert_eq!(get(own, "ro.product.model"), Some("Droiduin"));
-        assert_eq!(get(own, "ro.build.date.utc"), Some("1793491200"));
+        assert_eq!(get(own, "ro.build.date.utc"), Some("1796083200"));
         assert_eq!(get(own, "ro.hardware.egl"), None);
         for name in FROM_VM {
             assert_eq!(get(own, name), None, "{name}");
         }
     }
 
-    /// The ABI lists: the host's ABI alone without ARM translation, both with it, and
-    /// `arm64-v8a` alone for an app that runs through it whole.
+    /// The ABI and ABI lists: the host's ABI alone without ARM translation, both listed (the
+    /// host's first) with it, and `arm64-v8a` alone for an app that runs through it whole.
     #[test]
-    fn abi_lists() {
+    fn abis() {
         let own = |arm| Device::new(Identity::Droiduin, arm);
-        for (device, list) in [
-            (own(false), ABI),
-            (own(true), WITH_ARM),
-            (own(true).arm_only(false), WITH_ARM),
-            (own(true).arm_only(true), "arm64-v8a"),
+        for (device, abi, list) in [
+            (own(false), ABI, ABI),
+            (own(true), ABI, WITH_ARM),
+            (own(true).arm_only(false), ABI, WITH_ARM),
+            (own(true).arm_only(true), "arm64-v8a", "arm64-v8a"),
         ] {
             let all = device.properties();
             let get = |k: &str| all.iter().find(|(n, _)| n == k).map(|&(_, v)| v);
             assert_eq!(get("ro.product.cpu.abilist"), Some(list));
             assert_eq!(get("ro.product.cpu.abilist64"), Some(list));
             assert_eq!(get("ro.product.cpu.abilist32"), None);
-            assert_eq!(get("ro.product.cpu.abi"), Some(ABI));
+            assert_eq!(get("ro.product.cpu.abi"), Some(abi));
         }
     }
 
