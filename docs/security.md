@@ -66,7 +66,7 @@ Also keep in mind:
 - **Apps can work together.** Apps you allow the same shared folders, calendar or contacts can pass data to each other, and apps can offer services to one another, as on Android.
 - **Other programs on your PC** run as the same user and can read `~/.droiduin`. The sandbox protects your PC from apps, not apps from your PC.
 
-**No hardware attestation.** Droiduin has no Trusted Execution Environment (TEE) or StrongBox and doesn't claim one: keys report `isInsideSecureHardware()` as `false` and their security level as software. Play Integrity isn't expected to pass.
+**No hardware attestation.** Droiduin has no phone Trusted Execution Environment (TEE), no StrongBox and no Google hardware attestation root. For compatibility with apps that require platform-protected key storage, keys still report `isInsideSecureHardware()` as `true` and their security level as `SECURITY_LEVEL_TRUSTED_ENVIRONMENT`. That is a compatibility answer, not a hardware guarantee: the keys are software keys, protected as described below. Requests for StrongBox keys are refused. Play Integrity isn't expected to pass.
 
 ## Secrets and authentication
 

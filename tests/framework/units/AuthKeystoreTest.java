@@ -24,6 +24,7 @@ import java.util.Arrays;
 
 import javax.crypto.Cipher;
 import javax.crypto.IllegalBlockSizeException;
+import javax.crypto.KeyAgreement;
 import javax.crypto.KeyGenerator;
 import javax.crypto.Mac;
 import javax.crypto.SecretKey;
@@ -92,6 +93,9 @@ public class AuthKeystoreTest {
         perUseSignature("RSA", "SHA256withRSA");
         perUseSignature("RSA", "NONEwithRSA");
         perUseMac();
+        agreement();
+        timedAgreement();
+        perUseAgreement();
         types();
         imported();
         opaque();
@@ -294,6 +298,135 @@ public class AuthKeystoreTest {
         m.update(NOTE);
         check(m.doFinal().length == 32, "mac");
         unauthenticated(ProviderException.class, "mac twice", () -> m.doFinal(NOTE));
+    }
+
+    private static KeyPair agreeing(String alias, int purposes, int seconds) throws Exception {
+        KeyGenParameterSpec.Builder b = new KeyGenParameterSpec.Builder(alias, purposes);
+        if (seconds >= 0) {
+            b.setUserAuthenticationRequired(true).setUserAuthenticationParameters(seconds, EITHER);
+        }
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC", STORE);
+        g.initialize(b.build());
+        return g.generateKeyPair();
+    }
+
+    /** Someone else's key pair on the same curve. */
+    private static KeyPair peer() throws Exception {
+        KeyPairGenerator g = KeyPairGenerator.getInstance("EC");
+        g.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+        return g.generateKeyPair();
+    }
+
+    /** The secret as the peer computes it. */
+    private static byte[] secret(KeyPair peer, KeyPair ours) throws Exception {
+        KeyAgreement a = KeyAgreement.getInstance("ECDH");
+        a.init(peer.getPrivate());
+        a.doPhase(ours.getPublic(), true);
+        return a.generateSecret();
+    }
+
+    private static void refusedKey(KeyAgreement a, java.security.Key key, String what)
+            throws Exception {
+        try {
+            a.init(key);
+        } catch (InvalidKeyException expected) {
+            try {
+                a.generateSecret();
+            } catch (IllegalStateException alsoExpected) {
+                return; // not with the key before
+            }
+        }
+        check(false, what + " taken");
+    }
+
+    /** Keys that need nobody, by the provider's name and without. */
+    private static void agreement() throws Exception {
+        KeyPair peer = peer();
+        KeyPair ours = agreeing("agree", KeyProperties.PURPOSE_AGREE_KEY, -1);
+        byte[] want = secret(peer, ours);
+        KeyAgreement a = KeyAgreement.getInstance("ECDH", STORE);
+        PrivateKey key = (PrivateKey) sStore.getKey("agree", null);
+        a.init(key);
+        a.doPhase(peer.getPublic(), true);
+        check(Arrays.equals(a.generateSecret(), want), "agreed");
+        a.doPhase(peer.getPublic(), true); // still initialized
+        SecretKey aes = a.generateSecret("AES");
+        check(aes.getAlgorithm().equals("AES") && Arrays.equals(aes.getEncoded(), want),
+                "agreed key");
+        a.doPhase(peer.getPublic(), true);
+        try {
+            a.generateSecret(new byte[31], 0);
+            check(false, "short output taken");
+        } catch (javax.crypto.ShortBufferException expected) {
+        }
+        byte[] out = new byte[33];
+        check(a.generateSecret(out, 1) == 32
+                && Arrays.equals(Arrays.copyOfRange(out, 1, 33), want), "agreed into an array");
+
+        a.doPhase(peer.getPublic(), true);
+        refusedKey(a, agreeing("sign only", KeyProperties.PURPOSE_SIGN, -1).getPrivate(),
+                "a key for signing");
+        refusedKey(a, agreeing("sign only", KeyProperties.PURPOSE_SIGN, 0).getPrivate(),
+                "an authenticated key for signing");
+        refusedKey(a, peer.getPrivate(), "a key from outside the store");
+        refusedKey(a, ours.getPublic(), "a public key");
+
+        KeyAgreement plain = KeyAgreement.getInstance("ECDH");
+        plain.init(key);
+        plain.doPhase(peer.getPublic(), true);
+        check(plain.getProvider().getName().equals("SunEC")
+                && Arrays.equals(plain.generateSecret(), want), "agreed by the JDK's");
+    }
+
+    private static KeyAgreement ecdh(boolean named) throws Exception {
+        return named ? KeyAgreement.getInstance("ECDH", STORE) : KeyAgreement.getInstance("ECDH");
+    }
+
+    private static void timedAgreement() throws Exception {
+        KeyPair peer = peer();
+        KeyPair ours = agreeing("timed agree", KeyProperties.PURPOSE_AGREE_KEY, 1);
+        Thread.sleep(1100); // past the authentications of the tests before
+        for (boolean named : new boolean[] {true, false}) {
+            KeyAgreement early = ecdh(named);
+            unauthenticated(UserNotAuthenticatedException.class, "timed agreement",
+                    () -> early.init(ours.getPrivate()));
+            authenticate(CREDENTIAL, null);
+            // The JDK tries its providers only once per object that names none.
+            KeyAgreement a = named ? early : ecdh(false);
+            a.init(ours.getPrivate());
+            check(a.getProvider().getName().equals(STORE), "" + a.getProvider());
+            Thread.sleep(1100); // the time is checked when an operation begins
+            a.doPhase(peer.getPublic(), true);
+            check(Arrays.equals(a.generateSecret(), secret(peer, ours)), "timed agreement");
+            unauthenticated(ProviderException.class, "timed agreement expired",
+                    () -> a.doPhase(peer.getPublic(), true));
+        }
+    }
+
+    private static void perUseAgreement() throws Exception {
+        KeyPair peer = peer();
+        KeyPair ours = agreeing("per use agree", KeyProperties.PURPOSE_AGREE_KEY, 0);
+        for (boolean named : new boolean[] {true, false}) {
+            KeyAgreement a = ecdh(named);
+            a.init(ours.getPrivate());
+            authenticate(CREDENTIAL, null); // of no use to it
+            unauthenticated(ProviderException.class, "agreement phase",
+                    () -> a.doPhase(peer.getPublic(), true));
+            unauthenticated(ProviderException.class, "agreement", a::generateSecret);
+            BiometricPrompt.CryptoObject crypto = new BiometricPrompt.CryptoObject(a);
+            check(crypto.getKeyAgreement() == a, "crypto object");
+            authenticate(BIOMETRIC, crypto);
+            a.doPhase(peer.getPublic(), true);
+            check(Arrays.equals(a.generateSecret(), secret(peer, ours)), "per use agreement");
+            unauthenticated(ProviderException.class, "agreement twice",
+                    () -> a.doPhase(peer.getPublic(), true));
+
+            // Initialized again after the authentication: another operation.
+            authenticate(BIOMETRIC, crypto);
+            a.init(ours.getPrivate());
+            unauthenticated(ProviderException.class, "agreement init again",
+                    () -> a.doPhase(peer.getPublic(), true));
+        }
     }
 
     /** The password doesn't unlock a key for biometrics only. */

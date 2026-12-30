@@ -119,13 +119,14 @@ record KeyLimits(int origin, String[] digests, String[] encryptionPaddings,
 
     /** The {@link KeyInfo} of {@code entry}, a key with these limits, stored as {@code alias}. */
     KeyInfo info(String alias, Keystore.Entry entry) {
-        // Software keys: the only ones this keystore makes.
-        return new KeyInfo(alias, false, origin, size(entry.key()), start, originationEnd,
+        // Reported as TEE keys, though there is no TEE: apps that require platform-protected
+        // keys refuse others (docs/security.md).
+        return new KeyInfo(alias, true, origin, size(entry.key()), start, originationEnd,
                 consumptionEnd, entry.purposes() & ALL_PURPOSES, encryptionPaddings,
                 signaturePaddings, digests, blockModes, userAuthenticationRequired,
                 userAuthenticationValidityDurationSeconds, userAuthenticationType, false, false,
                 unlockedDeviceRequired, false, false, false,
-                KeyProperties.SECURITY_LEVEL_SOFTWARE, maxUsageCount);
+                KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT, maxUsageCount);
     }
 
     private static int size(Key key) {

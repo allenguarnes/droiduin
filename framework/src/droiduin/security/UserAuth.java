@@ -3,9 +3,11 @@ package droiduin.security;
 import android.security.keystore.KeyProperties;
 import android.security.keystore.UserNotAuthenticatedException;
 
+import java.security.GeneralSecurityException;
 import java.security.Signature;
 
 import javax.crypto.Cipher;
+import javax.crypto.KeyAgreement;
 import javax.crypto.Mac;
 
 /**
@@ -20,7 +22,7 @@ import javax.crypto.Mac;
  */
 @droiduin.Internal
 public final class UserAuth {
-    /** Set while {@link #operation} asks a cipher, signature or MAC for its operation. */
+    /** Set while {@link #operation} asks a cipher or the like for its operation. */
     private static final ThreadLocal<Operation[]> ASKING = new ThreadLocal<>();
 
     /** The last authentication of each type (credential, biometric), null before the first. */
@@ -47,8 +49,9 @@ public final class UserAuth {
     }
 
     /**
-     * The operation {@code crypto} (a cipher, signature or MAC) is initialized for, to hand to
-     * {@link #authenticated}; null when it isn't one with an authentication-bound key.
+     * The operation {@code crypto} (a cipher, signature, MAC or key agreement) is initialized
+     * for, to hand to {@link #authenticated}; null when it isn't one with an
+     * authentication-bound key.
      */
     public static Object operation(Object crypto) {
         Operation[] found = new Operation[1];
@@ -61,9 +64,14 @@ public final class UserAuth {
                 signature.getParameters();
             } else if (crypto instanceof Mac mac) {
                 mac.getMacLength();
+            } else if (crypto instanceof KeyAgreement agreement
+                    && agreement.getProvider() instanceof KeystoreProvider) {
+                // It has no getter; ours takes this as the question, and always throws.
+                agreement.generateSecret((String) null);
             }
-        } catch (RuntimeException e) {
-            // Another implementation's, which has no operation of ours.
+        } catch (RuntimeException | GeneralSecurityException e) {
+            // Our key agreement's, once it answered, or another implementation's, which has no
+            // operation of ours.
         } finally {
             ASKING.remove();
         }
@@ -129,7 +137,7 @@ public final class UserAuth {
         }
     }
 
-    /** What a cipher, signature or MAC asks before it uses its key. */
+    /** What a cipher, signature, MAC or key agreement asks before it uses its key. */
     static final class Gate {
         /** Null with a key that needs no authentication. */
         private Operation mOperation;

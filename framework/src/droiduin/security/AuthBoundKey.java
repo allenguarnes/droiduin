@@ -12,8 +12,8 @@ import javax.crypto.SecretKey;
 /**
  * What apps get for a keystore key that needs user authentication: as on Android a key without
  * its material (no encoding, no private interface), which the JDK's providers therefore refuse.
- * The ciphers, signatures and MACs of {@link KeystoreProvider} take it, once the user
- * authenticated ({@link UserAuth}).
+ * The ciphers, signatures, MACs and key agreements of {@link KeystoreProvider} take it, once
+ * the user authenticated ({@link UserAuth}).
  */
 abstract sealed class AuthBoundKey implements Key {
     // Never serialized: the material must not leave the process that way either.
