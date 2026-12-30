@@ -24,8 +24,12 @@ use crate::file_chooser;
 const INTERFACE: &str = "org.freedesktop.portal.OpenURI";
 
 /// Opens `uri` in the background: the portal, else `xdg-open` (not under a test's portal
-/// bus). Failures are logged.
+/// bus, and not under `DROIDUIN_HOST=none` without one). Failures are logged.
 pub(crate) fn open(uri: &str) {
+    let portal_bus = env::var_os("DROIDUIN_PORTAL_BUS").is_some_and(|b| !b.is_empty());
+    if !portal_bus && env::var_os("DROIDUIN_HOST").is_some_and(|v| v == "none") {
+        return;
+    }
     let owned = uri.to_owned();
     let spawned = thread::Builder::new()
         .name("open-uri".into())
@@ -33,7 +37,7 @@ pub(crate) fn open(uri: &str) {
             Ok(0) => {}
             Ok(1) => eprintln!("I/OpenUri: the user cancelled opening {owned}"),
             Ok(code) => eprintln!("W/OpenUri: the portal failed to open {owned} ({code})"),
-            Err(error) if env::var_os("DROIDUIN_PORTAL_BUS").is_some_and(|b| !b.is_empty()) => {
+            Err(error) if portal_bus => {
                 eprintln!("W/OpenUri: cannot open {owned} with the portal: {error}");
             }
             Err(error) => {
