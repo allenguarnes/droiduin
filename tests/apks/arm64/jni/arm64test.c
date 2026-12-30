@@ -110,6 +110,40 @@ JNIEXPORT jint JNICALL Java_com_example_arm64_MainActivity_fromThread(JNIEnv* en
   return result;
 }
 
+// ---- calls of methods the JVM can't name: while it exits, and of no method
+
+static jclass g_class;
+static jmethodID g_twice;
+static _Atomic int g_calling;
+
+static void* call_forever(void* unused) {
+  JNIEnv* env;
+  if ((*g_vm)->AttachCurrentThreadAsDaemon(g_vm, &env, NULL) != JNI_OK) return NULL;
+  for (int first = 1;; first = 0) {
+    if ((*env)->CallStaticIntMethod(env, g_class, g_twice, 21) != 42) _exit(3);
+    if (first) g_calling++;
+  }
+}
+
+// Starts n daemon threads calling twice() until the process ends; returns once all of them do.
+JNIEXPORT jint JNICALL Java_com_example_arm64_MainActivity_callForever(JNIEnv* env, jclass c, jint n) {
+  g_class = (*env)->NewGlobalRef(env, c);
+  g_twice = (*env)->GetStaticMethodID(env, c, "twice", "(I)I");
+  for (int i = 0; i < n; i++) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, call_forever, NULL) != 0) return -1;
+    pthread_detach(t);
+  }
+  while (g_calling < n) usleep(1000);
+  return n;
+}
+
+// Calls the method of a failed lookup, its NoSuchMethodError uncleared (ART aborts).
+JNIEXPORT jint JNICALL Java_com_example_arm64_MainActivity_callMissing(JNIEnv* env, jclass c) {
+  jmethodID missing = (*env)->GetStaticMethodID(env, c, "missing", "(I)I");
+  return (*env)->CallStaticIntMethod(env, c, missing, 21);
+}
+
 // ---- signals: the guest's handlers next to the JVM's
 
 static sigjmp_buf g_jump;

@@ -9,7 +9,8 @@
 # JNI_OnLoad registers when the app loads it by name later), a guest thread attaching
 # to the VM, and 100000 calls in a loop; C++ exceptions thrown in guest code after a call into
 # Java and caught there by type and by a catch-all (libc++_shared); guest code ending the
-# process (abort, _exit, exit with a failure status) named in the log with its library; signal handlers next to the JVM's (a guest SIGSEGV
+# process (abort, _exit, exit with a failure status) named in the log with its library; guest
+# threads calling Java while the VM exits, and a call of a method whose lookup failed; signal handlers next to the JVM's (a guest SIGSEGV
 # handler that recovers from the library's own fault with siglongjmp stays installed while the
 # JVM takes its null-check faults, from Java and from guest callbacks with every signal blocked,
 # collects and reaches safepoints; a trap hook: a call into memory that is not executable, sent
@@ -164,6 +165,25 @@ for end in '0 abort()' '1 _exit(7)' '2 exit(9)'; do
     echo "$log" | grep -qF "E/droiduin: process ended by ${end#* } at libarm64cxx.so+0x" ||
         fail "guest ${end#* } is not named in the log" "$log"
 done
+
+# ---- guest threads calling Java while the VM exits don't abort the process (JVMTI no longer
+# names their methods then); a race, so several exits ----
+for launch in 1 2 3 4 5; do
+    log=$(droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+        -J-Darm64.calls=exit com.example.arm64 2>&1) || fail "exit with guest callers: exited nonzero" "$log"
+    echo "$log" | grep -qxF 'D/Arm64: exiting with 4 callers' &&
+        echo "$log" | grep -q '^I/droiduin: process com.example.arm64 .* exited with 0$' ||
+        fail "exit with guest callers" "$log"
+done
+
+# ---- a guest calling the method of a failed lookup aborts, as on ART, naming the lookup ----
+if log=$(droiduin run --framework target/framework -J-Ddroiduin.headless=1 \
+    -J-Darm64.calls=missing com.example.arm64 2>&1); then
+    fail "a call of no method: the run exited with 0" "$log"
+fi
+echo "$log" | grep -q '^E/droiduin: arm64 code calls jmethodID 0x0, no method' &&
+    echo "$log" | grep -q 'java.lang.NoSuchMethodError: .*missing' ||
+    fail "a call of no method is not explained in the log" "$log"
 
 # ---- turned off (the override; the same as the component gone): the bridged app says why
 # it can't start, and keeps its libraries ----
