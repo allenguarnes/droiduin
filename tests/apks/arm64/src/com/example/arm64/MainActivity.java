@@ -24,6 +24,12 @@ public class MainActivity extends Activity {
     /** Ends the process from guest code: abort (0), {@code _exit(7)} (1), {@code exit(9)}. */
     static native void end(int how);
 
+    /** Starts daemon threads calling {@link #twice} until the process ends (see arm64test.c). */
+    static native int callForever(int threads);
+
+    /** Calls a method whose lookup failed. */
+    static native int callMissing();
+
     /** Short-form {@code Java_} names. */
     static native int add(int a, int b);
 
@@ -112,6 +118,13 @@ public class MainActivity extends Activity {
         String end = System.getProperty("arm64.end");
         if (end != null) {
             end(Integer.parseInt(end));
+        }
+        String calls = System.getProperty("arm64.calls");
+        if ("exit".equals(calls)) {
+            Log.d(TAG, "exiting with " + callForever(4) + " callers");
+            System.exit(0);
+        } else if ("missing".equals(calls)) {
+            callMissing();
         }
         Log.d(TAG, "add " + add(40, 2) + " describe " + describe("java"));
         byte[] data = new byte[1000];

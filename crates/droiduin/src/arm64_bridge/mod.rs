@@ -419,7 +419,7 @@ pub(crate) fn is_guest_fault(pc: usize) -> bool {
 /// malformed descriptor.
 pub(crate) fn wrap(addr: usize, name: &CStr, desc: &CStr, jni_args: bool) -> Option<*mut c_void> {
     let Ok(api) = API.get()? else { return None };
-    let shorty = CString::new(shorty(desc.to_str().ok()?)?).ok()?;
+    let shorty = CString::new(shorty(&desc.to_string_lossy())?).ok()?;
     // SAFETY: `addr` is a guest function's address; both strings are C strings.
     let code = unsafe { (api.jni_function)(addr as u64, shorty.as_ptr(), name.as_ptr(), jni_args) };
     Some(code.cast_mut())
@@ -567,6 +567,9 @@ fn shorty(desc: &str) -> Option<String> {
 const JVMTI_VERSION_1_2: jint = 0x3001_0200;
 const JVMTI_DEALLOCATE: usize = 46;
 const JVMTI_GET_METHOD_NAME: usize = 63;
+const JVMTI_ERROR_INVALID_METHODID: jint = 23;
+/// Not in the live phase: the VM exits.
+const JVMTI_ERROR_WRONG_PHASE: jint = 112;
 
 /// The process's JVMTI env for [`method_shorty`] (an address: usable from any thread).
 static JVMTI: OnceLock<usize> = OnceLock::new();
@@ -584,8 +587,15 @@ fn jvmti(vm: *mut JavaVM) -> Result<(), String> {
 
 /// The shorty of `method`, for the runtime (`droiduin_bridge_method_shorty_fn`): valid for the
 /// process's life, so also from a guest thread's exit-time callbacks, after its Rust
-/// thread-locals are gone. Empty if the JVM doesn't know the method.
-unsafe extern "C" fn method_shorty(_env: *mut JNIEnv, method: jmethodID) -> *const c_char {
+/// thread-locals are gone.
+///
+/// While the VM exits, JVMTI answers nothing any more, but guest threads still call: such a
+/// call never returns, as HotSpot stops any native thread that enters an exited VM.
+///
+/// Null, which the runtime aborts on, if the JVM doesn't know the method: a null `jmethodID`
+/// (a failed lookup, whose exception is logged) or an unloaded class's. ART aborts there too.
+/// Never an empty string: the runtime reads parameters from the second character on.
+unsafe extern "C" fn method_shorty(env: *mut JNIEnv, method: jmethodID) -> *const c_char {
     type GetMethodName = unsafe extern "system" fn(
         *mut c_void,
         jmethodID,
@@ -594,25 +604,45 @@ unsafe extern "C" fn method_shorty(_env: *mut JNIEnv, method: jmethodID) -> *con
         *mut *mut c_char,
     ) -> jint;
     type Deallocate = unsafe extern "system" fn(*mut c_void, *mut c_char) -> jint;
-    let mut found = None;
-    if let Some(&env) = JVMTI.get() {
-        let env = env as *mut c_void;
-        // SAFETY: `env` is a live JVMTI env, whose first word points at its function table;
-        // GetMethodName allocates the descriptor, which is copied and deallocated.
+    let Some(&jvmti) = JVMTI.get() else {
+        return ptr::null();
+    };
+    let jvmti = jvmti as *mut c_void;
+    let mut desc: *mut c_char = ptr::null_mut();
+    // SAFETY: `jvmti` is a live JVMTI env, whose first word points at its function table;
+    // GetMethodName allocates the descriptor, which is copied and deallocated.
+    let (error, found) = unsafe {
+        let slot = |i: usize| *(*jvmti.cast::<*const *const c_void>()).add(i);
+        let name: GetMethodName = std::mem::transmute(slot(JVMTI_GET_METHOD_NAME));
+        let deallocate: Deallocate = std::mem::transmute(slot(JVMTI_DEALLOCATE));
+        let error = name(jvmti, method, ptr::null_mut(), &mut desc, ptr::null_mut());
+        let mut found = None;
+        if error == 0 && !desc.is_null() {
+            // Lossy: a class name may hold what only modified UTF-8 allows.
+            found = shorty(&CStr::from_ptr(desc).to_string_lossy());
+            deallocate(jvmti, desc);
+        }
+        (error, found)
+    };
+    if let Some(s) = found {
+        return intern_shorty(&s);
+    }
+    if error == JVMTI_ERROR_WRONG_PHASE {
+        loop {
+            // SAFETY: waits for a signal; the process ends meanwhile.
+            unsafe { libc::pause() };
+        }
+    }
+    eprintln!("E/droiduin: arm64 code calls jmethodID {method:p}, no method (JVMTI error {error})");
+    if error == JVMTI_ERROR_INVALID_METHODID {
+        // SAFETY: `env` is the calling thread's env, attached as JVMTI answered it.
         unsafe {
-            let slot = |i: usize| *(*env.cast::<*const *const c_void>()).add(i);
-            let name: GetMethodName = std::mem::transmute(slot(JVMTI_GET_METHOD_NAME));
-            let deallocate: Deallocate = std::mem::transmute(slot(JVMTI_DEALLOCATE));
-            let mut desc: *mut c_char = ptr::null_mut();
-            if name(env, method, ptr::null_mut(), &mut desc, ptr::null_mut()) == 0
-                && !desc.is_null()
-            {
-                found = CStr::from_ptr(desc).to_str().ok().and_then(shorty);
-                deallocate(env, desc);
+            if let Some(describe) = (**env).ExceptionDescribe {
+                describe(env); // the failed lookup's, if any
             }
         }
     }
-    found.map_or(c"".as_ptr(), |s| intern_shorty(&s))
+    ptr::null()
 }
 
 /// `shorty` as a C string kept for the process's life: one copy of each, and there are few
@@ -620,7 +650,7 @@ unsafe extern "C" fn method_shorty(_env: *mut JNIEnv, method: jmethodID) -> *con
 fn intern_shorty(shorty: &str) -> *const c_char {
     static SHORTIES: Mutex<BTreeSet<&'static CStr>> = Mutex::new(BTreeSet::new());
     let Ok(owned) = CString::new(shorty) else {
-        return c"".as_ptr();
+        return ptr::null();
     };
     let mut set = SHORTIES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(known) = set.get(owned.as_c_str()) {
