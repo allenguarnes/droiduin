@@ -50,14 +50,22 @@ public class BiometricManager {
         return (Host.available() & Host.CREDENTIAL) != 0;
     }
 
-    /** Always "never": when the user authenticated is not recorded. */
+    /**
+     * When the user last authenticated with one of {@code authenticators}, on
+     * {@code SystemClock.elapsedRealtime}'s clock. Only authentications this process asked for
+     * are known, so not the desktop's own unlocking or another app's.
+     */
     public long getLastAuthenticationTime(int authenticators) {
         final int allowed = Authenticators.DEVICE_CREDENTIAL | Authenticators.BIOMETRIC_STRONG;
         if (authenticators == 0 || (allowed & authenticators) != authenticators) {
             throw new IllegalArgumentException(
                     "Only BIOMETRIC_STRONG and DEVICE_CREDENTIAL authenticators may be used.");
         }
-        return BIOMETRIC_NO_AUTHENTICATION;
+        int types = ((authenticators & Authenticators.DEVICE_CREDENTIAL) != 0
+                ? BiometricPrompt.AUTHENTICATION_RESULT_TYPE_DEVICE_CREDENTIAL : 0)
+                | ((authenticators & Authenticators.BIOMETRIC_STRONG) != 0
+                ? BiometricPrompt.AUTHENTICATION_RESULT_TYPE_BIOMETRIC : 0);
+        return droiduin.security.UserAuth.lastTime(types, BIOMETRIC_NO_AUTHENTICATION);
     }
 
     public android.hardware.biometrics.BiometricManager.Strings getStrings(int p0) {

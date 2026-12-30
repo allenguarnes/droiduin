@@ -40,5 +40,6 @@ usr/bin/droiduin-hub (the app menu entry needs droiduin-hub on PATH).
 
 The app sandbox needs unprivileged user namespaces. Where AppArmor restricts them (Ubuntu
 24.04 and newer), the .deb package installs a profile that allows them for Droiduin; with the
-tarball, apps run unsandboxed there (`droiduin doctor` says so) unless you add a profile like
-the one in the Droiduin source tree's packaging/apparmor-droiduin with your paths.
+tarball, apps don't start there (`droiduin doctor` says why) unless you add a profile like the
+one in the Droiduin source tree's packaging/apparmor-droiduin with your paths. Only apps you
+give Full access in the Hub start without it, and those run unsandboxed.
