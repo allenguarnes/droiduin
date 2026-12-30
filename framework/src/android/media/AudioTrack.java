@@ -169,6 +169,14 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
         return writeMode != WRITE_BLOCKING && writeMode != WRITE_NON_BLOCKING;
     }
 
+    /**
+     * Whether a write waits for room: only while playing. AOSP's blocking write to a stopped or
+     * paused track fills the buffer and returns the short count, as nothing would make room.
+     */
+    private boolean waitsForRoom(int writeMode) {
+        return writeMode == WRITE_BLOCKING && getPlayState() == PLAYSTATE_PLAYING;
+    }
+
     private void wroteStatic(int written) {
         if (mMode == MODE_STATIC && written > 0 && mState == STATE_NO_STATIC_DATA) {
             mState = STATE_INITIALIZED;
@@ -176,7 +184,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
     }
 
     private int writeShortsLocked(long h, short[] data, int off, int len, int writeMode) {
-        int n = NativeAudio.nWriteShorts(h, data, off, len, writeMode == WRITE_BLOCKING);
+        int n = NativeAudio.nWriteShorts(h, data, off, len, waitsForRoom(writeMode));
         wroteStatic(n);
         return n;
     }
@@ -328,8 +336,9 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
                 || p2 == AudioFormat.ENCODING_PCM_32BIT) {
             return ERROR_BAD_VALUE;
         }
-        // Two 20 ms periods: enough for PipeWire's default quantum.
-        return p0 / 25 * channels * bytes;
+        // Four 20 ms periods (AOSP's normal mixer period, for an output latency of 80 ms): what
+        // phones report. Apps size their buffer from it and expect a decoded chunk to fit.
+        return p0 * 2 / 25 * channels * bytes;
     }
     public static float getMinVolume() {
         return 0.0f;
@@ -696,7 +705,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
             if (h == 0) {
                 return ERROR_DEAD_OBJECT;
             }
-            int n = NativeAudio.nWriteBytes(h, p0, p1, p2, p3 == WRITE_BLOCKING);
+            int n = NativeAudio.nWriteBytes(h, p0, p1, p2, waitsForRoom(p3));
             wroteStatic(n);
             return n;
         }
@@ -728,7 +737,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
             if (h == 0) {
                 return ERROR_DEAD_OBJECT;
             }
-            int n = NativeAudio.nWriteFloats(h, p0, p1, p2, p3 == WRITE_BLOCKING);
+            int n = NativeAudio.nWriteFloats(h, p0, p1, p2, waitsForRoom(p3));
             wroteStatic(n);
             return n;
         }
@@ -752,7 +761,7 @@ public class AudioTrack implements android.media.AudioRouting, android.media.Vol
                 if (h == 0) {
                     return ERROR_DEAD_OBJECT;
                 }
-                n = NativeAudio.nWriteDirect(h, p0, pos, p1, p2 == WRITE_BLOCKING);
+                n = NativeAudio.nWriteDirect(h, p0, pos, p1, waitsForRoom(p2));
                 wroteStatic(n);
             }
         } else {

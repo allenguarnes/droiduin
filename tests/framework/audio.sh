@@ -24,6 +24,8 @@
 # a HandlerThread) that nothing links gets paced silence instead of blocking forever, and the
 # capture's start and lack of input are logged. Then that PipeWire restarts under a playing
 # AudioTrack, which goes on and is restored on the new daemon, beside a track opened after.
+# Writes larger than an AudioTrack's buffer, in every write() form, run first
+# (tests/framework/units/AudioTrackTest.java on the natives).
 # Timings (D/AudioPerf) are printed, not compared.
 set -eu
 cd "$(dirname "$0")/../.."
@@ -37,6 +39,16 @@ export DROIDUIN_HOST=none DROIDUIN_AUDIO=null
 [ -f target/framework/framework-res.apk ] || sh framework/res/build.sh > /dev/null
 sh tests/apks/audio/build.sh > /dev/null
 sh tests/build.sh -p droiduin
+
+units=target/framework-tests/audio-units
+rm -rf "$units" && mkdir -p "$units"
+javac --release 21 -nowarn -cp target/framework/framework.jar -d "$units" \
+    tests/framework/units/AudioTrackTest.java
+DROIDUIN_ROOT=$units/root timeout 60 target/debug/droiduin exec -J-Ddroiduin.headless=1 \
+    "-J-Djava.class.path=target/framework/framework.jar:$units" AudioTrackTest writes || {
+    echo "FAIL: AudioTrack writes larger than the buffer" >&2
+    exit 1
+}
 
 # A fresh prefix, so the translation is never a stale cached one.
 root=target/framework-tests/audio
