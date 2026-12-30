@@ -15,7 +15,10 @@
 //! starts only at an access point where it gives every picture (`hwdec/access.rs`). At an
 //! HEVC CRA picture, whose leading RASL pictures the new context skips, the old one takes the
 //! CRA and those pictures too and gives them before it drains, all but the CRA itself, which
-//! the new one gives ([`Decoder::lead_in`]): no frame goes missing or comes twice.
+//! the new one gives ([`Decoder::lead_in`]): no frame goes missing or comes twice. The
+//! GPU's context may instead have decoded the same packets in the background
+//! ([`Decoder::software_until`]): it then takes over between two groups or within one
+//! ([`Decoder::hand_over`]), and what it still gives of the packets before is dropped.
 //!
 //! Video decodes on hardware where the host proved a decoder for the codec (`hwdec`): the
 //! context gets the API's shared device and FFmpeg's hwaccel does the rest, on one thread.
@@ -208,6 +211,10 @@ const SOFTWARE_FIRST: u32 = 90;
 /// more than any stream's reorder delay (16 pictures).
 const UNPROVEN_LIMIT: usize = 48;
 
+/// Pictures a context that took over may still give of the packets before
+/// ([`Hardware::passed`]): more than any stream's reorder delay (16 pictures).
+const PASSED: usize = 32;
+
 /// What a hand-over at a key frame did with the packet ([`Decoder::put`]).
 enum Taken {
     /// Nothing: the packet goes to the open context.
@@ -253,15 +260,20 @@ struct Hardware {
     /// Keeps the device of `ctx` open while this decodes on it.
     device: Option<encoders::DeviceUse>,
     /// Frames software still decodes before the GPU takes over at a key frame
-    /// ([`Decoder::promote`]); 0 for a decoder that starts on the GPU.
+    /// ([`Decoder::promote`]); 0 for a decoder that starts on the GPU, 1 until its first frame
+    /// for one with `software_first`.
     later: u32,
-    /// Software started the stream while the GPU's device opened
-    /// ([`Decoder::software_until`]): the GPU's context is prepared in the background from
-    /// the first access point on (`prep`, then `prepared`) and takes over at the first access
-    /// point after it is ready.
+    /// Software started the stream while the GPU's decoder opens
+    /// ([`Decoder::software_until`]): the GPU's context follows the stream in the background
+    /// from the first access point on (`prep`) until it takes over.
     software_first: bool,
     prep: Option<Preparing>,
-    prepared: Option<Prepared>,
+    /// The latest pts `ctx` was sent while `prep` follows, and the last [`PASSED`] of them.
+    newest: Option<i64>,
+    passed: VecDeque<i64>,
+    /// `ctx` followed the stream before it took over: it has shown that it decodes, and
+    /// first gives pictures the software context gave too (`passed`), which are dropped.
+    followed: bool,
     /// When the decoder was made, and the frames software gave before the first hardware
     /// one: for the log.
     made: Instant,
@@ -278,7 +290,9 @@ impl Hardware {
             later: 0,
             software_first: false,
             prep: None,
-            prepared: None,
+            newest: None,
+            passed: VecDeque::new(),
+            followed: false,
             made: Instant::now(),
             software: 0,
             family: Some(family),
@@ -378,9 +392,10 @@ impl Decoder {
     }
 
     /// Starts a decoder that would decode on the GPU in software instead, because opening
-    /// the GPU's decoder now would hold the stream's first pictures back: the GPU takes over
-    /// at the first access point (`hwdec/access.rs`) after its context, made ready in the
-    /// background from the stream's first access point on (`hwdec/prepare.rs`), is ready.
+    /// the GPU's decoder now would hold the stream's first pictures back: its context is made
+    /// in the background, decodes the same packets from the stream's first access point on
+    /// (`hwdec/prepare.rs`) and takes over once it has caught up
+    /// ([`hand_over`](Self::hand_over)).
     pub(crate) fn software_until(&mut self) {
         if let Some(hw) = &mut self.hw {
             hw.later = hw.later.max(1);
@@ -640,6 +655,7 @@ impl Decoder {
         if let Some(hw) = &mut self.hw {
             hw.format = Some(open.format);
             hw.proven = false;
+            hw.followed = false;
             hw.degraded = false;
             hw.wait = match family {
                 Family::Vaapi => hwdec::vaapi::Waiter::new(open.device.device(), api.major),
@@ -702,7 +718,7 @@ impl Decoder {
     fn unproven(&self) -> bool {
         self.hw
             .as_ref()
-            .is_some_and(|hw| hw.format.is_some() && !hw.proven)
+            .is_some_and(|hw| hw.format.is_some() && !hw.proven && !hw.followed)
     }
 
     /// Sends the packets kept for the software context, as many as it takes now.
@@ -825,7 +841,8 @@ impl Decoder {
         let old = std::mem::replace(&mut self.ctx, ctx);
         self.retire(old, lead_in);
         self.threads = threads;
-        if let Some(hw) = &mut self.hw {
+        // The GPU's context that follows the stream still takes over from this one.
+        if let Some(hw) = self.hw.as_mut().filter(|hw| hw.prep.is_none()) {
             hw.family = None;
             hw.format = None;
             hw.wait = None;
@@ -844,40 +861,9 @@ impl Decoder {
                 .is_some_and(|hw| hw.format.is_none() && hw.later == 0 && hw.family.is_some())
     }
 
-    /// [`awaits_gpu`](Self::awaits_gpu), and the GPU's context is ready: prepared for a
-    /// stream software started, else opened at the hand-over. A preparation that failed
-    /// leaves the stream in software.
-    fn promotable(&mut self) -> bool {
-        if !self.awaits_gpu() {
-            return false;
-        }
-        let Some(hw) = &mut self.hw else {
-            return false;
-        };
-        if !hw.software_first || hw.prepared.is_some() {
-            return true;
-        }
-        match hw.prep.as_ref().and_then(Preparing::take) {
-            Some(Ok(p)) => {
-                hw.prep = None;
-                hw.prepared = Some(p);
-                true
-            }
-            Some(Err(why)) => {
-                hw.prep = None;
-                if let Some(family) = hw.family {
-                    // Not the probe's decoder: this only logs and keeps software.
-                    let _ = self.hardware_failed(family, &why);
-                }
-                false
-            }
-            None => false,
-        }
-    }
-
-    /// At access point `key` of a stream software started for the GPU: its GPU context
-    /// starts being prepared, if it is not yet.
-    fn prepare(&mut self, key: &[u8]) {
+    /// At an access point of a stream software started for the GPU: its GPU context starts
+    /// being prepared, if it is not yet.
+    fn prepare(&mut self) {
         let api = self.api;
         let Some(hw) = &self.hw else {
             return;
@@ -885,19 +871,104 @@ impl Decoder {
         let Some(family) = hw.family else {
             return;
         };
-        if !hw.software_first || hw.prep.is_some() || hw.prepared.is_some() || hw.format.is_some() {
+        if !hw.software_first || hw.prep.is_some() || hw.format.is_some() {
             return;
         }
         let name = hw.name;
         let Some(ctx) = hwdec::decoder(api, name).and_then(|c| self.context(c).ok()) else {
             return;
         };
-        let prep = Preparing::start(api, family, name, ctx, key);
+        let prep = Preparing::start(api, family, name, ctx);
         if let Some(hw) = &mut self.hw {
-            // Without a thread, the context is opened at the hand-over.
+            // Without a thread, the context is opened at an access point (`promote`).
             hw.software_first = prep.is_some();
             hw.prep = prep;
         }
+    }
+
+    /// Before packet `pts_us` (access point `at`) goes in: the GPU's context that follows the
+    /// stream takes over from it, where it can, and the software context gives its last
+    /// frames ([`retire`](Self::retire)). It can at a point where no frame of the packets
+    /// before comes after one of the packets from here on: a closed access point, the first
+    /// packet after a flush, and any packet later than all before it, once the context has
+    /// decoded those. A context that failed leaves the stream in software.
+    fn hand_over(&mut self, at: Access, pts_us: i64) {
+        let Some(hw) = &mut self.hw else {
+            return;
+        };
+        let (Some(prep), Some(family)) = (&hw.prep, hw.family) else {
+            return;
+        };
+        if let Some(why) = prep.failed() {
+            hw.prep = None;
+            // Not the probe's decoder: this only logs and keeps software.
+            let _ = self.hardware_failed(family, &why);
+            return;
+        }
+        let fresh = at == Access::Closed || at == Access::Open && hw.newest.is_none();
+        if !fresh && hw.newest.is_none_or(|newest| pts_us <= newest) {
+            return;
+        }
+        let Some(p) = prep.take(fresh) else {
+            return;
+        };
+        hw.prep = None;
+        hw.software_first = false;
+        let passed = std::mem::take(&mut hw.passed);
+        let old = self.ctx;
+        self.adopt(p, family);
+        if let Some(hw) = &mut self.hw {
+            hw.followed = true;
+            if !fresh {
+                hw.passed = passed;
+            }
+        }
+        if !old.is_null() {
+            self.retire(old, false);
+        }
+    }
+
+    /// The open stream gets codec config `data`: the GPU's context that follows it starts
+    /// over with it at the next access point, unless it has it already (apps give a stream's
+    /// config again after a flush).
+    fn reconfigure(&mut self, data: &[u8]) {
+        if let Some(hw) = self.hw.as_mut().filter(|hw| hw.prep.is_some())
+            && self.csd.iter().all(|c| c != data)
+            && self.csd.concat() != data
+        {
+            hw.prep = None;
+            self.csd.push(data.to_vec());
+        }
+    }
+
+    /// `ctx` took packet `data`: so does the GPU's context that follows it, if one does.
+    fn follow(&mut self, data: &[u8], pts_us: i64, access: bool) {
+        let Some(hw) = &mut self.hw else {
+            return;
+        };
+        let Some(prep) = &hw.prep else {
+            return;
+        };
+        prep.push(data, pts_us, access);
+        hw.newest = Some(hw.newest.map_or(pts_us, |n| n.max(pts_us)));
+        if hw.passed.len() == PASSED {
+            hw.passed.pop_front();
+        }
+        hw.passed.push_back(pts_us);
+    }
+
+    /// Whether hardware frame `pts` of a context that took over was given already, by the
+    /// software context before it.
+    fn passed(&mut self, pts: i64) -> bool {
+        let Some(hw) = self.hw.as_mut().filter(|hw| !hw.passed.is_empty()) else {
+            return false;
+        };
+        let passed = hw.passed.contains(&pts);
+        if !passed {
+            // Its first new frame: the ones before are all out.
+            hw.passed.clear();
+        }
+        passed
     }
 
     /// Before the packet at access point `at` goes in: the GPU's decoder takes over from it
@@ -912,15 +983,7 @@ impl Decoder {
             return Taken::Full;
         };
         let old = std::mem::replace(&mut self.ctx, std::ptr::null_mut());
-        let prepared = self.hw.as_mut().and_then(|hw| hw.prepared.take());
-        let opened = match prepared {
-            Some(p) => {
-                self.adopt(p, family);
-                Ok(())
-            }
-            None => self.open_hardware(family),
-        };
-        match opened {
+        match self.open_hardware(family) {
             Ok(()) => {
                 self.retire(old, lead_in);
                 Taken::No
@@ -1082,7 +1145,8 @@ impl Decoder {
     /// Sends packet `data` to the context it belongs to: the leading pictures of an open
     /// group that a new context started at go to the old one ([`lead_in`](Self::lead_in));
     /// a key frame may first bring a new context ([`promote`](Self::promote),
-    /// [`grow`](Self::grow)). False: full, receive first.
+    /// [`grow`](Self::grow)), any packet the GPU's that follows the stream
+    /// ([`hand_over`](Self::hand_over)). False: full, receive first.
     fn put(&mut self, data: &[u8], pts_us: i64, flags: i32) -> Result<bool, String> {
         if self.lead_in {
             if access::skipped_leading(self.name, data) {
@@ -1091,17 +1155,30 @@ impl Decoder {
             }
             self.end_lead_in();
         }
+        let config = flags & FLAG_CONFIG != 0;
+        if config {
+            self.reconfigure(data);
+        }
+        // Apps need not flag key frames: a stream to be followed is looked into.
+        let mut at = Access::None;
+        if !config && self.hw.as_ref().is_some_and(|hw| hw.software_first) {
+            at = access::access(self.name, data);
+            if at != Access::None {
+                self.prepare();
+            }
+            if self.retiring.is_null() {
+                self.hand_over(at, pts_us);
+            }
+        }
         if flags & FLAG_KEY != 0 && self.video && !self.live && self.retiring.is_null() {
             let at = access::access(self.name, data);
-            if at != Access::None {
-                self.prepare(data);
-            }
             let degraded = self.hw.as_ref().is_some_and(|hw| hw.degraded);
+            let following = self.hw.as_ref().is_some_and(|hw| hw.prep.is_some());
             let taken = if at == Access::None && (self.awaits_gpu() || degraded) {
                 // A context that takes over from another decoder's pictures, not only for
                 // larger ones, must start where it gives every picture: wait for that.
                 Taken::No
-            } else if self.promotable() {
+            } else if self.awaits_gpu() && !following {
                 self.promote(at, data, pts_us)
             } else if self.may_grow() {
                 self.grow(data, pts_us, at)
@@ -1114,9 +1191,21 @@ impl Decoder {
                 Taken::No => {}
             }
         }
+        let setting_up = self.unproven()
+            && self
+                .hw
+                .as_ref()
+                .is_some_and(|hw| hw.unproven.is_empty() && !hw.strict);
+        let began = Instant::now();
         let ret = self.send(data, pts_us);
         if ret == api::EAGAIN {
             return Ok(false);
+        }
+        if !config {
+            self.follow(data, pts_us, at != Access::None);
+        }
+        if setting_up && let Some(family) = self.hw.as_ref().and_then(|hw| hw.family) {
+            hwdec::set_up(family, began.elapsed());
         }
         if self.unproven() {
             let failed = ret < 0 && ret != api::EOF;
@@ -1226,6 +1315,7 @@ impl Decoder {
                     continue;
                 }
             }
+            let given = ret >= 0 && self.passed(self.pts());
             if let Some(hw) = &mut self.hw
                 && let Some(format) = hw.format
             {
@@ -1235,6 +1325,11 @@ impl Decoder {
                 if hardware {
                     if let Some(wait) = &hw.wait {
                         wait.wait(self.frame);
+                    }
+                    if given {
+                        // SAFETY: our frame.
+                        unsafe { (api.av_frame_unref)(self.frame) };
+                        continue;
                     }
                     if !hw.proven {
                         hw.proven = true;
@@ -1699,6 +1794,11 @@ impl Decoder {
         if let Some(hw) = &mut self.hw {
             hw.unproven.clear();
             hw.replay.clear();
+            hw.newest = None;
+            hw.passed.clear();
+            if let Some(prep) = &hw.prep {
+                prep.lose();
+            }
         }
         if let Some(fdk) = &mut self.fdk {
             fdk.flush();
@@ -2158,66 +2258,113 @@ mod tests {
         assert_eq!(from_cra, want);
     }
 
-    #[test]
-    fn promotion_at_a_cra_keeps_every_frame() {
-        let Some(api) = api::api() else {
-            return;
-        };
-        let Some(units) = hevc_open_units("640x480", 300) else {
-            eprintln!("skipped: no ffmpeg CLI with libx265");
-            return;
-        };
-        let mut d = Decoder::new(hevc(), Params::default(), Vec::new(), None).unwrap();
-        let want = play_hevc(&mut d, &units, |_| {});
-        assert_eq!(want.len(), units.len());
-        // The API of this machine that decodes HEVC, if any.
-        let Some(family) = hwdec::FAMILIES.into_iter().find(|&f| {
-            hwdec::Open::new(api, c"hevc", f).is_some() && {
-                let mut d = Decoder::hardware_only(hevc(), f).unwrap();
+    /// The API of this machine that decodes `codec`'s stream `units`, if any.
+    fn hardware_for(codec: &'static Codec, units: &[Vec<u8>]) -> Option<Family> {
+        let api = api::api()?;
+        hwdec::FAMILIES.into_iter().find(|&f| {
+            hwdec::Open::new(api, codec.ffmpeg, f).is_some() && {
+                let mut d = Decoder::hardware_only(codec, f).unwrap();
                 play_hevc(&mut d, &units[..30], |_| {}).len() == 30 && d.accel().is_some()
             }
-        }) else {
-            eprintln!("skipped: no hardware HEVC decoder here");
-            return;
-        };
-        // Software from the IDR; the GPU's context is ready within the first group (here
-        // waited for), so the GPU takes over at the CRA that starts the second, at once.
-        let mut d =
-            Decoder::new(hevc(), Params::default(), Vec::new(), Some((family, true))).unwrap();
-        d.software_until();
-        let mut handed = None;
+        })
+    }
+
+    /// Queues `units` with presentation times `pts` into `d`, which software starts, waiting
+    /// before unit `wait` until the GPU's context has caught up; the pts that came out.
+    fn play_followed(d: &mut Decoder, units: &[Vec<u8>], pts: &[i64], wait: usize) -> Vec<i64> {
         let mut out = Vec::new();
         for (i, unit) in units.iter().enumerate() {
-            if i == 10
+            if i == wait
                 && let Some(p) = d.hw.as_ref().and_then(|hw| hw.prep.as_ref())
             {
                 p.wait();
             }
-            let at = access::access("hevc", unit);
-            let flags = if at == Access::None { 0 } else { FLAG_KEY };
-            let t = Instant::now();
-            while !d.queue(unit, i as i64, flags).unwrap() {
-                drain(&mut d, &mut out);
+            // No key frame is flagged: apps need not.
+            while !d.queue(unit, pts[i], 0).unwrap() {
+                drain(d, &mut out);
             }
-            if at == Access::Open && handed.is_none() {
-                handed = Some(t.elapsed());
-            }
-            drain(&mut d, &mut out);
+            drain(d, &mut out);
         }
-        d.queue(&[], 0, FLAG_EOS).unwrap();
-        drain(&mut d, &mut out);
-        let got: Vec<i64> = out.into_iter().map(|(pts, _)| pts).collect();
-        eprintln!("the hand-over at the CRA took {handed:?}");
-        // Every frame, once, in order: the CRA's RASL pictures came from software, the
-        // CRA and all after it from the GPU.
-        assert_eq!(got, want);
-        assert_eq!(d.accel(), Some(hwdec::accel(family)));
-        let cra = units
-            .iter()
-            .position(|u| access::access("hevc", u) == Access::Open)
-            .unwrap();
-        let before_cra = want.iter().position(|&p| p == cra as i64);
-        assert_eq!(d.hw.as_ref().map(|hw| hw.software as usize), before_cra);
+        out.into_iter().map(|(pts, _)| pts).collect()
+    }
+
+    #[test]
+    fn the_gpu_takes_over_within_a_group_and_keeps_every_frame() {
+        if api::api().is_none() {
+            return;
+        }
+        // One key frame and B-pictures that others refer to: no access point comes again.
+        let args = ["-c:v", "libx264", "-preset", "ultrafast", "-g", "9999"];
+        let x264 = "aud=1:bframes=3:b-pyramid=normal:b-adapt=0:scenecut=0:ref=3";
+        let args = [&args[..], &["-x264-params", x264, "-f", "h264"]].concat();
+        let avc = CODECS.iter().find(|c| c.short == "avc").unwrap();
+        let streams = [
+            (avc, cli_units("640x480", 30, 120, &args, &[0, 0, 0, 1, 9])),
+            (hevc(), hevc_open_units("640x480", 120)),
+        ];
+        for (codec, units) in streams {
+            let Some(units) = units else {
+                eprintln!("skipped: no ffmpeg CLI with an encoder for {}", codec.mime);
+                continue;
+            };
+            let Some(family) = hardware_for(codec, &units) else {
+                eprintln!("skipped: no hardware decoder for {} here", codec.mime);
+                continue;
+            };
+            // The units in the order they are shown give each its presentation time.
+            let mut d = Decoder::new(codec, Params::default(), Vec::new(), None).unwrap();
+            let shown = play_hevc(&mut d, &units, |_| {});
+            assert_eq!(shown.len(), units.len());
+            let mut pts = vec![0; units.len()];
+            for (at, &unit) in shown.iter().enumerate() {
+                pts[unit as usize] = 1000 * at as i64;
+            }
+            let want: Vec<i64> = (0..units.len() as i64).map(|i| 1000 * i).collect();
+            let started = || {
+                let hardware = Some((family, true));
+                let mut d = Decoder::new(codec, Params::default(), Vec::new(), hardware).unwrap();
+                d.software_until();
+                d
+            };
+            // Ready within a group, just before the CRA at 30, at it, among its RASL
+            // pictures and after them.
+            for wait in [20, 21, 22, 23, 28, 30, 31, 32, 33, 40] {
+                let mut d = started();
+                let mut got = play_followed(&mut d, &units, &pts, wait);
+                d.queue(&[], 0, FLAG_EOS).unwrap();
+                let mut rest = Vec::new();
+                drain(&mut d, &mut rest);
+                got.extend(rest.into_iter().map(|(pts, _)| pts));
+                assert_eq!(got, want, "{} ready at {wait}", codec.mime);
+                assert_eq!(d.accel(), Some(hwdec::accel(family)));
+                let software = d.hw.as_ref().map_or(0, |hw| hw.software);
+                assert!(software <= 50, "{software} frames in software");
+            }
+            // A flush before the GPU takes over: the stream starts again with it.
+            let mut d = started();
+            play_followed(&mut d, &units[..15], &pts, 99);
+            d.hw.as_ref()
+                .and_then(|hw| hw.prep.as_ref())
+                .map(Preparing::wait);
+            d.flush();
+            // Its config again keeps the context, as the flush does; other config does not.
+            let following = |d: &Decoder| d.hw.as_ref().is_some_and(|hw| hw.prep.is_some());
+            d.csd.push(units[0].clone());
+            d.reconfigure(&units[0]);
+            assert!(following(&d));
+            let mut got = play_followed(&mut d, &units, &pts, 99);
+            d.queue(&[], 0, FLAG_EOS).unwrap();
+            let mut rest = Vec::new();
+            drain(&mut d, &mut rest);
+            got.extend(rest.into_iter().map(|(pts, _)| pts));
+            assert_eq!(got, want, "{} after a flush", codec.mime);
+            assert_eq!(d.accel(), Some(hwdec::accel(family)));
+            let mut d = started();
+            play_followed(&mut d, &units[..1], &pts, 99);
+            assert!(following(&d));
+            d.reconfigure(&units[0]);
+            assert!(!following(&d) && d.csd == [units[0].clone()]);
+        }
     }
 
     #[test]
