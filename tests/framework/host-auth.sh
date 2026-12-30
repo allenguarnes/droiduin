@@ -1,6 +1,6 @@
 #!/bin/sh
 # KeyguardManager.createConfirmDeviceCredentialIntent end to end, with the host-auth test APK
-# (tests/apks/host-auth) and a fake polkit on a private bus (DROIDUIN_AUTH_BUS):
+# (tests/apks/host-auth) and a fake polkit or fprintd on a private bus (DROIDUIN_AUTH_BUS):
 #  1. Without polkit the device is not secure, and there is no intent.
 #  2. With it, startActivityForResult asks polkit off the main thread: the app is paused
 #     meanwhile, and gets RESULT_OK when the user authenticated, RESULT_CANCELED when they
@@ -10,6 +10,8 @@
 #  4. Keystore keys that need user authentication: refused without polkit; with it, one with a
 #     validity duration works once the credential is confirmed, and one without only for the
 #     operation BiometricPrompt authenticated.
+#  5. The package manager has FEATURE_FINGERPRINT with an fprintd that has an enrolled finger,
+#     and not without fprintd; asking it never claims the reader.
 # HostAuthTest and AuthKeystoreTest (tests/framework/units.sh) cover the managers and the keys
 # without a runtime, and crates/droiduin/src/host_auth.rs polkit's and fprintd's answers. Skips
 # without dbus-daemon or python3.
@@ -66,6 +68,8 @@ wait_for() { # wait_for <what> <command...>: up to 10 s
 }
 
 # The fake polkit: polkit.py <bus socket> <known|unknown>. Whether it knows Droiduin's action.
+# With "finger" it is an fprintd whose reader has an enrolled finger instead, and prints each
+# method called.
 # The user authenticates at the first prompt, dismisses the second, fails the third and
 # authenticates at the fourth, each after a second. Prints "ready", then every check: its action and flags.
 cat > "$t/polkit.py" << 'PY'
@@ -133,6 +137,7 @@ def authorization(authorized, challenge, detail):
 bus = socket.socket(socket.AF_UNIX)
 bus.connect(sys.argv[1])
 known = sys.argv[2] == "known"
+finger = sys.argv[2] == "finger"
 stream = bus.makefile("rb")
 bus.sendall(b"\0AUTH EXTERNAL " + str(os.getuid()).encode().hex().encode() + b"\r\n")
 assert stream.readline().startswith(b"OK")
@@ -151,7 +156,8 @@ def driver(serial, member, signature="", body=b""):
 
 
 driver(1, "Hello")
-driver(2, "RequestName", "su", pad(string("org.freedesktop.PolicyKit1"), 4) + struct.pack("<I", 0))
+name = "net.reactivated.Fprint" if finger else "org.freedesktop.PolicyKit1"
+driver(2, "RequestName", "su", pad(string(name), 4) + struct.pack("<I", 0))
 print("ready", flush=True)
 serial, prompts = 2, iter(PROMPTS)
 while True:
@@ -160,6 +166,16 @@ while True:
         continue
     serial += 1
     to = [(5, "u", call), (6, "s", fields[7])]
+    if finger:
+        print(fields[3], flush=True)
+        if fields[3] == "GetDefaultDevice":
+            bus.sendall(message(2, serial, to, "o", string("/reader")))
+        elif fields[3] == "ListEnrolledFingers":
+            names = string("right-index-finger")
+            bus.sendall(message(2, serial, to, "as", struct.pack("<I", len(names)) + names))
+        else:
+            bus.sendall(message(2, serial, to))
+        continue
     if fields[3] != "CheckAuthorization":
         bus.sendall(message(2, serial, to))
         continue
@@ -189,6 +205,7 @@ run() { # run <log>: runs the app to its end; its lines in $got
         com.example.hostauth > "$t/$1.log" 2>&1 || fail "$1: the app failed"
     got=$(sed -n 's/^D\/HostAuth: //p' "$t/$1.log")
     keys=$(sed -n 's/^D\/HostAuthKeys: //p' "$t/$1.log")
+    features=$(sed -n 's/^D\/HostAuthFeatures: //p' "$t/$1.log")
 }
 check() { # check <name> <want> <got>
     [ "$2" = "$3" ] || fail "$1: want
@@ -203,6 +220,7 @@ check "without polkit" "secure false
 no intent" "$got"
 check "keys without polkit" "timed refused IllegalStateException
 per use refused IllegalStateException" "$keys"
+check "features without fprintd" "fingerprint false listed false" "$features"
 
 # --- 2. and 3. polkit with and without Droiduin's action --------------------------------------
 dbus-daemon --config-file=tests/hub/bus.conf --address="unix:path=$bus" --nofork \
@@ -228,6 +246,7 @@ resume
 pause
 main loop runs
 result 3 canceled data=null main=true" "$(echo "$got" | sed '/^result 3/q')"
+    check "$policy: features" "fingerprint false listed false" "$features"
     check "$policy: keys" "timed created true 60
 per use created true 0
 timed before UserNotAuthenticatedException
@@ -252,4 +271,16 @@ done
 if grep -q policykit.exec "$t/polkit-known.log"; then
     fail "the fallback action was checked although polkit knows Droiduin's"
 fi
-echo "ok: host-auth (no credential, authenticated, dismissed, failed, both polkit actions, keys)"
+
+# --- 5. fprintd with an enrolled finger, and no polkit ------------------------------------------
+python3 "$t/polkit.py" "$bus" finger > "$t/fprintd.log" 2>&1 &
+polkit=$!
+wait_for "fake fprintd" grep -q '^ready$' "$t/fprintd.log"
+run finger
+check "with a finger" "secure false
+no intent" "$got"
+check "features with a finger" "fingerprint true listed true" "$features"
+check "fprintd's calls" "GetDefaultDevice
+ListEnrolledFingers
+ready" "$(sort -u "$t/fprintd.log")"
+echo "ok: host-auth (no credential, authenticated, dismissed, failed, both polkit actions, keys, fingerprint feature)"

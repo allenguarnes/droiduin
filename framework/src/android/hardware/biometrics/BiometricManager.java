@@ -51,6 +51,15 @@ public class BiometricManager {
     }
 
     /**
+     * Whether the user enrolled a finger: {@code PackageManager.FEATURE_FINGERPRINT}. Never
+     * asks the user for anything.
+     */
+    @droiduin.Internal
+    public static boolean hasBiometric() {
+        return (Host.available() & Host.BIOMETRIC) != 0;
+    }
+
+    /**
      * When the user last authenticated with one of {@code authenticators}, on
      * {@code SystemClock.elapsedRealtime}'s clock. Only authentications this process asked for
      * are known, so not the desktop's own unlocking or another app's.

@@ -112,6 +112,12 @@ public abstract class SensorManager {
         return INSTANCE;
     }
 
+    /** Whether the machine has a sensor of {@code type}: {@code FEATURE_SENSOR_*}. */
+    @droiduin.Internal
+    public static boolean has(int type) {
+        return INSTANCE.getDefaultSensor(type) != null;
+    }
+
     @Deprecated
     public int getSensors() {
         return 0;

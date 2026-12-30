@@ -3,6 +3,8 @@ package com.example.hostauth;
 import android.app.Activity;
 import android.app.KeyguardManager;
 import android.content.Intent;
+import android.content.pm.FeatureInfo;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -12,7 +14,8 @@ import android.util.Log;
  * Confirms the device credential three times, one after the other, through
  * KeyguardManager.createConfirmDeviceCredentialIntent, then finishes; finishes at once when it
  * returns null. Logs (tag "HostAuth") each result, its own pauses and resumes, and that its main
- * loop runs while the user is asked. {@link Keys} uses keystore keys that need authentication
+ * loop runs while the user is asked. Logs first (tag "HostAuthFeatures") whether the package
+ * manager has FEATURE_FINGERPRINT and lists it. {@link Keys} uses keystore keys that need authentication
  * before, between and after.
  */
 public class MainActivity extends Activity {
@@ -24,10 +27,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        logFeatures(getPackageManager());
         KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
         Log.d(TAG, "secure " + km.isDeviceSecure());
         Keys.create();
         confirm(1);
+    }
+
+    private static void logFeatures(PackageManager pm) {
+        boolean listed = false;
+        for (FeatureInfo f : pm.getSystemAvailableFeatures()) {
+            listed |= PackageManager.FEATURE_FINGERPRINT.equals(f.name);
+        }
+        Log.d("HostAuthFeatures", "fingerprint "
+                + pm.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT) + " listed " + listed);
     }
 
     @SuppressWarnings("deprecation")
