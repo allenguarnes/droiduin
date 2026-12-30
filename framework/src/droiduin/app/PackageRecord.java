@@ -222,7 +222,7 @@ final class PackageRecord {
         info.nonLocalizedLabel = "Android System";
         info.sourceDir = info.publicSourceDir = resources.apkPath();
         info.dataDir = info.deviceProtectedDataDir = mDataDir.getPath();
-        info.primaryCpuAbi = android.os.SystemProperties.get("ro.product.cpu.abi", "x86_64");
+        info.primaryCpuAbi = System.getProperty("droiduin.host_abi", "x86_64");
         info.enabled = true;
         info.uid = android.os.Process.SYSTEM_UID;
         info.minSdkVersion = info.targetSdkVersion = info.compileSdkVersion =
@@ -247,7 +247,7 @@ final class PackageRecord {
         info.packageName = info.processName = packageName;
         info.sourceDir = info.publicSourceDir = resources.apkPath();
         info.dataDir = info.deviceProtectedDataDir = mDataDir.getPath();
-        info.primaryCpuAbi = android.os.SystemProperties.get("ro.product.cpu.abi", "x86_64");
+        info.primaryCpuAbi = System.getProperty("droiduin.host_abi", "x86_64");
         info.enabled = true;
         info.uid = android.os.Process.myUid(); // app() sets an installed package's
         info.flags = ApplicationInfo.FLAG_HAS_CODE | ApplicationInfo.FLAG_INSTALLED;

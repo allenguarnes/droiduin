@@ -21,8 +21,8 @@
 # log, an AAssetManager read, an ALooper fd callback into guest code, a GLES clear read back on
 # a surfaceless EGL context); the process's ABI identity, as ART's native bridge makes it
 # (Build.CPU_ABI arm64-v8a and os.arch aarch64), with arm64-v8a alone in Build.SUPPORTED_ABIS,
-# SUPPORTED_64_BIT_ABIS and the ro.product.cpu.abilist native code reads, while
-# ro.product.cpu.abi stays the device's x86_64; ApplicationInfo.primaryCpuAbi arm64-v8a and
+# SUPPORTED_64_BIT_ABIS and the ro.product.cpu.abi and abilist native code reads;
+# ApplicationInfo.primaryCpuAbi arm64-v8a and
 # nativeLibraryDir lib/arm64, where its libraries are); three launches, as the VM's memory layout differs between them. ARM
 # translation is turned on as the Hub does, in the prefix's settings; DROIDUIN_ARM64_BRIDGE=0
 # overrides that. Off (and so with the component gone), the installed app refuses to start,
@@ -126,7 +126,7 @@ D/Arm64: signals installed 1 recovered 1 jvm 1000 blocked 1000 gc 64 recovered 1
 D/Arm64: usr1 2 pipe 1 handler java 3
 D/Arm64: log true asset hello from assets 18 looper 42 egl 1 pixel 336699ff
 D/Arm64: exceptions boom 42 any
-D/Arm64: abi arm64-v8a arch aarch64 abis arm64-v8a 64 arm64-v8a guest x86_64 arm64-v8a raw 1 primary arm64-v8a libdir arm64 true'
+D/Arm64: abi arm64-v8a arch aarch64 abis arm64-v8a 64 arm64-v8a guest arm64-v8a arm64-v8a raw 1 primary arm64-v8a libdir arm64 true'
 # Three launches: the VM lays its memory out differently in each (the shared base archive,
 # recording the app's AOT cache, running from it), and the bridge needs room below 2 GB.
 # The cached run uses all of its cache: its heap sits above the bridge's window at the
@@ -208,7 +208,9 @@ head -n 1 "$root/data/app/com.example.ndk/lib/.stamp" | grep -q '^abi ' &&
     fail "the x86_64 app's libraries are marked for the bridge"
 
 # ---- hybrid: x86_64 libraries natively, the arm64-only one (and the arm64 library it
-# needs) through the bridge; the process is the device's (x86_64 first) ----
+# needs) through the bridge; the process is the device's (x86_64 first). "primary" is its
+# ro.product.cpu.abi too: ManifestInfo takes the own app's primaryCpuAbi from Build.CPU_ABI,
+# which reads that property unless the launcher set droiduin.app_abi (ARM-only apps) ----
 hybrid() { # hybrid <apk>: installs it and prints its log line
     out=$(droiduin install --framework target/framework "tests/apks/hybrid/build/$1" 2>&1) ||
         fail "install $1" "$out"
@@ -222,7 +224,7 @@ hybrid() { # hybrid <apk>: installs it and prints its log line
 libs() { (cd "$root/data/app/com.example.hybrid/lib" && find . -name '*.so' | sort | tr '\n' ' '); }
 got=$(hybrid hybrid.apk)
 [ "$got" = 'D/Hybrid: hx x86_64 harm aarch64 abis x86_64,arm64-v8a primary x86_64' ] ||
-    fail "hybrid: x86_64 natively, arm64 through the bridge" "$got"
+    fail "hybrid: x86_64 natively, arm64 through the bridge, ro.product.cpu.abi x86_64" "$got"
 [ "$(libs)" = './arm64/libharm.so ./arm64/libshared.so ./x86_64/libhx.so ./x86_64/libshared.so ' ] ||
     fail "hybrid: the libraries extracted" "$(libs)"
 [ "$(head -n 1 "$root/data/app/com.example.hybrid/lib/.stamp")" = 'abi x86_64+arm64-v8a' ] ||

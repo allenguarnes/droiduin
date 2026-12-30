@@ -534,6 +534,8 @@ pub fn run(args: &[String]) -> Result<()> {
     if arm_only {
         opts.push(format!("-Ddroiduin.app_abi={}", crate::arm64_bridge::ABI));
     }
+    // Other apps' `primaryCpuAbi`, which `ro.product.cpu.abi` isn't in an ARM-only process.
+    opts.push(format!("-Ddroiduin.host_abi={}", crate::device::ABI));
     let native_lib_dir = sandbox::paths::android_path(&install::native_library_dir(&app_dir));
     crate::ndk::add_search_dirs(native_lib_dir.as_os_str());
     opts.push(format!(
