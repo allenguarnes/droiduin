@@ -1,7 +1,6 @@
 //! Doctor's checks of the hub's components: the WebView (CEF), the natural voices (Kokoro),
 //! microG and ARM translation (the arm64 bridge), installed or not, and installs with parts
-//! missing; the system libraries an installed WebView needs; and ARM translation turned on
-//! without its component. Doctor never installs or repairs them: the hub's Components page
+//! missing; and the system libraries an installed WebView needs. Doctor never installs or repairs them: the hub's Components page
 //! manages them, which every hint points to.
 
 use std::{
@@ -258,16 +257,14 @@ fn arm_translation(on: bool, version: Result<Option<String>, String>) -> Check {
             title,
             name,
             Status::Info,
-            format!("{v} installed, off (Hub: Advanced → Experimental)"),
+            format!("{v} installed, off (Hub: Advanced → ARM translation)"),
         ),
         (Ok(None), true) => new(
             id,
             title,
             name,
-            Status::Warn,
-            "ARM translation is on but its component isn't installed: apps built only for ARM \
-             phones don't install or start"
-                .into(),
+            Status::Info,
+            "not installed: apps built only for ARM phones don't install or start".into(),
         )
         .hint(GET),
         (Ok(None), false) => new(
@@ -304,13 +301,10 @@ mod tests {
     }
 
     #[test]
-    fn arm_translation_on_without_its_component_warns() {
+    fn arm_translation_warns_only_when_broken() {
         let c = arm_translation(true, Ok(None));
-        assert_eq!(c.status, Status::Warn);
-        assert!(
-            c.detail
-                .starts_with("ARM translation is on but its component isn't installed")
-        );
+        assert_eq!(c.status, Status::Info);
+        assert!(c.detail.starts_with("not installed"));
         assert!(
             c.hint
                 .unwrap()

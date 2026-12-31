@@ -181,8 +181,7 @@ icon name, tab-separated; one per line), or removes one.
 
 doctor checks the installation: the system (x86_64 Linux, a Wayland session, JDK 25 or
 newer), the prefix and its framework, optional pieces (FFmpeg, FDK AAC, PipeWire, libpulse,
-the sandbox, the desktop keyring), the hub, the components (and ARM translation turned on
-without its component) and the installed apps. It changes nothing;
+the sandbox, the desktop keyring), the hub, the components and the installed apps. It changes nothing;
 --fix also repairs what Droiduin can rebuild by itself (desktop entries, stale caches,
 missing prefix folders, the broker's systemd units), then checks again. It never
 deletes app data, installs or downloads anything, or stops apps. --json prints the result as
@@ -205,8 +204,8 @@ an .xapk's OBB expansion files go to the app's OBB dir.
 install refuses an app whose native code for this PC (x86_64) is incomplete: libraries the
 app has for ARM (arm64-v8a, else armeabi-v7a) are missing for x86_64, or, given an x86_64
 split and no ARM one, its code loads libraries by name that no APK has. Such an app needs ARM
-translation (experimental: the Hub's Advanced page turns it on, and its component is on the
-Components page), which runs the app's arm64-v8a libraries: all of them for an app with ARM
+translation (its component is on the Hub's Components page; the Advanced page can turn it
+off), which runs the app's arm64-v8a libraries: all of them for an app with ARM
 code only, else only those x86_64 lacks. --allow-missing-native installs the app without (it
 fails when it loads a missing library).
 

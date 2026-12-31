@@ -164,7 +164,7 @@ run_hub() {
 # 398, About 506). Page content is a
 # column 696 px wide from x=329, controls at its right edge (x≈1008). The first
 # app row is centered at y=240; One (an add-on: no desktop entry in this prefix)
-# has its Uninstall… at (963,506) on its page; the dialog's "Keep app data" is
+# has its Uninstall… at (963,623) on its page scrolled to its end; the dialog's "Keep app data" is
 # at (351,151), its Uninstall at (718,192). The wait lets the closed dialog
 # finish fading out (it still takes clicks inside its box meanwhile); the
 # Appearance click then follows the page switch with no wait on purpose. On
@@ -172,9 +172,9 @@ run_hub() {
 # accent's "Match desktop" switch at (883,243). On Advanced, scrolled by 7, the
 # Full logs switch is at (989,670), the Default background activity switch at (989,140), the
 # Background caching switch at (989,247); scrolled to
-# its end, Experimental's ARM translation switch is at (989,553); once it is on, the
-# component's row shows below it, and scrolled to the end again the component's
-# "Install…", which opens Components at the ARM translation entry, is at (972,623). There the
+# its end, the ARM translation switch (on by default, so the click turns it off) is at
+# (989,480) and its component's "Install…", which opens Components at the ARM translation
+# entry (listed whether the switch is on or not), is at (972,623). There the
 # sidebar lists the page's entries, and About is at y=634.
 cat > "$root/ui.steps" << EOF
 wait-log "^hub: first frame" 20000
@@ -182,7 +182,9 @@ wait 300
 click 600 240
 wait-log "^hub: app page org.example.one"
 wait 500
-click 963 506
+scroll 700 500 0 40
+wait 500
+click 963 623
 wait 500
 click 351 151
 click 718 192
@@ -216,12 +218,10 @@ click 989 247
 wait-log "^hub: background caching = true"
 scroll 700 500 0 40
 wait 500
-click 989 553
-wait-log "^hub: ARM translation = true"
+screenshot $root/advanced-arm-translation.png
+click 989 480
+wait-log "^hub: ARM translation = false"
 wait 500
-scroll 700 500 0 40
-wait 500
-screenshot $root/advanced-experimental.png
 click 972 623
 wait-log "^hub: components: showing arm"
 wait-log "^hub: page Components"
@@ -237,7 +237,7 @@ EOF
 run_hub ui
 settings=$root/prefix/data/system/settings.toml
 for line in 'night_mode = "dark"' 'accent = "#4285F4"' 'background_caching = "on"' \
-    'arm_translation = "on"'; do
+    'arm_translation = "off"'; do
     grep -qF "$line" "$settings" || { echo "FAIL: settings.toml lacks $line" >&2; exit 1; }
 done
 grep -qx 'background = "restricted"' "$root/prefix/data/system/permissions.toml" ||

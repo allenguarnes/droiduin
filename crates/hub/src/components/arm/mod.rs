@@ -1,7 +1,7 @@
 //! The ARM translation component (`components/arm64-bridge`): the translator that runs
 //! native code built only for ARM phones, and the ARM system libraries that code needs.
-//! Used when ARM translation is on (the Advanced page's Experimental section, which links
-//! here while the component is missing). A release build downloads the archive published
+//! Used when ARM translation is on (the default; the Advanced page's ARM translation section
+//! turns it off, and links here). A release build downloads the archive published
 //! with it ([`download`]: progress and cancel, checked against the SHA-256 and size the hub
 //! carries); any build can build it on this computer ([`build`]: `droiduin component build
 //! arm64-bridge`, with its progress and output) or install it from a file, the archive the
@@ -342,8 +342,9 @@ impl Arm {
         let mut card = ComponentCard::new(
             KEY,
             "ARM translation",
-            "Runs apps, or parts of apps, that were built only for ARM phones by translating \
-             their code for this computer. Experimental, and slower than apps built for PCs.",
+            "Runs apps, or parts of apps, that were built only for 64-bit ARM phones by \
+             translating their code for this computer. They may be slightly slower than apps \
+             built for PCs (x86_64).",
             status,
             version,
         )
