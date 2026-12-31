@@ -250,6 +250,16 @@ const OSRELEASE: &str = "sys/kernel/osrelease";
 /// The kernel's version string, `uname -v`'s: the view's is the device's, as `version` is.
 const SYS_VERSION: &str = "sys/kernel/version";
 
+/// The kernel's architecture (`/proc/sys/kernel/arch`, Linux 6.1).
+const KERNEL_ARCH: &str = "sys/kernel/arch";
+
+/// The CPU's module alias, under the view's root; on x86 it names the vendor and family.
+const MODALIAS: &str = "sys/devices/system/cpu/modalias";
+
+/// An arm64 CPU's, with the features of `crate::arm64_bridge::cpuinfo`.
+const ARM64_MODALIAS: &str =
+    "cpu:type:aarch64:feature:,0000,0001,0003,0004,0005,0006,0007,0008,000B\n";
+
 /// A GPU's attributes covered with an empty file: ids of the card itself.
 const GPU_SERIALS: [&str; 2] = ["serial_number", "unique_id"];
 
@@ -570,6 +580,7 @@ pub(super) fn boot_id() -> io::Result<String> {
 /// and binds `boot_id` ([`boot_id`]) on its [`BOOT_ID`], the device's kernel on `version`
 /// (`crate::device::proc_version`) and [`OSRELEASE`], and `cpuinfo` on its `cpuinfo` when
 /// given (the CPU an app's code runs on is not the host's: `crate::arm64_bridge::cpuinfo`),
+/// with the arm64 names of the CPU in [`KERNEL_ARCH`] and [`MODALIAS`] then too,
 /// all read-only. The files bound are staged in the view's `/tmp`, writable here, and
 /// removed from there once bound.
 pub(super) fn finish_proc(root: &Path, boot_id: &str, cpuinfo: Option<&str>) -> io::Result<()> {
@@ -580,13 +591,29 @@ pub(super) fn finish_proc(root: &Path, boot_id: &str, cpuinfo: Option<&str>) -> 
     let version = tmp.join(".proc-version");
     let osrelease = tmp.join(".proc-osrelease");
     let sys_version = tmp.join(".proc-sys-version");
-    let files = [&empty, &stand_in, &version, &osrelease, &sys_version, &cpus];
+    let (arch, modalias) = (tmp.join(".proc-arch"), tmp.join(".sys-modalias"));
+    let files = [
+        &empty,
+        &stand_in,
+        &version,
+        &osrelease,
+        &sys_version,
+        &cpus,
+        &arch,
+        &modalias,
+    ];
     let covered = fs::write(&empty, "")
         .and_then(|()| fs::write(&stand_in, format!("{boot_id}\n")))
         .and_then(|()| fs::write(&version, crate::device::proc_version()))
         .and_then(|()| fs::write(&osrelease, format!("{}\n", crate::device::KERNEL_RELEASE)))
         .and_then(|()| fs::write(&sys_version, format!("{}\n", crate::device::KERNEL_VERSION)))
-        .and_then(|()| cpuinfo.map_or(Ok(()), |text| fs::write(&cpus, text)))
+        .and_then(|()| {
+            cpuinfo.map_or(Ok(()), |text| {
+                fs::write(&cpus, text)?;
+                fs::write(&arch, "aarch64\n")?;
+                fs::write(&modalias, ARM64_MODALIAS)
+            })
+        })
         .and_then(|()| {
             for file in files {
                 if file.exists() {
@@ -598,10 +625,20 @@ pub(super) fn finish_proc(root: &Path, boot_id: &str, cpuinfo: Option<&str>) -> 
             bind_ro(&version, &proc.join("version"))?;
             bind_ro(&osrelease, &proc.join(OSRELEASE))?;
             bind_ro(&sys_version, &proc.join(SYS_VERSION))?;
-            match cpuinfo {
-                Some(_) => bind_ro(&cpus, &proc.join("cpuinfo")),
-                None => Ok(()),
+            if cpuinfo.is_none() {
+                return Ok(());
             }
+            bind_ro(&cpus, &proc.join("cpuinfo"))?;
+            // Where the host's kernel has them (an isolated process has no `/sys`).
+            for (file, over) in [
+                (&arch, proc.join(KERNEL_ARCH)),
+                (&modalias, root.join(MODALIAS)),
+            ] {
+                if over.exists() {
+                    bind_ro(file, &over)?;
+                }
+            }
+            Ok(())
         });
     for file in files {
         let _ = fs::remove_file(file);

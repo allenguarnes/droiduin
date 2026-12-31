@@ -17,7 +17,8 @@
 //!   (`NativeLibs::plan`, the decision `install` makes): `none`, `x86_64` (this device's ABI),
 //!   `arm64-v8a` (all through ARM translation), `hybrid` (this device's with some arm64-v8a
 //!   libraries translated), or `needs-arm-translation` when it is refused only because ARM
-//!   translation is off (with a `refused` line); no line when it is refused otherwise;
+//!   translation is off (with a `refused` line); no line when it is refused otherwise. An app
+//!   with a phone profile is `arm64-v8a` when it can be;
 //! - `protection <product>, ...`: the protection libraries (anti-tamper, app shielding) the
 //!   app ships, by product (`prefix::protection`, the record `install` makes); no line
 //!   without any;
@@ -115,7 +116,11 @@ pub fn run(args: &[String]) -> Result<()> {
     let bridge = crate::arm64_bridge::installed().is_some();
     out.push_str(&natives.describe(bridge));
     let plan = natives.plan(bridge);
+    let phone = bridge
+        && natives.arm64_covers_ours()
+        && crate::device::has_phone_profile(&prefix.root, &m.package);
     let code = match &plan {
+        Ok(_) if phone => Some(crate::arm64_bridge::ABI),
         Ok(None) => Some("none"),
         Ok(Some(Plan::Native)) => Some(crate::device::ABI),
         Ok(Some(Plan::Bridged)) => Some(crate::arm64_bridge::ABI),

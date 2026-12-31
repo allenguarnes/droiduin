@@ -48,7 +48,7 @@ pub enum NativeCode {
     None,
     /// The device's own libraries (x86_64 on a PC).
     Native,
-    /// ARM libraries only, all translated.
+    /// An arm64 app (ARM code only, or a phone profile), all translated.
     Bridged,
     /// The device's libraries with some ARM ones translated.
     Hybrid,

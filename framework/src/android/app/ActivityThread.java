@@ -5,13 +5,15 @@ package android.app;
  * APIs call directly (Instagram's process-name and application lookups) and libraries reach
  * by reflection. There is no ActivityThread here: one instance stands for the app's process,
  * its application is the one the bootstrap attached (null until then, as on Android during
- * {@code attachBaseContext}) and there is no binder package manager. {@code mActivities}
- * holds the process's Activities as on Android, for the libraries that read it by reflection
- * to find the one in front. Not public API.
+ * {@code attachBaseContext}) and its binder package manager answers from the app's own.
+ * {@code mActivities} holds the process's Activities as on Android, for the libraries that read
+ * it by reflection to find the one in front. Not public API.
  */
 @droiduin.Internal
 public final class ActivityThread {
     private static final ActivityThread CURRENT = new ActivityThread();
+    /** AOSP's field of this name, which libraries replace by reflection to watch queries. */
+    private static volatile android.content.pm.IPackageManager sPackageManager;
 
     /**
      * The Activities of this process, from attach to the end of destroy, by token; as AOSP's
@@ -67,9 +69,14 @@ public final class ActivityThread {
         return app != null ? app.getPackageName() : null;
     }
 
-    /** Null: no binder package manager is reachable (callers fall back or skip). */
+    /** The binder package manager; null in a process without an app. */
     public static android.content.pm.IPackageManager getPackageManager() {
-        return null;
+        android.content.pm.IPackageManager pm = sPackageManager;
+        if (pm == null) {
+            pm = droiduin.app.BinderPackageManager.current();
+            sPackageManager = pm;
+        }
+        return pm;
     }
 
     /** The application the bootstrap attached; null before. */

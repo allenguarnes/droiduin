@@ -108,6 +108,9 @@ pub(super) struct View {
     pub storage: Storage,
     /// The app's system properties, sorted by name, which `/system/bin/getprop` answers.
     pub properties: Vec<(String, &'static str)>,
+    /// What `/system/bin/uname` names the CPU, when the app does not run on the host's
+    /// (`None`: the app finds the host's `uname`).
+    pub machine: Option<&'static str>,
     /// Host paths bound read-only at another path in the view (missing ones are skipped),
     /// after the Android roots: the VM's JDK and framework at Android's paths, the desktop's
     /// settings under a neutral home, the app's `/etc/passwd`.
@@ -410,8 +413,13 @@ const SYSTEM_BIN: [&str; 12] = [
 
 /// Makes `bin` (the view's `/system/bin`) with links to the host's [`SYSTEM_BIN`] programs,
 /// where it has them: the ones the app already reaches by name through `PATH`, which the
-/// view shows read-only, so the links widen nothing; and [`getprop`] of `properties`.
-fn system_bin(bin: &Path, properties: &[(String, &'static str)]) -> io::Result<()> {
+/// view shows read-only, so the links widen nothing; [`getprop`] of `properties`; and, with
+/// a `machine`, [`uname`], which `PATH` finds before the host's.
+fn system_bin(
+    bin: &Path,
+    properties: &[(String, &'static str)],
+    machine: Option<&str>,
+) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     fs::create_dir_all(bin)?;
     for name in SYSTEM_BIN {
@@ -424,9 +432,46 @@ fn system_bin(bin: &Path, properties: &[(String, &'static str)]) -> io::Result<(
         };
         std::os::unix::fs::symlink(host, bin.join(name))?;
     }
-    let path = bin.join("getprop");
-    fs::write(&path, getprop(properties))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+    let script = |name: &str, text: String| {
+        let path = bin.join(name);
+        fs::write(&path, text)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+    };
+    script("getprop", getprop(properties))?;
+    match machine {
+        Some(machine) => script("uname", uname(machine)),
+        None => Ok(()),
+    }
+}
+
+/// Android's `uname [-asnrvmo]` as a shell script for a CPU named `machine`, with the kernel
+/// the view reports (`crate::device::KERNEL_RELEASE`). Only shell builtins.
+fn uname(machine: &str) -> String {
+    let machine = quoted(machine);
+    let release = quoted(crate::device::KERNEL_RELEASE);
+    let version = quoted(crate::device::KERNEL_VERSION);
+    format!(
+        "#!/system/bin/sh\n\
+         want=\n\
+         for arg; do\n\
+         case $arg in\n\
+         --all) want=snrvmo ;;\n\
+         -*[!asnrvmo]*|[!-]*|-) echo \"uname: Unknown option $arg\" >&2; exit 1 ;;\n\
+         *a*) want=snrvmo ;;\n\
+         -*) want=$want${{arg#-}} ;;\n\
+         esac\n\
+         done\n\
+         [ \"$want\" ] || want=s\n\
+         out=\n\
+         add() {{ case $want in *$1*) out=\"$out${{out:+ }}$2\" ;; esac; }}\n\
+         add s Linux\n\
+         add n localhost\n\
+         add r {release}\n\
+         add v {version}\n\
+         add m {machine}\n\
+         add o Toybox\n\
+         printf '%s\\n' \"$out\"\n"
+    )
 }
 
 /// Makes [`View::links`] under `root`, keeping what is there. Never into a host dir bound
@@ -646,7 +691,7 @@ pub(super) fn build(view: &View) -> io::Result<Vec<PathBuf>> {
             bind_ro(src, &dst)?;
         }
     }
-    system_bin(&root.join("system/bin"), &view.properties)?;
+    system_bin(&root.join("system/bin"), &view.properties, view.machine)?;
     build_prop(&root.join("system/build.prop"), &view.properties)?;
     make_links(root, &view.links)?;
     // Read-only as Android's; the framework bound in keeps its own flags.
@@ -1123,6 +1168,32 @@ mod tests {
             .unwrap();
         assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
         String::from_utf8(out.stdout).unwrap()
+    }
+
+    #[test]
+    fn uname_names_the_phones_cpu() {
+        let script = uname("aarch64");
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("sh")
+                .args(["-c", &script, "uname"])
+                .args(args)
+                .output()
+                .unwrap();
+            let text = String::from_utf8(out.stdout).unwrap();
+            out.status.success().then(|| text.trim_end().to_owned())
+        };
+        let release = crate::device::KERNEL_RELEASE;
+        let version = crate::device::KERNEL_VERSION;
+        assert_eq!(run(&[]).unwrap(), "Linux");
+        assert_eq!(run(&["-m"]).unwrap(), "aarch64");
+        assert_eq!(run(&["-mr"]).unwrap(), format!("{release} aarch64"));
+        assert_eq!(run(&["-s", "-m"]).unwrap(), "Linux aarch64");
+        let all = format!("Linux localhost {release} {version} aarch64 Toybox");
+        assert_eq!(run(&["-a"]).unwrap(), all);
+        assert_eq!(run(&["--all"]).unwrap(), all);
+        for bad in ["-x", "-mx", "name", "-"] {
+            assert_eq!(run(&[bad]), None, "{bad}");
+        }
     }
 
     #[test]

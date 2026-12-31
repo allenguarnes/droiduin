@@ -6,7 +6,8 @@
 //!
 //! Spec references: JVMS §4.4.8 (method handles), §4.7.23 (bootstrap methods),
 //! §4.10.1.8 (protected access), §6.5 `invokedynamic`; dex `call_site_item` and
-//! `method_handle_item`.
+//! `method_handle_item`. Reflective uses of a member first open it
+//! ([`super::redirect::before`]).
 
 use super::bridge::MemberRef;
 use super::{Gen, init, redirect};
@@ -44,6 +45,7 @@ impl Gen<'_, '_> {
         } else {
             kind
         };
+        self.before_invoke(kind, method, args)?;
         if kind != InvokeKind::Static {
             if as_virtual {
                 self.load_super_receiver(pre, args[0], m.class);
@@ -148,6 +150,23 @@ impl Gen<'_, '_> {
             (_, true) => self.c.invokespecial_interface(owner, &name, &desc),
         }
         self.result(i, cat_of_desc(&d.type_desc(p.return_type)));
+        Ok(())
+    }
+
+    /// The [`redirect::before`] call on the receiver of this invoke, if it has one.
+    fn before_invoke(&mut self, kind: InvokeKind, method: u32, args: &[Reg]) -> Result<()> {
+        let d = self.dex;
+        let m = d.methods[method as usize];
+        let owner = d.type_desc(m.class);
+        if !owner.starts_with("Ljava/lang/reflect/") {
+            return Ok(());
+        }
+        let name = d.str(m.name);
+        let desc = meta::method_descriptor(d, m.proto)?;
+        if let Some((class, call)) = redirect::before(kind, internal(&owner), &name, &desc) {
+            self.load(REF, args[0]);
+            self.c.invokestatic(class, call, redirect::BEFORE_DESC);
+        }
         Ok(())
     }
 

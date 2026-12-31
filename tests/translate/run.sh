@@ -60,8 +60,8 @@
 #       JDK stand-ins the translator redirects calls to) are compiled onto the translated
 #       half's class path; without it those calls end in NoClassDefFoundError. A name with
 #       a slash is a path under framework/src instead (e.g. dalvik/system/ZipPathValidator),
-#       for the framework classes a stand-in uses. ArrayList, File and StandIns, which
-#       every app uses, are always there.
+#       for the framework classes a stand-in uses. ArrayList, File, StandIns and
+#       ReflectiveAccess, which any app may use, are always there.
 #   //@repeat <N> ... //@end           the lines between are repeated N times, with `$i`
 #       replaced by 0..N-1: big generated methods stay small in the source.
 # Both halves run with -XX:-ShowCodeDetailsInExceptionMessages, since helpful
@@ -162,12 +162,14 @@ work=$root/target/translate/$variant
 mkdir -p "$work"
 
 # Stand-ins every translated class may use, as every app has them: the translator creates
-# them where the app creates the JDK class (java.util.ArrayList, java.io.File), and sends
-# getClass() calls to StandIns. On every translated half's class path.
+# them where the app creates the JDK class (java.util.ArrayList, java.io.File), sends
+# getClass() calls to StandIns, and calls ReflectiveAccess before reflective calls. On every
+# translated half's class path.
 always_runtime=$work/always-runtime
 rm -rf "$always_runtime"
 "$javac" -encoding UTF-8 -d "$always_runtime" "$root/framework/src/droiduin/runtime/ArrayList.java" \
     "$root/framework/src/droiduin/runtime/File.java" "$root/framework/src/droiduin/runtime/StandIns.java" \
+    "$root/framework/src/droiduin/runtime/ReflectiveAccess.java" \
     >"$work/always-runtime.log" 2>&1 || { cat "$work/always-runtime.log"; die "stand-ins failed to compile"; }
 
 jvm_flags=(-XX:-ShowCodeDetailsInExceptionMessages -Xss2m)

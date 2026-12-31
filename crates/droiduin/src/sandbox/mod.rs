@@ -753,6 +753,7 @@ impl Sandbox {
             )
             .bridged(arm_only.is_some())
             .properties(),
+            machine: arm_only.is_some().then_some("aarch64"),
             elsewhere: self.elsewhere(setup, sandboxed, &home),
             links: arm_only
                 .map(|b| crate::arm64_bridge::system_links(&b.dir))

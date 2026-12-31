@@ -683,7 +683,8 @@ fn install_files(
         // are interfaces): translate it again.
         remove_dir(&prefix.data_dir(package).join("code_cache/dex2class"))?;
     }
-    extract_native_libs(&base, app_dir)?;
+    let phone = crate::device::has_phone_profile(&prefix.root, package);
+    extract_native_libs(&base, app_dir, phone)?;
     crate::app_locales::record(&base, manifest, app_dir)?;
 
     let class_path = crate::run::class_path(framework, libraries);
@@ -1012,7 +1013,23 @@ pub fn list(args: &[String]) -> Result<()> {
 /// this device's with the missing arm64 ones; either way the arm64 ones go to `lib/arm64/`.
 /// The stamp's first line then says which, and its lines list the arm64 libraries too
 /// (`arm64-v8a/<file>`).
-pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
+///
+/// An app with a phone profile (`phone`) runs as on that arm64 phone: when its arm64 set has
+/// every library this device's set has (or it has none at all), it gets the arm64 ones alone,
+/// and the stamp marks the choice ([`PHONE_STAMP`]) so that dropping the profile undoes it.
+pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path, phone: bool) -> Result<()> {
+    extract_libs(apk, app_dir, phone, &|| {
+        crate::arm64_bridge::installed().is_some()
+    })
+}
+
+/// [`extract_native_libs`], told whether ARM translation is usable.
+fn extract_libs(
+    apk: &Path,
+    app_dir: &Path,
+    phone: bool,
+    translation: &dyn Fn() -> bool,
+) -> Result<()> {
     use crate::arm64_bridge::{self as bridge, HYBRID_STAMP, ISA as ARM64_ISA, STAMP};
     use crate::native_libs::Plan;
     use std::collections::BTreeSet;
@@ -1047,14 +1064,21 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
         libs.map(|(_, _, f)| f.clone()).collect()
     };
     let (ours, arm) = (names(crate::device::ABI), names(bridge::ABI));
-    // The arm64 libraries matter only when this device's set lacks some of them, and the
-    // bridge only then: an app complete for this device reads nothing more.
-    let lacking = crate::device::ABI != bridge::ABI && !arm.is_subset(&ours);
-    let usable = lacking && bridge::installed().is_some();
+    // Without a phone profile, the arm64 libraries matter only when this device's set lacks
+    // some of them, and the bridge only then: an app complete for this device reads nothing
+    // more.
+    let foreign = crate::device::ABI != bridge::ABI;
+    let lacking = foreign && !arm.is_subset(&ours);
+    let ready = (lacking || phone && foreign) && translation();
+    let as_phone = phone && ready && ours.is_subset(&arm);
+    let usable = as_phone || lacking && ready;
+    if phone && foreign && !as_phone {
+        keeps_device_abi(app_dir, ready, ours.difference(&arm));
+    }
     // What the choice is made from: this device's libraries, and the arm64 ones when they
     // count. (APK, zip index, file, arm64)
     let mut inputs = Vec::new();
-    let mut stamp = String::new();
+    let mut stamp = String::from(if as_phone { PHONE_STAMP } else { "" });
     for (a, libs) in found.iter().enumerate() {
         if a > 0 {
             let name = apks[a].file_name().unwrap_or_default();
@@ -1095,12 +1119,13 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     if old.is_some() && old_inputs == stamp && old_plan.is_some() == usable {
         return Ok(());
     }
-    // Installed to use the bridge, which is gone: its libraries stay for when it is back,
-    // and the app doesn't start without them.
-    if old_plan.is_some() && bridge::installed().is_none() {
+    // Installed to use the bridge, which is gone, and incomplete without it: its libraries
+    // stay for when it is back, and the app doesn't start without them.
+    if old_plan.is_some() && lacking && !translation() {
         return Err(bridge::UNAVAILABLE.into());
     }
     let plan = match usable {
+        _ if as_phone => Plan::Bridged,
         false => Plan::Native,
         true => crate::native_libs::plan(&ours, &arm, &mut |abi, file| {
             crate::native_libs::read_library(&apks, abi, file)
@@ -1125,7 +1150,10 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
         Plan::Hybrid(_) => HYBRID_STAMP.to_owned() + &stamp,
     };
     remove_dir(&dir)?;
-    if taken.is_empty() {
+    if as_phone {
+        // Stamped even without native code: its `nativeLibraryDir` is the phone's.
+        fs::create_dir_all(dir.join(ARM64_ISA))?;
+    } else if taken.is_empty() {
         return Ok(());
     }
     let mut total = 0;
@@ -1151,6 +1179,27 @@ pub(crate) fn extract_native_libs(apk: &Path, app_dir: &Path) -> Result<()> {
     }
     fs::write(&stamp_path, stamp)?;
     Ok(())
+}
+
+/// The stamp line of libraries chosen for a phone profile ([`extract_native_libs`]).
+const PHONE_STAMP: &str = "phone\n";
+
+/// Says why the app in `app_dir`, which has a phone profile, still runs as this device's ABI:
+/// ARM translation is not usable (`!ready`), or its arm64 set lacks `lacking`.
+fn keeps_device_abi<'a>(app_dir: &Path, ready: bool, lacking: impl Iterator<Item = &'a String>) {
+    let package = app_dir.file_name().unwrap_or_default().display();
+    let abi = crate::device::ABI;
+    let why = if ready {
+        let lacking: Vec<&str> = lacking.map(String::as_str).collect();
+        format!(
+            "this install has no arm64-v8a build of {}: install the app's arm64-v8a or \
+             universal build",
+            lacking.join(", ")
+        )
+    } else {
+        "turn on ARM translation (Hub: Advanced → Experimental → ARM translation)".into()
+    };
+    eprintln!("W/droiduin: {package} runs as {abi}, not as its phone profile's arm64: {why}");
 }
 
 /// Moves the native libraries an earlier version extracted straight into the `lib/` of the
@@ -1242,6 +1291,65 @@ fn remove_dir(dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_phone_profile_takes_the_arm64_libraries() {
+        use native_code::{BRIDGED_STAMP, NativeCode};
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/droiduin-tests/phone-libs");
+        let _ = fs::remove_dir_all(&root);
+        let app = |name: &str, libs: &[&str]| {
+            let dir = root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            let apk = fs::File::create(dir.join("base.apk")).unwrap();
+            let mut zip = zip::ZipWriter::new(apk);
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file("classes.dex", options).unwrap();
+            for lib in libs {
+                zip.start_file(format!("lib/{lib}"), options).unwrap();
+                std::io::Write::write_all(&mut zip, lib.as_bytes()).unwrap();
+            }
+            zip.finish().unwrap();
+            dir
+        };
+        let run = |dir: &Path, phone: bool, translation: bool| {
+            extract_libs(&dir.join("base.apk"), dir, phone, &|| translation).unwrap();
+            let stamp = fs::read_to_string(dir.join(native_code::STAMP)).unwrap_or_default();
+            (NativeCode::installed(dir), stamp)
+        };
+        let has = |dir: &Path, lib: &str| dir.join("lib").join(lib).exists();
+        let phone_stamp = format!("{BRIDGED_STAMP}{PHONE_STAMP}");
+
+        // Built for both: the phone's alone, and back without the profile.
+        let both = app("both", &["x86_64/liba.so", "arm64-v8a/liba.so"]);
+        let (code, stamp) = run(&both, true, true);
+        assert_eq!(code, NativeCode::Bridged);
+        assert!(stamp.starts_with(&phone_stamp), "{stamp}");
+        assert!(has(&both, "arm64/liba.so") && !has(&both, "x86_64"));
+        let (code, stamp) = run(&both, false, true);
+        assert_eq!(code, NativeCode::Native);
+        assert!(!stamp.contains(PHONE_STAMP), "{stamp}");
+        assert!(has(&both, "x86_64/liba.so") && !has(&both, "arm64"));
+
+        // No native code: still the phone's library directory.
+        let java = app("java", &[]);
+        assert_eq!(run(&java, true, true), (NativeCode::Bridged, phone_stamp));
+        assert!(has(&java, "arm64"));
+        assert_eq!(run(&java, false, true), (NativeCode::None, String::new()));
+        assert!(!has(&java, "arm64"));
+
+        // A library without an arm64 build, or no translation: this device's stay.
+        let short = app(
+            "short",
+            &["x86_64/liba.so", "x86_64/libb.so", "arm64-v8a/liba.so"],
+        );
+        assert_eq!(run(&short, true, true).0, NativeCode::Native);
+        assert!(has(&short, "x86_64/libb.so") && !has(&short, "arm64"));
+        let off = app("off", &["x86_64/liba.so", "arm64-v8a/liba.so"]);
+        assert_eq!(run(&off, true, false).0, NativeCode::Native);
+        assert!(has(&off, "x86_64/liba.so") && !has(&off, "arm64"));
+    }
 
     #[test]
     fn lib_links_are_relative() {

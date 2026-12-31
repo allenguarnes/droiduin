@@ -4,8 +4,10 @@ package droiduin.app;
  * The system properties through which code detects Android, set as ART reports them before
  * any app code runs: the VM ({@code java.vm.*}: Dalvik 2.1.0, which has built-in multidex, so
  * MultiDex does nothing), the class library ({@code java.specification.*},
- * {@code java.vendor}, {@code java.runtime.name}), the ABI name ({@code os.arch}) and the
- * default HTTP user agent ({@code http.agent}), and Android's default SAX parser factory
+ * {@code java.vendor}, {@code java.runtime.name}), the ABI name ({@code os.arch}), the system
+ * library path ({@code java.library.path}: Android's, not the host JDK's, which names the PC's
+ * ABI in its dirs), the default HTTP user agent ({@code http.agent}), and Android's default
+ * SAX parser factory
  * ({@code javax.xml.parsers.SAXParserFactory}: namespace-aware, see
  * {@link droiduin.runtime.SaxParserFactory}) and DOM factory
  * ({@code javax.xml.parsers.DocumentBuilderFactory}: no external DTDs, see
@@ -46,6 +48,7 @@ final class VmProperties {
         System.setProperty("os.arch",
                 ("amd64".equals(arch) || "x86_64".equals(arch))
                         && System.getProperty("droiduin.app_abi") == null ? "x86_64" : "aarch64");
+        System.setProperty("java.library.path", "/system/lib64:/system_ext/lib64");
         System.setProperty("javax.xml.parsers.SAXParserFactory",
                 droiduin.runtime.SaxParserFactory.class.getName());
         System.setProperty("javax.xml.parsers.DocumentBuilderFactory",

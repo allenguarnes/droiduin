@@ -54,8 +54,8 @@ fn describe(code: NativeCode) -> &'static str {
     match code {
         NativeCode::Native => "x86_64: built for PCs.",
         NativeCode::Bridged => {
-            "ARM (translated): built for ARM only, so Droiduin translates its native code. It \
-             may run slower and less reliably than a build for PCs (x86_64)."
+            "ARM (translated): built for ARM only or set to a phone profile, so it runs as an \
+             arm64 app. It may run slower and less reliably than as x86_64."
         }
         NativeCode::Hybrid => {
             "Mixed: built for PCs (x86_64), with some ARM libraries translated. Those parts \

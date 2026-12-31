@@ -32,8 +32,9 @@ use model::Api;
 const USAGE: &str = "usage: apigen gen <framework/src> <out_dir> <api.txt>...\n       \
                      apigen check <framework/src> <classes_dir> <api.txt>...";
 
-/// Source of the member dump helper, run with the JDK's source launcher.
-const DUMP_HELPER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/java/DumpMembers.java");
+/// Source of the member dump helper, run with the JDK's source launcher. Embedded: a path
+/// would still name the old place when the checkout moves after this tool was built.
+const DUMP_HELPER: &str = include_str!("../java/DumpMembers.java");
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -120,17 +121,21 @@ fn check(inputs: &[String], src_dir: &Path, classes: &Path) -> Result<(), String
     let mut api = load(&texts, inputs)?;
     prune::prune(&mut api);
     let roots = check::handwritten(&api, src_dir);
+    // Beside the classes, not among them: framework/build.sh jars that directory.
+    let helper = classes.with_file_name("DumpMembers.java");
+    std::fs::write(&helper, DUMP_HELPER).map_err(|e| format!("{}: {e}", helper.display()))?;
     let out = Command::new("java")
         .arg("-XX:TieredStopAtLevel=1")
         .arg("-cp")
         .arg(classes)
-        .arg(DUMP_HELPER)
+        .arg(&helper)
         .args(&roots)
         .output()
         .map_err(|e| format!("java: {e}"))?;
     if !out.status.success() {
         return Err(format!(
-            "{DUMP_HELPER} failed:\n{}",
+            "{} failed:\n{}",
+            helper.display(),
             String::from_utf8_lossy(&out.stderr)
         ));
     }

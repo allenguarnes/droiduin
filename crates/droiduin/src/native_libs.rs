@@ -138,6 +138,15 @@ impl NativeLibs {
         prefix::protection::detect(self.abis.values().flatten().map(String::as_str))
     }
 
+    /// Whether the arm64 libraries cover this device's: what an app needs to run as on a phone
+    /// profile's arm64 (`crate::install::extract_native_libs`).
+    pub(crate) fn arm64_covers_ours(&self) -> bool {
+        let arm_abi = crate::arm64_bridge::ABI;
+        let arm = self.abis.get(arm_abi);
+        ABI != arm_abi
+            && (self.abis.get(ABI)).is_none_or(|ours| arm.is_some_and(|a| ours.is_subset(a)))
+    }
+
     /// The ARM ABI this device's libraries are compared with, and its libraries.
     fn arm(&self) -> Option<(&str, &BTreeSet<String>)> {
         (ARM_ABIS.iter()).find_map(|a| self.abis.get_key_value(*a).map(|(a, l)| (a.as_str(), l)))
@@ -402,6 +411,24 @@ mod tests {
             loaded: loaded.map(set),
             apks: Vec::new(),
         }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn arm64_covers_ours_needs_every_library() {
+        let covers = |abis: &[(&str, &[&str])]| libs(abis, None).arm64_covers_ours();
+        let (x86, arm) = ("x86_64", "arm64-v8a");
+        assert!(covers(&[]));
+        assert!(covers(&[(arm, &["liba.so"])]));
+        assert!(covers(&[
+            (x86, &["liba.so"]),
+            (arm, &["liba.so", "libb.so"])
+        ]));
+        assert!(!covers(&[(x86, &["liba.so"])]));
+        assert!(!covers(&[
+            (x86, &["liba.so", "libb.so"]),
+            (arm, &["liba.so"])
+        ]));
     }
 
     #[test]

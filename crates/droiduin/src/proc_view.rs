@@ -44,7 +44,10 @@ use std::{
     io::{self, Write as _},
     os::fd::{FromRawFd as _, IntoRawFd as _},
     path::Path,
-    sync::OnceLock,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// A file of this process the view covers.
@@ -162,7 +165,7 @@ fn view(file: File, text: &[u8], info: &[u8], is_dir: fn(&[u8]) -> bool) -> Vec<
         out.push(b'\n');
     };
     match file {
-        File::Map => text_lines(text).for_each(|line| push(map_line(line))),
+        File::Map => map_lines(text, ARM64.load(Ordering::Relaxed)).for_each(|l| push(map_line(l))),
         File::MountInfo => {
             let shown = shown_mounts(text, is_dir);
             for (line, _) in text_lines(text).zip(shown).filter(|(_, s)| *s) {
@@ -188,6 +191,27 @@ fn view(file: File, text: &[u8], info: &[u8], is_dir: fn(&[u8]) -> bool) -> Vec<
         }
     }
     out
+}
+
+/// Set for an app all of whose code is arm64 ([`present_arm64`]).
+static ARM64: AtomicBool = AtomicBool::new(false);
+
+/// This process is an arm64 app's: its map then has no x86 `[vsyscall]` page.
+pub(crate) fn present_arm64() {
+    ARM64.store(true, Ordering::Relaxed);
+}
+
+/// The map's lines; an `arm64` app's without `[vsyscall]`, nor its details in `smaps`.
+fn map_lines(text: &[u8], arm64: bool) -> impl Iterator<Item = &[u8]> {
+    let mut hidden = false;
+    text_lines(text).filter(move |line| {
+        // `smaps` details are `Key: value`; the rest are mappings.
+        let first = line.split(|&b| b == b' ').next();
+        if !first.is_some_and(|key| key.ends_with(b":")) {
+            hidden = arm64 && line.ends_with(b"[vsyscall]");
+        }
+        !hidden
+    })
 }
 
 /// The roots of the paths an Android process's map names.
@@ -419,6 +443,19 @@ mod tests {
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+
+    #[test]
+    fn an_arm64_apps_map_has_no_vsyscall_page() {
+        let smaps = b"\
+7f000000-7f001000 rw-p 00000000 00:00 0                          [stack]
+Size:                  4 kB
+ffffffffff600000-ffffffffff601000 --xp 00000000 00:00 0          [vsyscall]
+Size:                  4 kB
+VmFlags: ex
+";
+        let kept = |arm64| map_lines(smaps, arm64).count();
+        assert_eq!((kept(true), kept(false)), (2, 5));
     }
 
     #[test]

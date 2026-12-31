@@ -76,6 +76,14 @@
 //! first argument. A bypass call matches on its parameter types; its result may be unused,
 //! which R8 marks by making the library method `void`, and the stand-in's result is then
 //! popped.
+//!
+//! One kind of call is prepared for rather than replaced ([`before`]):
+//! **`Method.invoke`** and **`Field.get`/`set`** first pass the member to
+//! `ReflectiveAccess`. ART lets any caller use a public member; HotSpot also requires its
+//! class to be public and exported (Deezer invokes the package-private
+//! `ApplicationPackageManager`'s public methods). The reflective call stays in the app's
+//! class, so its access to non-public members is checked as before.
+//! `Constructor.newInstance` checks the class on ART too, and is left alone.
 
 use crate::dex::InvokeKind;
 
@@ -131,6 +139,55 @@ pub(super) fn call(kind: InvokeKind, owner: &str, name: &str, desc: &str) -> Opt
         _ => None,
     }
 }
+
+/// A static call on an invoke's receiver, made before the invoke: `REFLECTIVE_ACCESS.name`
+/// with [`BEFORE_DESC`].
+pub(super) fn before(
+    kind: InvokeKind,
+    owner: &str,
+    name: &str,
+    desc: &str,
+) -> Option<(&'static str, &'static str)> {
+    if kind != InvokeKind::Virtual {
+        return None;
+    }
+    let method = match owner {
+        "java/lang/reflect/Method" if name == "invoke" && desc == METHOD_INVOKE => "open",
+        "java/lang/reflect/Field" if FIELD_GETS.contains(&(name, desc)) => "open",
+        "java/lang/reflect/Field" if FIELD_SETS.contains(&(name, desc)) => "openForWrite",
+        _ => return None,
+    };
+    Some((REFLECTIVE_ACCESS, method))
+}
+
+/// The descriptor of every [`before`] method.
+pub(super) const BEFORE_DESC: &str = "(Ljava/lang/Object;)V";
+
+const METHOD_INVOKE: &str = "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;";
+
+const FIELD_GETS: [(&str, &str); 9] = [
+    ("get", "(Ljava/lang/Object;)Ljava/lang/Object;"),
+    ("getBoolean", "(Ljava/lang/Object;)Z"),
+    ("getByte", "(Ljava/lang/Object;)B"),
+    ("getChar", "(Ljava/lang/Object;)C"),
+    ("getShort", "(Ljava/lang/Object;)S"),
+    ("getInt", "(Ljava/lang/Object;)I"),
+    ("getLong", "(Ljava/lang/Object;)J"),
+    ("getFloat", "(Ljava/lang/Object;)F"),
+    ("getDouble", "(Ljava/lang/Object;)D"),
+];
+
+const FIELD_SETS: [(&str, &str); 9] = [
+    ("set", "(Ljava/lang/Object;Ljava/lang/Object;)V"),
+    ("setBoolean", "(Ljava/lang/Object;Z)V"),
+    ("setByte", "(Ljava/lang/Object;B)V"),
+    ("setChar", "(Ljava/lang/Object;C)V"),
+    ("setShort", "(Ljava/lang/Object;S)V"),
+    ("setInt", "(Ljava/lang/Object;I)V"),
+    ("setLong", "(Ljava/lang/Object;J)V"),
+    ("setFloat", "(Ljava/lang/Object;F)V"),
+    ("setDouble", "(Ljava/lang/Object;D)V"),
+];
 
 /// The class a `new-instance` of the class named `internal_name`, and the constructor call
 /// that initializes it, name instead (see the module docs). Each is a subclass of the class
@@ -219,6 +276,8 @@ const BYPASS: &str = "droiduin/runtime/HiddenApiBypass";
 const DIRECT_BUFFERS: &str = "droiduin/runtime/DirectBuffers";
 /// `java.io.File` with Android's empty path.
 const FILE: &str = "droiduin/runtime/File";
+/// The class that opens public members to reflection as ART does.
+const REFLECTIVE_ACCESS: &str = "droiduin/runtime/ReflectiveAccess";
 /// The class that reports a [`new_class`] subclass's instances as the JDK class's.
 const STAND_INS: &str = "droiduin/runtime/StandIns";
 
@@ -546,6 +605,39 @@ mod tests {
         );
         // A call naming an app class as owner is not matched (no hierarchy here).
         assert_eq!(call(v, "com/example/Loader", "getParent", parent), None);
+    }
+
+    #[test]
+    fn reflective_calls_open_their_member_first() {
+        let v = InvokeKind::Virtual;
+        let method = "java/lang/reflect/Method";
+        let field = "java/lang/reflect/Field";
+        let open = Some((REFLECTIVE_ACCESS, "open"));
+        assert_eq!(before(v, method, "invoke", METHOD_INVOKE), open);
+        assert_eq!(before(v, field, "getInt", "(Ljava/lang/Object;)I"), open);
+        assert_eq!(
+            before(v, field, "setLong", "(Ljava/lang/Object;J)V"),
+            Some((REFLECTIVE_ACCESS, "openForWrite"))
+        );
+        // Other shapes, constructors and app classes of the same method names stay.
+        assert_eq!(before(v, field, "getType", "()Ljava/lang/Class;"), None);
+        assert_eq!(
+            before(v, "com/example/Method", "invoke", METHOD_INVOKE),
+            None
+        );
+        assert_eq!(
+            before(
+                v,
+                "java/lang/reflect/Constructor",
+                "newInstance",
+                "([Ljava/lang/Object;)Ljava/lang/Object;"
+            ),
+            None
+        );
+        assert_eq!(
+            before(InvokeKind::Static, method, "invoke", METHOD_INVOKE),
+            None
+        );
     }
 
     #[test]

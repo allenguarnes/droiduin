@@ -45,6 +45,7 @@ mod pinned_shortcuts;
 mod playback;
 mod print;
 mod processes;
+mod reflective_access;
 mod remote_surface;
 mod renderscript;
 pub(crate) mod resources;
@@ -82,6 +83,7 @@ pub fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
     packages::register(env)?;
     permissions::register(env)?;
     processes::register(env)?;
+    reflective_access::register(env)?;
     resources::register(env)?;
     class_jar::register(env)?;
     settings::register(env)?;

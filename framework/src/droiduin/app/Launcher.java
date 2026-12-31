@@ -988,6 +988,8 @@ public final class Launcher {
         if (window == null && !background) {
             window = droiduin.display.Window.headless(resources.get());
         }
+        // Before the app's code: its static initializers and libraries may already ask.
+        BinderPackageManager.install(resources.packageManager(packageName, dataDir));
         // AOSP LoadedApk: the app's component factory gives its class loader, before the
         // application context exists.
         final ClassLoader loader = AppFactory.install(

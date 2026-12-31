@@ -356,7 +356,8 @@ pub fn run(args: &[String]) -> Result<()> {
         jar = AppJar::check(&apk, &app_dir, &libraries)?;
     }
     fs::create_dir_all(&app_dir)?;
-    install::extract_native_libs(&apk, &app_dir)?;
+    let phone = crate::device::has_phone_profile(&prefix.root, &manifest.package);
+    install::extract_native_libs(&apk, &app_dir, phone)?;
     crate::components::ensure(&apk, &app_dir);
     install::link_lib_dir(&app_dir, &data_dir)?;
     // The app's temporary files' dir (`TMPDIR`, `java.io.tmpdir`), before anything uses it.
@@ -527,6 +528,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     if bridge.as_ref().is_some_and(|b| b.whole) {
         opts.push(format!("-Ddroiduin.app_abi={}", crate::arm64_bridge::ABI));
+        crate::proc_view::present_arm64();
     }
     let native_lib_dir = sandbox::paths::android_path(&install::native_library_dir(&app_dir));
     crate::ndk::add_search_dirs(native_lib_dir.as_os_str());

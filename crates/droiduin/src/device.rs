@@ -188,6 +188,13 @@ pub(crate) fn init(identity: Identity, arm: bool, bridged: bool) {
     }
 }
 
+/// Whether `package` under `root` has a phone profile: such an app runs as on that phone,
+/// an arm64 one (`crate::install::extract_native_libs`).
+pub(crate) fn has_phone_profile(root: &std::path::Path, package: &str) -> bool {
+    settings::Permissions::load(&settings::permissions_path(root))
+        .is_ok_and(|p| p.device(package).profile().is_some())
+}
+
 /// This process's device; Droiduin's own before [`init`].
 fn current() -> Device {
     DEVICE.get().copied().unwrap_or_default()

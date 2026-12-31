@@ -18,4 +18,9 @@ public final class AppGlobals {
     public static String getInitialPackage() {
         return ActivityThread.currentPackageName();
     }
+
+    /** As {@link ActivityThread#getPackageManager}. */
+    public static android.content.pm.IPackageManager getPackageManager() {
+        return ActivityThread.getPackageManager();
+    }
 }

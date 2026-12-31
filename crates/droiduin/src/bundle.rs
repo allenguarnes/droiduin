@@ -7,10 +7,10 @@
 //! as any split set:
 //! - ABI splits (`split_config.arm64_v8a.apk`, `config.x86_64.apk`, `base-x86_64.apk`):
 //!   only the one for our ABI ([`ABI`], the host's). A bundle with ABI splits but none for
-//!   ours is refused, naming the ABIs it has: the app's native code would not load. The ARM
-//!   split is installed too when ARM translation is usable and ours lacks libraries it has
-//!   (`crate::arm64_bridge`). The ARM
-//!   splits' library names are read, for `crate::native_libs` to tell whether ours is
+//!   ours is refused, naming the ABIs it has: the app's native code would not load. The
+//!   arm64 split is installed too when ARM translation is usable (`crate::arm64_bridge`):
+//!   for libraries ours lacks, and so a phone profile can run the app on arm64 alone. The
+//!   ARM splits' library names are read, for `crate::native_libs` to tell whether ours is
 //!   complete.
 //! - Every other split: all densities, as the display density follows the output the window
 //!   is on and can change while the app runs (Play installs one, for a phone's fixed
@@ -87,13 +87,11 @@ impl Bundle {
             .map(|i| Ok(zip.by_index_raw(i)?.name()?.into_owned()))
             .collect::<Result<Vec<String>>>()?;
         let mut other_abis = split_libs(&mut zip, &names).map_err(|e| format!("{shown}: {e}"))?;
-        let ours = (other_abis.iter().position(|(a, _)| a == ABI))
-            .map(|i| other_abis.swap_remove(i).1)
-            .unwrap_or_default();
-        // With ARM translation, the arm64 split too when ours lacks libraries it has (or is
-        // not there): `crate::native_libs::plan` then takes what it needs of both.
-        let arm64 = (other_abis.iter())
-            .any(|(a, libs)| a == BRIDGED && !libs.iter().all(|l| ours.contains(l)))
+        // Ours is installed, so its names are not of another ABI's split.
+        other_abis.retain(|(a, _)| a != ABI);
+        // With ARM translation, the arm64 split too: `crate::install::extract_native_libs`
+        // takes what it needs of both, or the arm64 libraries alone for a phone profile.
+        let arm64 = (other_abis.iter()).any(|(a, _)| a == BRIDGED)
             && crate::arm64_bridge::installed().is_some();
         let chosen = select(&names, arm64).map_err(|e| format!("{shown}: {e}"))?;
         let obbs = names
