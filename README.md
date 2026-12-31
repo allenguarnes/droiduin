@@ -44,7 +44,7 @@ Most ways to run Android apps on Linux run a whole Android phone inside your com
 | Windows | One native window per app | Android's own windows, or one for the whole system | One phone-shaped window |
 | Desktop integration | App menu, file types, notifications, media keys, input methods, screen readers, theme, printing | Partial, through Android's bridge | Minimal |
 | Memory when idle | Nothing runs until you open an app | The Android system stays running | The VM stays running |
-| Apps with ARM-only native code | Experimental, off by default | Supported with an extra ARM translation layer | Supported |
+| Apps with ARM-only native code | Supported (64-bit ARM, via the ARM translation component in Droiduin Hub) | Supported with an extra ARM translation layer | Supported |
 | Google Play services | In part, through microG | Possible with extra setup | Supported with Google images |
 
 Waydroid and emulators run real Android, so more apps work on them today. Droiduin trades that for apps that feel native and start fast. It suits ordinary apps, such as most open-source apps on F-Droid, that you want to behave like the rest of your desktop. Android Translation Layer shares the "no Android system" idea; Droiduin instead translates apps to standard Java bytecode at install time and runs them on the regular OpenJDK runtime, with the rest written in Rust.
@@ -133,6 +133,7 @@ Android 15 (API level 35) is the target, and apps built with classic views or Je
 - **Privacy:** Android's permissions, managed per app in the Hub, with **Allow privately** as the default answer, and a sandbox per app with limited access to your files, desktop and network.
 - **Networking:** per-app network access, IP block rules, Private DNS, custom DNS and domain blocklists, HTTP and SOCKS5 proxies, an optional activity log, and Android VPN apps covering your Droiduin apps.
 - **Installing:** APKs, split APKs and bundles (`.apkm`, `.apks`, `.xapk`) from the command line, the Hub or an app store running in Droiduin, such as Aurora Store, with signatures checked as Android checks them.
+- **ARM64 apps:** apps whose native code is built only for 64-bit ARM phones (`arm64-v8a`) run through the [ARM translation](docs/features.md#arm-translation) component, a small download on Droiduin Hub's Components page. Translated code is somewhat slower than x86_64 code, which Droiduin uses whenever an app has it.
 - **Apps together:** services, content providers, broadcasts and activities between apps; add-ons; background starts and alarms; a shared calendar and address book.
 - **Password managers:** Android autofill and Credential Manager passwords and passkeys (checked with KeePassDX).
 - **Web content:** `WebView` through Chromium, sandboxed, with WebGL and WebGPU.
@@ -144,7 +145,8 @@ The full list, with details, is in **[docs/features.md](docs/features.md)**. Con
 
 Not supported, yet or by design:
 
-- **Apps whose native code exists only for ARM**, or whose x86_64 native code is incomplete (X, for one). Droiduin runs x86_64 native code and refuses such apps. [ARM translation](docs/features.md#arm-translation-experimental) runs many of them, but is experimental and off by default; the release packages' Hub downloads it, and a build from source builds it on your computer.
+- **32-bit ARM native code** (`armeabi-v7a`). Apps whose native code exists only for 32-bit ARM don't install. 64-bit ARM (`arm64-v8a`) works through the [ARM translation](docs/features.md#arm-translation) component in Droiduin Hub.
+- **Incomplete x86_64 builds.** App stores hand Droiduin some apps' x86_64 build with native code missing (X, for one), and Droiduin refuses it. [Install the app's ARM64 build instead](docs/features.md#arm-translation).
 - **Some Google services:** Play Billing / in-app purchases aren't supported; Maps through microG is untested. (Google accounts, Google Sign-In in apps, Play Games accounts, opt-in push notifications, fused location and Play license checks work through microG.)
 - **Play Integrity and SafetyNet** aren't expected to pass.
 - **DRM-protected video.**
@@ -170,7 +172,7 @@ droiduin component install <name> <archive.tar.zst>   # a component you download
 droiduin component remove <name>     # remove one and the apps it installed
 ```
 
-**Droiduin Hub**, in your app menu, does all of this without a terminal: install apps (double-click an `.apk` or bundle), launch and stop them, manage permissions, network access, windows and other settings, watch resources, and download extra components (the WebView engine, natural voices, microG).
+**Droiduin Hub**, in your app menu, does all of this without a terminal: install apps (double-click an `.apk` or bundle), launch and stop them, manage permissions, network access, windows and other settings, watch resources, and download extra components (the WebView engine, natural voices, microG, ARM translation).
 
 `droiduin component install` is for components the Hub has no download of. It takes an archive you downloaded — a `.tar.zst` holding one version directory, every file checked against its `SHA256SUMS` list — and installs the APKs under its `apps/` as packages the component owns; `droiduin component remove` uninstalls exactly those again. A component can declare in its manifest that it takes over another package's services.
 
