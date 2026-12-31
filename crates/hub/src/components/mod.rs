@@ -3,8 +3,8 @@
 //! `android.webkit.WebView`), Natural voices (`natural`, Kokoro for text-to-speech),
 //! Google Play services (`microg`, microG's GmsCore and Companion; its accounts and settings
 //! are on the Google Play services page, which its entry links to once installed) and ARM
-//! translation (`arm`, the translator for apps built only for ARM phones; experimental, so
-//! listed only while the Advanced page's ARM translation switch is on).
+//! translation (`arm`, the translator for apps built only for ARM phones; the Advanced
+//! page's switch turns it off).
 //!
 //! Another page (Speech's "Get Natural voices") or a command line (`--page
 //! components:natural`, an app's `ACTION_INSTALL_TTS_DATA`) can open the page at one entry:
@@ -30,7 +30,7 @@ use crate::{prefs::Prefs, toc::Toc, ui::Page};
 /// The entries' keys, in page order.
 const ENTRIES: [&str; 4] = [webview::KEY, natural::KEY, microg::KEY, arm::KEY];
 
-/// The entries' titles for the sidebar, in page order; ARM translation's is last.
+/// The entries' titles for the sidebar, in page order.
 const TITLES: [&str; 4] = [
     "WebView",
     "Natural voices",
@@ -70,14 +70,6 @@ fn megabytes(bytes: u64) -> u64 {
     (bytes + (1 << 19)) >> 20
 }
 
-/// The sidebar's titles: ARM translation's only while its switch is on.
-fn titles(prefs: &gpui::Entity<Prefs>, cx: &gpui::App) -> &'static [&'static str] {
-    match prefs.read(cx).store().arm_translation() {
-        true => &TITLES,
-        false => &TITLES[..3],
-    }
-}
-
 impl ComponentsPage {
     pub fn new(
         prefix: &Prefix,
@@ -86,17 +78,15 @@ impl ComponentsPage {
     ) -> ComponentsPage {
         let mut page = ComponentsPage {
             webview: WebView::new(prefix),
-            natural: Natural::new(prefix, prefs.clone()),
+            natural: Natural::new(prefix, prefs),
             microg: MicroG::new(prefix),
             arm: Arm::new(prefix),
-            toc: Toc::new(titles(&prefs, cx)),
+            toc: Toc::new(&TITLES),
             focus: None,
             reveal: Rc::default(),
             requests: 0,
         };
         WebView::start(&mut page, cx);
-        cx.observe(&prefs, |p, prefs, cx| p.toc.set_titles(titles(&prefs, cx)))
-            .detach();
         page
     }
 
@@ -157,14 +147,14 @@ impl Render for ComponentsPage {
         let webview = self.webview.card(cx);
         let natural = self.natural.card(cx);
         let microg = self.microg.card(cx);
-        let arm = (self.toc.titles().len() == TITLES.len()).then(|| self.arm.card(cx));
+        let arm = self.arm.card(cx);
         Page::new("components-page", "Components")
             .description("Parts that some apps need, downloaded separately.")
             .scroll(self.toc.scroll())
             .child(self.entry(webview::KEY, webview))
             .child(self.entry(natural::KEY, natural))
             .child(self.entry(microg::KEY, microg))
-            .children(arm.map(|arm| self.entry(arm::KEY, arm)))
+            .child(self.entry(arm::KEY, arm))
     }
 }
 

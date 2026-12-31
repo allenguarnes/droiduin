@@ -24,9 +24,9 @@
 # SUPPORTED_64_BIT_ABIS and the ro.product.cpu.abi and abilist native code reads;
 # ApplicationInfo.primaryCpuAbi arm64-v8a and
 # nativeLibraryDir lib/arm64, where its libraries are); three launches, as the VM's memory layout differs between them. ARM
-# translation is turned on as the Hub does, in the prefix's settings; DROIDUIN_ARM64_BRIDGE=0
-# overrides that. Off (and so with the component gone), the installed app refuses to start,
-# saying why, and the same prefix refuses the install, pointing at the switch; on, an app with
+# translation is on by default, and turned off as the Hub does, in the prefix's settings;
+# DROIDUIN_ARM64_BRIDGE=0 turns it off too. Off (and so with the component gone), the installed app refuses to start,
+# saying why, and the same prefix refuses the install, pointing at the Hub's Components page; on, an app with
 # x86_64 code never has the bridge in its view, and its process lists x86_64 first.
 # Then the install plans for an app with code for both ABIs (tests/apks/hybrid): x86_64
 # libraries run natively and the arm64-only one through the bridge, in one process, with the
@@ -97,23 +97,24 @@ DROIDUIN_PROXIED=$PWD/target/framework-tests/arm64-proxied.tsv cargo test -q -p 
     arm64_bridge::tests::proxied_names_resolve -- --ignored > target/framework-tests/arm64-proxied.log 2>&1 ||
     fail "the proxied names without a host function changed" "$(cat target/framework-tests/arm64-proxied.log)"
 
-# ---- off (the default): refused, bridge component or not, pointing at the switch ----
+# ---- off, as the Hub's switch sets it: refused, bridge component or not, pointing at the Hub ----
+mkdir -p "$root/data/system"
+printf '[droiduin]\narm_translation = "off"\n' > "$root/data/system/settings.toml"
 if out=$(droiduin install --framework target/framework "$apk" 2>&1); then
     fail "an ARM-only app installed with ARM translation off" "$out"
 fi
 echo "$out" | grep -qF 'native code for arm64-v8a only, not x86_64' ||
     fail "the refusal doesn't say why" "$out"
-echo "$out" | grep -qF 'turn on ARM translation in the Hub (Advanced → Experimental)' ||
-    fail "the refusal doesn't point at the switch" "$out"
+echo "$out" | grep -qF 'install ARM translation in the Hub (Components → ARM translation; its switch is in Advanced)' ||
+    fail "the refusal doesn't point at the Hub's Components page" "$out"
 if out=$(droiduin install --framework target/framework tests/apks/hybrid/build/hybrid.apk 2>&1); then
     fail "an app with incomplete x86_64 code installed with ARM translation off" "$out"
 fi
-echo "$out" | grep -qF 'it lacks libharm.so, which the app has for arm64-v8a; the app needs ARM translation: turn it on in the Hub' ||
+echo "$out" | grep -qF 'it lacks libharm.so, which the app has for arm64-v8a; the app needs ARM translation: install it in the Hub' ||
     fail "the incomplete app's refusal" "$out"
 
-# ---- on, as the Hub's switch sets it: installs its arm64 libraries and runs through the bridge ----
-mkdir -p "$root/data/system"
-printf '[droiduin]\narm_translation = "on"\n' > "$root/data/system/settings.toml"
+# ---- on (the default): installs its arm64 libraries and runs through the bridge ----
+rm "$root/data/system/settings.toml"
 out=$(droiduin install --framework target/framework "$apk" 2>&1) ||
     fail "install with the bridge" "$out"
 [ -f "$root/data/app/com.example.arm64/lib/arm64/libarm64test.so" ] ||

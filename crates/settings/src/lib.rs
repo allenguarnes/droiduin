@@ -19,7 +19,7 @@
 //! - [`Identity`]: the device an app sees, Droiduin's own or one of the phone [`Profile`]s
 //!   ([`profiles`]), chosen per app in [`Permissions`].
 //! - `arm_translation`: whether native code built only for ARM runs through the translator
-//!   (experimental, off by default).
+//!   (on by default).
 //! - [`background`]: background caching, whether the broker keeps idle background app
 //!   processes for a while ([`BackgroundCaching`]).
 //! - [`heap`]: an app's memory limit (its Java heap's), the default and the choices this

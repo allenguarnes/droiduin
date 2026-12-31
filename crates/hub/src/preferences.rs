@@ -2,9 +2,9 @@
 //! [`Prefs`]. Each control writes its key at once; "follow host" switches show what the
 //! desktop currently says. Advanced holds the default background activity
 //! (`privacy::default_background_activity`) and Background caching (`settings::background`),
-//! as Android's developer options hold its background process limit, and Experimental, with
-//! the ARM translation switch (`Store::arm_translation`), which links to the Components page
-//! while its component is missing. An app's own Theme, on its page, is here too
+//! as Android's developer options hold its background process limit, and ARM translation's
+//! switch (`Store::arm_translation`), with its component's state and a link to the Components
+//! page. An app's own Theme, on its page, is here too
 //! ([`app_appearance`]; `night_mode` in `permissions.toml`, which running apps follow live).
 
 use gpui::{
@@ -460,9 +460,9 @@ impl AdvancedPage {
         .child(card)
     }
 
-    /// Experimental: the ARM translation switch, what it does, and its component's state,
-    /// with a way to the Components page while that is missing.
-    fn experimental_section(&self, on: bool, cx: &mut Context<Self>) -> gpui::Div {
+    /// The ARM translation switch, what it does, and its component's state, with a way to the
+    /// Components page.
+    fn arm_translation_section(&self, on: bool, cx: &mut Context<Self>) -> gpui::Div {
         let prefs = self.prefs.clone();
         let switch = Switch::new("arm-translation")
             .checked(on)
@@ -499,21 +499,20 @@ impl AdvancedPage {
                 Row::new("ARM translation")
                     .description(
                         "Runs apps, and parts of apps, that were built only for ARM phones \
-                         through a translator. Off by default.",
+                         through a translator. On by default.",
                     )
                     .control(switch)
                     .below(ui::muted(
-                        "Translated code is slower than apps built for PCs, and some apps \
+                        "Translated code may be slower than apps built for PCs, and some apps \
                          won't work. Apps with a PC (x86_64) build still use that. Needs the \
                          ARM translation component.",
                         cx,
                     )),
             )
-            // The component's entry is on the Components page only while the switch is on.
-            .when(on, |c| c.child(component));
+            .child(component);
         ui::section(
-            "Experimental",
-            "Features that are not finished. They may break apps.",
+            "ARM translation",
+            "For apps built only for 64-bit ARM phones.",
             cx,
         )
         .child(card)
@@ -607,7 +606,7 @@ impl Render for AdvancedPage {
                     },
                 ))),
             )
-            .child(self.experimental_section(arm_translation, cx))
+            .child(self.arm_translation_section(arm_translation, cx))
     }
 }
 
