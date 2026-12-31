@@ -46,10 +46,17 @@ const PRODUCTS: &[Product] = &[
         libs: &["libshella-*.so", "libshellx-*.so"],
     },
     // Bangcle (SecNeo): lib/armeabi/libsecexe.so and libsecmain.so (Virus Bulletin 2014,
-    // virusbulletin.com/uploads/pdf/conference/vb2014/VB2014-Yu.pdf, table 1).
+    // virusbulletin.com/uploads/pdf/conference/vb2014/VB2014-Yu.pdf, table 1). Newer:
+    // libDexHelper (blog.quarkslab.com/dji-the-art-of-obfuscation.html; its x86 build,
+    // hybrid-analysis.com sample d008f944a42a).
     Product {
         name: "Bangcle",
-        libs: &["libsecexe.so", "libsecmain.so"],
+        libs: &[
+            "libsecexe.so",
+            "libsecmain.so",
+            "libDexHelper.so",
+            "libDexHelper-x86.so",
+        ],
     },
     // ijiami: lib/armeabi/libexecmain.so (same paper; its libexec.so is too common a name).
     Product {
@@ -179,6 +186,11 @@ mod tests {
         ];
         assert!(detect(near).is_empty());
         assert!(detect([]).is_empty());
+        assert_eq!(
+            detect(["libDexHelper.so", "libDexHelper-x86.so"]),
+            ["Bangcle"]
+        );
+        assert!(detect(["libdexhelper.so"]).is_empty());
         assert_eq!(detect(["libshellx-2.10.3.0.so"]), ["Tencent Legu"]);
         assert!(detect(["libshellx.so", "libexec.so"]).is_empty());
     }

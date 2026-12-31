@@ -19,6 +19,9 @@ import java.util.zip.ZipFile;
  * loader, during translation.
  */
 public final class DexFile {
+    // ART's cookie {oat file, dex files...}; app protectors read it through JNI.
+    private Object mCookie = new long[1];
+    private Object mInternalCookie = mCookie;
     /** The file's path; null for dex in memory. */
     private final String mFileName;
     /** The translated classes, mapped. */

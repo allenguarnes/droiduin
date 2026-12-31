@@ -198,6 +198,12 @@ public class MainActivity extends Activity {
         DexFile base = (DexFile) dexFileField.get(appElements[0]);
         boolean baseOk = appElements.length == 1
                 && base.getName().equals(getApplicationInfo().sourceDir);
+        // App protectors read ART's cookie from it through JNI.
+        java.lang.reflect.Field cookieField = DexFile.class.getDeclaredField("mCookie");
+        cookieField.setAccessible(true);
+        Object ids = cookieField.get(base);
+        boolean cookie = cookieField.getType() == Object.class
+                && ids instanceof long[] && ((long[]) ids).length > 0;
 
         // A dex element added to a loader at runtime (MultiDex, dextricks' OdexSchemeOreo).
         PathClassLoader grown = new PathClassLoader(new File(files, "none.dex").getPath(), app);
@@ -216,7 +222,8 @@ public class MainActivity extends Activity {
         elementsField.set(grownList, all);
         Class<?> c = grown.loadClass(PLUGIN);
         Greeter g = (Greeter) c.getDeclaredConstructor().newInstance();
-        Log.d(TAG, "dexElements base=" + baseOk + " added=" + added.length + " failed="
+        Log.d(TAG, "dexElements base=" + baseOk + " cookie=" + cookie + " added="
+                + added.length + " failed="
                 + failed.size() + " own=" + (c.getClassLoader() == grown) + " "
                 + g.greet(new AppGreeter()) + " path="
                 + grown.toString().contains("zip file \"" + jar.getPath() + "\""));
