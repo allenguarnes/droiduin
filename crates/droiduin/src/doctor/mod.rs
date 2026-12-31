@@ -15,9 +15,8 @@
 //! - `shadowing.rs`: for a system installation, a source install in the prefix that shadows
 //!   it (part of `installation.rs`'s Installations check);
 //! - `components.rs`: the hub's components (CEF, the natural voices, microG, ARM
-//!   translation), installed or not, broken installs, system libraries the WebView needs
-//!   that aren't found, and ARM translation on without its component; doctor never installs
-//!   them (the hub's Components page does);
+//!   translation), installed or not, broken installs, and system libraries the WebView needs
+//!   that aren't found; doctor never installs them (the hub's Components page does);
 //! - `apps.rs`: installed apps' files, desktop entries and caches, and data
 //!   left by uninstalled apps (reported, never deleted).
 //!

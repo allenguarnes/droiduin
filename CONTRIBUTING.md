@@ -143,7 +143,7 @@ framework/res/        build of Android's system resources, with Droiduin's devic
 framework/fonts/      fetch of the bundled fonts (those AOSP's fonts.xml names) and the hyphenation patterns
 framework/aot-base.classlist   the classes in the shared startup archive (regenerate with tests/bench/aot-base-classes.sh)
 framework/<library>/  shared libraries and system providers (see below)
-bridge/               the arm64 bridge (ARM translation, experimental; not part of the normal build,
+bridge/               the arm64 bridge (ARM translation; not part of the normal build,
                       the release build publishes its archive)
 packaging/            the release packages and their container smoke test (see Releases)
 tools/wl-inject/      test tool: drives an app inside a headless cage with real Wayland input
