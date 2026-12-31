@@ -17,7 +17,7 @@ droiduin uninstall com.example.someapp   # --keep-data keeps its data
 droiduin accounts                     # accounts apps added; accounts remove <type> <name>
 droiduin microg device-check          # prints on or off; device-check on|off sets it
 droiduin microg push                  # prints on or off; push on|off sets push notifications
-droiduin component build arm64-bridge # build the experimental ARM translation component
+droiduin component build arm64-bridge # build the ARM translation component
 droiduin component list               # installed components and their active versions
 droiduin component install <name> <archive.tar.zst> # install a component archive you downloaded
 droiduin component remove <name>                    # remove one and the apps it installed
@@ -50,7 +50,7 @@ Open **Droiduin Hub** from your app menu, or double-click an `.apk`, `.apkm`, `.
 | **Windows** | Default window sizes and size modes, the title bar, the Back shortcuts, and **Display size** and **Render resolution** ([Windows](features.md#windows-and-title-bar), [Graphics](features.md#graphics-and-looks)). |
 | **Speech** | Text-to-speech engine, voice, rate and pitch ([Text-to-speech](features.md#text-to-speech)). |
 | **Google Play services** | Your Google accounts, the Google device check and push notifications, while microG is installed ([microG](features.md#google-play-services-microg)). |
-| **Advanced** | Animation scales, the renderer, full logs for all apps, whether apps may run in the background by default, Background caching, and the experimental ARM translation switch. |
+| **Advanced** | Animation scales, the renderer, full logs for all apps, whether apps may run in the background by default, Background caching, and the ARM translation switch (on by default). |
 | **Components** | Download, update and remove the WebView engine, Natural voices, microG and the ARM translation component. |
 | **Diagnostics** | What `droiduin doctor` finds, with a **Fix problems** button. |
 

@@ -34,7 +34,7 @@ It replaces the old installation in place; your apps and their data stay. It als
 
 ## ARM translation
 
-`./install.sh --with-arm-translation` also builds and installs the experimental [ARM translation](features.md#arm-translation-experimental) component, as the Hub's **Build ARM translation** button does. The build takes a few minutes and needs **clang**, LLVM's tools (`llvm-ar`, `llvm-strip`), **make**, **zstd**, **git**, **curl**, **patch** and Python 3 (packages `clang llvm make zstd git curl patch` on Arch, Fedora, Debian and Ubuntu), plus a network connection: the first time, it downloads its pinned sources (about 50 MB) and a Go toolchain (about 70 MB) that generates part of the code. It checks for them first and names what is missing. Building it from a package install through the Hub needs the same.
+`./install.sh --with-arm-translation` also builds and installs the [ARM translation](features.md#arm-translation) component, as the Hub's **Build ARM translation** button does. The build takes a few minutes and needs **clang**, LLVM's tools (`llvm-ar`, `llvm-strip`), **make**, **zstd**, **git**, **curl**, **patch** and Python 3 (packages `clang llvm make zstd git curl patch` on Arch, Fedora, Debian and Ubuntu), plus a network connection: the first time, it downloads its pinned sources (about 50 MB) and a Go toolchain (about 70 MB) that generates part of the code. It checks for them first and names what is missing. Building it from a package install through the Hub needs the same.
 
 `bridge/package.sh` builds an archive of the component that installs elsewhere with **Install from file…** on the Hub's Components page or `droiduin component install`.
 
