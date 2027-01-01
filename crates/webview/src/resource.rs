@@ -290,7 +290,7 @@ pub unsafe extern "C" fn get_resource_request_handler(
             main_navigation,
             next,
             requested_with,
-            view: view.id,
+            view: view.id(),
             kind,
         },
     )

@@ -22,11 +22,13 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicI32, Ordering},
+        atomic::{AtomicI32, AtomicU32, Ordering},
     },
 };
 
 use webview::protocol::{Event, FRAME_SLOTS, Request, Settings, key, mouse, nav, settings, touch};
+
+use crate::diagnostics::{self, Url};
 
 mod client;
 mod editing;
@@ -160,8 +162,11 @@ struct NavState {
     boot_entry: bool,
 }
 
+static PENDING_POPUPS: Mutex<Vec<(u32, Arc<View>)>> = Mutex::new(Vec::new());
+static NEXT_POPUP_ID: AtomicU32 = AtomicU32::new(1);
+
 pub struct View {
-    pub id: u32,
+    id: AtomicU32,
     browser: Mutex<Option<Ref<cef_browser_t>>>,
     /// Requests that arrived while they wait (`gate`), replayed in order.
     queued: Mutex<Vec<Request>>,
@@ -188,6 +193,8 @@ pub struct View {
     pause: Mutex<Pause>,
     /// The page's selection (see `editing`).
     selection: Mutex<editing::Selection>,
+    /// Initial URL already loading in a native CEF popup.
+    popup_url: Mutex<Option<String>>,
 }
 
 /// What the next main-frame navigation gets besides its URL.
@@ -205,6 +212,76 @@ struct Pause {
 }
 
 impl View {
+    pub fn id(&self) -> u32 {
+        self.id.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn new_pending_popup(parent: &Arc<View>, url: &str) -> (u32, Arc<View>) {
+        let popup_id = NEXT_POPUP_ID.fetch_add(1, Ordering::Relaxed);
+        let geometry = *parent.geometry.lock().unwrap();
+        let settings = parent.settings.lock().unwrap().clone();
+        let popup = Arc::new(View {
+            id: AtomicU32::new(0),
+            browser: Mutex::new(None),
+            queued: Mutex::new(Vec::new()),
+            gate: Mutex::new(gate::Gate::new()),
+            geometry: Mutex::new(geometry),
+            settings: Mutex::new(settings),
+            frames: Mutex::new(Frames::default()),
+            nav: Mutex::new(NavState::default()),
+            page: Mutex::new(None),
+            buttons: Mutex::new(0),
+            devtools_ids: AtomicI32::new(1),
+            evaluations: Mutex::new(HashMap::new()),
+            prints: Mutex::new(HashMap::new()),
+            devtools: Mutex::new(None),
+            frame_sessions: Mutex::new(Vec::new()),
+            next_load: Mutex::new(None),
+            pause: Mutex::new(Pause::default()),
+            selection: Mutex::new(editing::Selection::default()),
+            popup_url: Mutex::new((!url.is_empty()).then(|| url.to_owned())),
+        });
+        PENDING_POPUPS
+            .lock()
+            .unwrap()
+            .push((popup_id, popup.clone()));
+        (popup_id, popup)
+    }
+
+    /// Closes a pending popup declined by the app's `onCreateWindow`.
+    pub fn discard_pending_popup(popup_id: u32) {
+        let removed = {
+            let mut q = PENDING_POPUPS.lock().unwrap();
+            q.iter()
+                .position(|(id, _)| *id == popup_id)
+                .map(|i| q.remove(i).1)
+        };
+        if let Some(popup) = removed {
+            popup.handle(Request::Close { view: 0 });
+        }
+    }
+
+    /// Drops `view` from the pending popup queue if it closed before adoption.
+    pub(super) fn remove_pending_popup(view: &Arc<View>) {
+        PENDING_POPUPS
+            .lock()
+            .unwrap()
+            .retain(|(_, v)| !Arc::ptr_eq(v, view));
+    }
+
+    /// Closes every pending popup that was never adopted (helper shutdown).
+    pub fn close_pending_popups() {
+        let popups: Vec<Arc<View>> = PENDING_POPUPS
+            .lock()
+            .unwrap()
+            .drain(..)
+            .map(|(_, v)| v)
+            .collect();
+        for popup in popups {
+            popup.handle(Request::Close { view: 0 });
+        }
+    }
+
     /// Creates the view's browser (asynchronously; see `on_after_created`).
     pub fn create(
         id: u32,
@@ -214,8 +291,44 @@ impl View {
         settings: Settings,
         bridge_key: u128,
     ) -> Arc<View> {
+        let pending = {
+            let mut q = PENDING_POPUPS.lock().unwrap();
+            if q.is_empty() {
+                None
+            } else {
+                Some(q.remove(0).1)
+            }
+        };
+        if let Some(view) = pending {
+            view.id.store(id, Ordering::Relaxed);
+            // Native CEF popups inherit the parent's renderer, so `bridge_key` is unused here.
+            let next_geo = Geometry {
+                width: width.max(1),
+                height: height.max(1),
+                scale: if scale > 0.0 { scale } else { 1.0 },
+            };
+            let (resized, rescaled) = {
+                let mut g = view.geometry.lock().unwrap();
+                let rescaled = next_geo.scale != g.scale;
+                let resized = rescaled || next_geo.width != g.width || next_geo.height != g.height;
+                *g = next_geo;
+                (resized, rescaled)
+            };
+            if resized && let Some(host) = view.host() {
+                if rescaled {
+                    call!(host.get(), notify_screen_info_changed);
+                }
+                call!(host.get(), was_resized);
+            }
+            if view.browser().is_some() {
+                view.configure(settings);
+            } else {
+                *view.settings.lock().unwrap() = settings;
+            }
+            return view;
+        }
         let view = Arc::new(View {
-            id,
+            id: AtomicU32::new(id),
             browser: Mutex::new(None),
             queued: Mutex::new(Vec::new()),
             gate: Mutex::new(gate::Gate::new()),
@@ -240,6 +353,7 @@ impl View {
             next_load: Mutex::new(None),
             pause: Mutex::new(Pause::default()),
             selection: Mutex::new(editing::Selection::default()),
+            popup_url: Mutex::new(None),
         });
         let client = client::new(&view);
         let mut window = cef_window_info_t {
@@ -371,6 +485,16 @@ impl View {
                 }
             }
             Request::LoadUrl { url, headers, .. } => {
+                if let Some(initial) = self.popup_url.lock().unwrap().take()
+                    && headers.is_empty()
+                    && initial == url
+                {
+                    diagnostics::log(
+                        self.id(),
+                        format_args!("skipping duplicate popup loadUrl {}", Url(&url)),
+                    );
+                    return;
+                }
                 *self.page.lock().unwrap() = None;
                 *self.next_load.lock().unwrap() =
                     (!headers.is_empty()).then_some(NextLoad::Headers(headers));
@@ -433,7 +557,7 @@ impl View {
                 if !self.send_devtools(&devtools::evaluate(msg, &script)) {
                     self.evaluations.lock().unwrap().remove(&msg);
                     helper().send(&Event::JsResult {
-                        view: self.id,
+                        view: self.id(),
                         id,
                         json: "null".into(),
                     });
@@ -455,7 +579,7 @@ impl View {
                 if !self.send_devtools(&devtools::print_to_pdf(msg, paper)) {
                     self.prints.lock().unwrap().remove(&msg);
                     helper().send(&Event::Pdf {
-                        view: self.id,
+                        view: self.id(),
                         id,
                         data: Vec::new(),
                         error: "the page is gone".into(),
@@ -469,44 +593,7 @@ impl View {
                 data,
                 ..
             } => web_message::reply(&browser, &frame, document, &listener, &data),
-            Request::Configure { settings, .. } => {
-                let old = std::mem::replace(&mut *self.settings.lock().unwrap(), settings.clone());
-                let javascript = settings.has(settings::JAVASCRIPT);
-                if old.has(settings::JAVASCRIPT) != javascript {
-                    let sessions = self.frame_sessions.lock().unwrap().clone();
-                    for session in &sessions {
-                        self.apply_javascript(javascript, Some(session));
-                    }
-                    self.hold(Some(self.apply_javascript(javascript, None)));
-                }
-                if old.user_agent != settings.user_agent {
-                    self.hold(self.apply_user_agent(&settings.user_agent));
-                }
-                if (old.default_font_size, old.default_fixed_font_size)
-                    != (settings.default_font_size, settings.default_fixed_font_size)
-                {
-                    self.hold(Some(self.devtools_call(|id| {
-                        devtools::set_font_sizes(
-                            id,
-                            settings.default_font_size,
-                            settings.default_fixed_font_size,
-                        )
-                    })));
-                }
-                if old.font_families != settings.font_families {
-                    self.hold(Some(self.devtools_call(|id| {
-                        devtools::set_font_families(id, &settings.font_families)
-                    })));
-                }
-                const SCHEME: u32 = settings::DARK | settings::FORCE_DARK;
-                if old.flags & SCHEME != settings.flags & SCHEME {
-                    let sessions = self.frame_sessions.lock().unwrap().clone();
-                    for session in &sessions {
-                        self.apply_color_scheme(settings.flags, Some(session));
-                    }
-                    self.hold(Some(self.apply_color_scheme(settings.flags, None)));
-                }
-            }
+            Request::Configure { settings, .. } => self.configure(settings),
             Request::ClearCache { .. } => {
                 self.devtools_call(devtools::clear_browser_cache);
             }
@@ -561,6 +648,45 @@ impl View {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn configure(self: &Arc<Self>, settings: Settings) {
+        let old = std::mem::replace(&mut *self.settings.lock().unwrap(), settings.clone());
+        let javascript = settings.has(settings::JAVASCRIPT);
+        if old.has(settings::JAVASCRIPT) != javascript {
+            let sessions = self.frame_sessions.lock().unwrap().clone();
+            for session in &sessions {
+                self.apply_javascript(javascript, Some(session));
+            }
+            self.hold(Some(self.apply_javascript(javascript, None)));
+        }
+        if old.user_agent != settings.user_agent {
+            self.hold(self.apply_user_agent(&settings.user_agent));
+        }
+        if (old.default_font_size, old.default_fixed_font_size)
+            != (settings.default_font_size, settings.default_fixed_font_size)
+        {
+            self.hold(Some(self.devtools_call(|id| {
+                devtools::set_font_sizes(
+                    id,
+                    settings.default_font_size,
+                    settings.default_fixed_font_size,
+                )
+            })));
+        }
+        if old.font_families != settings.font_families {
+            self.hold(Some(self.devtools_call(|id| {
+                devtools::set_font_families(id, &settings.font_families)
+            })));
+        }
+        const SCHEME: u32 = settings::DARK | settings::FORCE_DARK;
+        if old.flags & SCHEME != settings.flags & SCHEME {
+            let sessions = self.frame_sessions.lock().unwrap().clone();
+            for session in &sessions {
+                self.apply_color_scheme(settings.flags, Some(session));
+            }
+            self.hold(Some(self.apply_color_scheme(settings.flags, None)));
         }
     }
 
@@ -819,7 +945,7 @@ impl View {
     fn report_history(&self) {
         if let Some(host) = self.host() {
             let boot_entry = self.nav.lock().unwrap().boot_entry;
-            helper().send(&history::event(self.id, host.get(), boot_entry));
+            helper().send(&history::event(self.id(), host.get(), boot_entry));
         }
     }
 
@@ -832,7 +958,7 @@ impl View {
     }
 
     fn flush(&self, frames: &mut Frames) {
-        let view = self.id;
+        let view = self.id();
         match frames.flush() {
             Ok(Some(Output::Buffer(shm, generation, width, height, sent))) => {
                 helper().send_fd(
@@ -864,7 +990,7 @@ impl View {
     fn report_state(&self) {
         let nav = self.nav.lock().unwrap();
         helper().send(&Event::State {
-            view: self.id,
+            view: self.id(),
             url: nav.url.clone(),
             loading: nav.loading,
             can_back: nav.can_back,

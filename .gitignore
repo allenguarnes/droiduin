@@ -1,3 +1,4 @@
 /target
 /framework/gen
 /tests/apks/*/build
+.vscode/

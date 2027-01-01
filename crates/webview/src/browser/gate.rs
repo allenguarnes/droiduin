@@ -135,7 +135,10 @@ impl View {
     /// (UI thread, outside CEF's callbacks: one may close the browser).
     fn replay(self: &Arc<Self>) {
         if let Some(ms) = self.gate.lock().unwrap().ready() {
-            diagnostics::log(self.id, format_args!("ready: overrides applied in {ms} ms"));
+            diagnostics::log(
+                self.id(),
+                format_args!("ready: overrides applied in {ms} ms"),
+            );
         }
         while !self.held() {
             let mut queued = self.queued.lock().unwrap();
@@ -201,7 +204,7 @@ impl View {
         cef::post_delayed(TID_UI, TIMEOUT_MS, move || {
             if v.gate.lock().unwrap().expire(&calls, boot) {
                 diagnostics::warn(
-                    v.id,
+                    v.id(),
                     format_args!("no answer from the renderer in {TIMEOUT_MS} ms; going on"),
                 );
                 v.replay();

@@ -162,8 +162,9 @@ impl Helper {
             unsafe { cef::lib().cef_quit_message_loop() };
         }
         for view in views {
-            view.handle(Request::Close { view: view.id });
+            view.handle(Request::Close { view: view.id() });
         }
+        View::close_pending_popups();
     }
 }
 
@@ -267,6 +268,7 @@ fn on_ui(request: Request) {
             }
             helper.views.lock().unwrap().insert(view, created);
         }
+        Request::ClosePopup { id } => View::discard_pending_popup(id),
         Request::SetCookie { id, url, value } => cookies::set(id, &url, &value),
         Request::GetCookies { id, url } => cookies::get(id, &url),
         Request::RemoveAllCookies { id } => cookies::remove_all(id),

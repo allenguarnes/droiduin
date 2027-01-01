@@ -38,7 +38,7 @@ pub(super) unsafe extern "C" fn on_jsdialog(
         _ => dialog::ALERT,
     };
     ask_dialog(
-        view(this).id,
+        view(this).id(),
         kind,
         string(origin_url),
         string(message),
@@ -57,7 +57,7 @@ pub(super) unsafe extern "C" fn on_before_unload_dialog(
     // SAFETY: the browser argument carries a reference we own.
     drop(unsafe { Ref::own(browser) });
     ask_dialog(
-        view(this).id,
+        view(this).id(),
         dialog::BEFORE_UNLOAD,
         String::new(),
         string(message),
@@ -148,7 +148,7 @@ pub(super) unsafe extern "C" fn on_certificate_error(
         });
     }));
     helper().send(&Event::SslError {
-        view: view(this).id,
+        view: view(this).id(),
         id,
         url: string(url),
         error,
@@ -193,7 +193,7 @@ pub(super) unsafe extern "C" fn get_auth_credentials(
         });
     }));
     helper().send(&Event::HttpAuth {
-        view: view(this).id,
+        view: view(this).id(),
         id,
         host: string(host),
         realm: string(realm),

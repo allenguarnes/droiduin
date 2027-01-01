@@ -1247,7 +1247,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 onWebMessage(a, b != 0, s1, s2);
                 break;
             case WebViewHost.EV_CREATE_WINDOW:
-                createWindow(s1, (a & 1) != 0, (a & 2) != 0);
+                createWindow(s1, (a & 1) != 0, (a & 2) != 0, b);
                 break;
             case WebViewHost.EV_CONTEXT_MENU:
                 mMenuFlags = a;
@@ -1497,7 +1497,8 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
      * {@link WebViewTransport}, which then loads the URL. Otherwise the window is not opened,
      * as on Android.
      */
-    private void createWindow(final String url, boolean dialog, boolean gesture) {
+    private void createWindow(final String url, boolean dialog, boolean gesture,
+            final int popupId) {
         final WebViewTransport transport = new WebViewTransport();
         android.os.Message message = android.os.Message.obtain(
                 new android.os.Handler(android.os.Looper.getMainLooper()) {
@@ -1505,6 +1506,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                     public void handleMessage(android.os.Message m) {
                         WebView window = transport.getWebView();
                         if (window == null || window == WebView.this) {
+                            WebViewHost.nClosePopup(popupId);
                             if (Log.DIAGNOSTICS) {
                                 Log.i(TAG, "view " + mId + ": onCreateWindow gave no new WebView");
                             }
@@ -1515,6 +1517,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 });
         message.obj = transport;
         if (mChromeClient == null || !mChromeClient.onCreateWindow(this, dialog, gesture, message)) {
+            WebViewHost.nClosePopup(popupId);
             if (Log.DIAGNOSTICS) {
                 Log.i(TAG, "view " + mId + ": new window not opened: "
                         + (mChromeClient == null ? "no WebChromeClient" : "onCreateWindow declined it"));

@@ -69,6 +69,7 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native("nResize", "(IIIF)V", resize as *mut c_void),
             native("nClose", "(I)V", close as *mut c_void),
+            native("nClosePopup", "(I)V", close_popup as *mut c_void),
             native(
                 "nLoadUrl",
                 "(ILjava/lang/String;Ljava/lang/String;)V",
@@ -311,6 +312,10 @@ extern "system" fn close(_: JNIEnv, _: JClass, view: jint) {
     webview::frames::remove(view as u32);
     webview::bridge_keys().revoke(view as u32);
     webview::send(&Request::Close { view: view as u32 });
+}
+
+extern "system" fn close_popup(_: JNIEnv, _: JClass, id: jint) {
+    webview::send(&Request::ClosePopup { id: id as u32 });
 }
 
 /// `headers`: `Name: value` lines, or null.
@@ -1133,7 +1138,7 @@ fn java_exception(env: &mut JNIEnv) -> Option<String> {
 /// | HttpAuth | id | proxy | host | realm |
 /// | Copied | | | text | |
 /// | ContextMenu | flags | x << 16 \| y (clamped to 0..65535) | | |
-/// | CreateWindow | dialog 1, gesture 2 | | url | |
+/// | CreateWindow | dialog 1, gesture 2 | popup id | url | |
 /// | VisitedHistory | reload | | url | |
 /// | PermissionRequest | id | resources | origin | |
 /// | PermissionCanceled | id | | | |
@@ -1350,10 +1355,17 @@ fn deliver(event: Event) {
         }
         Event::CreateWindow {
             view,
+            id,
             url,
             dialog,
             gesture,
-        } => (*view, flags(&[*dialog, *gesture]), 0, Some(url), ""),
+        } => (
+            *view,
+            flags(&[*dialog, *gesture]),
+            *id as i32,
+            Some(url),
+            "",
+        ),
         Event::PermissionRequest {
             view,
             id,

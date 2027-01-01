@@ -592,6 +592,7 @@ final class WebViewHost {
             int[] fontSizes, String[] fontFamilies, String userAgent);
     static native void nResize(int view, int width, int height, float scale);
     static native void nClose(int view);
+    static native void nClosePopup(int id);
     static native void nLoadUrl(int view, String url, String headers);
     static native void nLoadData(int view, byte[] data, String mime, String encoding,
             String baseUrl);

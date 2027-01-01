@@ -572,6 +572,8 @@ messages! {
         /// The app's reply to the document that sent [`Event::WebMessage`], whose `frame`,
         /// `document` and `listener` come back; dropped if the document is gone.
         38 PostWebReply { view: u32, frame: String, document: i32, listener: String, data: String },
+        /// Declines and closes the pending popup `id` from [`Event::CreateWindow`].
+        39 ClosePopup { id: u32 },
     }
 }
 
@@ -635,8 +637,9 @@ messages! {
         24 ContextMenu { view: u32, x: i32, y: i32, flags: u32 },
         /// With [`settings::MULTIPLE_WINDOWS`], the page asks for a new window (`window.open`,
         /// a link or form with a new target) showing `url`: the app's `onCreateWindow` may give
-        /// a WebView, which loads it. `dialog`: a popup with window features.
-        25 CreateWindow { view: u32, url: String, dialog: bool, gesture: bool },
+        /// a WebView, which loads it, or decline it ([`Request::ClosePopup`] with `id`).
+        /// `dialog`: a popup with window features.
+        25 CreateWindow { view: u32, id: u32, url: String, dialog: bool, gesture: bool },
         /// The main frame committed a navigation to `url`, a new document or within its
         /// document (`pushState`, `replaceState`, a fragment): the app's
         /// `doUpdateVisitedHistory`. `reload`: the navigation was a reload.
@@ -786,6 +789,7 @@ mod tests {
             },
             Request::ClearCache { view: 5 },
             Request::ClearHistory { view: 6 },
+            Request::ClosePopup { id: 7 },
             Request::Pause {
                 view: 7,
                 paused: true,
@@ -875,6 +879,7 @@ mod tests {
             },
             Event::CreateWindow {
                 view: 1,
+                id: 7,
                 url: "https://example.org/popup".into(),
                 dialog: true,
                 gesture: false,
@@ -968,7 +973,7 @@ mod tests {
         e.encode(&mut buf);
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
-        assert_eq!(Request::KINDS.len(), 38);
+        assert_eq!(Request::KINDS.len(), 39);
         assert_eq!(Event::KINDS.len(), 31);
     }
 

@@ -145,7 +145,7 @@ pub(super) unsafe extern "C" fn on_request_media_access_permission(
         resources |= resource::AUDIO_CAPTURE;
     }
     ask(
-        view(this).id,
+        view(this).id(),
         string(origin),
         resources,
         None,
@@ -188,7 +188,7 @@ pub(super) unsafe extern "C" fn on_show_permission_prompt(
             resources |= res;
         }
     }
-    let view = view(this).id;
+    let view = view(this).id();
     ask(
         view,
         string(origin),
@@ -228,7 +228,7 @@ pub(super) unsafe extern "C" fn on_media_access_change(
 ) {
     // SAFETY: the browser argument carries a reference we own.
     drop(unsafe { Ref::own(browser) });
-    let view = view(this).id;
+    let view = view(this).id();
     diagnostics::log(
         view,
         format_args!(

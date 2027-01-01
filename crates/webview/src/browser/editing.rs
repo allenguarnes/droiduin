@@ -70,7 +70,7 @@ impl View {
             return;
         }
         selection.pending = Some(selection.text.clone());
-        let id = self.id;
+        let id = self.id();
         cef::post_delayed(TID_UI, SETTLE_MS, move || {
             if let Some(view) = helper().view(id) {
                 let text = view.selection.lock().unwrap().pending.take();
@@ -118,7 +118,7 @@ impl View {
     fn send_copied(&self, text: String) {
         if !text.is_empty() {
             helper().send(&Event::Copied {
-                view: self.id,
+                view: self.id(),
                 text,
             });
         }
@@ -184,7 +184,7 @@ pub(super) unsafe extern "C" fn run_context_menu(
         let scale = view.geometry.lock().unwrap().scale;
         let px = |dip: i32| (dip as f32 * scale).round() as i32;
         helper().send(&Event::ContextMenu {
-            view: view.id,
+            view: view.id(),
             x: px(call!(p, get_xcoord)),
             y: px(call!(p, get_ycoord)),
             flags,
