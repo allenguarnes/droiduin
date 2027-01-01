@@ -55,6 +55,14 @@ impl Gate {
         }
     }
 
+    /// A native CEF popup loads its target URL directly without a hidden `about:blank`.
+    pub(super) fn new_popup() -> Gate {
+        Gate {
+            booting: false,
+            ..Gate::new()
+        }
+    }
+
     fn open(&self) -> bool {
         !self.booting && self.calls.is_empty()
     }

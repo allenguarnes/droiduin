@@ -373,7 +373,7 @@ unsafe extern "C" fn on_title_change(
     if v.booting() {
         return;
     }
-    helper().send(&Event::Title {
+    v.emit(Event::Title {
         view: v.id(),
         title: string(title),
     });
@@ -412,11 +412,12 @@ unsafe extern "C" fn on_loading_progress_change(
     progress: f64,
 ) {
     release!(browser);
-    if view(this).booting() {
+    let v = view(this);
+    if v.booting() {
         return;
     }
-    helper().send(&Event::Progress {
-        view: view(this).id(),
+    v.emit(Event::Progress {
+        view: v.id(),
         percent: (progress.clamp(0.0, 1.0) * 100.0).round() as u32,
     });
 }
@@ -531,12 +532,12 @@ unsafe extern "C" fn on_load_start(
         v.nav.lock().unwrap().document = without_fragment(&url).to_owned();
         let view = v.id();
         diagnostics::log(view, format_args!("commit {}", Url(&url)));
-        helper().send(&Event::PageStarted {
+        v.emit(Event::PageStarted {
             view,
             url: url.clone(),
         });
         let reload = transition & TT_SOURCE_MASK == TT_RELOAD;
-        helper().send(&Event::VisitedHistory { view, url, reload });
+        v.emit(Event::VisitedHistory { view, url, reload });
     }
 }
 
@@ -561,10 +562,8 @@ unsafe extern "C" fn on_load_end(
             view(this).id(),
             format_args!("finish {} HTTP {status}{error}", Url(&url)),
         );
-        helper().send(&Event::PageFinished {
-            view: view(this).id(),
-            url,
-        });
+        let v = view(this);
+        v.emit(Event::PageFinished { view: v.id(), url });
     }
 }
 
@@ -601,8 +600,9 @@ unsafe extern "C" fn on_load_error(
     if aborted {
         return;
     }
-    helper().send(&Event::LoadError {
-        view: view(this).id(),
+    let v = view(this);
+    v.emit(Event::LoadError {
+        view: v.id(),
         url,
         code,
         description: string(text),
@@ -964,13 +964,13 @@ fn within_document(v: &View, frame: &str, url: String) {
             if fragment { " (fragment)" } else { "" }
         ),
     );
-    helper().send(&Event::VisitedHistory {
+    v.emit(Event::VisitedHistory {
         view: v.id(),
         url: url.clone(),
         reload: false,
     });
     if fragment {
-        helper().send(&Event::PageFinished { view: v.id(), url });
+        v.emit(Event::PageFinished { view: v.id(), url });
     }
 }
 

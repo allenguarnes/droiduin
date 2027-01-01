@@ -195,6 +195,8 @@ pub struct View {
     selection: Mutex<editing::Selection>,
     /// Initial URL already loading in a native CEF popup.
     popup_url: Mutex<Option<String>>,
+    /// Events produced while a pending popup still has `id == 0`, replayed on adoption.
+    pending_events: Mutex<Vec<Event>>,
 }
 
 /// What the next main-frame navigation gets besides its URL.
@@ -224,7 +226,7 @@ impl View {
             id: AtomicU32::new(0),
             browser: Mutex::new(None),
             queued: Mutex::new(Vec::new()),
-            gate: Mutex::new(gate::Gate::new()),
+            gate: Mutex::new(gate::Gate::new_popup()),
             geometry: Mutex::new(geometry),
             settings: Mutex::new(settings),
             frames: Mutex::new(Frames::default()),
@@ -240,6 +242,7 @@ impl View {
             pause: Mutex::new(Pause::default()),
             selection: Mutex::new(editing::Selection::default()),
             popup_url: Mutex::new((!url.is_empty()).then(|| url.to_owned())),
+            pending_events: Mutex::new(Vec::new()),
         });
         PENDING_POPUPS
             .lock()
@@ -257,6 +260,7 @@ impl View {
                 .map(|i| q.remove(i).1)
         };
         if let Some(popup) = removed {
+            popup.pending_events.lock().unwrap().clear();
             popup.handle(Request::Close { view: 0 });
         }
     }
@@ -300,7 +304,11 @@ impl View {
             }
         };
         if let Some(view) = pending {
-            view.id.store(id, Ordering::Relaxed);
+            let flushed = {
+                let mut events = view.pending_events.lock().unwrap();
+                view.id.store(id, Ordering::Relaxed);
+                std::mem::take(&mut *events)
+            };
             // Native CEF popups inherit the parent's renderer, so `bridge_key` is unused here.
             let next_geo = Geometry {
                 width: width.max(1),
@@ -324,6 +332,10 @@ impl View {
                 view.configure(settings);
             } else {
                 *view.settings.lock().unwrap() = settings;
+            }
+            for mut event in flushed {
+                set_event_view(&mut event, id);
+                helper().send(&event);
             }
             return view;
         }
@@ -354,6 +366,7 @@ impl View {
             pause: Mutex::new(Pause::default()),
             selection: Mutex::new(editing::Selection::default()),
             popup_url: Mutex::new(None),
+            pending_events: Mutex::new(Vec::new()),
         });
         let client = client::new(&view);
         let mut window = cef_window_info_t {
@@ -941,11 +954,22 @@ impl View {
         }
     }
 
+    /// Sends `event`, or buffers it while a pending popup still has `id == 0`.
+    pub(super) fn emit(&self, event: Event) {
+        let mut pending = self.pending_events.lock().unwrap();
+        if self.id() == 0 {
+            pending.push(event);
+            return;
+        }
+        drop(pending);
+        helper().send(&event);
+    }
+
     /// Sends the session history to the app (UI thread).
     fn report_history(&self) {
         if let Some(host) = self.host() {
             let boot_entry = self.nav.lock().unwrap().boot_entry;
-            helper().send(&history::event(self.id(), host.get(), boot_entry));
+            self.emit(history::event(self.id(), host.get(), boot_entry));
         }
     }
 
@@ -989,15 +1013,31 @@ impl View {
 
     fn report_state(&self) {
         let nav = self.nav.lock().unwrap();
-        helper().send(&Event::State {
+        let event = Event::State {
             view: self.id(),
             url: nav.url.clone(),
             loading: nav.loading,
             can_back: nav.can_back,
             can_forward: nav.can_forward,
-        });
+        };
         drop(nav);
+        self.emit(event);
         self.report_history();
+    }
+}
+
+fn set_event_view(event: &mut Event, id: u32) {
+    match event {
+        Event::Title { view, .. }
+        | Event::Progress { view, .. }
+        | Event::PageStarted { view, .. }
+        | Event::PageFinished { view, .. }
+        | Event::LoadError { view, .. }
+        | Event::VisitedHistory { view, .. }
+        | Event::State { view, .. }
+        | Event::History { view, .. }
+        | Event::SslError { view, .. } => *view = id,
+        _ => {}
     }
 }
 

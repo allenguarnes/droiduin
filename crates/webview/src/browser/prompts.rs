@@ -147,8 +147,9 @@ pub(super) unsafe extern "C" fn on_certificate_error(
             }
         });
     }));
-    helper().send(&Event::SslError {
-        view: view(this).id(),
+    let v = view(this);
+    v.emit(Event::SslError {
+        view: v.id(),
         id,
         url: string(url),
         error,
