@@ -1178,6 +1178,7 @@ echo "ok: webview after a main process restart ($(echo $first | wc -w) processes
 log=$root/scripts.log
 cat > "$root/steps" <<'EOF'
 wait-log "^D/WebTest: scripts done$" 60000
+wait-log "^I/WebView: Frame " 30000
 wait 300
 expect-pixel 640 360 #ff0000 0
 key Escape
