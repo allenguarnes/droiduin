@@ -19,7 +19,7 @@
 //! socket on first use. Every context also gets `webauthn`'s request guard.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     os::fd::{AsFd, OwnedFd},
     sync::{Mutex, OnceLock},
 };
@@ -38,10 +38,19 @@ pub const BRIDGE_KEY: &str = "bridge_key";
 
 static BROKER: OnceLock<OwnedFd> = OnceLock::new();
 
+/// A browser with pages in this process.
+struct Hosted {
+    view: u32,
+    bridge_key: u128,
+    /// CEF's objects for it here. A page that replaces another within the process comes with
+    /// its own, created before the old page's is destroyed.
+    instances: u32,
+}
+
 #[derive(Default)]
 struct Renderer {
-    /// CEF browser id to app view and its bridge key.
-    views: HashMap<i32, (u32, u128)>,
+    /// By CEF browser id.
+    views: HashMap<i32, Hosted>,
     /// This renderer's bridge socket, opened on first use.
     client: Option<Client>,
 }
@@ -121,7 +130,15 @@ unsafe extern "C" fn on_browser_created(
             let view = call!(extra_info, get_int, view.as_ptr()) as u32;
             let key = userfree(call!(extra_info, get_string, key.as_ptr()));
             if let Ok(key) = u128::from_str_radix(&key, 16) {
-                with(|r| r.views.insert(id, (view, key)));
+                with(|r| {
+                    let instances = r.views.get(&id).map_or(0, |h| h.instances) + 1;
+                    let hosted = Hosted {
+                        view,
+                        bridge_key: key,
+                        instances,
+                    };
+                    r.views.insert(id, hosted);
+                });
             }
         }
     }
@@ -134,7 +151,14 @@ unsafe extern "C" fn on_browser_destroyed(
 ) {
     let id = call!(browser, get_identifier);
     release!(browser);
-    with(|r| r.views.remove(&id));
+    with(|r| {
+        if let Entry::Occupied(mut hosted) = r.views.entry(id) {
+            hosted.get_mut().instances -= 1;
+            if hosted.get().instances == 0 {
+                hosted.remove();
+            }
+        }
+    });
 }
 
 unsafe extern "C" fn on_context_created(
@@ -151,7 +175,8 @@ unsafe extern "C" fn on_context_created(
     };
     crate::webauthn::install(context.get());
     // Without a bridge (the app said why) the page gets nothing else injected.
-    let Some((view, key)) = with(|r| r.views.get(&id).copied()).filter(|_| BROKER.get().is_some())
+    let Some((view, key)) = with(|r| r.views.get(&id).map(|h| (h.view, h.bridge_key)))
+        .filter(|_| BROKER.get().is_some())
     else {
         return;
     };
