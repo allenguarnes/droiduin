@@ -607,6 +607,13 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     private OnApplyWindowInsetsListener mOnApplyWindowInsetsListener;
     private WindowInsetsAnimation.Callback mWindowInsetsAnimationCallback;
     private boolean mFitsSystemWindows;
+    /**
+     * AOSP {@code OPTIONAL_FITS_SYSTEM_WINDOWS} and
+     * {@code PFLAG4_FRAMEWORK_OPTIONAL_FITS_SYSTEM_WINDOWS}: a decor view that fits system
+     * windows only while the window does ({@link #computeSystemWindowInsets}).
+     */
+    private boolean mOptionalFitsSystemWindows;
+    private boolean mFrameworkOptionalFitsSystemWindows;
     /** AOSP {@code PFLAG3_APPLYING_INSETS} and {@code PFLAG3_FITTING_SYSTEM_WINDOWS}. */
     private boolean mApplyingInsets;
     private boolean mFittingSystemWindows;
@@ -5090,6 +5097,14 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     public void computeScroll() {
     }
     public android.view.WindowInsets computeSystemWindowInsets(android.view.WindowInsets p0, android.graphics.Rect p1) {
+        // AOSP: where the app lays its content out edge to edge, the window's decor leaves the
+        // insets to it (PhoneWindow.sDefaultContentInsetsApplier).
+        if ((mOptionalFitsSystemWindows || mFrameworkOptionalFitsSystemWindows)
+                && mAttachInfo != null && (!mAttachInfo.contentFitsSystemWindows
+                        || (getWindowSystemUiVisibility() & SYSTEM_UI_LAYOUT_FLAGS) != 0)) {
+            p1.setEmpty();
+            return p0;
+        }
         android.graphics.Insets sys = p0.getSystemWindowInsets();
         p1.set(sys.left, sys.top, sys.right, sys.bottom);
         return p0.consumeSystemWindowInsets();
@@ -5419,12 +5434,15 @@ public class View implements android.view.accessibility.AccessibilityEventSource
                 .setSystemWindowInsets(android.graphics.Insets.of(insets)).build(), localInsets);
         final android.graphics.Insets left = inner.getSystemWindowInsets();
         insets.set(left.left, left.top, left.right, left.bottom);
+        applyInsets(localInsets);
+        return inner.isSystemWindowInsetsConsumed();
+    }
+
+    /** AOSP: the insets become the view's padding. */
+    private void applyInsets(android.graphics.Rect insets) {
         mUserPaddingStart = UNDEFINED_PADDING;
         mUserPaddingEnd = UNDEFINED_PADDING;
-        internalSetPadding(localInsets.left, localInsets.top, localInsets.right,
-                localInsets.bottom);
-        // AOSP isSystemWindowInsetsConsumed: none left.
-        return left.equals(android.graphics.Insets.NONE);
+        internalSetPadding(insets.left, insets.top, insets.right, insets.bottom);
     }
     public void forceHasOverlappingRendering(boolean p0) {
         mForcedOverlappingRendering = p0;
@@ -6272,11 +6290,17 @@ public class View implements android.view.accessibility.AccessibilityEventSource
         mPrivateFlags |= PFLAG_ANIMATION_STARTED;
     }
     /**
-     * A view that fits system windows consumes the system window insets. ponytail: AOSP also
-     * replaces its padding with them; desktop insets are zero, so padding stays as inflated.
+     * AOSP: a view that fits system windows takes the insets as its padding and consumes them,
+     * through {@link #fitSystemWindows}, which apps override. The views inside it then keep the
+     * padding they have, even those that ask to fit system windows too.
      */
-    /** AOSP: the compatibility path into {@link #fitSystemWindows}. */
     public android.view.WindowInsets onApplyWindowInsets(android.view.WindowInsets p0) {
+        if (mFrameworkOptionalFitsSystemWindows && mFitsSystemWindows) {
+            final android.graphics.Rect localInsets = new android.graphics.Rect();
+            final WindowInsets result = computeSystemWindowInsets(p0, localInsets);
+            applyInsets(localInsets);
+            return result;
+        }
         final android.graphics.Insets sys = p0.getSystemWindowInsets();
         final android.graphics.Rect rect =
                 new android.graphics.Rect(sys.left, sys.top, sys.right, sys.bottom);
@@ -7015,6 +7039,16 @@ public class View implements android.view.accessibility.AccessibilityEventSource
     }
     public void setFitsSystemWindows(boolean p0) {
         mFitsSystemWindows = p0;
+    }
+    /** Hidden AOSP: AppCompat calls it by reflection on the decor it puts in the window. */
+    @droiduin.Internal
+    public void makeOptionalFitsSystemWindows() {
+        mOptionalFitsSystemWindows = true;
+    }
+    /** Hidden AOSP: {@code PhoneWindow} calls it on its decor. */
+    @droiduin.Internal
+    public void makeFrameworkOptionalFitsSystemWindows() {
+        mFrameworkOptionalFitsSystemWindows = true;
     }
     public void setFocusedByDefault(boolean p0) {
         mFocusedByDefault = p0;

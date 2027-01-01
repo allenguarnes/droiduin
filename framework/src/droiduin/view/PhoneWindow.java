@@ -254,6 +254,8 @@ public final class PhoneWindow extends Window {
         decor.setElevation(mElevation);
         decor.setClipToOutline(mClipToOutline);
         mDecor = decor;
+        // AOSP installDecor: the decor fits system windows only while the window does.
+        decor.makeFrameworkOptionalFitsSystemWindows();
 
         // AOSP installDecor: the decor content parent (screen_toolbar's ActionBarOverlayLayout)
         // carries the action bar, else the layout's title view shows the title.

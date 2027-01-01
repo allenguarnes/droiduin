@@ -4,6 +4,13 @@
     <style name="DecorOptOut" parent="@android:style/Theme.DeviceDefault.Light">
         <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
     </style>
+    <!-- DecorCheck's fits modes: every view of the window fits system windows. -->
+    <style name="DecorFits" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:fitsSystemWindows">true</item>
+    </style>
+    <style name="DecorFitsOptOut" parent="DecorFits">
+        <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+    </style>
     <!-- TranslucentActivity: a see-through Activity whose dialogs dim by 0.32, as Material 3's
          dialog theme overlays set it (the platform's alert dialogs dim by 0.6). -->
     <style name="Translucent" parent="@android:style/Theme.Material.Light.NoActionBar">

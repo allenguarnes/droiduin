@@ -109,14 +109,14 @@ public final class WindowInsets {
     @Deprecated public android.view.WindowInsets consumeStableInsets() {
         return copy(mTypeInsets, mTypeMaxInsets, mSystemWindowInsetsConsumed, true);
     }
+    /** AOSP: every type's insets go, the stable ones too, so the result is consumed. */
     @Deprecated public android.view.WindowInsets consumeSystemWindowInsets() {
-        Insets[] t = mTypeInsets.clone();
-        for (int i = 0; i < SIZE; i++) {
-            if ((SYSTEM_WINDOW_TYPES & (1 << i)) != 0) {
-                t[i] = Insets.NONE;
-            }
-        }
-        return copy(t, mTypeMaxInsets, true, mStableInsetsConsumed);
+        return copy(null, null, true, true);
+    }
+    /** Hidden AOSP: whether {@link #consumeSystemWindowInsets} was called, whatever is left. */
+    @droiduin.Internal
+    public boolean isSystemWindowInsetsConsumed() {
+        return mSystemWindowInsetsConsumed;
     }
     public java.util.List<android.graphics.Rect> getBoundingRects(int p0) {
         java.util.ArrayList<Rect> out = new java.util.ArrayList<>();

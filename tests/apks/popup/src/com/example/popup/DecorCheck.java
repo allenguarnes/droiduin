@@ -33,6 +33,10 @@ import android.widget.FrameLayout;
  * <li>{@code title}: Theme.Light, a title and no action bar: screen_title's title bar;</li>
  * <li>{@code foreground}: a FrameLayout whose fill-gravity foreground has padding (10, 20,
  *     30, 40) lays its child out inside it: "decor foreground child <l> <t> <r> <b>".</li>
+ * <li>{@code fits}, {@code fitsoptout}: a theme that sets {@code fitsSystemWindows}, which
+ *     reaches every view, edge to edge and not: "decor fits outer <padding> inner <padding>
+ *     decor <padding>" of two nested views given padding 1 2 3 4, and of the decor, whose
+ *     background has padding 10 20 30 40.</li>
  * </ul>
  * Then finishes.
  */
@@ -45,6 +49,10 @@ final class DecorCheck {
     static void theme(Activity activity, String mode) {
         if (mode.equals("title")) {
             activity.setTheme(android.R.style.Theme_Light);
+        } else if (mode.equals("fits")) {
+            activity.setTheme(R.style.DecorFits);
+        } else if (mode.equals("fitsoptout")) {
+            activity.setTheme(R.style.DecorFitsOptOut);
         } else if (mode.equals("optout") || mode.equals("stable")) {
             activity.setTheme(R.style.DecorOptOut);
         } else {
@@ -60,6 +68,13 @@ final class DecorCheck {
         final View child = new View(activity);
         content.addView(child, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final boolean fits = mode.startsWith("fits");
+        if (fits) {
+            content.setPadding(1, 2, 3, 4);
+            child.setPadding(1, 2, 3, 4);
+            activity.getWindow().setBackgroundDrawable(
+                    new InsetDrawable(new ColorDrawable(0xffffffff), 10, 20, 30, 40));
+        }
         if (mode.equals("foreground")) {
             content.setForeground(new InsetDrawable(new ColorDrawable(0x40000000),
                     10, 20, 30, 40));
@@ -82,6 +97,12 @@ final class DecorCheck {
                             Log.d(TAG, "decor foreground child " + child.getLeft() + " "
                                     + child.getTop() + " " + child.getRight() + " "
                                     + child.getBottom());
+                            activity.finish();
+                            return;
+                        }
+                        if (fits) {
+                            Log.d(TAG, "decor fits outer " + padding(content) + " inner "
+                                    + padding(child) + " decor " + padding(decor));
                             activity.finish();
                             return;
                         }
@@ -110,6 +131,11 @@ final class DecorCheck {
                         }, 1000);
                     }
                 });
+    }
+
+    private static String padding(View v) {
+        return v.getPaddingLeft() + " " + v.getPaddingTop() + " " + v.getPaddingRight() + " "
+                + v.getPaddingBottom();
     }
 
     private static void log(View view, int depth) {

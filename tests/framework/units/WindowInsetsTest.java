@@ -20,7 +20,10 @@ public class WindowInsetsTest {
         WindowInsets in = w.inset(0, 10, 0, 0);
         check(in.getInsets(WindowInsets.Type.statusBars()).top == 14, "inset");
         WindowInsets c = w.consumeSystemWindowInsets();
-        check(!c.hasSystemWindowInsets() && c.getStableInsetBottom() == 48, "consume");
+        check(!c.hasSystemWindowInsets() && c.getStableInsetBottom() == 0 && c.isConsumed(),
+                "consume");
+        check(WindowInsets.forFrame(800, 600).consumeSystemWindowInsets().isConsumed(),
+                "zero insets are consumed too");
         check(WindowInsets.CONSUMED.isConsumed(), "CONSUMED");
         WindowInsets hidden = new WindowInsets.Builder(w)
                 .setVisible(WindowInsets.Type.navigationBars(), false).build();

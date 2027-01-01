@@ -656,7 +656,11 @@ done
 # background whose padding insets the title) and the content. A FrameLayout takes its
 # fill-gravity foreground's padding (10, 20, 30, 40) as AOSP's does: its single match_parent
 # child is measured inside the view's own padding and placed at the foreground's.
-for mode in toolbar optout stable overlay title foreground; do
+# A theme's fitsSystemWindows reaches every view: edge to edge the outermost content view takes
+# the (zero) insets as its padding and consumes them, so the views inside keep theirs; where the
+# window fits the decor itself, the decor consumes them before the content. The decor keeps its
+# background's padding either way.
+for mode in toolbar optout stable overlay title foreground fits fitsoptout; do
     DROIDUIN_ROOT="$root/prefix" target/debug/droiduin run --framework target/framework \
         -J-Ddroiduin.headless=1 -J-Ddroiduin.density=1 -J-Dpopup.decor=$mode \
         $(case $mode in overlay|title) echo "-J-Ddroiduin.snapshot=$PWD/$root/decor-$mode.png" ;; esac) \
@@ -684,6 +688,8 @@ check_decor overlay "2 FrameLayout#content 0 0 420 900" \
 check_decor title "1 LinearLayout 0 0 420 900" "2 ViewStub#action_mode_bar_stub 0 0 0 0 gone" \
     "2 FrameLayout 0 0 420 25" "3 TextView#title 6 1 414 23" "2 FrameLayout#content 0 25 420 900"
 check_decor foreground "foreground child 10 20 430 920"
+check_decor fits "fits outer 0 0 0 0 inner 1 2 3 4 decor 10 20 30 40"
+check_decor fitsoptout "fits outer 1 2 3 4 inner 1 2 3 4 decor 10 20 30 40"
 # Overlay: the bar's surface, its shadow over the content, the title's D; screen_title: the
 # gray title bar, its white title text, the white content.
 java "$root/Probe.java" "$root/decor-overlay.png" 300 30 "#f1f0f7" 2 300 58 "#e7e6ec" 3 \

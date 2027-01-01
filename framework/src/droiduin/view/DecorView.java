@@ -228,7 +228,11 @@ public final class DecorView extends FrameLayout {
         }
     }
 
-    /** AOSP's floating insets: a wrapped window keeps clear of the system window insets. */
+    /**
+     * AOSP's floating insets: a wrapped window keeps clear of the system window insets. The
+     * decor never fits itself to them, which would replace its background's padding, even
+     * where a theme's {@code fitsSystemWindows} reaches it.
+     */
     @Override
     public WindowInsets onApplyWindowInsets(WindowInsets insets) {
         final WindowManager.LayoutParams attrs = mWindow.getAttributes();
@@ -251,7 +255,7 @@ public final class DecorView extends FrameLayout {
                         insets.getSystemWindowInsetRight(), 0);
             }
         }
-        return super.onApplyWindowInsets(insets);
+        return insets;
     }
 
     @Override

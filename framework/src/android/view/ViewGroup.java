@@ -2449,6 +2449,22 @@ public abstract class ViewGroup extends android.view.View implements android.vie
         return insets;
     }
 
+    @droiduin.Internal
+    @Override
+    public void makeOptionalFitsSystemWindows() {
+        super.makeOptionalFitsSystemWindows();
+        for (int i = 0; i < mChildrenCount; i++) mChildren[i].makeOptionalFitsSystemWindows();
+    }
+
+    @droiduin.Internal
+    @Override
+    public void makeFrameworkOptionalFitsSystemWindows() {
+        super.makeFrameworkOptionalFitsSystemWindows();
+        for (int i = 0; i < mChildrenCount; i++) {
+            mChildren[i].makeFrameworkOptionalFitsSystemWindows();
+        }
+    }
+
     @Override
     public void dispatchConfigurationChanged(android.content.res.Configuration newConfig) {
         super.dispatchConfigurationChanged(newConfig);
