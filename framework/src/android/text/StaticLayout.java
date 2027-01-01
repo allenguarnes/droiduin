@@ -188,7 +188,7 @@ public class StaticLayout extends Layout {
             if (spanned != null) {
                 runCount = measureSpanned(spanned, paraStart, paraEnd, paint, chars, widths);
             } else {
-                paint.getTextWidths(chars, 0, len, widths);
+                paint.getTextRunWidths(chars, 0, len, widths, 0);
             }
 
             int firstWidth = b.mWidth;
@@ -393,7 +393,7 @@ public class StaticLayout extends Layout {
                 if (tmp == null || tmp.length < n) {
                     tmp = new float[Math.max(n, 16)];
                 }
-                wp.getTextWidths(chars, off, n, tmp);
+                wp.getTextRunWidths(chars, off, n, tmp, 0);
                 System.arraycopy(tmp, 0, widths, off, n);
             }
             if (runs == mRunEnds.length) {

@@ -576,6 +576,21 @@ public class Paint {
         return count;
     }
 
+    /**
+     * As {@link #getTextWidths(char[], int, int, float[])} without the whole-line edge flags,
+     * for {@link android.text.StaticLayout} (whose line breaker applies the line edges itself).
+     */
+    @droiduin.Internal
+    public void getTextRunWidths(char[] text, int index, int count, float[] widths,
+            int advancesIndex) {
+        checkRange(text.length, index, index + count);
+        if (widths.length - advancesIndex < count) {
+            throw new ArrayIndexOutOfBoundsException();
+        }
+        nWidths(text, index, count, BIDI_DEFAULT_LTR, tf(), mTextSize, mScaleX, mSkewX,
+                textFlags(), mLetterSpacing, textStyle(), widths, advancesIndex);
+    }
+
     public int getTextWidths(CharSequence text, int start, int end, float[] widths) {
         checkRange(text.length(), start, end);
         return getTextWidths(chars(text, start, end), 0, end - start, widths);

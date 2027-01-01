@@ -185,6 +185,14 @@ public class TextTest {
                 + Layout.getDesiredWidth("Hello", spaced),
                 Math.abs(hello.getLineWidth(0) - 84.4f) < 0.01f
                 && Math.abs(Layout.getDesiredWidth("Hello", spaced) - 84.4f) < 0.01f);
+        // Negative letter spacing must not be subtracted twice at the line edges.
+        TextPaint tight = new TextPaint(p);
+        tight.setTextSize(48);
+        tight.setLetterSpacing(-1.5f / 48f);
+        int want = (int) Math.ceil(Layout.getDesiredWidth("6.71", tight));
+        StaticLayout neg = layout("6.71", tight, want);
+        check("negative letter-spaced fits desired width " + want + " lines=" + neg.getLineCount(),
+                neg.getLineCount() == 1);
     }
 
     /**
