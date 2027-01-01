@@ -72,6 +72,7 @@ final class WebViewHost {
     static final int EV_PERMISSION_CANCELED = 28;
     static final int EV_MEDIA_ACCESS = 29;
     static final int EV_INTERCEPT_REQUEST = 30;
+    static final int EV_WEB_MESSAGE = 31;
 
     // Request constants (webview::protocol::{nav, mouse, touch, key}).
     static final int NAV_RELOAD = 0;
@@ -241,12 +242,13 @@ final class WebViewHost {
 
     /**
      * What a new script context of {@code view} gets (JavaBridge thread): a line of two
-     * flags, {@code 1} or {@code 0} for DOM storage then for multiple windows, then a line per
-     * injected object, its name and methods separated by tabs.
+     * flags, {@code 1} or {@code 0} for DOM storage then for multiple windows, a line of the
+     * web message listeners for its {@code origin}, then a line per injected object, its name
+     * and methods; names are separated by tabs.
      */
-    static String bridgeContext(int view) {
+    static String bridgeContext(int view, String origin) {
         WebView v = sViews.get(view);
-        return v != null ? v.bridgeContext() : "00";
+        return v != null ? v.bridgeContext(origin) : "00";
     }
 
     /**
@@ -632,6 +634,9 @@ final class WebViewHost {
     static native void nPostUrl(int view, String url, byte[] data);
     static native void nEdit(int view, int op, String text);
     static native void nFind(int view, String text, boolean forward, boolean findNext);
+    /** The app's answer to the document that sent an {@link #EV_WEB_MESSAGE}. */
+    static native void nPostWebReply(int view, String frame, int document, String listener,
+            String data);
     static native void nStopFinding(int view, boolean clear);
     static native void nZoom(int view, float pageScale);
     static native void nDialogReply(int id, boolean ok, String text);

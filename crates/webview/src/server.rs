@@ -325,7 +325,8 @@ fn on_ui(request: Request) {
                 | Request::StopFinding { view, .. }
                 | Request::Zoom { view, .. }
                 | Request::PrintPdf { view, .. }
-                | Request::Edit { view, .. } => *view,
+                | Request::Edit { view, .. }
+                | Request::PostWebReply { view, .. } => *view,
                 _ => return,
             };
             match helper.view(id) {
@@ -352,7 +353,7 @@ fn on_ui(request: Request) {
 }
 
 /// The origin (`scheme://host[:port]`, default port left out) of an http(s) URL.
-fn web_origin(url: &str) -> Option<String> {
+pub fn web_origin(url: &str) -> Option<String> {
     let (scheme, rest) = url.split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
     let default_port = match &scheme[..] {

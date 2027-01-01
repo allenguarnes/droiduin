@@ -42,7 +42,7 @@ use crate::{
     renderer,
     resource::Page,
     server::helper,
-    user_agent,
+    user_agent, web_message,
 };
 
 /// A touchpad scroll as Chromium gets one from a desktop touchpad: phased precise-pixel wheel
@@ -462,6 +462,13 @@ impl View {
                     });
                 }
             }
+            Request::PostWebReply {
+                frame,
+                document,
+                listener,
+                data,
+                ..
+            } => web_message::reply(&browser, &frame, document, &listener, &data),
             Request::Configure { settings, .. } => {
                 let old = std::mem::replace(&mut *self.settings.lock().unwrap(), settings.clone());
                 let javascript = settings.has(settings::JAVASCRIPT);

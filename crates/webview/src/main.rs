@@ -45,6 +45,7 @@ mod resource;
 mod sandbox;
 mod server;
 mod user_agent;
+mod web_message;
 mod webauthn;
 
 use std::{

@@ -16,6 +16,7 @@ use crate::{
     paint::Rect,
     resource,
     server::helper,
+    web_message,
 };
 
 /// The view behind one of our handler objects.
@@ -34,6 +35,7 @@ macro_rules! release {
 
 /// The client: hands out the view's handlers, created once with it.
 struct Client {
+    view: Arc<View>,
     render: *mut cef_render_handler_t,
     display: *mut cef_display_handler_t,
     load: *mut cef_load_handler_t,
@@ -92,6 +94,7 @@ getter!(
 
 pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
     let client = Client {
+        view: view.clone(),
         render: Object::create(
             cef_render_handler_t {
                 get_view_rect: Some(get_view_rect),
@@ -191,10 +194,35 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
             get_jsdialog_handler: Some(get_jsdialog_handler),
             get_context_menu_handler: Some(get_context_menu_handler),
             get_permission_handler: Some(get_permission_handler),
+            on_process_message_received: Some(on_process_message_received),
             ..Default::default()
         },
         client,
     )
+}
+
+/// A message from one of the view's renderers.
+unsafe extern "C" fn on_process_message_received(
+    this: *mut cef_client_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    _: cef_process_id_t,
+    message: *mut cef_process_message_t,
+) -> i32 {
+    release!(browser);
+    // SAFETY: callback arguments carry one reference each, ours to release; the client is an
+    // `Object<cef_client_t, Client>`.
+    let (frame, message, client) = unsafe {
+        (
+            Ref::own(frame),
+            Ref::own(message),
+            Object::<cef_client_t, Client>::state(this),
+        )
+    };
+    let (Some(frame), Some(message)) = (frame, message) else {
+        return 0;
+    };
+    i32::from(web_message::receive(client.view.id, &frame, message.get()))
 }
 
 // Render handler.

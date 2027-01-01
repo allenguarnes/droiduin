@@ -29,6 +29,14 @@ fn refused(reply: BridgeReply) -> bool {
         }
 }
 
+fn context(view: u32, key: u128) -> BridgeRequest {
+    BridgeRequest::Context {
+        view,
+        key,
+        origin: "null".into(),
+    }
+}
+
 #[test]
 fn a_renderer_reaches_only_the_views_whose_key_it_holds() {
     let dir =
@@ -49,6 +57,7 @@ fn a_renderer_reaches_only_the_views_whose_key_it_holds() {
                     name: format!("object of {view}"),
                     methods: vec![],
                 }],
+                listeners: vec![],
             },
             BridgeRequest::Call { view, .. } => BridgeReply::Value {
                 value: JsValue::String(format!("view {view}")),
@@ -64,15 +73,11 @@ fn a_renderer_reaches_only_the_views_whose_key_it_holds() {
     assert!(refused(renderer_a.call(&call(1)).unwrap()));
     // The right keys work, each on its own connection.
     assert!(matches!(
-        renderer_a
-            .call(&BridgeRequest::Context { view: 1, key: a })
-            .unwrap(),
+        renderer_a.call(&context(1, a)).unwrap(),
         BridgeReply::Context { .. }
     ));
     assert!(matches!(
-        renderer_b
-            .call(&BridgeRequest::Context { view: 2, key: b })
-            .unwrap(),
+        renderer_b.call(&context(2, b)).unwrap(),
         BridgeReply::Context { .. }
     ));
     assert_eq!(
@@ -85,11 +90,7 @@ fn a_renderer_reaches_only_the_views_whose_key_it_holds() {
     // A forges B's view id: in a call, and in a context request with its own key or a guess.
     assert!(refused(renderer_a.call(&call(2)).unwrap()));
     for key in [a, 0, b ^ 1] {
-        assert!(refused(
-            renderer_a
-                .call(&BridgeRequest::Context { view: 2, key })
-                .unwrap()
-        ));
+        assert!(refused(renderer_a.call(&context(2, key)).unwrap()));
     }
     assert!(refused(renderer_a.call(&call(2)).unwrap()));
     // A fresh connection over the broker starts with nothing.
@@ -103,10 +104,6 @@ fn a_renderer_reaches_only_the_views_whose_key_it_holds() {
     ));
     keys.revoke(2);
     assert!(refused(renderer_b.call(&call(2)).unwrap()));
-    assert!(refused(
-        renderer_b
-            .call(&BridgeRequest::Context { view: 2, key: b })
-            .unwrap()
-    ));
+    assert!(refused(renderer_b.call(&context(2, b)).unwrap()));
     std::fs::remove_dir_all(&dir).unwrap();
 }

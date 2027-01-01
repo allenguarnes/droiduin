@@ -4,7 +4,8 @@
 //! At every new script context (a frame's document, main frame and subframes alike, as on
 //! Android) the renderer asks the app over the bridge (`webview::bridge`, design there) what
 //! the context gets ([`BridgeRequest::Context`]): the injected objects with their
-//! `@JavascriptInterface` methods, and whether DOM storage is on. Each object becomes a global
+//! `@JavascriptInterface` methods, the web message listeners for its origin (`web_message`), and
+//! whether DOM storage is on. Each object becomes a global
 //! whose methods are native functions; a call converts its arguments, blocks on the bridge
 //! until the app's JavaBridge thread answers, and returns the value or throws. Changes on the
 //! app side take effect at the next page load, as on Android. With DOM storage off,
@@ -29,7 +30,10 @@ use webview::{
     protocol::{BridgeReply, BridgeRequest, JsValue},
 };
 
-use crate::cef::{self, CefStr, Object, Ref, call, set_string, userfree, *};
+use crate::{
+    cef::{self, CefStr, Object, Ref, call, set_string, userfree, *},
+    web_message,
+};
 
 /// The `extra_info` key naming a browser's view.
 pub const VIEW_KEY: &str = "view";
@@ -101,6 +105,8 @@ pub fn handler() -> *mut cef_render_process_handler_t {
                 on_browser_created: Some(on_browser_created),
                 on_browser_destroyed: Some(on_browser_destroyed),
                 on_context_created: Some(on_context_created),
+                on_context_released: Some(on_context_released),
+                on_process_message_received: Some(on_process_message_received),
                 ..Default::default()
             },
             (),
@@ -168,9 +174,9 @@ unsafe extern "C" fn on_context_created(
     context: *mut cef_v8_context_t,
 ) {
     let id = call!(browser, get_identifier);
-    release!(browser, frame);
-    // SAFETY: a callback argument; ours to release.
-    let Some(context) = (unsafe { Ref::own(context) }) else {
+    release!(browser);
+    // SAFETY: callback arguments; ours to release.
+    let (Some(context), Some(frame)) = (unsafe { (Ref::own(context), Ref::own(frame)) }) else {
         return;
     };
     crate::webauthn::install(context.get());
@@ -180,13 +186,19 @@ unsafe extern "C" fn on_context_created(
     else {
         return;
     };
-    let (dom_storage, multiple_windows, objects) = match call(&BridgeRequest::Context { view, key })
-    {
+    let origin = web_message::context_origin(context.get());
+    let request = BridgeRequest::Context {
+        view,
+        key,
+        origin: origin.clone(),
+    };
+    let (dom_storage, multiple_windows, objects, listeners) = match call(&request) {
         Ok(BridgeReply::Context {
             dom_storage,
             multiple_windows,
             objects,
-        }) => (dom_storage, multiple_windows, objects),
+            listeners,
+        }) => (dom_storage, multiple_windows, objects, listeners),
         Ok(_) => return,
         Err(e) => {
             eprintln!("webview: {e}");
@@ -207,6 +219,7 @@ unsafe extern "C" fn on_context_created(
             set(g, name, value(&JsValue::Null), fixed);
         }
     }
+    web_message::install(&context, &frame, &origin, &listeners);
     for object in objects {
         // SAFETY: returns a new reference, owned by `target` until handed to CEF.
         let target = unsafe {
@@ -244,6 +257,32 @@ unsafe extern "C" fn on_context_created(
     }
 }
 
+unsafe extern "C" fn on_context_released(
+    _: *mut cef_render_process_handler_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    context: *mut cef_v8_context_t,
+) {
+    release!(browser, frame);
+    // SAFETY: a callback argument; ours to release.
+    if let Some(context) = unsafe { Ref::own(context) } {
+        web_message::released(&context);
+    }
+}
+
+unsafe extern "C" fn on_process_message_received(
+    _: *mut cef_render_process_handler_t,
+    browser: *mut cef_browser_t,
+    frame: *mut cef_frame_t,
+    _: cef_process_id_t,
+    message: *mut cef_process_message_t,
+) -> i32 {
+    release!(browser, frame);
+    // SAFETY: a callback argument; ours to release.
+    let message = unsafe { Ref::own(message) };
+    i32::from(message.is_some_and(|m| web_message::dispatch(m.get())))
+}
+
 /// Runs `code` in `context` and returns its value; says so on stderr if it threw.
 pub fn eval(context: *mut cef_v8_context_t, code: &str) -> Option<Ref<cef_v8_value_t>> {
     let (code, url) = (CefStr::new(code), CefStr::new(""));
@@ -267,7 +306,7 @@ pub fn eval(context: *mut cef_v8_context_t, code: &str) -> Option<Ref<cef_v8_val
 }
 
 /// Sets `object[key] = value`, giving CEF the reference `value` carries.
-fn set(
+pub fn set(
     object: *mut cef_v8_value_t,
     key: &str,
     value: *mut cef_v8_value_t,
@@ -353,7 +392,7 @@ fn js_value(v: *mut cef_v8_value_t) -> JsValue {
 }
 
 /// A new V8 value (one reference, for the caller to give away).
-fn value(v: &JsValue) -> *mut cef_v8_value_t {
+pub fn value(v: &JsValue) -> *mut cef_v8_value_t {
     let cef = cef::lib();
     // SAFETY: each returns a new value with one reference.
     unsafe {

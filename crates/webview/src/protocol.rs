@@ -569,6 +569,9 @@ messages! {
         /// and `headers` (`Name: value` lines); with `body`, the read end of a pipe the app
         /// writes the body into rides along (the request ends when the app closes it).
         37 InterceptReply { id: u32, response: bool, failed: bool, status: u32, reason: String, mime: String, charset: String, headers: String, body: bool },
+        /// The app's reply to the document that sent [`Event::WebMessage`], whose `frame`,
+        /// `document` and `listener` come back; dropped if the document is gone.
+        38 PostWebReply { view: u32, frame: String, document: i32, listener: String, data: String },
     }
 }
 
@@ -651,6 +654,10 @@ messages! {
         /// [`Request::InterceptReply`]. The request waits until then. `headers`: the request's
         /// headers, `Name: value` lines.
         30 InterceptRequest { view: u32, id: u32, url: String, method: String, headers: String, main_frame: bool },
+        /// A page posted `data` to the web message listener object `listener`, from a frame of
+        /// `origin` (`null` for an opaque one), which the browser process vouches for. `frame`
+        /// and `document` (the renderer's number) name the sender for [`Request::PostWebReply`].
+        31 WebMessage { view: u32, frame: String, document: i32, listener: String, origin: String, main_frame: bool, data: String },
     }
 }
 
@@ -661,8 +668,9 @@ messages! {
         1 Connect {},
         /// A script context of view `view` was created: answered by [`BridgeReply::Context`].
         /// `key` is the view's bridge key; once it is accepted, this connection may call the
-        /// view's objects.
-        2 Context { view: u32, key: u128 },
+        /// view's objects. `origin`: the context's, as the renderer says; it only selects the
+        /// web message listeners the context gets.
+        2 Context { view: u32, key: u128, origin: String },
         /// `object.method(args)` from a page of view `view`: answered by
         /// [`BridgeReply::Value`] or [`BridgeReply::Error`] (refused unless this connection
         /// presented the view's key).
@@ -674,8 +682,9 @@ messages! {
     /// App to renderer, over the bridge.
     BridgeReply {
         /// What a new script context gets: whether DOM storage is on, whether the view
-        /// supports multiple windows (without, new-window requests load in it), and the objects.
-        1 Context { dom_storage: bool, multiple_windows: bool, objects: Vec<JsObject> },
+        /// supports multiple windows (without, new-window requests load in it), the objects, and
+        /// the names of the web message listeners for its origin.
+        1 Context { dom_storage: bool, multiple_windows: bool, objects: Vec<JsObject>, listeners: Vec<String> },
         2 Value { value: JsValue },
         /// The call failed; the page sees an exception with this message.
         3 Error { message: String },
@@ -768,6 +777,13 @@ mod tests {
                 url: "http://127.0.0.1/".into(),
                 headers: "X-A: 1\nX-B: two".into(),
             },
+            Request::PostWebReply {
+                view: 1,
+                frame: "4-AB".into(),
+                document: 2,
+                listener: "app".into(),
+                data: "reply".into(),
+            },
             Request::ClearCache { view: 5 },
             Request::ClearHistory { view: 6 },
             Request::Pause {
@@ -848,6 +864,15 @@ mod tests {
                 y: -2,
                 flags: menu::EDITABLE | menu::SELECTION,
             },
+            Event::WebMessage {
+                view: 1,
+                frame: "4-AB".into(),
+                document: 2,
+                listener: "app".into(),
+                origin: "https://example.org".into(),
+                main_frame: false,
+                data: "hello".into(),
+            },
             Event::CreateWindow {
                 view: 1,
                 url: "https://example.org/popup".into(),
@@ -871,6 +896,7 @@ mod tests {
             BridgeRequest::Context {
                 view: 3,
                 key: 0x0123_4567_89ab_cdef_0011_2233_4455_6677,
+                origin: "https://example.org".into(),
             },
             BridgeRequest::Call {
                 view: 3,
@@ -899,6 +925,7 @@ mod tests {
                         methods: vec![],
                     },
                 ],
+                listeners: vec!["app".into()],
             },
             BridgeReply::Value {
                 value: JsValue::Number(42.0),
@@ -923,6 +950,7 @@ mod tests {
             dom_storage: false,
             multiple_windows: true,
             objects: vec![],
+            listeners: vec![],
         }
         .encode(&mut buf);
         let body = &mut buf[4..];
@@ -940,8 +968,8 @@ mod tests {
         e.encode(&mut buf);
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
-        assert_eq!(Request::KINDS.len(), 37);
-        assert_eq!(Event::KINDS.len(), 30);
+        assert_eq!(Request::KINDS.len(), 38);
+        assert_eq!(Event::KINDS.len(), 31);
     }
 
     #[test]

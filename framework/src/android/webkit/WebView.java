@@ -690,6 +690,7 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     private final int mId;
     private final WebViewSettings mSettings;
     private final JavascriptBridge mBridge;
+    private final WebMessageListeners mMessageListeners = new WebMessageListeners();
     /** Between {@code onPause} and {@code onResume}. */
     private boolean mPaused;
     private final float mDensity;
@@ -869,11 +870,25 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
     }
 
     /** See {@link WebViewHost#bridgeContext} (JavaBridge thread). */
-    String bridgeContext() {
+    String bridgeContext(String origin) {
         StringBuilder out = new StringBuilder(mSettings.getDomStorageEnabled() ? "1" : "0")
                 .append(mSettings.supportMultipleWindows() ? "1" : "0");
+        mMessageListeners.describe(out.append('\n'), origin);
         mBridge.describe(out);
         return out.toString();
+    }
+
+    /** For AndroidX WebKit's {@code addWebMessageListener}. */
+    @droiduin.Internal
+    public WebMessageListeners webMessageListeners() {
+        return mMessageListeners;
+    }
+
+    /** {@code sender}: the frame, its origin and the listener's name, a line each. */
+    private void onWebMessage(int document, boolean mainFrame, String data, String sender) {
+        String[] parts = sender.split("\n", 3);
+        mMessageListeners.deliver(this, parts[2], data, parts[1], mainFrame,
+                reply -> WebViewHost.nPostWebReply(mId, parts[0], document, parts[2], reply));
     }
 
     /** See {@link WebViewHost#bridgeCall} (JavaBridge thread). */
@@ -1228,6 +1243,9 @@ public class WebView extends android.widget.AbsoluteLayout implements android.vi
                 }
                 break;
             }
+            case WebViewHost.EV_WEB_MESSAGE:
+                onWebMessage(a, b != 0, s1, s2);
+                break;
             case WebViewHost.EV_CREATE_WINDOW:
                 createWindow(s1, (a & 1) != 0, (a & 2) != 0);
                 break;

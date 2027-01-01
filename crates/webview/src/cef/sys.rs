@@ -1609,11 +1609,138 @@ pub struct _cef_dictionary_value_t {
 }
 pub type cef_dictionary_value_t = _cef_dictionary_value_t;
 #[repr(C)]
-#[repr(align(8))]
 #[derive(Default)]
 pub struct _cef_list_value_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 264usize]>,
+    pub base: cef_base_ref_counted_t,
+    pub is_valid: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_owned: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_read_only: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_same: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            that: *mut _cef_list_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub is_equal: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            that: *mut _cef_list_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub copy: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t) -> *mut _cef_list_value_t,
+    >,
+    pub set_size: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t, size: usize) -> ::std::os::raw::c_int,
+    >,
+    pub get_size:
+        ::std::option::Option<unsafe extern "C" fn(self_: *mut _cef_list_value_t) -> usize>,
+    pub clear: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t) -> ::std::os::raw::c_int,
+    >,
+    pub remove: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t, index: usize) -> ::std::os::raw::c_int,
+    >,
+    pub get_type: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t, index: usize) -> cef_value_type_t,
+    >,
+    pub get_value: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t, index: usize) -> *mut _cef_value_t,
+    >,
+    pub get_bool: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t, index: usize) -> ::std::os::raw::c_int,
+    >,
+    pub get_int: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t, index: usize) -> ::std::os::raw::c_int,
+    >,
+    pub get_double: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t, index: usize) -> f64,
+    >,
+    pub get_string: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t, index: usize) -> cef_string_userfree_t,
+    >,
+    pub get_binary: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            index: usize,
+        ) -> *mut _cef_binary_value_t,
+    >,
+    pub get_dictionary: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            index: usize,
+        ) -> *mut _cef_dictionary_value_t,
+    >,
+    pub get_list: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t, index: usize) -> *mut _cef_list_value_t,
+    >,
+    pub set_value: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            index: usize,
+            value: *mut _cef_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_null: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_list_value_t, index: usize) -> ::std::os::raw::c_int,
+    >,
+    pub set_bool: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            index: usize,
+            value: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_int: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            index: usize,
+            value: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_double: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            index: usize,
+            value: f64,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_string: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            index: usize,
+            value: *const cef_string_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_binary: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            index: usize,
+            value: *mut _cef_binary_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_dictionary: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            index: usize,
+            value: *mut _cef_dictionary_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
+    pub set_list: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_list_value_t,
+            index: usize,
+            value: *mut _cef_list_value_t,
+        ) -> ::std::os::raw::c_int,
+    >,
 }
+pub type cef_list_value_t = _cef_list_value_t;
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
@@ -1635,9 +1762,35 @@ pub struct _cef_domnode_t {
 #[repr(C)]
 #[repr(align(8))]
 #[derive(Default)]
-pub struct _cef_process_message_t {
-    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 88usize]>,
+pub struct _cef_shared_memory_region_t {
+    pub _bindgen_opaque_blob: __BindgenOpaqueArray8<[u8; 64usize]>,
 }
+#[repr(C)]
+#[derive(Default)]
+pub struct _cef_process_message_t {
+    pub base: cef_base_ref_counted_t,
+    pub is_valid: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_process_message_t) -> ::std::os::raw::c_int,
+    >,
+    pub is_read_only: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_process_message_t) -> ::std::os::raw::c_int,
+    >,
+    pub copy: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_process_message_t) -> *mut _cef_process_message_t,
+    >,
+    pub get_name: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_process_message_t) -> cef_string_userfree_t,
+    >,
+    pub get_argument_list: ::std::option::Option<
+        unsafe extern "C" fn(self_: *mut _cef_process_message_t) -> *mut _cef_list_value_t,
+    >,
+    pub get_shared_memory_region: ::std::option::Option<
+        unsafe extern "C" fn(
+            self_: *mut _cef_process_message_t,
+        ) -> *mut _cef_shared_memory_region_t,
+    >,
+}
+pub type cef_process_message_t = _cef_process_message_t;
 #[repr(C)]
 #[derive(Default)]
 pub struct _cef_request_t {
@@ -4430,6 +4583,8 @@ pub struct Cef {
     ) -> ::std::os::raw::c_int,
     pub cef_string_multimap_free: unsafe extern "C" fn(map: cef_string_multimap_t),
     pub cef_dictionary_value_create: unsafe extern "C" fn() -> *mut cef_dictionary_value_t,
+    pub cef_process_message_create:
+        unsafe extern "C" fn(name: *const cef_string_t) -> *mut cef_process_message_t,
     pub cef_request_create: unsafe extern "C" fn() -> *mut cef_request_t,
     pub cef_post_data_create: unsafe extern "C" fn() -> *mut cef_post_data_t,
     pub cef_post_data_element_create: unsafe extern "C" fn() -> *mut cef_post_data_element_t,
@@ -4521,6 +4676,8 @@ impl Cef {
             unsafe { __library.get(b"cef_string_multimap_free\0") }.map(|sym| *sym)?;
         let cef_dictionary_value_create =
             unsafe { __library.get(b"cef_dictionary_value_create\0") }.map(|sym| *sym)?;
+        let cef_process_message_create =
+            unsafe { __library.get(b"cef_process_message_create\0") }.map(|sym| *sym)?;
         let cef_request_create =
             unsafe { __library.get(b"cef_request_create\0") }.map(|sym| *sym)?;
         let cef_post_data_create =
@@ -4574,6 +4731,7 @@ impl Cef {
             cef_string_multimap_value,
             cef_string_multimap_free,
             cef_dictionary_value_create,
+            cef_process_message_create,
             cef_request_create,
             cef_post_data_create,
             cef_post_data_element_create,
@@ -4649,6 +4807,12 @@ impl Cef {
     }
     pub unsafe fn cef_dictionary_value_create(&self) -> *mut cef_dictionary_value_t {
         unsafe { (self.cef_dictionary_value_create)() }
+    }
+    pub unsafe fn cef_process_message_create(
+        &self,
+        name: *const cef_string_t,
+    ) -> *mut cef_process_message_t {
+        unsafe { (self.cef_process_message_create)(name) }
     }
     pub unsafe fn cef_request_create(&self) -> *mut cef_request_t {
         unsafe { (self.cef_request_create)() }

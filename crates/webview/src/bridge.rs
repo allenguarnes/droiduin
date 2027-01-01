@@ -295,7 +295,7 @@ impl Server {
                 }
                 return true;
             }
-            BridgeRequest::Context { view, key } => {
+            BridgeRequest::Context { view, key, .. } => {
                 let ok = self.keys.admits(view, key);
                 if ok && !connection.views.contains(&(view, key)) {
                     connection.views.push((view, key));
@@ -353,7 +353,11 @@ mod tests {
             .collect();
         for (n, client) in clients.iter_mut().enumerate() {
             client
-                .call(&BridgeRequest::Context { view: 1, key })
+                .call(&BridgeRequest::Context {
+                    view: 1,
+                    key,
+                    origin: "null".into(),
+                })
                 .unwrap();
             let reply = client
                 .call(&BridgeRequest::Call {
@@ -373,7 +377,12 @@ mod tests {
         drop(clients);
         let mut late = Client::open(broker.as_fd()).unwrap();
         assert!(matches!(
-            late.call(&BridgeRequest::Context { view: 1, key }).unwrap(),
+            late.call(&BridgeRequest::Context {
+                view: 1,
+                key,
+                origin: "null".into(),
+            })
+            .unwrap(),
             BridgeReply::Error { .. }
         ));
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();

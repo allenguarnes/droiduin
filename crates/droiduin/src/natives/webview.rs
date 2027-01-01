@@ -137,6 +137,11 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native("nFind", "(ILjava/lang/String;ZZ)V", find as *mut c_void),
             native("nEdit", "(IILjava/lang/String;)V", edit as *mut c_void),
+            native(
+                "nPostWebReply",
+                "(ILjava/lang/String;ILjava/lang/String;Ljava/lang/String;)V",
+                post_web_reply as *mut c_void,
+            ),
             native("nStopFinding", "(IZ)V", stop_finding as *mut c_void),
             native("nZoom", "(IF)V", zoom as *mut c_void),
             native(
@@ -623,6 +628,24 @@ extern "system" fn edit(mut env: JNIEnv, _: JClass, view: jint, op: jint, text: 
     });
 }
 
+extern "system" fn post_web_reply(
+    mut env: JNIEnv,
+    _: JClass,
+    view: jint,
+    frame: JString,
+    document: jint,
+    listener: JString,
+    data: JString,
+) {
+    webview::send(&Request::PostWebReply {
+        view: view as u32,
+        frame: string(&mut env, &frame),
+        document,
+        listener: string(&mut env, &listener),
+        data: string(&mut env, &data),
+    });
+}
+
 extern "system" fn find(
     mut env: JNIEnv,
     _: JClass,
@@ -859,7 +882,7 @@ impl BridgeJni {
             bridge_context: env.get_static_method_id(
                 &host,
                 "bridgeContext",
-                "(I)Ljava/lang/String;",
+                "(ILjava/lang/String;)Ljava/lang/String;",
             )?,
             bridge_call: env.get_static_method_id(
                 &host,
@@ -922,7 +945,7 @@ extern "system" fn bridge_serve(mut env: JNIEnv, _: JClass) {
 /// Answers one bridge request through Java.
 fn bridge_request(env: &mut JNIEnv, jni: &BridgeJni, request: BridgeRequest) -> BridgeReply {
     let result = match request {
-        BridgeRequest::Context { view, .. } => bridge_context(env, jni, view),
+        BridgeRequest::Context { view, origin, .. } => bridge_context(env, jni, view, &origin),
         BridgeRequest::Call {
             view,
             object,
@@ -937,20 +960,23 @@ fn bridge_request(env: &mut JNIEnv, jni: &BridgeJni, request: BridgeRequest) -> 
     })
 }
 
-/// `WebViewHost.bridgeContext(view)`: a line of two flags, `1` or `0` for DOM storage then
-/// for multiple windows, then one line per object, its name and methods separated by tabs.
+/// `WebViewHost.bridgeContext(view, origin)`: a line of two flags, `1` or `0` for DOM storage
+/// then for multiple windows, a line of the web message listeners' names for `origin`, then one
+/// line per object, its name and methods; names are separated by tabs.
 fn bridge_context(
     env: &mut JNIEnv,
     jni: &BridgeJni,
     view: u32,
+    origin: &str,
 ) -> jni::errors::Result<BridgeReply> {
-    // SAFETY: bridgeContext(int) returns a String.
+    let origin = env.new_string(origin)?;
+    // SAFETY: bridgeContext(int, String) returns a String.
     let text = unsafe {
         BridgeJni::call_static(
             env,
             &jni.host,
             jni.bridge_context,
-            &[jvalue { i: view as i32 }],
+            &[jvalue { i: view as i32 }, jvalue { l: origin.as_raw() }],
         )
     }?;
     let text = string(env, &JString::from(text));
@@ -958,6 +984,13 @@ fn bridge_context(
     let flags = lines.next().unwrap_or_default().as_bytes();
     let (dom_storage, multiple_windows) =
         (flags.first() == Some(&b'1'), flags.get(1) == Some(&b'1'));
+    let listeners = lines
+        .next()
+        .unwrap_or_default()
+        .split('\t')
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect();
     let objects = lines
         .filter_map(|line| {
             let mut parts = line.split('\t');
@@ -972,6 +1005,7 @@ fn bridge_context(
         dom_storage,
         multiple_windows,
         objects,
+        listeners,
     })
 }
 
@@ -1104,6 +1138,7 @@ fn java_exception(env: &mut JNIEnv) -> Option<String> {
 /// | PermissionRequest | id | resources | origin | |
 /// | PermissionCanceled | id | | | |
 /// | MediaAccess | video 1, audio 2 | | | |
+/// | WebMessage | document | main frame | data | frame, origin and listener, a line each |
 ///
 /// `SslError` and `History` carry bytes and lists: they go to `WebViewHost.onSslError` and
 /// `onHistory` instead.
@@ -1177,10 +1212,16 @@ fn deliver(event: Event) {
             .enumerate()
             .fold(0, |f, (i, &b)| f | (i32::from(b) << i))
     };
-    let intercept_head = match &event {
+    let head = match &event {
         Event::InterceptRequest {
             method, headers, ..
         } => format!("{method}\n{headers}"),
+        Event::WebMessage {
+            frame,
+            origin,
+            listener,
+            ..
+        } => format!("{frame}\n{origin}\n{listener}"),
         _ => String::new(),
     };
     let pdf_error = match &event {
@@ -1260,7 +1301,7 @@ fn deliver(event: Event) {
             *id as i32,
             i32::from(*main_frame),
             Some(url),
-            &intercept_head[..],
+            &head[..],
         ),
         Event::Cursor { view, icon } => (*view, *icon, 0, None, ""),
         Event::Pdf { view, id, .. } => (
@@ -1321,6 +1362,19 @@ fn deliver(event: Event) {
         } => (*view, *id as i32, *resources as i32, Some(origin), ""),
         Event::PermissionCanceled { view, id } => (*view, *id as i32, 0, None, ""),
         Event::MediaAccess { view, video, audio } => (*view, flags(&[*video, *audio]), 0, None, ""),
+        Event::WebMessage {
+            view,
+            document,
+            main_frame,
+            data,
+            ..
+        } => (
+            *view,
+            *document,
+            i32::from(*main_frame),
+            Some(data),
+            &head[..],
+        ),
         Event::ContextMenu { view, x, y, flags } => {
             let c = |v: &i32| (*v).clamp(0, 0xffff);
             (*view, *flags as i32, c(x) << 16 | c(y), None, "")

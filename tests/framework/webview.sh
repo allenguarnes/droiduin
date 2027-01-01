@@ -87,6 +87,8 @@
 #    The drag run (MainActivity -> scroll) drags the page with the primary button: a finger,
 #    forwarded as touches, so it scrolls and flings as on a phone.
 #    The intercept run (MainActivity -> Intercept) checks shouldInterceptRequest (see there).
+#    The listeners run (MainActivity -> Listeners) checks AndroidX WebKit's web message
+#    listeners (see there).
 #    The scripts run (MainActivity -> Scripts) turns JavaScript on after evaluateJavascript has
 #    brought up the browser (the page's script runs), then off for a reload (it does not, and
 #    the page's <noscript> shows).
@@ -231,6 +233,34 @@ ICEPT = (b"<html><body><script src=/icept.js></script><script>"
          b" (function next() { if (n++ == 100) { log('bench ' + ((performance.now() - t0) / 100).toFixed(2)); return }"
          b" fetch('/plain?' + n).then(function(r) { return r.text() }).then(next) })() })"
          b"</script></body></html>")
+
+# The listeners run's pages (MainActivity -> Listeners). SEES logs the listener objects a frame
+# has; a posted message's answer is logged too, and the main page says when it heard of all.
+SEES = """<script>function log(s) { console.log(s) }
+function sees(who) { log(who + ' sees app=' + typeof window.app + ' any=' + typeof window.any
+    + ' other=' + typeof window.other) }
+function post(o, data) { o.onmessage = function(e) { log('reply ' + e.data); parent.postMessage('ok', '*') };
+    o.postMessage(data) }</script>"""
+WML = """<html><head><script>var heard = 0;
+addEventListener('message', function() { if (++heard == 45) console.log('all answered') })</script>
+SEES<script>sees('main'); post(app, 'main');
+app.addEventListener('message', function(e) { log('listener ' + e.data) });
+try { app.postMessage({}) } catch (e) { log('object ' + e.name) }
+addEventListener('load', function() { post(any, 'loaded') });</script></head><body>
+<iframe src="http://localhost:PORT/wmlf?cross"></iframe>
+<iframe sandbox=allow-scripts src="/wmlf?sandboxed"></iframe>
+<script>
+var f = document.createElement('iframe');
+f.srcdoc = document.scripts[1].outerHTML + "<script>sees('srcdoc'); post(app, 'srcdoc')</" + "script>";
+document.body.append(f);
+for (var i = 0; i < 40; i++) {
+    var e = document.createElement('iframe');
+    e.src = '/wmle?' + i;
+    document.body.append(e);
+}</script></body></html>""".replace("SEES", SEES)
+WMLF = SEES + "<script>var w = location.search.slice(1); sees(w); post(any, w)</script>"
+WMLE = "<script>app.onmessage = function() { parent.postMessage('ok', '*') }; app.postMessage('early ' + location.search)</script>"
+WML2 = SEES + "<script>sees('second'); app.onmessage = function(e) { log('second heard ' + e.data) }</script>"
 
 # The sweep run's pages (MainActivity.Sweep).
 FIND = (b"<html><body style=margin:0><a href=tel:5551234 style=display:block;height:40px>call</a>"
@@ -435,6 +465,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, b"<script>console.log('identity frame chrome ' + typeof window.chrome)</script>")
         if self.path.startswith("/fail?"):
             return self.reply(500, b"failed")
+        wml = {"/wml": WML, "/wml2": WML2, "/wmlf": WMLF, "/wmle": WMLE}.get(self.path.split("?")[0])
+        if wml:
+            return self.reply(200, wml.replace("PORT", str(HTTP)).encode())
         if self.path == "/icept":
             return self.reply(200, ICEPT)
         if self.path.startswith("/plain"):
@@ -1242,6 +1275,45 @@ fi
 asked_ms=$(sed -n 's/^D.WebTest: intercept page bench //p' "$log")
 plain_ms=$(sed -n 's/^D.WebTest: intercept b page bench //p' "$log")
 echo "ok: webview shouldInterceptRequest (fetch round trip: $asked_ms ms asked and null, $plain_ms ms not asked)"
+
+# Web message listeners (MainActivity -> Listeners): a page gets the objects of the listeners
+# whose rules allow its origin, and the app hears each message with the origin of the frame
+# that sent it: an iframe of another site never counts as the page around it, nor a sandboxed
+# one. (That the browser process checks the origin a renderer names is web_message.rs's own
+# test: a real page cannot choose it.) Messages posted by a page's first script all arrive;
+# replies reach the document that asked, never the one loaded in its place.
+log=$root/listeners.log
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: listeners page second heard re second$" 90000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    "-J-Dwebtest.server=$server" -J-Dwebtest.mode=listeners "$apk" ||
+    fail "wl-inject failed (listeners)" "$log"
+own=${server%/}
+check "$log" "the feature" '^D/WebTest: listeners supported=true$'
+check "$log" "the page's objects" '^D/WebTest: listeners page main sees app=object any=object other=undefined$'
+check "$log" "another site's frame" '^D/WebTest: listeners page cross sees app=undefined any=object other=undefined$'
+check "$log" "a sandboxed frame" '^D/WebTest: listeners page sandboxed sees app=undefined any=object other=undefined$'
+check "$log" "a srcdoc frame" '^D/WebTest: listeners page srcdoc sees app=object any=object other=undefined$'
+check "$log" "the page's message" "^D/WebTest: listeners got app main from $own main=true$"
+check "$log" "a message after the load" "^D/WebTest: listeners got any loaded from $own main=true$"
+check "$log" "the other site's message" \
+    "^D/WebTest: listeners got any cross from http://localhost:[0-9]* main=false$"
+check "$log" "the sandboxed message" '^D/WebTest: listeners got any sandboxed from null main=false$'
+check "$log" "the srcdoc message" "^D/WebTest: listeners got app srcdoc from $own main=false$"
+check "$log" "messages of first scripts" '^D/WebTest: listeners early 40$'
+check "$log" "onmessage" '^D/WebTest: listeners page reply re main$'
+check "$log" "addEventListener" '^D/WebTest: listeners page listener re main$'
+check "$log" "only strings" '^D/WebTest: listeners page object TypeError$'
+check "$log" "a removed listener" '^D/WebTest: listeners page second sees app=object any=undefined other=undefined$'
+if grep -q -e 'listeners accepted' -e 'heard stale' -e 'Exception' -e 'FATAL' -e 'web message claiming' "$log"; then
+    fail "listeners: a bad rule was accepted, a stale reply arrived or an origin was refused" "$log"
+fi
+echo "ok: webview web message listeners (origins of frames, rules, replies)"
 
 # Touchpad scrolling (MainActivity.scroll): a two-finger swipe of 300 px scrolls the page, and
 # Chromium's own touchpad fling carries it on after the fingers lift. The second run stalls the

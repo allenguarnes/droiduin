@@ -337,6 +337,10 @@ public class MainActivity extends Activity {
             new Sound(this).start();
             return;
         }
+        if ("listeners".equals(System.getProperty("webtest.mode"))) {
+            new Listeners(this, server).start();
+            return;
+        }
         if ("signin".equals(System.getProperty("webtest.mode"))) {
             new SignIn(this, System.getProperty("webtest.tls"),
                     System.getProperty("webtest.consent")).start();
