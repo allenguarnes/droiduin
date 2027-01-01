@@ -205,6 +205,8 @@ struct Route {
     next: Option<NextLoad>,
     /// The app's package, for `X-Requested-With`; network requests only.
     requested_with: Option<&'static str>,
+    /// The owning view (used to hold requests of unclaimed popups until adoption).
+    view_ref: Arc<View>,
     /// For the log: the view and the request's resource type.
     view: u32,
     kind: cef_resource_type_t,
@@ -265,8 +267,14 @@ pub unsafe extern "C" fn get_resource_request_handler(
             requested_with = package().filter(|_| {
                 sends_requested_with(is_navigation != 0, kind, initiator.as_deref(), &url)
             });
-            // Without diagnostics, nothing to do: CEF handles the request alone.
-            if next.is_none() && requested_with.is_none() && !intercept && !diagnostics::enabled() {
+            // Without diagnostics, nothing to do: CEF handles the request alone
+            // (except an unclaimed popup whose load waits until the app adopts or declines it).
+            if view.id() != 0
+                && next.is_none()
+                && requested_with.is_none()
+                && !intercept
+                && !diagnostics::enabled()
+            {
                 return std::ptr::null_mut();
             }
             None
@@ -290,6 +298,7 @@ pub unsafe extern "C" fn get_resource_request_handler(
             main_navigation,
             next,
             requested_with,
+            view_ref: view.clone(),
             view: view.id(),
             kind,
         },
@@ -333,21 +342,87 @@ unsafe extern "C" fn on_before_resource_load(
         drop(Ref::own(frame));
         Ref::own(callback)
     };
-    let ask = route.intercept && !route.redirected.load(Ordering::Relaxed);
-    if ask {
-        ask_app(route, request, callback);
-    }
+    let ask = if route.view_ref.id() == 0 {
+        let url = userfree(call!(request, get_url));
+        let method = userfree(call!(request, get_method));
+        let headers = request_headers(request);
+        let main_frame = route.kind == RT_MAIN_FRAME;
+        let source = route.source.clone();
+        let view_ref = route.view_ref.clone();
+        let redirected = route.redirected.load(Ordering::Relaxed);
+        route.view_ref.hold_load(Box::new(move |claimed| {
+            if let Some(view) = claimed {
+                let intercept = !redirected
+                    && view_ref.flags() & settings::INTERCEPT != 0
+                    && interceptable(&url);
+                if intercept {
+                    ask_app_captured(view, source, url, method, headers, main_frame, callback);
+                } else if let Some(cb) = &callback {
+                    call!(cb.get(), cont);
+                }
+            } else if let Some(cb) = &callback {
+                call!(cb.get(), cancel);
+            }
+        }));
+        true
+    } else {
+        let ask = route.intercept && !route.redirected.load(Ordering::Relaxed);
+        if ask {
+            ask_app(route, request, callback);
+        }
+        ask
+    };
     // SAFETY: as above.
     drop(unsafe { Ref::own(request) });
     if ask { RV_CONTINUE_ASYNC } else { RV_CONTINUE }
 }
 
+fn request_headers(request: *mut cef_request_t) -> String {
+    // Android's request headers carry the referrer (`ContinueRestartAfterCustomHeaders`).
+    let mut headers = String::new();
+    let referrer = userfree(call!(request, get_referrer_url));
+    let mut has_referrer = false;
+    // SAFETY: a new map, ours to free in `header_map`.
+    let map = unsafe { lib().cef_string_multimap_alloc() };
+    call!(request, get_header_map, map);
+    for (name, value) in header_map(map) {
+        has_referrer |= name.eq_ignore_ascii_case("referer");
+        headers.push_str(&name);
+        headers.push_str(": ");
+        headers.push_str(&value);
+        headers.push('\n');
+    }
+    if !has_referrer && !referrer.is_empty() {
+        headers.push_str("Referer: ");
+        headers.push_str(&referrer);
+    }
+    headers
+}
+
 /// Offers `request` to the app's `shouldInterceptRequest`; `callback` continues it once the
 /// app answered, its response (if any) now the route's source.
 fn ask_app(route: &Route, request: *mut cef_request_t, callback: Option<Ref<cef_callback_t>>) {
-    let source = route.source.clone();
-    let url = userfree(call!(request, get_url));
-    let (view, logged) = (route.view, diagnostics::enabled().then(|| url.clone()));
+    ask_app_captured(
+        route.view,
+        route.source.clone(),
+        userfree(call!(request, get_url)),
+        userfree(call!(request, get_method)),
+        request_headers(request),
+        route.kind == RT_MAIN_FRAME,
+        callback,
+    );
+}
+
+fn ask_app_captured(
+    view: u32,
+    source: Arc<Mutex<Option<Source>>>,
+    url: String,
+    method: String,
+    headers: String,
+    main_frame: bool,
+    callback: Option<Ref<cef_callback_t>>,
+) {
+    let logged = diagnostics::enabled().then(|| url.clone());
     let id = helper().expect_reply(Box::new(move |reply, body| {
         if let Request::InterceptReply {
             response,
@@ -393,31 +468,13 @@ fn ask_app(route: &Route, request: *mut cef_request_t, callback: Option<Ref<cef_
             call!(callback.get(), cont);
         }
     }));
-    // Android's request headers carry the referrer (`ContinueRestartAfterCustomHeaders`).
-    let mut headers = String::new();
-    let referrer = userfree(call!(request, get_referrer_url));
-    let mut has_referrer = false;
-    // SAFETY: a new map, ours to free in `header_map`.
-    let map = unsafe { lib().cef_string_multimap_alloc() };
-    call!(request, get_header_map, map);
-    for (name, value) in header_map(map) {
-        has_referrer |= name.eq_ignore_ascii_case("referer");
-        headers.push_str(&name);
-        headers.push_str(": ");
-        headers.push_str(&value);
-        headers.push('\n');
-    }
-    if !has_referrer && !referrer.is_empty() {
-        headers.push_str("Referer: ");
-        headers.push_str(&referrer);
-    }
     helper().send(&Event::InterceptRequest {
-        view: route.view,
+        view,
         id,
         url,
-        method: userfree(call!(request, get_method)),
+        method,
         headers,
-        main_frame: route.kind == RT_MAIN_FRAME,
+        main_frame,
     });
 }
 

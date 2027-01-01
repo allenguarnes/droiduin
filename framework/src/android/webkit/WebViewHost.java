@@ -73,6 +73,7 @@ final class WebViewHost {
     static final int EV_MEDIA_ACCESS = 29;
     static final int EV_INTERCEPT_REQUEST = 30;
     static final int EV_WEB_MESSAGE = 31;
+    static final int EV_CLOSE_WINDOW = 32;
 
     // Request constants (webview::protocol::{nav, mouse, touch, key}).
     static final int NAV_RELOAD = 0;
@@ -589,7 +590,7 @@ final class WebViewHost {
     static native String nVersion();
     static native String nStart(String dataDir, String packageName);
     static native void nCreate(int view, int width, int height, float scale, int flags,
-            int[] fontSizes, String[] fontFamilies, String userAgent);
+            int[] fontSizes, String[] fontFamilies, String userAgent, int popup);
     static native void nResize(int view, int width, int height, float scale);
     static native void nClose(int view);
     static native void nClosePopup(int id);

@@ -37,14 +37,22 @@ use crate::{
 
 /// The `extra_info` key naming a browser's view.
 pub const VIEW_KEY: &str = "view";
+/// The `extra_info` key naming a native popup's pending id until claimed.
+pub const POPUP_KEY: &str = "popup";
 /// The `extra_info` key of the view's bridge key (32 hex digits).
 pub const BRIDGE_KEY: &str = "bridge_key";
 
 static BROKER: OnceLock<OwnedFd> = OnceLock::new();
 
+#[derive(Clone, Copy)]
+enum BrowserTarget {
+    View(u32),
+    Popup(u32),
+}
+
 /// A browser with pages in this process.
 struct Hosted {
-    view: u32,
+    target: BrowserTarget,
     bridge_key: u128,
     /// CEF's objects for it here. A page that replaces another within the process comes with
     /// its own, created before the old page's is destroyed.
@@ -131,15 +139,29 @@ unsafe extern "C" fn on_browser_created(
 ) {
     let id = call!(browser, get_identifier);
     if !extra_info.is_null() {
-        let (view, key) = (CefStr::new(VIEW_KEY), CefStr::new(BRIDGE_KEY));
-        if call!(extra_info, has_key, view.as_ptr()) != 0 {
-            let view = call!(extra_info, get_int, view.as_ptr()) as u32;
-            let key = userfree(call!(extra_info, get_string, key.as_ptr()));
-            if let Ok(key) = u128::from_str_radix(&key, 16) {
+        let (view, popup, key) = (
+            CefStr::new(VIEW_KEY),
+            CefStr::new(POPUP_KEY),
+            CefStr::new(BRIDGE_KEY),
+        );
+        let raw_key = userfree(call!(extra_info, get_string, key.as_ptr()));
+        if let Ok(key) = u128::from_str_radix(&raw_key, 16) {
+            let target = if call!(extra_info, has_key, view.as_ptr()) != 0 {
+                Some(BrowserTarget::View(
+                    call!(extra_info, get_int, view.as_ptr()) as u32,
+                ))
+            } else if call!(extra_info, has_key, popup.as_ptr()) != 0 {
+                Some(BrowserTarget::Popup(
+                    call!(extra_info, get_int, popup.as_ptr()) as u32,
+                ))
+            } else {
+                None
+            };
+            if let Some(target) = target {
                 with(|r| {
                     let instances = r.views.get(&id).map_or(0, |h| h.instances) + 1;
                     let hosted = Hosted {
-                        view,
+                        target,
                         bridge_key: key,
                         instances,
                     };
@@ -181,24 +203,41 @@ unsafe extern "C" fn on_context_created(
     };
     crate::webauthn::install(context.get());
     // Without a bridge (the app said why) the page gets nothing else injected.
-    let Some((view, key)) = with(|r| r.views.get(&id).map(|h| (h.view, h.bridge_key)))
+    let Some((target, key)) = with(|r| r.views.get(&id).map(|h| (h.target, h.bridge_key)))
         .filter(|_| BROKER.get().is_some())
     else {
         return;
     };
     let origin = web_message::context_origin(context.get());
-    let request = BridgeRequest::Context {
-        view,
-        key,
-        origin: origin.clone(),
+    let request = match target {
+        BrowserTarget::View(view) => BridgeRequest::Context {
+            view,
+            key,
+            origin: origin.clone(),
+        },
+        BrowserTarget::Popup(popup) => BridgeRequest::PopupContext {
+            popup,
+            key,
+            origin: origin.clone(),
+        },
     };
-    let (dom_storage, multiple_windows, objects, listeners) = match call(&request) {
+    let (view, dom_storage, multiple_windows, objects, listeners) = match call(&request) {
         Ok(BridgeReply::Context {
+            view,
             dom_storage,
             multiple_windows,
             objects,
             listeners,
-        }) => (dom_storage, multiple_windows, objects, listeners),
+        }) => {
+            if matches!(target, BrowserTarget::Popup(..)) {
+                with(|r| {
+                    if let Some(h) = r.views.get_mut(&id) {
+                        h.target = BrowserTarget::View(view);
+                    }
+                });
+            }
+            (view, dom_storage, multiple_windows, objects, listeners)
+        }
         Ok(_) => return,
         Err(e) => {
             eprintln!("webview: {e}");

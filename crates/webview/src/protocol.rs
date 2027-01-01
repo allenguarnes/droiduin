@@ -482,7 +482,8 @@ messages! {
     Request {
         /// A new browser, `width` x `height` px, showing nothing until a load. `bridge_key` is
         /// the view's secret for the JavaScript bridge (see [`crate::bridge`]).
-        1 Create { view: u32, width: u32, height: u32, scale: f32, settings: Settings, bridge_key: u128 },
+        /// Creates a new browser for `view`, or claims pending popup `popup` when non-zero.
+        1 Create { view: u32, popup: u32, width: u32, height: u32, scale: f32, settings: Settings, bridge_key: u128 },
         2 Resize { view: u32, width: u32, height: u32, scale: f32 },
         3 Close { view: u32 },
         /// `headers`: extra request headers for this navigation, `Name: value` lines.
@@ -639,7 +640,7 @@ messages! {
         /// a link or form with a new target) showing `url`: the app's `onCreateWindow` may give
         /// a WebView, which loads it, or decline it ([`Request::ClosePopup`] with `id`).
         /// `dialog`: a popup with window features.
-        25 CreateWindow { view: u32, id: u32, url: String, dialog: bool, gesture: bool },
+        25 CreateWindow { view: u32, id: u32, key: u128, url: String, dialog: bool, gesture: bool },
         /// The main frame committed a navigation to `url`, a new document or within its
         /// document (`pushState`, `replaceState`, a fragment): the app's
         /// `doUpdateVisitedHistory`. `reload`: the navigation was a reload.
@@ -661,6 +662,8 @@ messages! {
         /// `origin` (`null` for an opaque one), which the browser process vouches for. `frame`
         /// and `document` (the renderer's number) name the sender for [`Request::PostWebReply`].
         31 WebMessage { view: u32, frame: String, document: i32, listener: String, origin: String, main_frame: bool, data: String },
+        /// A page called `window.close()` (or the browser is closing): the app's `onCloseWindow`.
+        32 CloseWindow { view: u32 },
     }
 }
 
@@ -678,6 +681,9 @@ messages! {
         /// [`BridgeReply::Value`] or [`BridgeReply::Error`] (refused unless this connection
         /// presented the view's key).
         3 Call { view: u32, object: String, method: String, args: Vec<JsValue> },
+        /// A script context of pending/claimed popup `popup` was created: answered by
+        /// [`BridgeReply::Context`] with the claimed `view` once the app adopts the popup.
+        4 PopupContext { popup: u32, key: u128, origin: String },
     }
 }
 
@@ -687,7 +693,7 @@ messages! {
         /// What a new script context gets: whether DOM storage is on, whether the view
         /// supports multiple windows (without, new-window requests load in it), the objects, and
         /// the names of the web message listeners for its origin.
-        1 Context { dom_storage: bool, multiple_windows: bool, objects: Vec<JsObject>, listeners: Vec<String> },
+        1 Context { view: u32, dom_storage: bool, multiple_windows: bool, objects: Vec<JsObject>, listeners: Vec<String> },
         2 Value { value: JsValue },
         /// The call failed; the page sees an exception with this message.
         3 Error { message: String },
@@ -731,6 +737,7 @@ mod tests {
         let all = [
             Request::Create {
                 view: 1,
+                popup: 0,
                 width: 640,
                 height: 480,
                 scale: 2.0,
@@ -880,10 +887,12 @@ mod tests {
             Event::CreateWindow {
                 view: 1,
                 id: 7,
+                key: 0x1122_3344_5566_7788_99aa_bbcc_ddee_ff00,
                 url: "https://example.org/popup".into(),
                 dialog: true,
                 gesture: false,
             },
+            Event::CloseWindow { view: 1 },
         ];
         for e in all {
             let mut buf = Vec::new();
@@ -903,6 +912,11 @@ mod tests {
                 key: 0x0123_4567_89ab_cdef_0011_2233_4455_6677,
                 origin: "https://example.org".into(),
             },
+            BridgeRequest::PopupContext {
+                popup: 9,
+                key: 0x0123_4567_89ab_cdef_0011_2233_4455_6677,
+                origin: "https://example.org".into(),
+            },
             BridgeRequest::Call {
                 view: 3,
                 object: "app".into(),
@@ -918,6 +932,7 @@ mod tests {
         ];
         let replies = [
             BridgeReply::Context {
+                view: 3,
                 dom_storage: true,
                 multiple_windows: false,
                 objects: vec![
@@ -952,6 +967,7 @@ mod tests {
         // A list count beyond the message fails cleanly.
         let mut buf = Vec::new();
         BridgeReply::Context {
+            view: 3,
             dom_storage: false,
             multiple_windows: true,
             objects: vec![],
@@ -959,7 +975,7 @@ mod tests {
         }
         .encode(&mut buf);
         let body = &mut buf[4..];
-        body[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        body[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(BridgeReply::decode(body).is_err());
     }
 
@@ -974,7 +990,7 @@ mod tests {
         assert_eq!(u16::from_le_bytes([buf[4], buf[5]]), e.kind());
         assert!(Event::KINDS.contains(&(e.kind(), "Progress")));
         assert_eq!(Request::KINDS.len(), 39);
-        assert_eq!(Event::KINDS.len(), 31);
+        assert_eq!(Event::KINDS.len(), 32);
     }
 
     #[test]

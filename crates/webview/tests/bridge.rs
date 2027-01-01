@@ -51,6 +51,7 @@ fn a_renderer_reaches_only_the_views_whose_key_it_holds() {
     std::thread::spawn(move || {
         server.serve(|request| match request {
             BridgeRequest::Context { view, .. } => BridgeReply::Context {
+                view,
                 dom_storage: false,
                 multiple_windows: false,
                 objects: vec![webview::protocol::JsObject {
@@ -62,7 +63,9 @@ fn a_renderer_reaches_only_the_views_whose_key_it_holds() {
             BridgeRequest::Call { view, .. } => BridgeReply::Value {
                 value: JsValue::String(format!("view {view}")),
             },
-            BridgeRequest::Connect {} => unreachable!("the server handles connections"),
+            BridgeRequest::Connect {} | BridgeRequest::PopupContext { .. } => {
+                unreachable!("the server handles connections and popup resolution")
+            }
         })
     });
     let broker = bridge::connect(&path).unwrap();

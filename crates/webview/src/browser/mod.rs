@@ -28,8 +28,6 @@ use std::{
 
 use webview::protocol::{Event, FRAME_SLOTS, Request, Settings, key, mouse, nav, settings, touch};
 
-use crate::diagnostics::{self, Url};
-
 mod client;
 mod editing;
 mod gate;
@@ -165,6 +163,8 @@ struct NavState {
 static PENDING_POPUPS: Mutex<Vec<(u32, Arc<View>)>> = Mutex::new(Vec::new());
 static NEXT_POPUP_ID: AtomicU32 = AtomicU32::new(1);
 
+type LoadRelease = Box<dyn FnOnce(Option<u32>) + Send>;
+
 pub struct View {
     id: AtomicU32,
     browser: Mutex<Option<Ref<cef_browser_t>>>,
@@ -193,8 +193,10 @@ pub struct View {
     pause: Mutex<Pause>,
     /// The page's selection (see `editing`).
     selection: Mutex<editing::Selection>,
-    /// Initial URL already loading in a native CEF popup.
-    popup_url: Mutex<Option<String>>,
+    /// First GET URL of a pending popup, held until adoption so requests never run as view 0.
+    deferred_url: Mutex<Option<String>>,
+    /// Non-GET resource loads held while a pending popup still has `id == 0`.
+    held_loads: Mutex<Vec<LoadRelease>>,
     /// Events produced while a pending popup still has `id == 0`, replayed on adoption.
     pending_events: Mutex<Vec<Event>>,
 }
@@ -218,7 +220,7 @@ impl View {
         self.id.load(Ordering::Relaxed)
     }
 
-    pub(super) fn new_pending_popup(parent: &Arc<View>, url: &str) -> (u32, Arc<View>) {
+    pub(super) fn new_pending_popup(parent: &Arc<View>) -> (u32, Arc<View>) {
         let popup_id = NEXT_POPUP_ID.fetch_add(1, Ordering::Relaxed);
         let geometry = *parent.geometry.lock().unwrap();
         let settings = parent.settings.lock().unwrap().clone();
@@ -241,7 +243,8 @@ impl View {
             next_load: Mutex::new(None),
             pause: Mutex::new(Pause::default()),
             selection: Mutex::new(editing::Selection::default()),
-            popup_url: Mutex::new((!url.is_empty()).then(|| url.to_owned())),
+            deferred_url: Mutex::new(None),
+            held_loads: Mutex::new(Vec::new()),
             pending_events: Mutex::new(Vec::new()),
         });
         PENDING_POPUPS
@@ -249,6 +252,24 @@ impl View {
             .unwrap()
             .push((popup_id, popup.clone()));
         (popup_id, popup)
+    }
+
+    /// Saves a pending popup's initial GET URL to load once the app claims it.
+    pub(super) fn defer_popup_url(&self, url: String) {
+        *self.deferred_url.lock().unwrap() = Some(url);
+    }
+
+    /// Holds a resource load until a pending popup is claimed or discarded; runs immediately
+    /// if the view already has an id.
+    pub fn hold_load(&self, release: LoadRelease) {
+        let mut held = self.held_loads.lock().unwrap();
+        let id = self.id();
+        if id != 0 {
+            drop(held);
+            release(Some(id));
+            return;
+        }
+        held.push(release);
     }
 
     /// Closes a pending popup declined by the app's `onCreateWindow`.
@@ -261,6 +282,11 @@ impl View {
         };
         if let Some(popup) = removed {
             popup.pending_events.lock().unwrap().clear();
+            popup.deferred_url.lock().unwrap().take();
+            let held = std::mem::take(&mut *popup.held_loads.lock().unwrap());
+            for release in held {
+                release(None);
+            }
             popup.handle(Request::Close { view: 0 });
         }
     }
@@ -271,6 +297,10 @@ impl View {
             .lock()
             .unwrap()
             .retain(|(_, v)| !Arc::ptr_eq(v, view));
+        let held = std::mem::take(&mut *view.held_loads.lock().unwrap());
+        for release in held {
+            release(None);
+        }
     }
 
     /// Closes every pending popup that was never adopted (helper shutdown).
@@ -282,34 +312,44 @@ impl View {
             .map(|(_, v)| v)
             .collect();
         for popup in popups {
+            let held = std::mem::take(&mut *popup.held_loads.lock().unwrap());
+            for release in held {
+                release(None);
+            }
             popup.handle(Request::Close { view: 0 });
         }
     }
 
-    /// Creates the view's browser (asynchronously; see `on_after_created`).
+    /// Creates the view's browser (asynchronously; see `on_after_created`), or claims
+    /// pending popup `popup` when non-zero.
     pub fn create(
         id: u32,
+        popup: u32,
         width: u32,
         height: u32,
         scale: f32,
         settings: Settings,
         bridge_key: u128,
     ) -> Arc<View> {
-        let pending = {
+        let pending = if popup != 0 {
             let mut q = PENDING_POPUPS.lock().unwrap();
-            if q.is_empty() {
-                None
-            } else {
-                Some(q.remove(0).1)
-            }
+            q.iter()
+                .position(|(pid, _)| *pid == popup)
+                .map(|i| q.remove(i).1)
+        } else {
+            None
         };
         if let Some(view) = pending {
-            let flushed = {
+            let (flushed, held, deferred) = {
                 let mut events = view.pending_events.lock().unwrap();
+                let mut loads = view.held_loads.lock().unwrap();
                 view.id.store(id, Ordering::Relaxed);
-                std::mem::take(&mut *events)
+                (
+                    std::mem::take(&mut *events),
+                    std::mem::take(&mut *loads),
+                    view.deferred_url.lock().unwrap().take(),
+                )
             };
-            // Native CEF popups inherit the parent's renderer, so `bridge_key` is unused here.
             let next_geo = Geometry {
                 width: width.max(1),
                 height: height.max(1),
@@ -336,6 +376,16 @@ impl View {
             for mut event in flushed {
                 set_event_view(&mut event, id);
                 helper().send(&event);
+            }
+            for release in held {
+                release(Some(id));
+            }
+            if let Some(url) = deferred {
+                view.handle(Request::LoadUrl {
+                    view: id,
+                    url,
+                    headers: String::new(),
+                });
             }
             return view;
         }
@@ -365,7 +415,8 @@ impl View {
             next_load: Mutex::new(None),
             pause: Mutex::new(Pause::default()),
             selection: Mutex::new(editing::Selection::default()),
-            popup_url: Mutex::new(None),
+            deferred_url: Mutex::new(None),
+            held_loads: Mutex::new(Vec::new()),
             pending_events: Mutex::new(Vec::new()),
         });
         let client = client::new(&view);
@@ -498,16 +549,6 @@ impl View {
                 }
             }
             Request::LoadUrl { url, headers, .. } => {
-                if let Some(initial) = self.popup_url.lock().unwrap().take()
-                    && headers.is_empty()
-                    && initial == url
-                {
-                    diagnostics::log(
-                        self.id(),
-                        format_args!("skipping duplicate popup loadUrl {}", Url(&url)),
-                    );
-                    return;
-                }
                 *self.page.lock().unwrap() = None;
                 *self.next_load.lock().unwrap() =
                     (!headers.is_empty()).then_some(NextLoad::Headers(headers));

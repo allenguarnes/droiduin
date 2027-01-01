@@ -10,7 +10,7 @@ use webview::protocol::{Event, settings};
 
 use super::{View, editing, load, permissions, prompts};
 use crate::{
-    cef::{self, Object, Ref, call, string, userfree, *},
+    cef::{self, CefStr, Object, Ref, call, string, userfree, *},
     devtools,
     diagnostics::{self, Url},
     paint::Rect,
@@ -133,6 +133,7 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
             cef_life_span_handler_t {
                 on_before_popup: Some(on_before_popup),
                 on_after_created: Some(on_after_created),
+                do_close: Some(do_close),
                 on_before_close: Some(on_before_close),
                 ..Default::default()
             },
@@ -222,7 +223,11 @@ unsafe extern "C" fn on_process_message_received(
     let (Some(frame), Some(message)) = (frame, message) else {
         return 0;
     };
-    i32::from(web_message::receive(client.view.id, &frame, message.get()))
+    i32::from(web_message::receive(
+        client.view.id(),
+        &frame,
+        message.get(),
+    ))
 }
 
 // Render handler.
@@ -658,6 +663,19 @@ unsafe extern "C" fn on_after_created(
     v.created();
 }
 
+unsafe extern "C" fn do_close(
+    this: *mut cef_life_span_handler_t,
+    browser: *mut cef_browser_t,
+) -> i32 {
+    release!(browser);
+    let v = view(this);
+    let id = v.id();
+    if id != 0 {
+        helper().send(&Event::CloseWindow { view: id });
+    }
+    0
+}
+
 unsafe extern "C" fn on_before_close(
     this: *mut cef_life_span_handler_t,
     browser: *mut cef_browser_t,
@@ -687,7 +705,7 @@ unsafe extern "C" fn on_before_popup(
     window_info: *mut cef_window_info_t,
     new_client: *mut *mut cef_client_t,
     _: *mut cef_browser_settings_t,
-    _: *mut *mut _cef_dictionary_value_t,
+    extra_info: *mut *mut _cef_dictionary_value_t,
     _: *mut i32,
 ) -> i32 {
     let v = view(this);
@@ -707,7 +725,8 @@ unsafe extern "C" fn on_before_popup(
         ),
     );
     if multiple && !window_info.is_null() && !new_client.is_null() {
-        let (popup_id, popup) = View::new_pending_popup(v, &url);
+        let (popup_id, popup) = View::new_pending_popup(v);
+        let popup_key = webview::bridge::random_key().unwrap_or(0);
         let (w, h) = popup.geometry.lock().unwrap().dips();
         // SAFETY: CEF passes a writable cef_window_info_t for the popup.
         unsafe {
@@ -723,9 +742,31 @@ unsafe extern "C" fn on_before_popup(
         }
         // SAFETY: CEF takes ownership of the client reference we return.
         unsafe { *new_client = new(&popup) };
+        if !extra_info.is_null() {
+            // SAFETY: returns a new dictionary; CEF takes ownership via `*extra_info`.
+            let info = unsafe { cef::lib().cef_dictionary_value_create() };
+            if !info.is_null() {
+                let (popup_k, key_k) = (
+                    CefStr::new(crate::renderer::POPUP_KEY),
+                    CefStr::new(crate::renderer::BRIDGE_KEY),
+                );
+                let key_v = CefStr::new(&format!("{popup_key:032x}"));
+                call!(info, set_int, popup_k.as_ptr(), popup_id as i32);
+                call!(info, set_string, key_k.as_ptr(), key_v.as_ptr());
+                // SAFETY: `extra_info` is CEF's writable out-parameter for the popup.
+                unsafe {
+                    let prev = *extra_info;
+                    if !prev.is_null() {
+                        drop(Ref::own(prev));
+                    }
+                    *extra_info = info;
+                }
+            }
+        }
         helper().send(&Event::CreateWindow {
             view: v.id(),
             id: popup_id,
+            key: popup_key,
             url,
             dialog: disposition == CEF_WOD_NEW_POPUP,
             gesture: gesture != 0,
@@ -756,8 +797,16 @@ unsafe extern "C" fn on_before_browse(
     let method = userfree(call!(request, get_method));
     let transition = call!(request, get_transition_type);
     release!(browser, frame, request);
-    let id = view(this).id();
-    if view(this).booting() {
+    let v = view(this);
+    let id = v.id();
+    if v.booting() {
+        return 0;
+    }
+    if id == 0 {
+        if main_frame && method == "GET" && !url.is_empty() && url != "about:blank" {
+            v.defer_popup_url(url);
+            return 1;
+        }
         return 0;
     }
     if main_frame {

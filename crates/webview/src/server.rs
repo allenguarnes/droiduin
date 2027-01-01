@@ -256,13 +256,14 @@ fn on_ui(request: Request) {
     match request {
         Request::Create {
             view,
+            popup,
             width,
             height,
             scale,
             settings,
             bridge_key,
         } => {
-            let created = View::create(view, width, height, scale, settings, bridge_key);
+            let created = View::create(view, popup, width, height, scale, settings, bridge_key);
             if helper.timers_paused.load(Ordering::Relaxed) {
                 created.freeze(true);
             }
