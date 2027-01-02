@@ -10,7 +10,7 @@ use webview::protocol::{Event, settings};
 
 use super::{View, editing, load, permissions, prompts};
 use crate::{
-    cef::{self, Object, Ref, call, string, userfree, *},
+    cef::{self, CefStr, Object, Ref, call, string, userfree, *},
     devtools,
     diagnostics::{self, Url},
     paint::Rect,
@@ -133,6 +133,7 @@ pub(super) fn new(view: &Arc<View>) -> *mut cef_client_t {
             cef_life_span_handler_t {
                 on_before_popup: Some(on_before_popup),
                 on_after_created: Some(on_after_created),
+                do_close: Some(do_close),
                 on_before_close: Some(on_before_close),
                 ..Default::default()
             },
@@ -222,7 +223,11 @@ unsafe extern "C" fn on_process_message_received(
     let (Some(frame), Some(message)) = (frame, message) else {
         return 0;
     };
-    i32::from(web_message::receive(client.view.id, &frame, message.get()))
+    i32::from(web_message::receive(
+        client.view.id(),
+        &frame,
+        message.get(),
+    ))
 }
 
 // Render handler.
@@ -373,8 +378,8 @@ unsafe extern "C" fn on_title_change(
     if v.booting() {
         return;
     }
-    helper().send(&Event::Title {
-        view: v.id,
+    v.emit(Event::Title {
+        view: v.id(),
         title: string(title),
     });
     v.report_history();
@@ -397,7 +402,7 @@ unsafe extern "C" fn on_console_message(
         _ => 1,
     };
     helper().send(&Event::Console {
-        view: view(this).id,
+        view: view(this).id(),
         level,
         message: string(message),
         source: string(source),
@@ -412,11 +417,12 @@ unsafe extern "C" fn on_loading_progress_change(
     progress: f64,
 ) {
     release!(browser);
-    if view(this).booting() {
+    let v = view(this);
+    if v.booting() {
         return;
     }
-    helper().send(&Event::Progress {
-        view: view(this).id,
+    v.emit(Event::Progress {
+        view: v.id(),
         percent: (progress.clamp(0.0, 1.0) * 100.0).round() as u32,
     });
 }
@@ -430,7 +436,7 @@ unsafe extern "C" fn on_cursor_change(
 ) -> i32 {
     release!(browser);
     helper().send(&Event::Cursor {
-        view: view(this).id,
+        view: view(this).id(),
         icon: pointer_icon(kind),
     });
     1
@@ -522,21 +528,21 @@ unsafe extern "C" fn on_load_start(
     v.renderer(false);
     if call!(frame, is_main) != 0 {
         v.committed();
-        permissions::navigated(v.id);
+        permissions::navigated(v.id());
     }
     helper().used_url(&userfree(call!(frame, get_url)));
     let url = main_frame_url(frame);
     release!(browser, frame);
     if let Some(url) = url {
         v.nav.lock().unwrap().document = without_fragment(&url).to_owned();
-        let view = v.id;
+        let view = v.id();
         diagnostics::log(view, format_args!("commit {}", Url(&url)));
-        helper().send(&Event::PageStarted {
+        v.emit(Event::PageStarted {
             view,
             url: url.clone(),
         });
         let reload = transition & TT_SOURCE_MASK == TT_RELOAD;
-        helper().send(&Event::VisitedHistory { view, url, reload });
+        v.emit(Event::VisitedHistory { view, url, reload });
     }
 }
 
@@ -558,13 +564,11 @@ unsafe extern "C" fn on_load_end(
             ""
         };
         diagnostics::log(
-            view(this).id,
+            view(this).id(),
             format_args!("finish {} HTTP {status}{error}", Url(&url)),
         );
-        helper().send(&Event::PageFinished {
-            view: view(this).id,
-            url,
-        });
+        let v = view(this);
+        v.emit(Event::PageFinished { view: v.id(), url });
     }
 }
 
@@ -585,7 +589,7 @@ unsafe extern "C" fn on_load_error(
     // An aborted load (a new navigation replaced it) is not an error on Android either.
     let aborted = code == ERR_ABORTED;
     diagnostics::log(
-        view(this).id,
+        view(this).id(),
         format_args!(
             "load error {code} {} {} ({}{})",
             string(text),
@@ -601,8 +605,9 @@ unsafe extern "C" fn on_load_error(
     if aborted {
         return;
     }
-    helper().send(&Event::LoadError {
-        view: view(this).id,
+    let v = view(this);
+    v.emit(Event::LoadError {
+        view: v.id(),
         url,
         code,
         description: string(text),
@@ -623,7 +628,7 @@ unsafe extern "C" fn on_find_result(
 ) {
     release!(browser);
     helper().send(&Event::FindResult {
-        view: view(this).id,
+        view: view(this).id(),
         ordinal: ordinal.max(0) as u32,
         count: count.max(0) as u32,
         done: final_update != 0,
@@ -658,6 +663,19 @@ unsafe extern "C" fn on_after_created(
     v.created();
 }
 
+unsafe extern "C" fn do_close(
+    this: *mut cef_life_span_handler_t,
+    browser: *mut cef_browser_t,
+) -> i32 {
+    release!(browser);
+    let v = view(this);
+    let id = v.id();
+    if id != 0 {
+        helper().send(&Event::CloseWindow { view: id });
+    }
+    0
+}
+
 unsafe extern "C" fn on_before_close(
     this: *mut cef_life_span_handler_t,
     browser: *mut cef_browser_t,
@@ -666,8 +684,11 @@ unsafe extern "C" fn on_before_close(
     let v = view(this);
     v.devtools.lock().unwrap().take();
     v.browser.lock().unwrap().take();
-    permissions::closed(v.id);
-    helper().closed(v.id);
+    if v.id() == 0 {
+        View::remove_pending_popup(v);
+    }
+    permissions::closed(v.id());
+    helper().closed(v.id());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -681,17 +702,17 @@ unsafe extern "C" fn on_before_popup(
     disposition: cef_window_open_disposition_t,
     gesture: i32,
     _: *const cef_popup_features_t,
-    _: *mut cef_window_info_t,
-    _: *mut *mut cef_client_t,
+    window_info: *mut cef_window_info_t,
+    new_client: *mut *mut cef_client_t,
     _: *mut cef_browser_settings_t,
-    _: *mut *mut _cef_dictionary_value_t,
+    extra_info: *mut *mut _cef_dictionary_value_t,
     _: *mut i32,
 ) -> i32 {
     let v = view(this);
     let url = string(target_url);
     let multiple = v.flags() & settings::MULTIPLE_WINDOWS != 0;
     diagnostics::log(
-        v.id,
+        v.id(),
         format_args!(
             "new window {} (disposition {disposition}{}): {}",
             Url(&url),
@@ -703,13 +724,55 @@ unsafe extern "C" fn on_before_popup(
             }
         ),
     );
-    if multiple {
+    if multiple && !window_info.is_null() && !new_client.is_null() {
+        let (popup_id, popup) = View::new_pending_popup(v);
+        let popup_key = webview::bridge::random_key().unwrap_or(0);
+        let (w, h) = popup.geometry.lock().unwrap().dips();
+        // SAFETY: CEF passes a writable cef_window_info_t for the popup.
+        unsafe {
+            (*window_info).size = size_of::<cef_window_info_t>();
+            (*window_info).windowless_rendering_enabled = 1;
+            (*window_info).runtime_style = CEF_RUNTIME_STYLE_ALLOY;
+            (*window_info).bounds = cef_rect_t {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            };
+        }
+        // SAFETY: CEF takes ownership of the client reference we return.
+        unsafe { *new_client = new(&popup) };
+        if !extra_info.is_null() {
+            // SAFETY: returns a new dictionary; CEF takes ownership via `*extra_info`.
+            let info = unsafe { cef::lib().cef_dictionary_value_create() };
+            if !info.is_null() {
+                let (popup_k, key_k) = (
+                    CefStr::new(crate::renderer::POPUP_KEY),
+                    CefStr::new(crate::renderer::BRIDGE_KEY),
+                );
+                let key_v = CefStr::new(&format!("{popup_key:032x}"));
+                call!(info, set_int, popup_k.as_ptr(), popup_id as i32);
+                call!(info, set_string, key_k.as_ptr(), key_v.as_ptr());
+                // SAFETY: `extra_info` is CEF's writable out-parameter for the popup.
+                unsafe {
+                    let prev = *extra_info;
+                    if !prev.is_null() {
+                        drop(Ref::own(prev));
+                    }
+                    *extra_info = info;
+                }
+            }
+        }
         helper().send(&Event::CreateWindow {
-            view: v.id,
+            view: v.id(),
+            id: popup_id,
+            key: popup_key,
             url,
             dialog: disposition == CEF_WOD_NEW_POPUP,
             gesture: gesture != 0,
         });
+        release!(browser, frame);
+        return 0;
     } else if !url.is_empty() {
         // Without multiple-window support (Android's default) a new window loads in this
         // view; `single_window.js` sends most such requests there before they get here.
@@ -734,8 +797,16 @@ unsafe extern "C" fn on_before_browse(
     let method = userfree(call!(request, get_method));
     let transition = call!(request, get_transition_type);
     release!(browser, frame, request);
-    let id = view(this).id;
-    if view(this).booting() {
+    let v = view(this);
+    let id = v.id();
+    if v.booting() {
+        return 0;
+    }
+    if id == 0 {
+        if main_frame && method == "GET" && !url.is_empty() && url != "about:blank" {
+            v.defer_popup_url(url);
+            return 1;
+        }
         return 0;
     }
     if main_frame {
@@ -814,7 +885,7 @@ unsafe extern "C" fn on_render_process_terminated(
         _ => "ended abnormally",
     };
     diagnostics::warn(
-        view(this).id,
+        view(this).id(),
         format_args!("renderer process {why} (status {status}, exit code {code})"),
     );
     view(this).renderer(true);
@@ -855,7 +926,7 @@ unsafe extern "C" fn on_dev_tools_method_result(
             None => format!("printToPDF failed: {text}"),
         };
         helper().send(&Event::Pdf {
-            view: v.id,
+            view: v.id(),
             id,
             data: data.unwrap_or_default(),
             error,
@@ -876,7 +947,7 @@ unsafe extern "C" fn on_dev_tools_method_result(
         "null".into()
     };
     helper().send(&Event::JsResult {
-        view: v.id,
+        view: v.id(),
         id,
         json,
     });
@@ -935,20 +1006,20 @@ fn within_document(v: &View, frame: &str, url: String) {
     nav.document = document.to_owned();
     drop(nav);
     diagnostics::log(
-        v.id,
+        v.id(),
         format_args!(
             "same-document {}{}",
             Url(&url),
             if fragment { " (fragment)" } else { "" }
         ),
     );
-    helper().send(&Event::VisitedHistory {
-        view: v.id,
+    v.emit(Event::VisitedHistory {
+        view: v.id(),
         url: url.clone(),
         reload: false,
     });
     if fragment {
-        helper().send(&Event::PageFinished { view: v.id, url });
+        v.emit(Event::PageFinished { view: v.id(), url });
     }
 }
 

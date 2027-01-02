@@ -70,6 +70,7 @@ import java.util.Collections;
  * {@code webtest.mode=bench} ({@link Bench}) times a page load and a scroll for the benchmarks.
  * {@code webtest.mode=sound} ({@link Sound}) plays a tone and measures the microphone.
  * {@code webtest.mode=gpu} ({@link Gpu}) draws with WebGL and reports what the page gets.
+ * {@code webtest.mode=popups} ({@link Popups}) checks native CEF popups.
  *
  * <p>{@code webtest.mode=scroll} shows a 20000 px tall page filling the window; 2 s after its
  * first scroll it logs where it rests ({@code scroll rest <scrollY>}), so a touchpad swipe's
@@ -344,6 +345,10 @@ public class MainActivity extends Activity {
         if ("signin".equals(System.getProperty("webtest.mode"))) {
             new SignIn(this, System.getProperty("webtest.tls"),
                     System.getProperty("webtest.consent")).start();
+            return;
+        }
+        if ("popups".equals(System.getProperty("webtest.mode"))) {
+            new Popups(this, server).start();
             return;
         }
         if (server != null) {

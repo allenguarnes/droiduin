@@ -54,14 +54,18 @@ use std::{
     io,
     os::{
         fd::{AsFd, BorrowedFd, OwnedFd},
-        unix::{ffi::OsStrExt, net::UnixStream},
+        unix::{
+            ffi::OsStrExt,
+            net::{UnixDatagram, UnixStream},
+        },
     },
     path::Path,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use rustix::{
-    event::{PollFd, PollFlags, poll},
+    event::{PollFd, PollFlags, Timespec, poll},
     fs::{Mode, OFlags, open},
     net::{
         AddressFamily, SocketAddrUnix, SocketFlags, SocketType, accept_with, bind,
@@ -108,38 +112,118 @@ pub fn connect(path: &Path) -> io::Result<OwnedFd> {
     Ok(socket)
 }
 
+/// Generates a random 128-bit bridge key.
+pub fn random_key() -> io::Result<u128> {
+    let mut bytes = [0; 16];
+    let mut filled = 0;
+    while filled < bytes.len() {
+        filled +=
+            rustix::rand::getrandom(&mut bytes[filled..], rustix::rand::GetRandomFlags::empty())?;
+    }
+    Ok(u128::from_le_bytes(bytes))
+}
+
+/// How long a pending popup's `PopupContext` waits for `onCreateWindow` to claim or decline it.
+const POPUP_WAIT: Duration = Duration::from_secs(2);
+/// Grace period for an early `PopupContext` that arrives over the bridge socket before
+/// `Event::CreateWindow` finishes registering the popup on the app side.
+const UNREGISTERED_POPUP_WAIT: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+struct KeyTable {
+    views: HashMap<u32, u128>,
+    popups: HashMap<u32, u32>,
+    pending_popups: HashMap<u32, u128>,
+    wake: Option<UnixDatagram>,
+}
+
 /// The views' bridge keys, shared by the app's threads: issued when a view is created,
 /// revoked when it closes (see the module's isolation notes).
 #[derive(Clone, Default)]
-pub struct Keys(Arc<Mutex<HashMap<u32, u128>>>);
+pub struct Keys(Arc<Mutex<KeyTable>>);
 
 impl Keys {
     /// A new random key for `view`, replacing any earlier one.
     pub fn issue(&self, view: u32) -> io::Result<u128> {
-        let mut bytes = [0; 16];
-        let mut filled = 0;
-        while filled < bytes.len() {
-            filled += rustix::rand::getrandom(
-                &mut bytes[filled..],
-                rustix::rand::GetRandomFlags::empty(),
-            )?;
-        }
-        let key = u128::from_le_bytes(bytes);
-        self.lock().insert(view, key);
+        let key = random_key()?;
+        self.lock().views.insert(view, key);
         Ok(key)
     }
 
+    /// Registers a pending native popup awaiting `onCreateWindow` so an early `PopupContext`
+    /// (e.g. `window.open('')`'s initial `about:blank` context) can wait for claim or decline.
+    pub fn register_popup(&self, popup: u32, key: u128) {
+        let mut t = self.lock();
+        t.pending_popups.insert(popup, key);
+        if let Some(wake) = &t.wake {
+            let _ = wake.send(&[1]);
+        }
+    }
+
+    /// Binds claimed `popup` to `view` with the `key` handed to the popup's renderer.
+    pub fn bind_popup(&self, popup: u32, view: u32, key: u128) {
+        let mut t = self.lock();
+        t.pending_popups.remove(&popup);
+        t.views.insert(view, key);
+        t.popups.insert(popup, view);
+        if let Some(wake) = &t.wake {
+            let _ = wake.send(&[1]);
+        }
+    }
+
+    /// Marks pending `popup` as declined so any parked `PopupContext` is refused immediately.
+    pub fn decline_popup(&self, popup: u32) {
+        let mut t = self.lock();
+        if t.pending_popups.remove(&popup).is_some()
+            && let Some(wake) = &t.wake
+        {
+            let _ = wake.send(&[1]);
+        }
+    }
+
     pub fn revoke(&self, view: u32) {
-        self.lock().remove(&view);
+        let mut t = self.lock();
+        t.views.remove(&view);
+        t.popups.retain(|_, v| *v != view);
     }
 
     /// Whether `key` is `view`'s current key.
     fn admits(&self, view: u32, key: u128) -> bool {
         // XOR rather than `==`: no early exit for a renderer to time.
-        self.lock().get(&view).is_some_and(|k| k ^ key == 0)
+        self.lock().views.get(&view).is_some_and(|k| k ^ key == 0)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<u32, u128>> {
+    /// Resolves `popup` to its claimed view when `key` matches.
+    fn admits_popup(&self, popup: u32, key: u128) -> Option<u32> {
+        let t = self.lock();
+        let &view = t.popups.get(&popup)?;
+        t.views
+            .get(&view)
+            .is_some_and(|k| k ^ key == 0)
+            .then_some(view)
+    }
+
+    /// Whether `popup` is awaiting `onCreateWindow` with `key`.
+    fn is_pending_popup(&self, popup: u32, key: u128) -> bool {
+        self.lock()
+            .pending_popups
+            .get(&popup)
+            .is_some_and(|k| k ^ key == 0)
+    }
+
+    /// Whether `popup` is registered as pending with a different key.
+    fn has_other_popup_key(&self, popup: u32, key: u128) -> bool {
+        self.lock()
+            .pending_popups
+            .get(&popup)
+            .is_some_and(|k| k ^ key != 0)
+    }
+
+    fn set_wake(&self, wake: UnixDatagram) {
+        self.lock().wake = Some(wake);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, KeyTable> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -184,6 +268,9 @@ struct Connection {
     rx: Receiver,
     /// The views (and the keys) this connection presented.
     views: Vec<(u32, u128)>,
+    /// A `PopupContext` parked while waiting for `onCreateWindow` to claim or decline it.
+    /// Fields: `(popup, key, origin, deadline, registered)`.
+    pending_popup: Option<(u32, u128, String, Instant, bool)>,
 }
 
 impl Connection {
@@ -191,6 +278,7 @@ impl Connection {
         Connection {
             rx: Receiver::new(UnixStream::from(fd)),
             views: Vec::new(),
+            pending_popup: None,
         }
     }
 }
@@ -198,6 +286,7 @@ impl Connection {
 /// The app's end: the listening socket and every connection made to it.
 pub struct Server {
     listener: OwnedFd,
+    wake: UnixDatagram,
     keys: Keys,
     /// Broker connections and renderers' sockets alike.
     connections: Vec<Connection>,
@@ -220,8 +309,13 @@ impl Server {
         )?;
         with_address(path, |address| Ok(bind(&listener, address)?))?;
         listen(&listener, 16)?;
+        let (wake, wake_tx) = UnixDatagram::pair()?;
+        wake.set_nonblocking(true)?;
+        wake_tx.set_nonblocking(true)?;
+        keys.set_wake(wake_tx);
         Ok(Server {
             listener,
+            wake,
             keys,
             connections: Vec::new(),
             out: Vec::with_capacity(256),
@@ -234,16 +328,29 @@ impl Server {
         let mut ready = Vec::new();
         loop {
             ready.clear();
+            let timeout = self
+                .connections
+                .iter()
+                .filter_map(|c| {
+                    c.pending_popup
+                        .as_ref()
+                        .map(|(_, _, _, deadline, _)| *deadline)
+                })
+                .min()
+                .and_then(|deadline| {
+                    Timespec::try_from(deadline.saturating_duration_since(Instant::now())).ok()
+                });
             {
-                let mut fds: Vec<PollFd<'_>> = std::iter::once(&self.listener.as_fd())
-                    .map(|fd| PollFd::from_borrowed_fd(*fd, PollFlags::IN))
+                let mut fds: Vec<PollFd<'_>> = [self.listener.as_fd(), self.wake.as_fd()]
+                    .into_iter()
+                    .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN))
                     .chain(
                         self.connections
                             .iter()
                             .map(|c| PollFd::from_borrowed_fd(c.rx.socket(), PollFlags::IN)),
                     )
                     .collect();
-                match poll(&mut fds, None) {
+                match poll(&mut fds, timeout.as_ref()) {
                     Ok(_) => {}
                     Err(rustix::io::Errno::INTR) => continue,
                     Err(e) => return e.into(),
@@ -265,9 +372,63 @@ impl Server {
                         Ok(fd) => self.connections.push(Connection::new(fd)),
                         Err(e) => eprintln!("webview: bridge accept failed: {e}"),
                     }
-                } else if !self.serve_one(i - 1, &mut handle) {
-                    self.connections.swap_remove(i - 1);
+                } else if i == 1 {
+                    let mut buf = [0u8; 64];
+                    while self.wake.recv(&mut buf).is_ok() {}
+                } else if !self.serve_one(i - 2, &mut handle) {
+                    self.connections.swap_remove(i - 2);
                 }
+            }
+            self.resolve_pending_popups(&mut handle);
+        }
+    }
+
+    /// Resolves any parked `PopupContext` requests whose popup was claimed, declined, or timed out.
+    fn resolve_pending_popups(&mut self, handle: &mut impl FnMut(BridgeRequest) -> BridgeReply) {
+        let now = Instant::now();
+        for i in (0..self.connections.len()).rev() {
+            let Some((popup, key, _, deadline, registered)) =
+                self.connections[i].pending_popup.as_ref()
+            else {
+                continue;
+            };
+            let (popup, key, deadline, registered) = (*popup, *key, *deadline, *registered);
+            let reply = if let Some(view) = self.keys.admits_popup(popup, key) {
+                let (_, _, origin, _, _) = self.connections[i].pending_popup.take().unwrap();
+                if !self.connections[i].views.contains(&(view, key)) {
+                    self.connections[i].views.push((view, key));
+                }
+                handle(BridgeRequest::Context { view, key, origin })
+            } else if self.keys.is_pending_popup(popup, key) {
+                if !registered {
+                    if let Some(p) = self.connections[i].pending_popup.as_mut() {
+                        p.3 = now + POPUP_WAIT;
+                        p.4 = true;
+                    }
+                    continue;
+                }
+                if now >= deadline {
+                    self.connections[i].pending_popup = None;
+                    eprintln!("webview: bridge request refused: not this renderer's view");
+                    BridgeReply::Error {
+                        message: "Not allowed".into(),
+                    }
+                } else {
+                    continue;
+                }
+            } else if registered || self.keys.has_other_popup_key(popup, key) || now >= deadline {
+                self.connections[i].pending_popup = None;
+                eprintln!("webview: bridge request refused: not this renderer's view");
+                BridgeReply::Error {
+                    message: "Not allowed".into(),
+                }
+            } else {
+                continue;
+            };
+            self.out.clear();
+            reply.encode(&mut self.out);
+            if channel::send(self.connections[i].rx.socket(), &self.out, None).is_err() {
+                self.connections.swap_remove(i);
             }
         }
     }
@@ -287,7 +448,7 @@ impl Server {
                 return false;
             }
         };
-        let allowed = match request {
+        let (request, allowed) = match request {
             BridgeRequest::Connect {} => {
                 match connection.rx.take_fd() {
                     Some(fd) => self.connections.push(Connection::new(fd)),
@@ -300,12 +461,38 @@ impl Server {
                 if ok && !connection.views.contains(&(view, key)) {
                     connection.views.push((view, key));
                 }
-                ok
+                (request, ok)
             }
-            BridgeRequest::Call { view, .. } => connection
-                .views
-                .iter()
-                .any(|&(v, key)| v == view && self.keys.admits(v, key)),
+            BridgeRequest::PopupContext { popup, key, origin } => {
+                if let Some(view) = self.keys.admits_popup(popup, key) {
+                    if !connection.views.contains(&(view, key)) {
+                        connection.views.push((view, key));
+                    }
+                    (BridgeRequest::Context { view, key, origin }, true)
+                } else if self.keys.is_pending_popup(popup, key) {
+                    connection.pending_popup =
+                        Some((popup, key, origin, Instant::now() + POPUP_WAIT, true));
+                    return true;
+                } else if self.keys.has_other_popup_key(popup, key) {
+                    (BridgeRequest::PopupContext { popup, key, origin }, false)
+                } else {
+                    connection.pending_popup = Some((
+                        popup,
+                        key,
+                        origin,
+                        Instant::now() + UNREGISTERED_POPUP_WAIT,
+                        false,
+                    ));
+                    return true;
+                }
+            }
+            BridgeRequest::Call { view, .. } => {
+                let ok = connection
+                    .views
+                    .iter()
+                    .any(|&(v, key)| v == view && self.keys.admits(v, key));
+                (request, ok)
+            }
         };
         let reply = if allowed {
             handle(request)
@@ -386,5 +573,153 @@ mod tests {
             BridgeReply::Error { .. }
         ));
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn popup_bridge_resolves_after_bind() {
+        let dir =
+            std::env::temp_dir().join(format!("droiduin-bridge-popup-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bridge");
+        let keys = Keys::default();
+        let popup_key = random_key().unwrap();
+        let server = Server::listen(&path, keys.clone()).unwrap();
+        std::thread::spawn(move || {
+            server.serve(|request| match request {
+                BridgeRequest::Context { view, .. } => BridgeReply::Context {
+                    view,
+                    dom_storage: false,
+                    multiple_windows: false,
+                    objects: vec![crate::protocol::JsObject {
+                        name: "popupBridge".into(),
+                        methods: vec!["ping".into()],
+                    }],
+                    listeners: vec![],
+                },
+                BridgeRequest::Call { view, args, .. } => BridgeReply::Value {
+                    value: JsValue::Number((view as usize + args.len()) as f64),
+                },
+                _ => BridgeReply::Error {
+                    message: "no".into(),
+                },
+            })
+        });
+        let broker = connect(&path).unwrap();
+        let mut client = Client::open(broker.as_fd()).unwrap();
+        // Before the popup is claimed, PopupContext is refused.
+        assert!(matches!(
+            client
+                .call(&BridgeRequest::PopupContext {
+                    popup: 7,
+                    key: popup_key,
+                    origin: String::new(),
+                })
+                .unwrap(),
+            BridgeReply::Error { .. }
+        ));
+        // Claiming binds popup 7 to view 2 with popup_key.
+        keys.bind_popup(7, 2, popup_key);
+        // Wrong key is still refused.
+        assert!(matches!(
+            client
+                .call(&BridgeRequest::PopupContext {
+                    popup: 7,
+                    key: popup_key ^ 1,
+                    origin: String::new(),
+                })
+                .unwrap(),
+            BridgeReply::Error { .. }
+        ));
+        // Right key resolves to view 2 and admits subsequent calls for view 2.
+        assert_eq!(
+            client
+                .call(&BridgeRequest::PopupContext {
+                    popup: 7,
+                    key: popup_key,
+                    origin: String::new(),
+                })
+                .unwrap(),
+            BridgeReply::Context {
+                view: 2,
+                dom_storage: false,
+                multiple_windows: false,
+                objects: vec![crate::protocol::JsObject {
+                    name: "popupBridge".into(),
+                    methods: vec!["ping".into()],
+                }],
+                listeners: vec![],
+            }
+        );
+        assert_eq!(
+            client
+                .call(&BridgeRequest::Call {
+                    view: 2,
+                    object: "popupBridge".into(),
+                    method: "ping".into(),
+                    args: vec![JsValue::Null],
+                })
+                .unwrap(),
+            BridgeReply::Value {
+                value: JsValue::Number(3.0),
+            }
+        );
+        // A pending popup's early PopupContext waits until bind_popup claims it.
+        let early_key = random_key().unwrap();
+        keys.register_popup(8, early_key);
+        let keys_for_bind = keys.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            keys_for_bind.bind_popup(8, 3, early_key);
+        });
+        assert_eq!(
+            client
+                .call(&BridgeRequest::PopupContext {
+                    popup: 8,
+                    key: early_key,
+                    origin: String::new(),
+                })
+                .unwrap(),
+            BridgeReply::Context {
+                view: 3,
+                dom_storage: false,
+                multiple_windows: false,
+                objects: vec![crate::protocol::JsObject {
+                    name: "popupBridge".into(),
+                    methods: vec!["ping".into()],
+                }],
+                listeners: vec![],
+            }
+        );
+        // A pending popup that is declined refuses the parked PopupContext.
+        let declined_key = random_key().unwrap();
+        keys.register_popup(9, declined_key);
+        let keys_for_decline = keys.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            keys_for_decline.decline_popup(9);
+        });
+        assert!(matches!(
+            client
+                .call(&BridgeRequest::PopupContext {
+                    popup: 9,
+                    key: declined_key,
+                    origin: String::new(),
+                })
+                .unwrap(),
+            BridgeReply::Error { .. }
+        ));
+        // Revoking view 2 revokes both the view and its popup mapping.
+        keys.revoke(2);
+        assert!(matches!(
+            client
+                .call(&BridgeRequest::PopupContext {
+                    popup: 7,
+                    key: popup_key,
+                    origin: String::new(),
+                })
+                .unwrap(),
+            BridgeReply::Error { .. }
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

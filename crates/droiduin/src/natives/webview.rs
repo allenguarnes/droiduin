@@ -11,6 +11,7 @@
 //! exception becomes a JavaScript one with its message.
 
 use std::{
+    collections::HashMap,
     ffi::c_void,
     io::Write as _,
     os::fd::{BorrowedFd, OwnedFd},
@@ -64,11 +65,12 @@ pub(super) fn register(env: &mut JNIEnv) -> jni::errors::Result<()> {
             ),
             native(
                 "nCreate",
-                "(IIIFI[I[Ljava/lang/String;Ljava/lang/String;)V",
+                "(IIIFI[I[Ljava/lang/String;Ljava/lang/String;I)V",
                 create as *mut c_void,
             ),
             native("nResize", "(IIIF)V", resize as *mut c_void),
             native("nClose", "(I)V", close as *mut c_void),
+            native("nClosePopup", "(I)V", close_popup as *mut c_void),
             native(
                 "nLoadUrl",
                 "(ILjava/lang/String;Ljava/lang/String;)V",
@@ -262,6 +264,11 @@ fn font_families(env: &mut JNIEnv, families: &JObjectArray) -> FontFamilies {
     f
 }
 
+fn popup_keys() -> &'static Mutex<HashMap<u32, u128>> {
+    static POPUP_KEYS: OnceLock<Mutex<HashMap<u32, u128>>> = OnceLock::new();
+    POPUP_KEYS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 #[allow(clippy::too_many_arguments)]
 extern "system" fn create(
     mut env: JNIEnv,
@@ -274,15 +281,25 @@ extern "system" fn create(
     fonts: JIntArray,
     families: JObjectArray,
     user_agent: JString,
+    popup: jint,
 ) {
     let settings = settings(&mut env, flags, &fonts, &families, &user_agent);
-    // Without a key (no randomness) the view's pages get no injected objects.
-    let bridge_key = webview::bridge_keys()
-        .issue(view as u32)
-        .inspect_err(|e| eprintln!("webview: no JavaScript bridge key: {e}"))
-        .unwrap_or(0);
+    let popup = popup as u32;
+    let bridge_key = if popup != 0
+        && let Some(key) = popup_keys().lock().unwrap().remove(&popup)
+    {
+        webview::bridge_keys().bind_popup(popup, view as u32, key);
+        key
+    } else {
+        // Without a key (no randomness) the view's pages get no injected objects.
+        webview::bridge_keys()
+            .issue(view as u32)
+            .inspect_err(|e| eprintln!("webview: no JavaScript bridge key: {e}"))
+            .unwrap_or(0)
+    };
     webview::send(&Request::Create {
         view: view as u32,
+        popup,
         width: width.max(1) as u32,
         height: height.max(1) as u32,
         scale,
@@ -311,6 +328,12 @@ extern "system" fn close(_: JNIEnv, _: JClass, view: jint) {
     webview::frames::remove(view as u32);
     webview::bridge_keys().revoke(view as u32);
     webview::send(&Request::Close { view: view as u32 });
+}
+
+extern "system" fn close_popup(_: JNIEnv, _: JClass, id: jint) {
+    popup_keys().lock().unwrap().remove(&(id as u32));
+    webview::bridge_keys().decline_popup(id as u32);
+    webview::send(&Request::ClosePopup { id: id as u32 });
 }
 
 /// `headers`: `Name: value` lines, or null.
@@ -953,7 +976,9 @@ fn bridge_request(env: &mut JNIEnv, jni: &BridgeJni, request: BridgeRequest) -> 
             args,
         } => bridge_call(env, jni, view, &object, &method, &args)
             .map(|value| BridgeReply::Value { value }),
-        BridgeRequest::Connect {} => Err(jni::errors::Error::JavaException),
+        BridgeRequest::Connect {} | BridgeRequest::PopupContext { .. } => {
+            Err(jni::errors::Error::JavaException)
+        }
     };
     result.unwrap_or_else(|_| BridgeReply::Error {
         message: java_exception(env).unwrap_or_else(|| "Java bridge failure".into()),
@@ -1002,6 +1027,7 @@ fn bridge_context(
         })
         .collect();
     Ok(BridgeReply::Context {
+        view,
         dom_storage,
         multiple_windows,
         objects,
@@ -1133,7 +1159,8 @@ fn java_exception(env: &mut JNIEnv) -> Option<String> {
 /// | HttpAuth | id | proxy | host | realm |
 /// | Copied | | | text | |
 /// | ContextMenu | flags | x << 16 \| y (clamped to 0..65535) | | |
-/// | CreateWindow | dialog 1, gesture 2 | | url | |
+/// | CreateWindow | dialog 1, gesture 2 | popup id | url | |
+/// | CloseWindow | | | | |
 /// | VisitedHistory | reload | | url | |
 /// | PermissionRequest | id | resources | origin | |
 /// | PermissionCanceled | id | | | |
@@ -1350,10 +1377,23 @@ fn deliver(event: Event) {
         }
         Event::CreateWindow {
             view,
+            id,
+            key,
             url,
             dialog,
             gesture,
-        } => (*view, flags(&[*dialog, *gesture]), 0, Some(url), ""),
+        } => {
+            popup_keys().lock().unwrap().insert(*id, *key);
+            webview::bridge_keys().register_popup(*id, *key);
+            (
+                *view,
+                flags(&[*dialog, *gesture]),
+                *id as i32,
+                Some(url),
+                "",
+            )
+        }
+        Event::CloseWindow { view } => (*view, 0, 0, None, ""),
         Event::PermissionRequest {
             view,
             id,

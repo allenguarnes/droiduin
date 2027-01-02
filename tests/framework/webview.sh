@@ -262,6 +262,45 @@ WMLF = SEES + "<script>var w = location.search.slice(1); sees(w); post(any, w)</
 WMLE = "<script>app.onmessage = function() { parent.postMessage('ok', '*') }; app.postMessage('early ' + location.search)</script>"
 WML2 = SEES + "<script>sees('second'); app.onmessage = function(e) { log('second heard ' + e.data) }</script>"
 
+# The popups run's pages (MainActivity.Popups).
+POPUPS = b"""<html><head><title>popups</title></head><body style=margin:0>
+<button id=b1 style="display:block;width:100%;height:60px">1</button>
+<button id=b2 style="display:block;width:100%;height:60px">2</button>
+<button id=b3 style="display:block;width:100%;height:60px">3</button>
+<button id=b4 style="display:block;width:100%;height:60px">4</button>
+<script>
+window.addEventListener('message', function(e) {
+    console.log('msg ' + e.data);
+});
+document.getElementById('b1').onclick = function() {
+    window.open('/popup-msg');
+};
+document.getElementById('b2').onclick = function() {
+    var w = window.open('/popup-declined');
+    if (!w) { console.log('declined closed'); return; }
+    var t = setInterval(function() {
+        if (w.closed) { clearInterval(t); console.log('declined closed'); }
+    }, 50);
+};
+document.getElementById('b3').onclick = function() {
+    window.open('');
+};
+document.getElementById('b4').onclick = function() {
+    window.open('/popup-interleaved');
+};
+console.log('ready');
+</script></body></html>"""
+POPUP_MSG = b"""<html><body><script src=/popup-sub.js></script><script>
+var br = typeof window.popupBridge === 'object' ? popupBridge.ping('ok') : 'missing';
+var st = window.localStorage === null;
+window.opener.postMessage('stage1 bridge=' + br + ' storageOff=' + st + ' ic=' + window.__intercepted, '*');
+window.close();
+</script></body></html>"""
+POPUP_INTERLEAVED = b"""<html><body><script>
+window.opener.postMessage('stage4 ok', '*');
+window.close();
+</script></body></html>"""
+
 # The sweep run's pages (MainActivity.Sweep).
 FIND = (b"<html><body style=margin:0><a href=tel:5551234 style=display:block;height:40px>call</a>"
         b"<p>apple banana apple cherry apple</p><script>addEventListener('message',"
@@ -470,6 +509,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, wml.replace("PORT", str(HTTP)).encode())
         if self.path == "/icept":
             return self.reply(200, ICEPT)
+        if self.path == "/popups":
+            return self.reply(200, POPUPS)
+        if self.path == "/popup-msg":
+            return self.reply(200, POPUP_MSG)
+        if self.path == "/popup-interleaved":
+            return self.reply(200, POPUP_INTERLEAVED)
         if self.path.startswith("/plain"):
             return self.reply(200, b"plain", kind="text/plain")
         if self.path == "/agreed":
@@ -1014,6 +1059,50 @@ if grep '^I/WebView: view ' "$log" | grep -q -e 's3cr3t' -e 'consent=' -e 'tok-'
     fail "a diagnostic line shows a query or a cookie value" "$log"
 fi
 echo "ok: webview sign-in flow (window.open in place, cross-site frame, POST redirect cookie, unknown scheme, onCreateWindow)"
+
+# Native CEF popups (MainActivity.Popups): popup messaging its opener with addJavascriptInterface,
+# domStorageEnabled=false, shouldInterceptRequest and window.close(); a declined popup closes and
+# never reaches the server; a blank window.open('') popup is claimed; and an unrelated WebView
+# created while a popup is pending does not steal it.
+log=$root/popups.log
+: > "$root/server.log"
+cat > "$root/steps" <<'EOF'
+wait-log "^D/WebTest: popups ready$" 60000
+wait 300
+click 640 30
+wait-log "^D/WebTest: popups closed stage=1$" 20000
+click 640 90
+wait-log "^D/WebTest: popups declined closed$" 10000
+click 640 150
+wait-log "^D/WebTest: popups closed stage=3$" 20000
+click 640 210
+wait-log "^D/WebTest: popups closed stage=4$" 20000
+wait-log "^D/WebTest: popups bystander finished data$" 10000
+key Escape
+wait-exit 15000
+EOF
+DROIDUIN_AUDIO=null target/debug/wl-inject --log "$log" --script "$root/steps" -- \
+    env DROIDUIN_ROOT="$prefix" DBUS_SESSION_BUS_ADDRESS="$bus" \
+    target/debug/droiduin run --framework target/framework -J-Ddroiduin.density=1 \
+    "-J-Dwebtest.server=$server" -J-Dwebtest.mode=popups "$apk" ||
+    fail "wl-inject failed (popups)" "$log"
+check "$log" "popup opener, bridge, storage, intercept" \
+    '^D/WebTest: popups msg stage1 bridge=pong:ok storageOff=true ic=yes$'
+check "$log" "popup shouldInterceptRequest" '^D/WebTest: popups intercepted /popup-sub.js$'
+check "$log" "declined popup" '^D/WebTest: popups declined closed$'
+check "$log" "blank popup" '^D/WebTest: popups msg blank bridge=pong:blank storageOff=true$'
+check "$log" "interleaved popup" '^D/WebTest: popups msg stage4 ok$'
+if grep -q '^GET /popup-declined ' "$root/server.log"; then
+    fail "a declined popup reached the server" "$log"
+fi
+if grep -q '^GET /popup-sub.js ' "$root/server.log"; then
+    fail "an intercepted popup subresource reached the server" "$log"
+fi
+if grep -q '^webview: bridge request refused' "$log"; then
+    fail "the bridge refused a popup's own view" "$log"
+fi
+echo "ok: webview popups (opener messaging, bridge, DOM storage, intercept, decline, blank, interleaved)"
+
 
 # Without user namespaces (pretended): no sandbox, so the server's page is refused with an
 # error page and a load error; the app's own page and the bridge still work.
