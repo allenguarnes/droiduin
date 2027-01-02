@@ -8,7 +8,7 @@
 
 use webview::protocol::{Event, Request, dialog};
 
-use super::{client::view, history::certificate_der};
+use super::{View, client::view, history::certificate_der};
 use crate::{
     cef::{self, CefStr, Ref, TID_UI, call, string, *},
     diagnostics::{self, Url},
@@ -38,7 +38,7 @@ pub(super) unsafe extern "C" fn on_jsdialog(
         _ => dialog::ALERT,
     };
     ask_dialog(
-        view(this).id(),
+        view(this),
         kind,
         string(origin_url),
         string(message),
@@ -57,7 +57,7 @@ pub(super) unsafe extern "C" fn on_before_unload_dialog(
     // SAFETY: the browser argument carries a reference we own.
     drop(unsafe { Ref::own(browser) });
     ask_dialog(
-        view(this).id(),
+        view(this),
         dialog::BEFORE_UNLOAD,
         String::new(),
         string(message),
@@ -67,7 +67,7 @@ pub(super) unsafe extern "C" fn on_before_unload_dialog(
 }
 
 fn ask_dialog(
-    view: u32,
+    v: &View,
     kind: u8,
     url: String,
     message: String,
@@ -78,6 +78,7 @@ fn ask_dialog(
     let Some(callback) = (unsafe { Ref::own(callback) }) else {
         return 0;
     };
+    let view = v.id();
     let name = match kind {
         dialog::CONFIRM => "confirm",
         dialog::PROMPT => "prompt",
@@ -105,7 +106,7 @@ fn ask_dialog(
             call!(cb, cont, i32::from(ok), text.as_ptr());
         });
     }));
-    helper().send(&Event::JsDialog {
+    v.emit(Event::JsDialog {
         view,
         id,
         kind,

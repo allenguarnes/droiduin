@@ -377,6 +377,8 @@ impl View {
                 set_event_view(&mut event, id);
                 helper().send(&event);
             }
+            // What it painted while pending.
+            view.flush(&mut view.frames.lock().unwrap());
             for release in held {
                 release(Some(id));
             }
@@ -1024,6 +1026,10 @@ impl View {
 
     fn flush(&self, frames: &mut Frames) {
         let view = self.id();
+        if view == 0 {
+            // A pending popup's damage adds up until the app claims it.
+            return;
+        }
         match frames.flush() {
             Ok(Some(Output::Buffer(shm, generation, width, height, sent))) => {
                 helper().send_fd(
@@ -1077,7 +1083,9 @@ fn set_event_view(event: &mut Event, id: u32) {
         | Event::VisitedHistory { view, .. }
         | Event::State { view, .. }
         | Event::History { view, .. }
-        | Event::SslError { view, .. } => *view = id,
+        | Event::SslError { view, .. }
+        | Event::Console { view, .. }
+        | Event::JsDialog { view, .. } => *view = id,
         _ => {}
     }
 }

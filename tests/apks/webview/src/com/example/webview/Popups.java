@@ -2,8 +2,10 @@ package com.example.webview;
 
 import android.os.Message;
 import android.util.Log;
+import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
+import android.webkit.JsResult;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -29,6 +31,9 @@ import java.nio.charset.StandardCharsets;
  *   <li>An unrelated {@link WebView} created while a popup is pending: it must not steal the
  *       pending popup, which is still claimed by the {@link WebView} returned via
  *       {@link WebView.WebViewTransport}.
+ *   <li>A blank popup the app claims only after 3 s (as after asking the user), with a WebView
+ *       that already has the opener's size: what the popup painted before the claim shows, and
+ *       its {@code alert()} from before the claim reaches the app.
  * </ol>
  */
 final class Popups {
@@ -119,12 +124,27 @@ final class Popups {
                     }
 
                     @Override
+                    public boolean onJsAlert(WebView v, String url, String message,
+                            JsResult result) {
+                        Log.d(TAG, "popups alert stage=" + current + " " + message);
+                        result.confirm();
+                        return true;
+                    }
+
+                    @Override
                     public void onCloseWindow(WebView window) {
                         Log.d(TAG, "popups closed stage=" + current);
                         root.removeView(window);
                         window.destroy();
                     }
                 });
+                if (current == 5) {
+                    // Stage 5: a claim that comes late, by a view of the opener's size.
+                    activity.addContentView(popup, new ViewGroup.LayoutParams(-1, -1));
+                    ((WebView.WebViewTransport) resultMsg.obj).setWebView(popup);
+                    root.postDelayed(resultMsg::sendToTarget, 3000);
+                    return true;
+                }
                 root.addView(popup, new LinearLayout.LayoutParams(-1, 0, 1));
                 ((WebView.WebViewTransport) resultMsg.obj).setWebView(popup);
                 resultMsg.sendToTarget();

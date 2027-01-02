@@ -409,7 +409,9 @@ impl Server {
                 }
                 if now >= deadline {
                     self.connections[i].pending_popup = None;
-                    eprintln!("webview: bridge request refused: not this renderer's view");
+                    eprintln!(
+                        "webview: popup {popup} not claimed in time: its document gets no injected objects"
+                    );
                     BridgeReply::Error {
                         message: "Not allowed".into(),
                     }
@@ -418,7 +420,10 @@ impl Server {
                 }
             } else if registered || self.keys.has_other_popup_key(popup, key) || now >= deadline {
                 self.connections[i].pending_popup = None;
-                eprintln!("webview: bridge request refused: not this renderer's view");
+                // A popup the app declined is no breach; a wrong key is.
+                if self.keys.has_other_popup_key(popup, key) {
+                    eprintln!("webview: bridge request refused: not this renderer's view");
+                }
                 BridgeReply::Error {
                     message: "Not allowed".into(),
                 }

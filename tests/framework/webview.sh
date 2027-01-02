@@ -268,6 +268,7 @@ POPUPS = b"""<html><head><title>popups</title></head><body style=margin:0>
 <button id=b2 style="display:block;width:100%;height:60px">2</button>
 <button id=b3 style="display:block;width:100%;height:60px">3</button>
 <button id=b4 style="display:block;width:100%;height:60px">4</button>
+<button id=b5 style="display:block;width:100%;height:60px">5</button>
 <script>
 window.addEventListener('message', function(e) {
     console.log('msg ' + e.data);
@@ -287,6 +288,11 @@ document.getElementById('b3').onclick = function() {
 };
 document.getElementById('b4').onclick = function() {
     window.open('/popup-interleaved');
+};
+document.getElementById('b5').onclick = function() {
+    var w = window.open('');
+    w.document.body.style.background = '#00ff00';
+    setTimeout(function() { w.alert('early'); console.log('late alert returned'); }, 300);
 };
 console.log('ready');
 </script></body></html>"""
@@ -1063,7 +1069,8 @@ echo "ok: webview sign-in flow (window.open in place, cross-site frame, POST red
 # Native CEF popups (MainActivity.Popups): popup messaging its opener with addJavascriptInterface,
 # domStorageEnabled=false, shouldInterceptRequest and window.close(); a declined popup closes and
 # never reaches the server; a blank window.open('') popup is claimed; and an unrelated WebView
-# created while a popup is pending does not steal it.
+# created while a popup is pending does not steal it; and a popup claimed late keeps what it
+# painted and asked before (its frames and dialogs wait for the claim).
 log=$root/popups.log
 : > "$root/server.log"
 cat > "$root/steps" <<'EOF'
@@ -1078,6 +1085,9 @@ wait-log "^D/WebTest: popups closed stage=3$" 20000
 click 640 210
 wait-log "^D/WebTest: popups closed stage=4$" 20000
 wait-log "^D/WebTest: popups bystander finished data$" 10000
+click 640 270
+wait-log "^D/WebTest: popups late alert returned$" 20000
+expect-pixel 640 400 #00ff00 4 5000
 key Escape
 wait-exit 15000
 EOF
@@ -1092,6 +1102,7 @@ check "$log" "popup shouldInterceptRequest" '^D/WebTest: popups intercepted /pop
 check "$log" "declined popup" '^D/WebTest: popups declined closed$'
 check "$log" "blank popup" '^D/WebTest: popups msg blank bridge=pong:blank storageOff=true$'
 check "$log" "interleaved popup" '^D/WebTest: popups msg stage4 ok$'
+check "$log" "dialog before the claim" '^D/WebTest: popups alert stage=5 early$'
 if grep -q '^GET /popup-declined ' "$root/server.log"; then
     fail "a declined popup reached the server" "$log"
 fi
@@ -1101,8 +1112,7 @@ fi
 if grep -q '^webview: bridge request refused' "$log"; then
     fail "the bridge refused a popup's own view" "$log"
 fi
-echo "ok: webview popups (opener messaging, bridge, DOM storage, intercept, decline, blank, interleaved)"
-
+echo "ok: webview popups (opener messaging, bridge, DOM storage, intercept, decline, blank, interleaved, late claim)"
 
 # Without user namespaces (pretended): no sandbox, so the server's page is refused with an
 # error page and a load error; the app's own page and the bridge still work.

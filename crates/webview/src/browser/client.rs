@@ -401,8 +401,9 @@ unsafe extern "C" fn on_console_message(
         LOGSEVERITY_ERROR | LOGSEVERITY_FATAL => 3,
         _ => 1,
     };
-    helper().send(&Event::Console {
-        view: view(this).id(),
+    let v = view(this);
+    v.emit(Event::Console {
+        view: v.id(),
         level,
         message: string(message),
         source: string(source),
