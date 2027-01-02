@@ -2,6 +2,7 @@ package com.example.popup;
 
 import android.app.ActionBar;
 import android.app.Activity;
+import android.app.Dialog;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.util.Log;
@@ -37,6 +38,11 @@ import android.widget.FrameLayout;
  *     reaches every view, edge to edge and not: "decor fits outer <padding> inner <padding>
  *     decor <padding>" of two nested views given padding 1 2 3 4, and of the decor, whose
  *     background has padding 10 20 30 40.</li>
+ * <li>{@code active}: {@code Window.isActive}, which React Native's modal asks of its dialog:
+ *     "decor active created=<b> resumed=<b> dialog=<b>" of the Activity's window in onCreate
+ *     and once laid out, and of a shown Dialog's; then "decor active children=<b> <b> <b>" of
+ *     the Activity's {@code hasChildren} and of two windows it contains, the second one made
+ *     active after the first.</li>
  * </ul>
  * Then finishes.
  */
@@ -69,6 +75,7 @@ final class DecorCheck {
         content.addView(child, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         final boolean fits = mode.startsWith("fits");
+        final boolean activeInOnCreate = activity.getWindow().isActive();
         if (fits) {
             content.setPadding(1, 2, 3, 4);
             child.setPadding(1, 2, 3, 4);
@@ -106,6 +113,11 @@ final class DecorCheck {
                             activity.finish();
                             return;
                         }
+                        if (mode.equals("active")) {
+                            logActive(activity, activeInOnCreate);
+                            activity.finish();
+                            return;
+                        }
                         log(decor, 0);
                         if (mode.equals("stable")) {
                             Log.d(TAG, "decor stable window=" + child.getWindowSystemUiVisibility());
@@ -131,6 +143,24 @@ final class DecorCheck {
                         }, 1000);
                     }
                 });
+    }
+
+    private static void logActive(Activity activity, boolean created) {
+        final Window window = activity.getWindow();
+        final Dialog dialog = new Dialog(activity);
+        dialog.setContentView(new View(activity));
+        dialog.show();
+        Log.d(TAG, "decor active created=" + created + " resumed=" + window.isActive()
+                + " dialog=" + dialog.getWindow().isActive());
+        dialog.dismiss();
+        final Window first = new Dialog(activity).getWindow();
+        final Window second = new Dialog(activity).getWindow();
+        first.setContainer(window);
+        second.setContainer(window);
+        first.makeActive();
+        second.makeActive();
+        Log.d(TAG, "decor active children=" + window.hasChildren() + " " + first.isActive()
+                + " " + second.isActive());
     }
 
     private static String padding(View v) {

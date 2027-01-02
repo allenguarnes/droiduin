@@ -764,6 +764,10 @@ public class Activity extends android.view.ContextThemeWrapper implements androi
         onPostCreate(savedInstanceState);
     }
     protected void onPostResume() {
+        final android.view.Window window = getWindow();
+        if (window != null) {
+            window.makeActive();
+        }
         mCalled = true;
     }
     @Deprecated protected void onPrepareDialog(int id, android.app.Dialog dialog) {

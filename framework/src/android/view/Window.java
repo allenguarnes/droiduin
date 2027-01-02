@@ -45,6 +45,10 @@ public abstract class Window {
     private final android.view.WindowManager.LayoutParams mWindowAttributes =
             new android.view.WindowManager.LayoutParams();
     private android.view.WindowManager mWindowManager;
+    private Window mContainer;
+    private Window mActiveChild;
+    private boolean mIsActive;
+    private boolean mHasChildren;
     private boolean mCloseOnTouchOutside;
     private boolean mSetCloseOnTouchOutside;
     /** The app set a format ({@link #setFormat}); the default no longer applies. */
@@ -95,7 +99,7 @@ public abstract class Window {
     public boolean requestFeature(int featureId) {
         final int flag = 1 << featureId;
         mFeatures |= flag;
-        mLocalFeatures |= flag;
+        mLocalFeatures |= mContainer != null ? (flag & ~mContainer.mFeatures) : flag;
         return true;
     }
 
@@ -220,7 +224,7 @@ public abstract class Window {
         return getAttributes().getColorMode();
     }
     public final android.view.Window getContainer() {
-        throw new droiduin.NotImplemented("android.view.Window#getContainer()");
+        return mContainer;
     }
     public android.transition.Scene getContentScene() {
         throw new droiduin.NotImplemented("android.view.Window#getContentScene()");
@@ -299,7 +303,7 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#getWindowStyle()");
     }
     public final boolean hasChildren() {
-        throw new droiduin.NotImplemented("android.view.Window#hasChildren()");
+        return mHasChildren;
     }
     protected final boolean hasSoftInputMode() {
         throw new droiduin.NotImplemented("android.view.Window#hasSoftInputMode()");
@@ -308,8 +312,12 @@ public abstract class Window {
         throw new droiduin.NotImplemented("android.view.Window#injectInputEvent(android.view.InputEvent)");
     }
     public abstract void invalidatePanelMenu(int p0);
+    /**
+     * Whether {@link #makeActive} was called, which an Activity does once resumed. As on
+     * Android, a Dialog's window never is (React Native's modal asks).
+     */
     public final boolean isActive() {
-        throw new droiduin.NotImplemented("android.view.Window#isActive()");
+        return mIsActive;
     }
     public abstract boolean isFloating();
     public boolean isFrameRatePowerSavingsBalanced() {
@@ -327,7 +335,14 @@ public abstract class Window {
                 && getContext().getResources().getConfiguration().isScreenWideColorGamut();
     }
     public final void makeActive() {
-        throw new droiduin.NotImplemented("android.view.Window#makeActive()");
+        if (mContainer != null) {
+            if (mContainer.mActiveChild != null) {
+                mContainer.mActiveChild.mIsActive = false;
+            }
+            mContainer.mActiveChild = this;
+        }
+        mIsActive = true;
+        onActive();
     }
     protected abstract void onActive();
     public abstract void onConfigurationChanged(android.content.res.Configuration p0);
@@ -374,8 +389,14 @@ public abstract class Window {
         attrs.setColorMode(p0);
         dispatchWindowAttributesChanged(attrs);
     }
-    public void setContainer(android.view.Window p0) {
-        throw new droiduin.NotImplemented("android.view.Window#setContainer(android.view.Window)");
+    public void setContainer(android.view.Window container) {
+        mContainer = container;
+        if (container != null) {
+            // Embedded screens never have a title.
+            mFeatures |= 1 << FEATURE_NO_TITLE;
+            mLocalFeatures |= 1 << FEATURE_NO_TITLE;
+            container.mHasChildren = true;
+        }
     }
     public abstract void setContentView(int p0);
     public abstract void setContentView(android.view.View p0);
